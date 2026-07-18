@@ -1,0 +1,70 @@
+"""Filesystem sandbox — scopes file tools to the working directory.
+
+File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
+``Sandbox.check`` so a tool can't read or write outside the working
+directory the agent was launched in. The reserved ``.semagentic`` control
+directory is rejected for writes.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from .errors import SandboxError
+
+RESERVED_DIR = ".semagentic"
+
+
+class Sandbox:
+    # Process-wide working-directory root. Set once at startup by the CLI.
+    root: Path = Path.cwd()
+
+    @classmethod
+    def set_root(cls, root: str | os.PathLike) -> None:
+        cls.root = Path(root).resolve()
+
+    @classmethod
+    def check(cls, raw_path: str, *, for_write: bool = False) -> Path:
+        """Resolve ``raw_path`` and confirm it stays inside the sandbox root.
+
+        Relative paths resolve against the sandbox root. Returns the
+        resolved absolute path; raises ``SandboxError`` on escape.
+        """
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = cls.root / p
+        # Resolve symlinks/.. without requiring the file to exist.
+        resolved = Path(os.path.normpath(p))
+        try:
+            resolved = resolved.resolve()
+        except (OSError, RuntimeError):
+            resolved = Path(os.path.normpath(p))
+
+        root = cls.root.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise SandboxError(
+                f"path escapes the working directory sandbox: {raw_path} "
+                f"(resolved to {resolved}, root is {root})"
+            )
+
+        if for_write:
+            try:
+                rel = resolved.relative_to(root)
+                if rel.parts and rel.parts[0] == RESERVED_DIR:
+                    raise SandboxError(
+                        f"{RESERVED_DIR}/ is reserved and rejected for writes"
+                    )
+            except ValueError:
+                pass
+        return resolved
+
+    @classmethod
+    def display(cls, path: Path) -> str:
+        """Render a path relative to root when possible (nicer output)."""
+        try:
+            return str(path.resolve().relative_to(cls.root.resolve()))
+        except ValueError:
+            return str(path)

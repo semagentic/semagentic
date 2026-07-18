@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+# Virtualenvs
+.venv/
+venv/
+# Test / tooling caches
+.pytest_cache/
+# semagentic runtime state (sandbox todos, etc.)
+.semagentic/

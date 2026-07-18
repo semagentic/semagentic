@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "semagentic"
+version = "0.1.0"
+description = "A core agent engine (CLI)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
+# Zero runtime dependencies — the core engine uses only the standard library.
+dependencies = []
+
+[project.scripts]
+semagentic = "semagentic.cli:main"
+
+[tool.setuptools]
+packages = ["semagentic", "semagentic.providers", "semagentic.tools"]
+
+[tool.setuptools.package-data]
+semagentic = ["default_prompts/*.md"]
