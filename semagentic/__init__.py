@@ -1,4 +1,4 @@
-"""semagentic — a Python port of a core agent engine.
+"""semagentic — a core agent loop/engine.
 
 A faithful, runnable re-implementation of the *core* of a native-Rust AI
 agent harness.
