@@ -39,6 +39,10 @@ class AppConfig:
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
     max_iterations: int = 200
+    context_management: str = "auto"  # auto|off: compact history when context gets large
+    max_history_messages: int = 80
+    max_history_chars: int = 120_000
+    context_overflow_retries: int = 2
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
     ollama_base_url: str = "http://localhost:11434"

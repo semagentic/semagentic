@@ -16,7 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.agent import Agent, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.agent import Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.errors import ProviderError  # noqa: E402
 from semagentic.providers import (  # noqa: E402
     ContentBlockStop,
     MessageStart,
@@ -27,9 +28,12 @@ from semagentic.providers import (  # noqa: E402
     ToolUseDelta,
     ToolUseStart,
     Usage,
+    kind_from_model,
+    strip_prefix,
 )
 from semagentic.sandbox import Sandbox  # noqa: E402
 from semagentic.tools import ToolRegistry  # noqa: E402
+from semagentic.types import Message  # noqa: E402
 
 
 class ScriptedProvider(Provider):
@@ -47,6 +51,23 @@ class ScriptedProvider(Provider):
         self._i += 1
         for ev in turn:
             yield ev
+
+
+class OverflowThenSuccessProvider(Provider):
+    """Raises a context-overflow-style provider error once, then succeeds."""
+
+    kind = ProviderKind.OPENAI
+
+    def __init__(self):
+        self._calls = 0
+
+    def stream(self, req):
+        self._calls += 1
+        if self._calls == 1:
+            raise ProviderError("maximum context length exceeded")
+        yield MessageStart(model="fake")
+        yield TextDelta(text="Recovered after compaction")
+        yield MessageStop(stop_reason="end_turn", usage=Usage(input_tokens=1, output_tokens=1))
 
 
 def _collect(agent, prompt):
@@ -177,8 +198,47 @@ def test_sandbox_blocks_escape():
         assert "sandbox" in tool_results[0].output.lower()
 
 
+def test_vllm_prefix_routes_to_openai_provider():
+    assert kind_from_model("vllm/Qwen2.5-Coder-32B-Instruct") is ProviderKind.OPENAI
+    assert strip_prefix("vllm/Qwen2.5-Coder-32B-Instruct") == "Qwen2.5-Coder-32B-Instruct"
+    assert kind_from_model("qwen3.5") is ProviderKind.OLLAMA
+
+
+def test_context_overflow_triggers_compaction_and_retry():
+    with tempfile.TemporaryDirectory() as d:
+        Sandbox.set_root(d)
+        agent = Agent(
+            provider=OverflowThenSuccessProvider(),
+            registry=ToolRegistry.default(),
+            system="test",
+            model="fake",
+            permissions="auto",
+            approver=lambda n, i: True,
+            max_history_messages=10,
+            max_history_chars=600,
+            context_overflow_retries=1,
+        )
+
+        # Seed enough history to ensure compaction has material to drop.
+        for i in range(18):
+            agent.history.append(
+                Message.user(f"old-message-{i}: " + ("x" * 80))
+            )
+
+        events = list(agent.run("latest request"))
+        text = "".join(e.text for e in events if isinstance(e, TextChunk))
+        notices = [e.text for e in events if isinstance(e, Notice)]
+
+        assert "Recovered after compaction" in text
+        assert any("overflow" in n.lower() for n in notices)
+        assert len(agent.history) < 20
+        assert any("[Context manager]" in m.text() for m in agent.history)
+
+
 if __name__ == "__main__":
     test_write_then_read_cycle()
     test_denied_mutation_is_reported_to_model()
     test_sandbox_blocks_escape()
+    test_vllm_prefix_routes_to_openai_provider()
+    test_context_overflow_triggers_compaction_and_retry()
     print("all tests passed")

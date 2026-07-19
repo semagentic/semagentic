@@ -36,10 +36,18 @@ python -m semagentic -m qwen3.5 -p "list the python files here and summarize age
 Models are routed to a backend by name prefix:
 
 - `claude-*` → Anthropic (reads `ANTHROPIC_API_KEY`)
-- `gpt-*`, `o1-*`, `o3-*`, `o4-*` → OpenAI (reads `OPENAI_API_KEY`)
+- `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API (reads `OPENAI_API_KEY`)
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
 API keys are read from the environment only, never from config files.
+
+To use Qwen via vLLM, point the OpenAI-compatible provider at your vLLM server and use a `vllm/` model prefix, for example:
+
+```bash
+export OPENAI_BASE_URL=http://localhost:8000/v1
+export OPENAI_API_KEY=dummy
+python -m semagentic -m vllm/Qwen2.5-Coder-32B-Instruct
+```
 
 ## REPL commands
 
@@ -97,6 +105,23 @@ Each provider in `providers/` exposes a `stream(StreamRequest)` method that yiel
 ## Permissions and sandboxing
 
 File tools are confined to the working directory (`--cwd` sets the root); paths that resolve outside it are rejected. Mutating tools (Write, Edit, Bash) require approval under the default `ask` permission mode, with destructive shell commands flagged. `--permissions auto` approves automatically; `plan` refuses mutations entirely.
+
+## Context management
+
+The agent now compacts old conversation history automatically when it grows too large for model context windows, and retries once a provider reports context overflow.
+
+You can tune this in `.semagentic/settings.json` (or user settings):
+
+```json
+{
+  "context_management": "auto",
+  "max_history_messages": 80,
+  "max_history_chars": 120000,
+  "context_overflow_retries": 2
+}
+```
+
+Set `context_management` to `off` to disable automatic compaction.
 
 ## Tests
 
