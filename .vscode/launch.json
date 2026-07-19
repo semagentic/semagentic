@@ -1,0 +1,67 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CLI (Claude)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "--model",
+        "claude-sonnet-4-6"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "CLI (vLLM Qwen)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "--model",
+        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4"
+      ],
+      "env": {
+        "OPENAI_BASE_URL": "http://localhost:8000/v1",
+        "OPENAI_API_KEY": "dummy"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "One Shot",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "-p",
+        "list the python files here and summarize agent.py"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "One Shot (vLLM Qwen)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "--model",
+        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
+        "-p",
+        "list the python files here and summarize agent.py"
+      ],
+      "env": {
+        "OPENAI_BASE_URL": "http://localhost:8000/v1",
+        "OPENAI_API_KEY": "dummy"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

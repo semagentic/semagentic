@@ -23,7 +23,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
-from .errors import ToolError
+from .context_manager import ContextManager
+from .errors import ProviderError, ToolError
 from .providers import (
     ContentBlockStop,
     MessageStart,
@@ -109,7 +110,19 @@ class Agent:
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
     approver: Optional[Approver] = None
+    context_management: str = "auto"
+    max_history_messages: int = 80
+    max_history_chars: int = 120_000
+    context_overflow_retries: int = 2
     history: List[Message] = field(default_factory=list)
+    context_manager: ContextManager = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.context_manager = ContextManager(
+            mode=self.context_management,
+            max_history_messages=self.max_history_messages,
+            max_history_chars=self.max_history_chars,
+        )
 
     @staticmethod
     def build(cfg, system: str, registry: ToolRegistry, approver: Optional[Approver] = None) -> "Agent":
@@ -126,6 +139,10 @@ class Agent:
             allowed_tools=cfg.allowed_tools,
             disallowed_tools=cfg.disallowed_tools,
             approver=approver,
+            context_management=getattr(cfg, "context_management", "auto"),
+            max_history_messages=getattr(cfg, "max_history_messages", 80),
+            max_history_chars=getattr(cfg, "max_history_chars", 120_000),
+            context_overflow_retries=getattr(cfg, "context_overflow_retries", 2),
         )
 
     # -- public entry ---------------------------------------------------
@@ -139,8 +156,21 @@ class Agent:
         last_tool_signature = None
         repeat_count = 0
         effective_max = self.max_iterations if self.max_iterations > 0 else 10**9
+        overflow_retries = 0
 
         for _ in range(effective_max):
+            self.context_manager.mode = self.context_management
+            removed_history, removed_for_size = self.context_manager.compact_history(
+                self.history, force=False
+            )
+            if removed_for_size:
+                self.history = removed_history
+            
+            if removed_for_size:
+                yield Notice(
+                    f"Context manager compacted {removed_for_size} old messages to keep history within limits."
+                )
+
             req = StreamRequest(
                 model=self.model,
                 messages=list(self.history),
@@ -151,7 +181,27 @@ class Agent:
                 temperature=self.temperature,
             )
 
-            assistant_content, stop_reason, usage = yield from self._stream_and_assemble(req)
+            try:
+                assistant_content, stop_reason, usage = yield from self._stream_and_assemble(req)
+                overflow_retries = 0
+            except ProviderError as e:
+                if (
+                    self.context_management == "auto"
+                    and self.context_manager.looks_like_context_overflow(str(e))
+                    and overflow_retries < self.context_overflow_retries
+                ):
+                    removed_history, removed_for_overflow = self.context_manager.compact_history(
+                        self.history, force=True
+                    )
+                    if removed_for_overflow:
+                        self.history = removed_history
+                        overflow_retries += 1
+                        yield Notice(
+                            "Provider reported context overflow; compacted history and retrying."
+                        )
+                        continue
+                raise
+
             cumulative.accumulate(usage)
 
             # Persist assistant message.

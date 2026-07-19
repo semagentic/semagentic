@@ -180,8 +180,9 @@ class ProviderKind(enum.Enum):
 def kind_from_model(model: str) -> ProviderKind:
     """Route a model id to a provider by name prefix.
 
-    Only the three in-scope backends are recognised; the ``ollama/`` and
-    ``qwen`` families (including Qwen 3.5) go to the local Ollama provider.
+    Only the three in-scope backends are recognised. ``vllm/`` opts into the
+    OpenAI-compatible provider path for locally hosted models such as Qwen on
+    vLLM; bare ``qwen`` family names still route to the local Ollama provider.
     """
     m = model.strip()
     if m.startswith("claude-"):
@@ -193,6 +194,7 @@ def kind_from_model(model: str) -> ProviderKind:
         or m.startswith("o3")
         or m.startswith("o4-")
         or m.startswith("oai/")
+        or m.startswith("vllm/")
     ):
         return ProviderKind.OPENAI
     if (
@@ -212,9 +214,9 @@ def kind_from_model(model: str) -> ProviderKind:
 
 
 def strip_prefix(model: str) -> str:
-    """Strip a routing prefix like ``ollama/`` or ``oai/`` from a model id
+    """Strip a routing prefix like ``ollama/``, ``oai/``, or ``vllm/`` from a model id
     so the bare tag reaches the backend."""
-    for pfx in ("ollama/", "oai/"):
+    for pfx in ("ollama/", "oai/", "vllm/"):
         if model.startswith(pfx):
             return model[len(pfx):]
     return model
