@@ -145,6 +145,13 @@ class Provider:
     def list_models(self) -> List[str]:
         raise ProviderError("list_models not supported by this provider")
 
+    def get_model_max_context(self, model: str) -> Optional[int]:
+        """Best-effort context-window discovery for a model id.
+
+        Returns max context length in tokens when available; otherwise None.
+        """
+        return None
+
 
 # --------------------------------------------------------------------------
 # Prefix-based routing

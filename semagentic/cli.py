@@ -14,8 +14,10 @@ command directly (no model round-trip, no tokens), like the original shell escap
 from __future__ import annotations
 
 import argparse
+import difflib
 import subprocess
 import sys
+from typing import Optional
 
 from . import __version__
 from .agent import (
@@ -30,7 +32,7 @@ from .agent import (
 from .config import AppConfig
 from .errors import EigenError
 from .prompts import PRODUCT, build_system_prompt
-from .providers import ProviderError, build_provider, kind_from_model
+from .providers import Provider, ProviderError, build_provider, kind_from_model, strip_prefix
 from .sandbox import Sandbox
 from .tools import ToolRegistry
 
@@ -135,6 +137,43 @@ def _compact_args(input: dict) -> str:
     return " ".join(bits)
 
 
+def _model_aliases(model: str) -> set[str]:
+    raw = model.strip()
+    base = strip_prefix(raw)
+    return {raw, base}
+
+
+def _validate_model_against_discovery(
+    model: str, cfg: AppConfig
+) -> tuple[Optional[Provider], Optional[str]]:
+    """Best-effort model validation using provider discovery.
+
+    Returns ``(provider, warning)`` when model is accepted, and ``(None, err)``
+    when discovery proves the model is invalid.
+    """
+    provider = build_provider(model, cfg)
+    try:
+        discovered = provider.list_models()
+    except ProviderError as e:
+        # Discovery unavailable: do not block execution.
+        return provider, f"could not validate model via discovery: {e}"
+
+    if not discovered:
+        return provider, None
+
+    seen = set(discovered)
+    aliases = _model_aliases(model)
+    if any(name in seen for name in aliases):
+        return provider, None
+
+    hints = difflib.get_close_matches(strip_prefix(model), discovered, n=5, cutoff=0.5)
+    hint_text = ", ".join(hints) if hints else "(no close matches)"
+    return None, (
+        f"model '{model}' not found in provider discovery list. "
+        f"Closest matches: {hint_text}."
+    )
+
+
 # -- slash commands -----------------------------------------------------
 
 HELP = """\
@@ -186,12 +225,22 @@ def _handle_slash(line: str, agent: Agent, cfg: AppConfig) -> bool:
         if not arg:
             print(f"  current model: {BOLD(cfg.model)}")
         else:
-            cfg.model = arg
-            agent.model = arg
             try:
-                agent.provider = build_provider(arg, cfg)
+                provider, message = _validate_model_against_discovery(arg, cfg)
             except EigenError as e:
                 print(RED(str(e)))
+                return True
+
+            if provider is None:
+                print(RED(message or "invalid model"))
+                return True
+
+            if message:
+                print(YELLOW(f"  ⚠ {message}"))
+
+            cfg.model = arg
+            agent.model = arg
+            agent.provider = provider
             print(DIM(f"model → {arg} (provider: {kind_from_model(arg).value})"))
     elif cmd == "/permissions":
         if not arg:
@@ -313,6 +362,17 @@ def main(argv=None) -> int:
         thinking_budget=args.thinking_budget,
     )
     Sandbox.set_root(cfg.working_dir)
+
+    try:
+        _, model_message = _validate_model_against_discovery(cfg.model, cfg)
+    except EigenError as e:
+        print(RED(str(e)), file=sys.stderr)
+        return 2
+    if model_message and "not found in provider discovery list" in model_message:
+        print(RED(model_message), file=sys.stderr)
+        return 2
+    if model_message:
+        print(YELLOW(f"warning: {model_message}"), file=sys.stderr)
 
     if args.prompt:
         return one_shot(cfg, args.prompt)

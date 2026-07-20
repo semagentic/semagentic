@@ -116,6 +116,7 @@ class Agent:
     context_overflow_retries: int = 2
     history: List[Message] = field(default_factory=list)
     context_manager: ContextManager = field(init=False, repr=False)
+    _model_context_checked: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.context_manager = ContextManager(
@@ -159,6 +160,10 @@ class Agent:
         overflow_retries = 0
 
         for _ in range(effective_max):
+            budget_notice = self._maybe_adapt_context_budget_from_model_metadata()
+            if budget_notice:
+                yield Notice(budget_notice)
+
             self.context_manager.mode = self.context_management
             removed_history, removed_for_size = self.context_manager.compact_history(
                 self.history, force=False
@@ -241,6 +246,32 @@ class Agent:
 
         yield Notice(f"Stopping: hit max_iterations ({self.max_iterations}).")
         yield TurnDone(stop_reason="max_iterations", usage=cumulative)
+
+    def _maybe_adapt_context_budget_from_model_metadata(self) -> str | None:
+        if self._model_context_checked:
+            return None
+        self._model_context_checked = True
+        if self.context_management != "auto":
+            return None
+
+        try:
+            max_ctx = self.provider.get_model_max_context(self.model)
+        except Exception:
+            return None
+        if not isinstance(max_ctx, int) or max_ctx <= 0:
+            return None
+
+        before = self.context_manager.max_history_chars
+        after = self.context_manager.apply_model_context_budget(
+            max_ctx,
+            response_tokens_reserve=self.max_tokens,
+        )
+        if after > before:
+            return (
+                "Context manager adapted history budget from model metadata "
+                f"(max_context={max_ctx} tokens, max_history_chars={after})."
+            )
+        return None
 
     # -- streaming assembly --------------------------------------------
 

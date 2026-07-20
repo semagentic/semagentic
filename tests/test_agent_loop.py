@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.agent import Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.context_manager import ContextManager  # noqa: E402
 from semagentic.errors import ProviderError  # noqa: E402
 from semagentic.providers import (  # noqa: E402
     ContentBlockStop,
@@ -33,7 +34,7 @@ from semagentic.providers import (  # noqa: E402
 )
 from semagentic.sandbox import Sandbox  # noqa: E402
 from semagentic.tools import ToolRegistry  # noqa: E402
-from semagentic.types import Message  # noqa: E402
+from semagentic.types import Message, Role, ToolResult, ToolResultContent  # noqa: E402
 
 
 class ScriptedProvider(Provider):
@@ -68,6 +69,18 @@ class OverflowThenSuccessProvider(Provider):
         yield MessageStart(model="fake")
         yield TextDelta(text="Recovered after compaction")
         yield MessageStop(stop_reason="end_turn", usage=Usage(input_tokens=1, output_tokens=1))
+
+
+class ContextAwareProvider(Provider):
+    kind = ProviderKind.OPENAI
+
+    def get_model_max_context(self, model: str):
+        return 262_144
+
+    def stream(self, req):
+        yield MessageStart(model="fake")
+        yield TextDelta(text="ok")
+        yield MessageStop(stop_reason="end_turn", usage=Usage())
 
 
 def _collect(agent, prompt):
@@ -235,10 +248,51 @@ def test_context_overflow_triggers_compaction_and_retry():
         assert any("[Context manager]" in m.text() for m in agent.history)
 
 
+def test_compaction_preserves_latest_user_text_turn():
+    cm = ContextManager(mode="auto", max_history_messages=8, max_history_chars=1_000)
+
+    history = [Message.user("original user question that must survive")]
+    # Simulate many tool-loop turns where later user messages contain only tool results.
+    for i in range(20):
+        history.append(Message.assistant(f"assistant turn {i}"))
+        history.append(
+            Message(
+                role=Role.USER,
+                content=[ToolResult(tool_use_id=f"t{i}", content=ToolResultContent.text("ok"))],
+            )
+        )
+
+    compacted, removed = cm.compact_history(history, force=True)
+    assert removed > 0
+    assert any(
+        m.role is Role.USER and any(getattr(b, "text", "") == "original user question that must survive" for b in m.content)
+        for m in compacted
+    )
+
+
+def test_context_budget_adapts_from_model_metadata():
+    agent = Agent(
+        provider=ContextAwareProvider(),
+        registry=ToolRegistry.default(),
+        system="test",
+        model="fake",
+        permissions="auto",
+        approver=lambda n, i: True,
+        max_history_chars=120_000,
+    )
+
+    events = list(agent.run("hello"))
+    notices = [e.text for e in events if isinstance(e, Notice)]
+    assert any("adapted history budget" in n for n in notices)
+    assert agent.context_manager.max_history_chars > 120_000
+
+
 if __name__ == "__main__":
     test_write_then_read_cycle()
     test_denied_mutation_is_reported_to_model()
     test_sandbox_blocks_escape()
     test_vllm_prefix_routes_to_openai_provider()
     test_context_overflow_triggers_compaction_and_retry()
+    test_compaction_preserves_latest_user_text_turn()
+    test_context_budget_adapts_from_model_metadata()
     print("all tests passed")
