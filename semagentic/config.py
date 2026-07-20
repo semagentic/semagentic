@@ -79,6 +79,10 @@ class AppConfig:
         cfg = cls()
         cfg.working_dir = cwd or os.getcwd()
 
+        # Load local dotenv-style files for runtime credentials (best effort).
+        # Existing process env vars always win.
+        cls._load_local_env_files(Path(cfg.working_dir))
+
         # 3. user settings
         up = cls._user_settings_path()
         if up.is_file():
@@ -87,6 +91,49 @@ class AppConfig:
         for p in cls._project_settings_paths(Path(cfg.working_dir)):
             cfg._merge_file(p)
         return cfg
+
+    @staticmethod
+    def _load_local_env_files(start: Path) -> None:
+        """Best-effort dotenv loader for `.env.local` and `.env`.
+
+        Walks up from `start` and loads files farthest->nearest so closer files
+        override farther ones, while never overriding an already-set process env.
+        """
+        names = (".env.local", ".env")
+        found: List[Path] = []
+        cur = start.resolve()
+        while True:
+            for name in names:
+                p = cur / name
+                if p.is_file():
+                    found.append(p)
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+        found.reverse()
+        for p in found:
+            AppConfig._merge_env_file(p)
+
+    @staticmethod
+    def _merge_env_file(path: Path) -> None:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        for line in lines:
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            key = k.strip()
+            if not key:
+                continue
+            # Keep simple dotenv semantics and strip surrounding quotes.
+            val = v.strip()
+            if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                val = val[1:-1]
+            if key not in os.environ:
+                os.environ[key] = val
 
     def _merge_file(self, path: Path) -> None:
         try:

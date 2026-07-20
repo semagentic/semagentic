@@ -193,6 +193,34 @@ class OpenAIProvider(Provider):
         except Exception as e:
             raise ProviderError(str(e))
 
+    def get_model_max_context(self, model: str) -> int | None:
+        """Best-effort context-length discovery from OpenAI-compatible `/models`.
+
+        vLLM commonly exposes `max_model_len`; other providers may expose
+        alternative keys or none at all.
+        """
+        target = strip_prefix(model)
+        try:
+            data = post_json(f"{self.base_url}/models", self._headers(), method="GET")
+        except Exception:
+            return None
+
+        for row in data.get("data", []):
+            rid = row.get("id")
+            if rid not in (target, model):
+                continue
+            for key in ("max_model_len", "max_context_length", "context_length"):
+                val = row.get(key)
+                if isinstance(val, int) and val > 0:
+                    return val
+            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            for key in ("max_model_len", "max_context_length", "context_length"):
+                val = meta.get(key)
+                if isinstance(val, int) and val > 0:
+                    return val
+            return None
+        return None
+
 
 def _map_finish_reason(fr: str) -> str:
     # Normalise to the Anthropic-style vocabulary the agent loop expects.

@@ -21,6 +21,32 @@ class ContextManager:
     max_history_messages: int = 80
     max_history_chars: int = 120_000
 
+    def apply_model_context_budget(
+        self,
+        model_max_context_tokens: int,
+        *,
+        response_tokens_reserve: int,
+        history_fraction: float = 0.7,
+        chars_per_token: float = 4.0,
+    ) -> int:
+        """Adapt history character budget using model context metadata.
+
+        Returns the (possibly updated) max_history_chars.
+        """
+        if self.mode != "auto":
+            return self.max_history_chars
+        if model_max_context_tokens <= 0:
+            return self.max_history_chars
+
+        reserve = max(256, int(response_tokens_reserve or 0))
+        usable_tokens = max(1024, model_max_context_tokens - reserve)
+        history_tokens = max(1024, int(usable_tokens * history_fraction))
+        derived_chars = int(history_tokens * chars_per_token)
+
+        # Keep existing explicit budgets as a floor while allowing model-aware expansion.
+        self.max_history_chars = max(self.max_history_chars, derived_chars)
+        return self.max_history_chars
+
     def compact_history(self, history: List[Message], *, force: bool = False) -> Tuple[List[Message], int]:
         """Return (possibly compacted history, number of dropped messages)."""
         if self.mode != "auto":
@@ -40,8 +66,19 @@ class ContextManager:
             # Forced compaction still needs to make progress when all history is "kept".
             keep = max(4, len(history) // 2)
 
+        anchor_user = self._latest_user_text_message(history)
+
         dropped = history[:-keep]
         kept = history[-keep:]
+
+        # Preserve at least one real user text turn for providers that reject
+        # chats containing only assistant/tool messages.
+        if anchor_user is not None and all(m is not anchor_user for m in kept):
+            if len(kept) >= keep:
+                kept = kept[1:]
+            kept = [anchor_user] + kept
+
+        dropped_count = max(0, len(history) - len(kept))
         if not dropped:
             return history, 0
 
@@ -50,9 +87,10 @@ class ContextManager:
 
         # Secondary pass for large tails: drop oldest kept messages until under char cap.
         while len(compacted) > 4 and self._history_char_count(compacted) > max_chars:
-            del compacted[1]
+            if not self._drop_oldest_kept(compacted, protect=anchor_user):
+                break
 
-        return compacted, len(dropped)
+        return compacted, dropped_count
 
     @staticmethod
     def looks_like_context_overflow(message: str) -> bool:
@@ -100,6 +138,28 @@ class ContextManager:
             elif isinstance(block, ToolResult):
                 parts.append(block.content.to_text())
         return "\n".join(p for p in parts if p).strip()
+
+    @staticmethod
+    def _is_user_text_message(message: Message) -> bool:
+        if message.role.value != "user":
+            return False
+        return any(isinstance(block, Text) and bool(block.text.strip()) for block in message.content)
+
+    def _latest_user_text_message(self, history: List[Message]) -> Message | None:
+        for message in reversed(history):
+            if self._is_user_text_message(message):
+                return message
+        return None
+
+    @staticmethod
+    def _drop_oldest_kept(compacted: List[Message], protect: Message | None) -> bool:
+        # compacted[0] is the synthetic summary; drop from kept section only.
+        for i in range(1, len(compacted)):
+            if protect is not None and compacted[i] is protect:
+                continue
+            del compacted[i]
+            return True
+        return False
 
     @staticmethod
     def _truncate(text: str, limit: int) -> str:

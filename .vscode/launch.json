@@ -24,10 +24,6 @@
         "--model",
         "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4"
       ],
-      "env": {
-        "OPENAI_BASE_URL": "http://localhost:8000/v1",
-        "OPENAI_API_KEY": "dummy"
-      },
       "console": "integratedTerminal",
       "justMyCode": true
     },
@@ -56,10 +52,6 @@
         "-p",
         "list the python files here and summarize agent.py"
       ],
-      "env": {
-        "OPENAI_BASE_URL": "http://localhost:8000/v1",
-        "OPENAI_API_KEY": "dummy"
-      },
       "console": "integratedTerminal",
       "justMyCode": true
     }

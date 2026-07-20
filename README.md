@@ -33,6 +33,12 @@ One-shot (run a single turn and exit):
 python -m semagentic -m qwen3.5 -p "list the python files here and summarize agent.py"
 ```
 
+One-shot with web search intent (the model may call the WebSearch tool):
+
+```bash
+python -m semagentic -m qwen3.5 -p "search recent Python 3.13 release highlights and summarize in 5 bullets"
+```
+
 Models are routed to a backend by name prefix:
 
 - `claude-*` → Anthropic (reads `ANTHROPIC_API_KEY`)
@@ -76,7 +82,7 @@ semagentic/
     _http.py          urllib helpers for streaming and JSON requests
   tools/
     __init__.py       Tool base class and ToolRegistry
-    read.py write.py edit.py ls.py glob.py grep.py bash.py todo.py
+    read.py write.py edit.py ls.py glob.py grep.py search.py bash.py todo.py
   agent.py            the agent loop: assemble events, dispatch tools, iterate
   config.py           AppConfig and layered settings resolution
   prompts.py          system prompt assembly + AGENTS.md walk-up
@@ -95,6 +101,20 @@ tests/
 Each provider in `providers/` exposes a `stream(StreamRequest)` method that yields a common set of `ProviderEvent`s (text deltas, thinking deltas, tool-call start/delta, message stop with usage). `kind_from_model` selects the provider from the model name, and `build_provider` constructs it.
 
 `tools/` holds a `Tool` base class and a `ToolRegistry`. Each tool declares a name, a description, and a JSON-Schema input; read-only tools are marked parallelizable and mutating tools require approval. The registry dispatches a model's tool call by name.
+
+`WebSearch` supports `engine=auto` fallback across Tavily (`TAVILY_API_KEY`), Brave (`BRAVE_SEARCH_API_KEY`), SerpAPI (`SERPAPI_API_KEY`), and keyless DuckDuckGo HTML as a floor.
+
+Typical WebSearch tool result format:
+
+```text
+Source: DuckDuckGo (web search)
+
+1. Title (https://example.com)
+  Snippet text...
+
+2. Another Title (https://example.org)
+  Snippet text...
+```
 
 `agent.py` is the loop. It builds a `StreamRequest` from the conversation history plus the registered tool definitions, consumes the provider's event stream into a single assistant message, and — if that message contains tool calls — executes them, appends the results as a new user message, and loops. It stops when the model returns no tool calls, when it repeats an identical call, or when it hits `max_iterations`.
 

@@ -7,7 +7,7 @@ gates mutating tools under the ``ask`` permission mode, and
 ``parallelizable`` marks read-only tools that are safe to fan out.
 
 The default registry wires up the core tools that make the engine useful:
-Read, Write, Edit, Ls, Glob, Grep, Bash, and TodoWrite — the same core set
+Read, Write, Edit, Ls, Glob, Grep, WebSearch, WebFetch, Bash, and TodoWrite — the same core set
 the original ``ToolRegistry`` default installs (minus the document/media/plan
 tools that are out of scope for this port).
 """
@@ -96,6 +96,8 @@ class ToolRegistry:
         from .ls import LsTool
         from .glob import GlobTool
         from .grep import GrepTool
+        from .search import WebSearchTool
+        from .web import WebFetchTool
         from .bash import BashTool
         from .todo import TodoWriteTool
 
@@ -106,6 +108,8 @@ class ToolRegistry:
         r.register(EditTool())
         r.register(GlobTool())
         r.register(GrepTool())
+        r.register(WebSearchTool())
+        r.register(WebFetchTool())
         r.register(BashTool())
         r.register(TodoWriteTool())
         return r
