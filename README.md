@@ -1,6 +1,10 @@
 # Semagentic
 
-An agent loop in Python. It streams a model's response, runs the tool calls the model requests against the local filesystem and shell, feeds the results back, and repeats until the model produces a final answer. Three backends are supported — Anthropic, OpenAI, and local models via Ollama.
+A multi-agent harness where every agent runs inside a trusted boundary with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
+
+Each user runs many agents (a researcher, a code reviewer, a bookkeeper…), each scoped to a declared set of folders, tools, and credentials. The sandbox keeps an agent inside its workspace; a tool gateway controls which capabilities it can invoke; an egress proxy controls what can leave. No agent can reach another agent's files, secrets, or session. Credentials live outside every agent process and are never visible to model-authored code.
+
+The adversary is not another customer — it is the agent itself, behaving badly on its owner's machine with its owner's credentials, through prompt injection in a page it fetched or a repo it cloned. The design bounds that damage, makes every write reviewable and revertible, and stops data leaving the workspace without approval.
 
 ## Requirements
 
