@@ -1,0 +1,77 @@
+<svg viewBox="0 0 720 600" width="720" height="600" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="720" height="600" fill="#ffffff"/>
+<g fill="none" stroke="#c9c5bd" stroke-width="1">
+<rect x="16" y="16" width="688" height="84" rx="8"/>
+<rect x="36" y="46" width="210" height="42" rx="6"/>
+<rect x="262" y="46" width="210" height="42" rx="6"/>
+<rect x="16" y="130" width="688" height="104" rx="8"/>
+<rect x="36" y="160" width="158" height="58" rx="6"/>
+<rect x="204" y="160" width="158" height="58" rx="6"/>
+<rect x="372" y="160" width="158" height="58" rx="6"/>
+<rect x="540" y="160" width="158" height="58" rx="6"/>
+<rect x="16" y="264" width="688" height="200" rx="8"/>
+<rect x="400" y="296" width="250" height="64" rx="6"/>
+<rect x="400" y="384" width="250" height="64" rx="6"/>
+<rect x="16" y="500" width="688" height="50" rx="8"/>
+</g>
+<g fill="none" stroke="#9a958c" stroke-width="1" stroke-dasharray="5 4">
+<rect x="56" y="332" width="146" height="98" rx="6"/>
+<rect x="214" y="332" width="142" height="98" rx="6"/>
+</g>
+<rect x="28" y="288" width="340" height="152" rx="6" fill="none" stroke="#e3bfae" stroke-width="1.5"/>
+<rect x="36" y="296" width="340" height="152" rx="6" fill="none" stroke="#b4532a" stroke-width="2"/>
+<g font-size="12" font-weight="bold" fill="#4a4a4a">
+<text x="32" y="36">USER MACHINE — Windows / macOS / Linux</text>
+<text x="32" y="150">SUPERVISOR — the user’s own install</text>
+<text x="32" y="284">DATA PLANE — one sandbox per running agent</text>
+<text x="32" y="492">OUTSIDE WORLD</text>
+</g>
+<g font-size="12.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="141" y="65">Harness client</text>
+<text x="367" y="65">agent.yaml</text>
+<text x="115" y="184">Launcher</text>
+<text x="283" y="184">Orchestrator</text>
+<text x="451" y="184">Cred broker</text>
+<text x="619" y="184">Config</text>
+<text x="129" y="372">Agent runtime</text>
+<text x="285" y="372">Workspace</text>
+<text x="525" y="322">Tool gateway</text>
+<text x="525" y="410">Egress proxy</text>
+</g>
+<g font-size="11" fill="#767676" text-anchor="middle">
+<text x="141" y="80">thin UI — holds no state</text>
+<text x="367" y="80">one file per agent</text>
+<text x="115" y="202">session lifecycle</text>
+<text x="283" y="202">boots sandboxes</text>
+<text x="451" y="202">short-lived tokens</text>
+<text x="619" y="202">egress + tool grants</text>
+<text x="129" y="390">loop + workspace tools</text>
+<text x="285" y="390">this agent’s folders only</text>
+<text x="525" y="340">credentialed tools only</text>
+<text x="525" y="428">default-deny allowlist</text>
+</g>
+<text x="52" y="318" font-size="12.5" font-weight="bold" fill="#b4532a">Sandbox</text>
+<text x="112" y="318" font-size="11" fill="#4a4a4a">— one per agent · container</text>
+<text x="360" y="530" font-size="12.5" fill="#1a1a1a" text-anchor="middle">LLM API   ·   SaaS APIs   ·   the web</text>
+<g stroke="#767676" stroke-width="1.4" fill="none">
+<path d="M 141 100 V 147"/><path d="M 283 234 V 283"/><path d="M 451 234 V 283"/>
+<path d="M 664 234 V 416 H 659"/><path d="M 376 328 H 387"/><path d="M 376 416 H 387"/>
+<path d="M 525 448 V 487"/><path d="M 650 320 H 686 V 487"/>
+</g>
+<g fill="#767676">
+<path d="M 137 147 L 145 147 L 141 154 Z"/><path d="M 279 283 L 287 283 L 283 290 Z"/>
+<path d="M 447 283 L 455 283 L 451 290 Z"/><path d="M 659 412 L 659 420 L 652 416 Z"/>
+<path d="M 387 324 L 387 332 L 394 328 Z"/><path d="M 387 412 L 387 420 L 394 416 Z"/>
+<path d="M 521 487 L 529 487 L 525 494 Z"/><path d="M 682 487 L 690 487 L 686 494 Z"/>
+</g>
+<path d="M 26 88 V 378 H 43" stroke="#b4532a" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/>
+<path d="M 43 374 L 43 382 L 50 378 Z" fill="#b4532a"/>
+<text x="-232" y="20" font-size="10.5" fill="#b4532a" transform="rotate(-90)" text-anchor="middle">streaming session</text>
+<g font-size="10.5" fill="#767676">
+<text x="150" y="122">run agent</text><text x="292" y="256">boot</text><text x="460" y="256">token</text><text x="672" y="256">rules</text>
+</g>
+<line x1="36" y1="576" x2="62" y2="576" stroke="#b4532a" stroke-width="2"/>
+<text x="70" y="580" font-size="11" fill="#4a4a4a">isolation boundary</text>
+<line x1="250" y1="576" x2="276" y2="576" stroke="#9a958c" stroke-dasharray="5 4"/>
+<text x="284" y="580" font-size="11" fill="#4a4a4a">inside the sandbox — shared kernel</text>
+</svg>

@@ -1,0 +1,86 @@
+<svg viewBox="0 0 720 500" width="720" height="500" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="720" height="500" fill="#ffffff"/>
+
+<!-- sandboxes -->
+<rect x="20" y="120" width="190" height="200" rx="6" fill="none" stroke="#b4532a" stroke-width="2"/>
+<rect x="510" y="120" width="190" height="200" rx="6" fill="none" stroke="#b4532a" stroke-width="2"/>
+<!-- gateway -->
+<rect x="265" y="150" width="190" height="140" rx="6" fill="none" stroke="#9a958c"/>
+
+<g text-anchor="middle">
+  <text x="115" y="146" font-size="12.5" font-weight="bold" fill="#1a1a1a">Researcher</text>
+  <text x="115" y="161" font-size="9.5" fill="#767676">own sandbox · own network</text>
+  <text x="605" y="146" font-size="12.5" font-weight="bold" fill="#1a1a1a">Bookkeeper</text>
+  <text x="605" y="161" font-size="9.5" fill="#767676">own sandbox · own grants</text>
+  <text x="360" y="178" font-size="12.5" font-weight="bold" fill="#1a1a1a">Tool gateway</text>
+</g>
+
+<line x1="32" y1="171" x2="198" y2="171" stroke="#e2ded6"/>
+<line x1="522" y1="171" x2="688" y2="171" stroke="#e2ded6"/>
+
+<g font-size="9.5" fill="#767676">
+  <text x="32" y="192">mounts</text><text x="32" y="246">grant</text>
+  <text x="522" y="192">mounts</text><text x="522" y="246">grant</text>
+</g>
+<g font-size="10" fill="#1a1a1a">
+  <text x="32" y="207">~/projects    rw</text>
+  <text x="32" y="222">~/reference   ro</text>
+  <text x="32" y="261">delegate:bookkeeper</text>
+  <text x="522" y="207">~/finance     rw</text>
+  <text x="522" y="261">quickbooks:rw</text>
+</g>
+<g font-size="10" fill="#b4532a">
+  <text x="32" y="296">✕ cannot read ~/finance</text>
+  <text x="522" y="296">✕ inherits nothing from caller</text>
+</g>
+
+<g font-size="10" fill="#4a4a4a" text-anchor="middle">
+  <text x="360" y="203">checks the delegate: grant</text>
+  <text x="360" y="221">attributes it to the caller</text>
+  <text x="360" y="239">audits the exchange</text>
+</g>
+<text x="360" y="266" font-size="9.5" fill="#767676" text-anchor="middle">no shared memory, no shared mounts</text>
+
+<!-- flow arrows -->
+<g stroke="#767676" stroke-width="1.4" fill="none">
+  <path d="M 210 175 H 258"/>
+  <path d="M 455 175 H 503"/>
+  <path d="M 510 265 H 462"/>
+  <path d="M 265 265 H 217"/>
+</g>
+<g fill="#767676">
+  <path d="M 258 171 L 258 179 L 265 175 Z"/>
+  <path d="M 503 171 L 503 179 L 510 175 Z"/>
+  <path d="M 462 261 L 462 269 L 455 265 Z"/>
+  <path d="M 217 261 L 217 269 L 210 265 Z"/>
+</g>
+
+<!-- step discs -->
+<g>
+  <circle cx="234" cy="155" r="9" fill="none" stroke="#9a958c"/>
+  <circle cx="482" cy="155" r="9" fill="none" stroke="#9a958c"/>
+  <circle cx="486" cy="245" r="9" fill="none" stroke="#9a958c"/>
+  <circle cx="238" cy="245" r="9" fill="none" stroke="#9a958c"/>
+  <circle cx="605" cy="207" r="9" fill="none" stroke="#9a958c"/>
+</g>
+<g font-size="10" font-weight="bold" fill="#4a4a4a" text-anchor="middle">
+  <text x="234" y="159">1</text><text x="482" y="159">2</text>
+  <text x="605" y="211">3</text>
+  <text x="486" y="249">4</text><text x="238" y="249">5</text>
+</g>
+
+<!-- blocked direct path -->
+<path d="M 115 320 V 372 H 605 V 320" stroke="#c9c5bd" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+<g stroke="#b4532a" stroke-width="2.2">
+  <line x1="351" y1="363" x2="369" y2="381"/>
+  <line x1="369" y1="363" x2="351" y2="381"/>
+</g>
+<text x="360" y="400" font-size="10" fill="#b4532a" text-anchor="middle">no direct sandbox-to-sandbox path — separate networks (§1.5)</text>
+
+<!-- callout -->
+<line x1="20" y1="428" x2="700" y2="428" stroke="#e2ded6"/>
+<rect x="24" y="446" width="9" height="9" fill="none" stroke="#b4532a" stroke-width="2"/>
+<text x="42" y="455" font-size="10.5" fill="#1a1a1a">Authority does NOT cross — the researcher never gains ~/finance or the QuickBooks credential.</text>
+<rect x="24" y="470" width="9" height="9" fill="none" stroke="#9a958c" stroke-width="2"/>
+<text x="42" y="479" font-size="10.5" fill="#1a1a1a">Information DOES cross — it now holds a figure from a file it cannot read. That is the confused deputy.</text>
+</svg>
