@@ -15,6 +15,7 @@ import os
 from typing import Iterator, List
 
 from ..errors import ProviderError
+from ..secrets import get_secret, SecretStoreError, secret_name_from_env
 from ..types import (
     Image,
     Message,
@@ -48,7 +49,12 @@ class AnthropicProvider(Provider):
     kind = ProviderKind.ANTHROPIC
 
     def __init__(self, api_key: str | None = None, base_url: str | None = None):
-        self.api_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+        if api_key is None:
+            try:
+                api_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
+            except SecretStoreError:
+                api_key = ""
+        self.api_key = api_key
         self.base_url = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------

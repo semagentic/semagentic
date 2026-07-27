@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool, req_str
 
 MAX_RESULTS = 1000
@@ -36,7 +36,7 @@ class GlobTool(Tool):
 
     def call(self, input: dict) -> str:
         pattern = req_str(input, "pattern")
-        base = Sandbox.check(input["path"]) if input.get("path") else Sandbox.root
+        base = WorkspacePath.check(input["path"]) if input.get("path") else WorkspacePath.root
         matches = []
         for p in base.glob(pattern):
             if p.is_file():
@@ -48,7 +48,7 @@ class GlobTool(Tool):
         matches.sort(key=lambda t: t[0], reverse=True)
         if not matches:
             return "(no matches)"
-        out = [str(Sandbox.display(p)) for _, p in matches[:MAX_RESULTS]]
+        out = [str(WorkspacePath.display(p)) for _, p in matches[:MAX_RESULTS]]
         if len(matches) > MAX_RESULTS:
             out.append(f"... ({len(matches) - MAX_RESULTS} more)")
         return "\n".join(out)

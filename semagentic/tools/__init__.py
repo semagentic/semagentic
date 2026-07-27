@@ -1,15 +1,13 @@
 """Tool layer.
 
 The ``Tool`` base class and the ``ToolRegistry`` that dispatches a model's
-``tool_use`` by name. Each tool
-declares a name, description, and JSON-Schema input; ``requires_approval``
-gates mutating tools under the ``ask`` permission mode, and
-``parallelizable`` marks read-only tools that are safe to fan out.
+``tool_use`` by name. Each tool declares a name, description, and JSON-Schema
+input; ``requires_approval`` gates mutating tools under the ``ask`` permission
+mode, and ``parallelizable`` marks read-only tools that are safe to fan out.
 
-The default registry wires up the core tools that make the engine useful:
-Read, Write, Edit, Ls, Glob, Grep, WebSearch, WebFetch, Bash, and TodoWrite — the same core set
-the original ``ToolRegistry`` default installs (minus the document/media/plan
-tools that are out of scope for this port).
+Workspace tools stay in the runtime and are registered by ``ToolRegistry.default``.
+Credentialed tools live in ``semagentic.gateway`` and are registered by
+``ToolRegistry.gateway_default``.
 """
 
 from __future__ import annotations
@@ -96,8 +94,6 @@ class ToolRegistry:
         from .ls import LsTool
         from .glob import GlobTool
         from .grep import GrepTool
-        from .search import WebSearchTool
-        from .web import WebFetchTool
         from .bash import BashTool
         from .todo import TodoWriteTool
 
@@ -108,11 +104,15 @@ class ToolRegistry:
         r.register(EditTool())
         r.register(GlobTool())
         r.register(GrepTool())
-        r.register(WebSearchTool())
-        r.register(WebFetchTool())
         r.register(BashTool())
         r.register(TodoWriteTool())
         return r
+
+    @staticmethod
+    def gateway_default() -> "ToolRegistry":
+        from ..gateway import default as gateway_default
+
+        return gateway_default()
 
 
 # -- small shared helpers, mirroring tools::{req_str, opt_*} ----------------

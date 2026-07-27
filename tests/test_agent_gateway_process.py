@@ -1,0 +1,105 @@
+"""Agent tests for process-backed gateway dispatch."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import semagentic.secrets as secrets_mod  # noqa: E402
+from semagentic.agent import Agent, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.providers import (  # noqa: E402
+    ContentBlockStop,
+    MessageStart,
+    MessageStop,
+    Provider,
+    ProviderKind,
+    ToolUseDelta,
+    ToolUseStart,
+    Usage,
+)
+from semagentic.tools import ToolRegistry  # noqa: E402
+from semagentic.workspace_path import WorkspacePath  # noqa: E402
+
+
+class FakeKeyring:
+    def __init__(self):
+        self.data = {}
+
+    def get_password(self, service, username):
+        return self.data.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.data[(service, username)] = password
+
+    def delete_password(self, service, username):
+        self.data.pop((service, username), None)
+
+
+class ScriptedProvider(Provider):
+    kind = ProviderKind.OLLAMA
+
+    def __init__(self, turns):
+        self._turns = list(turns)
+        self._i = 0
+
+    def stream(self, req):
+        turn = self._turns[self._i]
+        self._i += 1
+        for ev in turn:
+            yield ev
+
+
+def test_agent_websearch_uses_gateway_process_path():
+    old = secrets_mod.keyring
+    fake = FakeKeyring()
+    # Keep keychain keys empty so WebSearch falls back to DDG path and still routes through gateway process.
+    secrets_mod.keyring = fake
+
+    with tempfile.TemporaryDirectory() as d:
+        WorkspacePath.set_root(d)
+        turns = [
+            [
+                MessageStart(model="fake"),
+                ToolUseStart(id="t1", name="WebSearch"),
+                ToolUseDelta(partial_json='{"query":"x","engine":"ddg","max_results":1}'),
+                ContentBlockStop(),
+                MessageStop(stop_reason="tool_use", usage=Usage()),
+            ],
+            [
+                MessageStart(model="fake"),
+                MessageStop(stop_reason="end_turn", usage=Usage()),
+            ],
+        ]
+
+        agent = Agent(
+            provider=ScriptedProvider(turns),
+            registry=ToolRegistry.default(),
+            gateway_registry=ToolRegistry.gateway_default(),
+            system="test",
+            model="fake",
+            permissions="auto",
+            approver=lambda n, i: True,
+        )
+
+        try:
+            events = list(agent.run("search web"))
+            results = [e for e in events if isinstance(e, ToolResultEvent)]
+            done = [e for e in events if isinstance(e, TurnDone)]
+            assert results and results[0].name == "WebSearch"
+            assert agent.gateway_client is not None
+            assert agent.gateway_client._proc is not None
+            assert agent.gateway_client._proc.poll() is None
+            # Network may fail in CI/dev env, but tool invocation must have been attempted and surfaced.
+            assert isinstance(results[0].output, str)
+            assert done and done[0].stop_reason == "end_turn"
+        finally:
+            agent.close()
+            secrets_mod.keyring = old
+
+
+if __name__ == "__main__":
+    test_agent_websearch_uses_gateway_process_path()
+    print("all tests passed")

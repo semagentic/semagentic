@@ -10,7 +10,7 @@ root."""
 from __future__ import annotations
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool
 
 _MARK = {"pending": "[ ]", "in_progress": "[-]", "completed": "[x]"}
@@ -58,7 +58,7 @@ class TodoWriteTool(Tool):
             lines.append(f"- {mark} {item.get('content', '')}")
         text = "\n".join(lines) + "\n"
 
-        state_dir = Sandbox.root / ".semagentic" / "state"
+        state_dir = WorkspacePath.root / ".semagentic" / "state"
         try:
             state_dir.mkdir(parents=True, exist_ok=True)
             (state_dir / "todos.md").write_text(text, encoding="utf-8")

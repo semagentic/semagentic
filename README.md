@@ -1,6 +1,6 @@
 # Semagentic
 
-A multi-agent harness where every agent runs inside a trusted boundary with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
+A multi-agent harness where every agent runs inside a secure sandbox with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
 
 Each user runs many agents (a researcher, a code reviewer, a bookkeeper…), each scoped to a declared set of folders, tools, and credentials. The sandbox keeps an agent inside its workspace; a tool gateway controls which capabilities it can invoke; an egress proxy controls what can leave. No agent can reach another agent's files, secrets, or session. Credentials live outside every agent process and are never visible to model-authored code.
 
@@ -45,19 +45,108 @@ python -m semagentic -m qwen3.5 -p "search recent Python 3.13 release highlights
 
 Models are routed to a backend by name prefix:
 
-- `claude-*` → Anthropic (reads `ANTHROPIC_API_KEY`)
-- `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API (reads `OPENAI_API_KEY`)
+- `claude-*` → Anthropic (reads the `anthropic_api_key` keychain entry)
+- `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API (reads the `openai_api_key` keychain entry)
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
-API keys are read from the environment only, never from config files.
+API keys are read from the OS keychain, not from config files or env vars.
+
+To populate the keychain directly from `.env.local`:
+
+```bash
+python tools/import_env_local_to_keychain.py --file .env.local
+```
+
+Preview without writing:
+
+```bash
+python tools/import_env_local_to_keychain.py --file .env.local --dry-run
+```
+
+### Linux keychain setup
+
+On Linux, `keyring` needs a working secret backend. The simplest supported path today is a local user session with `gnome-keyring`.
+
+1. Install the Linux keyring packages:
+
+```bash
+sudo apt install gnome-keyring libsecret-1-0
+```
+
+2. Log into the machine locally as the same user who will run Semagentic.
+3. Open a terminal in that graphical session instead of an SSH-only shell.
+4. Confirm Python is using the Secret Service backend:
+
+```bash
+python - <<'PY'
+import keyring
+print(keyring.get_keyring())
+PY
+```
+
+Expected output includes `keyring.backends.SecretService.Keyring`.
+
+5. Preview the import first:
+
+```bash
+python tools/import_env_local_to_keychain.py --dry-run
+```
+
+6. Run the real import and accept the keyring prompt to create or unlock the collection:
+
+```bash
+python tools/import_env_local_to_keychain.py
+```
+
+If the command is run from SSH or from a shell without access to the active graphical session, the Secret Service prompt may fail or be dismissed. Commands like `seahorse` will also fail with `cannot open display` in that case. If Linux keychain setup is not available on that machine, keep using `.env.local` directly instead of the keychain import flow.
+
+### Headless Linux (keyrings.cryptfile)
+
+If you run Semagentic on headless Linux or over SSH, use `keyrings.cryptfile` instead of Secret Service.
+
+1. Install the backend in the same Python environment as Semagentic:
+
+```bash
+pip install keyrings.cryptfile
+```
+
+2. Verify the backend selection:
+
+```bash
+PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring python - <<'PY'
+import keyring
+print(keyring.get_keyring())
+PY
+```
+
+Expected output includes `CryptFileKeyring`.
+
+3. Import API keys from `.env.local` into the encrypted keyring file:
+
+```bash
+PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring \
+python tools/import_env_local_to_keychain.py
+```
+
+4. Run Semagentic with the same backend setting so runtime reads use the same secret store:
+
+```bash
+PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring \
+python -m semagentic --model vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+```
+
+You can export `PYTHON_KEYRING_BACKEND` once per shell session instead of prefixing each command.
 
 To use Qwen via vLLM, point the OpenAI-compatible provider at your vLLM server and use a `vllm/` model prefix, for example:
 
 ```bash
 export OPENAI_BASE_URL=http://localhost:8000/v1
-export OPENAI_API_KEY=dummy
+python tools/import_env_local_to_keychain.py --file .env.local
 python -m semagentic -m vllm/Qwen2.5-Coder-32B-Instruct
 ```
+
+The first command imports any API keys from `.env.local` into the OS keychain once; after that, remove the source values.
+If `OPENAI_BASE_URL` is unset, `vllm/` models default to `http://localhost:8000/v1`.
 
 ## REPL commands
 
@@ -84,13 +173,17 @@ semagentic/
     openai.py         OpenAI /v1/chat/completions streaming with tool-call reassembly
     ollama.py         local models via Ollama /api/chat NDJSON streaming
     _http.py          urllib helpers for streaming and JSON requests
+  gateway/
+    __init__.py       credentialed tool registry
+    search.py         WebSearch backed by keychain-stored API keys
+    web.py            WebFetch
   tools/
     __init__.py       Tool base class and ToolRegistry
-    read.py write.py edit.py ls.py glob.py grep.py search.py bash.py todo.py
+    read.py write.py edit.py ls.py glob.py grep.py search.py web.py bash.py todo.py
   agent.py            the agent loop: assemble events, dispatch tools, iterate
   config.py           AppConfig and layered settings resolution
   prompts.py          system prompt assembly + AGENTS.md walk-up
-  sandbox.py          working-directory file sandbox
+  workspace_path.py   working-directory file sandbox
   cli.py              REPL and one-shot entrypoints
   default_prompts/
     system.md         base system prompt
@@ -106,7 +199,7 @@ Each provider in `providers/` exposes a `stream(StreamRequest)` method that yiel
 
 `tools/` holds a `Tool` base class and a `ToolRegistry`. Each tool declares a name, a description, and a JSON-Schema input; read-only tools are marked parallelizable and mutating tools require approval. The registry dispatches a model's tool call by name.
 
-`WebSearch` supports `engine=auto` fallback across Tavily (`TAVILY_API_KEY`), Brave (`BRAVE_SEARCH_API_KEY`), SerpAPI (`SERPAPI_API_KEY`), and keyless DuckDuckGo HTML as a floor.
+`WebSearch` supports `engine=auto` fallback across Tavily, Brave, SerpAPI, and keyless DuckDuckGo HTML as a floor. The web-search credentials live in the OS keychain.
 
 Typical WebSearch tool result format:
 

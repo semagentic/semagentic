@@ -1,0 +1,2 @@
+# Runtime dependencies (keep in sync with [project].dependencies in pyproject.toml)
+keyring>=25

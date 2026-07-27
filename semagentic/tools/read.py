@@ -17,7 +17,7 @@ import base64
 import os
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from ..types import ImageBlock, ImageSource, TextBlock, ToolResultContent
 from . import Tool, opt_int, req_str
 
@@ -62,7 +62,7 @@ class ReadTool(Tool):
         }
 
     def call(self, input: dict) -> str:
-        path = Sandbox.check(req_str(input, "path"))
+        path = WorkspacePath.check(req_str(input, "path"))
         if path.suffix.lower() in _IMAGE_EXTS:
             raise ToolError(
                 f"{path} is an image; invoke Read via the agent loop for the image branch"
@@ -91,7 +91,7 @@ class ReadTool(Tool):
         return "\n".join(lines[start:end])
 
     def call_multimodal(self, input: dict) -> ToolResultContent:
-        path = Sandbox.check(req_str(input, "path"))
+        path = WorkspacePath.check(req_str(input, "path"))
         if path.suffix.lower() not in _IMAGE_EXTS:
             return ToolResultContent.text(self.call(input))
         if not path.exists():

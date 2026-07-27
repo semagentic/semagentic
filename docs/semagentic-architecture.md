@@ -259,7 +259,7 @@ Mapping the target architecture onto the repo as it stands.
 | Client (REPL/UI) | client | <span class="st-part">◐</span> `cli.py` | works, but in-process — no seam |
 | Agent spec | — | <span class="st-part">◐</span> `config.py` + `prompts.py` + `AGENTS.md` | no `base` image, no egress list |
 | Supervisor / launcher | client | <span class="st-none">○</span> none | no container lifecycle anywhere |
-| Credential storage | gateway | <span class="st-part">◐</span> env + `.env` walk-up | works, but readable by the model today |
+| Credential storage | gateway | <span class="st-part">◐</span> OS keychain | works, but the gateway still runs in-process today |
 | Policy (tool grants) | config | <span class="st-part">◐</span> `permissions`, `allowed_tools` | right idea, wrong address space |
 | **Agent loop** | sandbox | <span class="st-done">●</span> `agent.py` | streaming, dispatch, loop-breaking, compaction |
 | **Provider adapters** | sandbox | <span class="st-done">●</span> `providers/` | three backends behind one event type |
@@ -549,9 +549,8 @@ before it mints anything (§4.5).
 
 **Use the OS keychain, not `.env`.** macOS Keychain, Windows Credential Manager, and
 libsecret on Linux all give you per-user encryption at rest for free, and none of them
-are readable by a stray `cat`. Today's `_load_local_env_files` walk-up in `config.py` is
-convenient but puts plaintext keys on disk in a directory the agent can often read —
-keep it as a dev-only fallback and warn on use.
+are readable by a stray `cat`. The runtime stores API keys in the keychain, and any
+developer-only import flow should live in a standalone tool rather than the core CLI.
 
 ### 4.3 The sandbox environment — complete list
 

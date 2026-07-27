@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool, req_str
 
 MAX_LINES = 500
@@ -53,7 +53,7 @@ class GrepTool(Tool):
             rx = re.compile(pattern, flags)
         except re.error as e:
             raise ToolError(f"invalid regex: {e}")
-        base = Sandbox.check(input["path"]) if input.get("path") else Sandbox.root
+        base = WorkspacePath.check(input["path"]) if input.get("path") else WorkspacePath.root
         globpat = input.get("glob")
         mode = input.get("output_mode", "files_with_matches")
 
@@ -77,10 +77,10 @@ class GrepTool(Tool):
                 if rx.search(line):
                     hit += 1
                     if mode == "content" and len(content_lines) < MAX_LINES:
-                        content_lines.append(f"{Sandbox.display(f)}:{i}:{line}")
+                        content_lines.append(f"{WorkspacePath.display(f)}:{i}:{line}")
             if hit:
-                file_hits.append(str(Sandbox.display(f)))
-                counts[str(Sandbox.display(f))] = hit
+                file_hits.append(str(WorkspacePath.display(f)))
+                counts[str(WorkspacePath.display(f))] = hit
 
         if mode == "content":
             return "\n".join(content_lines) if content_lines else "(no matches)"
