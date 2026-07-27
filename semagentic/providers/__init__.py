@@ -22,7 +22,11 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, Optional
 
 from ..errors import ProviderError
+from ..secrets import has_secret, secret_name_from_env
 from ..types import Message, ToolDef
+
+
+VLLM_DEFAULT_OPENAI_BASE_URL = "http://localhost:8000/v1"
 
 
 # --------------------------------------------------------------------------
@@ -162,10 +166,10 @@ class ProviderKind(enum.Enum):
     OPENAI = "openai"
     OLLAMA = "ollama"
 
-    def api_key_env(self) -> Optional[str]:
+    def api_key_secret_name(self) -> Optional[str]:
         return {
-            ProviderKind.ANTHROPIC: "ANTHROPIC_API_KEY",
-            ProviderKind.OPENAI: "OPENAI_API_KEY",
+            ProviderKind.ANTHROPIC: secret_name_from_env("ANTHROPIC_API_KEY"),
+            ProviderKind.OPENAI: secret_name_from_env("OPENAI_API_KEY"),
             ProviderKind.OLLAMA: None,  # local, no auth
         }[self]
 
@@ -177,11 +181,10 @@ class ProviderKind(enum.Enum):
         }[self]
 
     def has_credentials(self) -> bool:
-        env = self.api_key_env()
-        if env is None:
+        secret_name = self.api_key_secret_name()
+        if secret_name is None:
             return True  # local provider
-        val = os.environ.get(env, "")
-        return bool(val.strip())
+        return has_secret(secret_name)
 
 
 def kind_from_model(model: str) -> ProviderKind:
@@ -229,6 +232,22 @@ def strip_prefix(model: str) -> str:
     return model
 
 
+def openai_base_url_for_model(model: str) -> Optional[str]:
+    """Resolve OpenAI-compatible base URL for a routed model.
+
+    Priority:
+    1) Explicit ``OPENAI_BASE_URL`` environment variable.
+    2) Local default for ``vllm/``-prefixed models.
+    3) ``None`` (provider falls back to its global default).
+    """
+    explicit = os.environ.get("OPENAI_BASE_URL")
+    if explicit:
+        return explicit
+    if model.strip().startswith("vllm/"):
+        return VLLM_DEFAULT_OPENAI_BASE_URL
+    return None
+
+
 def build_provider(model: str, cfg=None) -> Provider:
     """Construct the right provider for ``model``."""
     from .anthropic import AnthropicProvider
@@ -239,7 +258,7 @@ def build_provider(model: str, cfg=None) -> Provider:
     if kind is ProviderKind.ANTHROPIC:
         return AnthropicProvider()
     if kind is ProviderKind.OPENAI:
-        return OpenAIProvider()
+        return OpenAIProvider(base_url=openai_base_url_for_model(model))
     base = None
     if cfg is not None:
         base = getattr(cfg, "ollama_base_url", None)

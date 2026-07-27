@@ -8,7 +8,7 @@ directory)."""
 from __future__ import annotations
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool, req_str
 
 
@@ -34,7 +34,7 @@ class WriteTool(Tool):
         }
 
     def call(self, input: dict) -> str:
-        path = Sandbox.check(req_str(input, "path"), for_write=True)
+        path = WorkspacePath.check(req_str(input, "path"), for_write=True)
         content = input.get("content")
         if not isinstance(content, str):
             raise ToolError("missing or non-string required parameter: 'content'")
@@ -44,4 +44,4 @@ class WriteTool(Tool):
         except OSError as e:
             raise ToolError(f"write {path}: {e}")
         nbytes = len(content.encode("utf-8"))
-        return f"Wrote {nbytes} bytes to {Sandbox.display(path)}"
+        return f"Wrote {nbytes} bytes to {WorkspacePath.display(path)}"

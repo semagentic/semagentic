@@ -32,7 +32,7 @@ from semagentic.providers import (  # noqa: E402
     kind_from_model,
     strip_prefix,
 )
-from semagentic.sandbox import Sandbox  # noqa: E402
+from semagentic.workspace_path import WorkspacePath  # noqa: E402
 from semagentic.tools import ToolRegistry  # noqa: E402
 from semagentic.types import Message, Role, ToolResult, ToolResultContent  # noqa: E402
 
@@ -93,7 +93,7 @@ def _collect(agent, prompt):
 
 def test_write_then_read_cycle():
     with tempfile.TemporaryDirectory() as d:
-        Sandbox.set_root(d)
+        WorkspacePath.set_root(d)
         target = "note.txt"
 
         # Turn 1: model calls Write, then (turn 2) reads it back, then
@@ -151,7 +151,7 @@ def test_write_then_read_cycle():
 
 def test_denied_mutation_is_reported_to_model():
     with tempfile.TemporaryDirectory() as d:
-        Sandbox.set_root(d)
+        WorkspacePath.set_root(d)
         turns = [
             [
                 MessageStart(model="fake"),
@@ -183,7 +183,7 @@ def test_denied_mutation_is_reported_to_model():
 
 def test_sandbox_blocks_escape():
     with tempfile.TemporaryDirectory() as d:
-        Sandbox.set_root(d)
+        WorkspacePath.set_root(d)
         turns = [
             [
                 MessageStart(model="fake"),
@@ -219,7 +219,7 @@ def test_vllm_prefix_routes_to_openai_provider():
 
 def test_context_overflow_triggers_compaction_and_retry():
     with tempfile.TemporaryDirectory() as d:
-        Sandbox.set_root(d)
+        WorkspacePath.set_root(d)
         agent = Agent(
             provider=OverflowThenSuccessProvider(),
             registry=ToolRegistry.default(),

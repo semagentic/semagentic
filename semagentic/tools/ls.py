@@ -6,7 +6,7 @@ parallelizable. Paths are sandbox-checked."""
 from __future__ import annotations
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool
 
 
@@ -27,7 +27,7 @@ class LsTool(Tool):
 
     def call(self, input: dict) -> str:
         raw = input.get("path") or "."
-        path = Sandbox.check(raw)
+        path = WorkspacePath.check(raw)
         if not path.exists():
             raise ToolError(f"ls {path}: no such directory")
         if not path.is_dir():

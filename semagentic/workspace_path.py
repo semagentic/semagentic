@@ -1,7 +1,7 @@
-"""Filesystem sandbox — scopes file tools to the working directory.
+"""Filesystem path guard — scopes file tools to the working directory.
 
 File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
-``Sandbox.check`` so a tool can't read or write outside the working
+``WorkspacePath.check`` so a tool can't read or write outside the working
 directory the agent was launched in. The reserved ``.semagentic`` control
 directory is rejected for writes.
 """
@@ -16,7 +16,7 @@ from .errors import SandboxError
 RESERVED_DIR = ".semagentic"
 
 
-class Sandbox:
+class WorkspacePath:
     # Process-wide working-directory root. Set once at startup by the CLI.
     root: Path = Path.cwd()
 

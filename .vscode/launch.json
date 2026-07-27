@@ -9,7 +9,7 @@
       "cwd": "${workspaceFolder}",
       "args": [
         "--model",
-        "claude-sonnet-4-6"
+        "claude-sonnet-5"
       ],
       "console": "integratedTerminal",
       "justMyCode": true
@@ -51,6 +51,45 @@
         "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
         "-p",
         "list the python files here and summarize agent.py"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Python: Debug Current File",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Pytest: Debug Current File",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "${file}",
+        "-q",
+        "-s"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Pytest: Debug Current Test",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "${file}",
+        "-k",
+        "${selectedText}",
+        "-q",
+        "-s"
       ],
       "console": "integratedTerminal",
       "justMyCode": true

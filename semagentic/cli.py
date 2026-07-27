@@ -33,7 +33,7 @@ from .config import AppConfig
 from .errors import EigenError
 from .prompts import PRODUCT, build_system_prompt
 from .providers import Provider, ProviderError, build_provider, kind_from_model, strip_prefix
-from .sandbox import Sandbox
+from .workspace_path import WorkspacePath
 from .tools import ToolRegistry
 
 # -- ANSI helpers -----------------------------------------------------------
@@ -55,7 +55,7 @@ RED = lambda s: _c("31", s)
 
 BANNER = r"""
    _____                                       __  _
-  / ___/___  ____ ___  ____ _____ ____  ____  / /_(_)____
+  / ___/___  ____ ___  ____  ____  ___  ____  / /_(_)____
   \__ \/ _ \/ __ `__ \/ __ `/ __ `/ _ \/ __ \/ __/ / ___/
  ___/ /  __/ / / / / / /_/ / /_/ /  __/ / / / /_/ / /__
 /____/\___/_/ /_/ /_/\__,_/\__, /\___/_/ /_/\__/_/____/
@@ -207,8 +207,10 @@ def _handle_slash(line: str, agent: Agent, cfg: AppConfig) -> bool:
     elif cmd == "/history":
         print(DIM(f"{len(agent.history)} messages in history."))
     elif cmd == "/tools":
-        for name in agent.registry.names():
+        for name in agent.tool_names():
             tool = agent.registry.get(name)
+            if tool is None and agent.gateway_registry is not None:
+                tool = agent.gateway_registry.get(name)
             mark = YELLOW("⚠") if tool.requires_approval({}) else GREEN("·")
             print(f"  {mark} {BOLD(name)} — {tool.description[:80]}")
     elif cmd == "/provider":
@@ -260,54 +262,58 @@ def _handle_slash(line: str, agent: Agent, cfg: AppConfig) -> bool:
 
 def repl(cfg: AppConfig) -> int:
     registry = ToolRegistry.default()
-    system = build_system_prompt(cfg, registry.names())
+    gateway_registry = ToolRegistry.gateway_default()
+    system = build_system_prompt(cfg, registry.names() + gateway_registry.names())
     approver = (lambda n, i: True) if cfg.permissions == "auto" else _interactive_approver
-    agent = Agent.build(cfg, system, registry, approver=approver)
+    agent = Agent.build(cfg, system, registry, approver=approver, gateway_registry=gateway_registry)
 
     print(CYAN(BANNER))
     kind = kind_from_model(cfg.model)
     print(f"  {PRODUCT} v{__version__}  ·  model {BOLD(cfg.model)}  ·  provider {kind.value}")
-    print(DIM(f"  cwd: {Sandbox.root}  ·  permissions: {cfg.permissions}"))
+    print(DIM(f"  cwd: {WorkspacePath.root}  ·  permissions: {cfg.permissions}"))
     if not kind.has_credentials():
         print(YELLOW(f"  ⚠ {kind.value} has no credentials — set its API key or switch /model"))
     print(DIM("  type /help for commands, /quit to exit\n"))
 
-    while True:
-        try:
-            line = input(BOLD("❯ "))
-        except EOFError:
-            print()
-            break
-        except KeyboardInterrupt:
-            print(DIM("  (^C — /quit to exit)"))
-            continue
-
-        if not line.strip():
-            continue
-        if line.startswith("!"):
-            _shell_escape(line[1:].strip())
-            continue
-        if line.startswith("/"):
-            if not _handle_slash(line, agent, cfg):
+    try:
+        while True:
+            try:
+                line = input(BOLD("❯ "))
+            except EOFError:
+                print()
                 break
-            continue
+            except KeyboardInterrupt:
+                print(DIM("  (^C — /quit to exit)"))
+                continue
 
-        try:
-            _run_turn(agent, line)
-        except ProviderError as e:
-            print(RED(f"provider error: {e}"))
-        except KeyboardInterrupt:
-            print(DIM("\n  (turn interrupted)"))
-        except EigenError as e:
-            print(RED(f"error: {e}"))
-    return 0
+            if not line.strip():
+                continue
+            if line.startswith("!"):
+                _shell_escape(line[1:].strip())
+                continue
+            if line.startswith("/"):
+                if not _handle_slash(line, agent, cfg):
+                    break
+                continue
+
+            try:
+                _run_turn(agent, line)
+            except ProviderError as e:
+                print(RED(f"provider error: {e}"))
+            except KeyboardInterrupt:
+                print(DIM("\n  (turn interrupted)"))
+            except EigenError as e:
+                print(RED(f"error: {e}"))
+        return 0
+    finally:
+        agent.close()
 
 
 def _shell_escape(command: str) -> None:
     if not command:
         return
     try:
-        proc = subprocess.run(command, shell=True, cwd=str(Sandbox.root))
+        proc = subprocess.run(command, shell=True, cwd=str(WorkspacePath.root))
         if proc.returncode != 0:
             print(DIM(f"[exit {proc.returncode}]"))
     except OSError as e:
@@ -318,20 +324,24 @@ def _shell_escape(command: str) -> None:
 
 def one_shot(cfg: AppConfig, prompt: str) -> int:
     registry = ToolRegistry.default()
-    system = build_system_prompt(cfg, registry.names())
+    gateway_registry = ToolRegistry.gateway_default()
+    system = build_system_prompt(cfg, registry.names() + gateway_registry.names())
     # Non-interactive: auto-approve (headless runs have no one to ask),
     # unless the user forced plan mode.
     approver = (lambda n, i: cfg.permissions != "plan")
-    agent = Agent.build(cfg, system, registry, approver=approver)
+    agent = Agent.build(cfg, system, registry, approver=approver, gateway_registry=gateway_registry)
     try:
-        _run_turn(agent, prompt)
-    except ProviderError as e:
-        print(RED(f"provider error: {e}"), file=sys.stderr)
-        return 1
-    except EigenError as e:
-        print(RED(f"error: {e}"), file=sys.stderr)
-        return 1
-    return 0
+        try:
+            _run_turn(agent, prompt)
+        except ProviderError as e:
+            print(RED(f"provider error: {e}"), file=sys.stderr)
+            return 1
+        except EigenError as e:
+            print(RED(f"error: {e}"), file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        agent.close()
 
 
 # -- argparse -----------------------------------------------------------
@@ -361,7 +371,7 @@ def main(argv=None) -> int:
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
     )
-    Sandbox.set_root(cfg.working_dir)
+    WorkspacePath.set_root(cfg.working_dir)
 
     try:
         _, model_message = _validate_model_against_discovery(cfg.model, cfg)

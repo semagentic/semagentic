@@ -14,7 +14,7 @@ import shutil
 import subprocess
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool, opt_int, req_str
 
 OUTPUT_LIMIT = 50_000  # bytes, ~ TOOL_RESULT_CONTEXT_LIMIT
@@ -84,7 +84,7 @@ class BashTool(Tool):
             proc = subprocess.run(
                 argv,
                 shell=False,
-                cwd=str(Sandbox.root),
+                cwd=str(WorkspacePath.root),
                 capture_output=True,
                 text=True,
                 timeout=timeout,

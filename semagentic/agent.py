@@ -25,6 +25,7 @@ from typing import Callable, Iterator, List, Optional
 
 from .context_manager import ContextManager
 from .errors import ProviderError, ToolError
+from .gateway.client import GatewayClient, GatewayClientError
 from .providers import (
     ContentBlockStop,
     MessageStart,
@@ -47,6 +48,7 @@ from .types import (
     ToolResult,
     ToolResultContent,
     ToolUse,
+    ToolDef,
 )
 
 
@@ -109,6 +111,8 @@ class Agent:
     permissions: str = "ask"
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
+    gateway_registry: ToolRegistry = field(default_factory=ToolRegistry.gateway_default)
+    gateway_client: Optional[GatewayClient] = None
     approver: Optional[Approver] = None
     context_management: str = "auto"
     max_history_messages: int = 80
@@ -124,12 +128,23 @@ class Agent:
             max_history_messages=self.max_history_messages,
             max_history_chars=self.max_history_chars,
         )
+        if self.gateway_registry is not None and self.gateway_client is None:
+            # Gateway tools always execute out-of-process.
+            self.gateway_client = GatewayClient()
 
     @staticmethod
-    def build(cfg, system: str, registry: ToolRegistry, approver: Optional[Approver] = None) -> "Agent":
+    def build(
+        cfg,
+        system: str,
+        registry: ToolRegistry,
+        approver: Optional[Approver] = None,
+        gateway_registry: Optional[ToolRegistry] = None,
+    ) -> "Agent":
         return Agent(
             provider=build_provider(cfg.model, cfg),
             registry=registry,
+            gateway_registry=gateway_registry or ToolRegistry.gateway_default(),
+            gateway_client=GatewayClient(),
             system=system,
             model=cfg.model,
             max_tokens=cfg.max_tokens,
@@ -179,7 +194,7 @@ class Agent:
             req = StreamRequest(
                 model=self.model,
                 messages=list(self.history),
-                tools=self.registry.defs(self.allowed_tools, self.disallowed_tools),
+                tools=self._tool_defs(),
                 system=self.system,
                 max_tokens=self.max_tokens,
                 thinking_budget=self.thinking_budget,
@@ -343,8 +358,25 @@ class Agent:
 
     # -- tool dispatch --------------------------------------------------
 
+    def _tool_defs(self) -> List[ToolDef]:
+        defs = self.registry.defs(self.allowed_tools, self.disallowed_tools)
+        if self.gateway_registry is not None:
+            defs.extend(self.gateway_registry.defs(self.allowed_tools, self.disallowed_tools))
+        return defs
+
+    def tool_names(self) -> List[str]:
+        names = list(self.registry.names())
+        if self.gateway_registry is not None:
+            names.extend(self.gateway_registry.names())
+        # Preserve order while deduplicating.
+        return list(dict.fromkeys(names))
+
     def _dispatch(self, tu: ToolUse):
         tool = self.registry.get(tu.name)
+        use_gateway = False
+        if tool is None and self.gateway_registry is not None:
+            tool = self.gateway_registry.get(tu.name)
+            use_gateway = tool is not None
         if tool is None:
             return ToolResultContent.text(f"unknown tool: {tu.name}"), True
 
@@ -364,8 +396,18 @@ class Agent:
                 return ToolResultContent.text(f"User denied running '{tu.name}'."), True
 
         try:
+            if use_gateway:
+                if self.gateway_client is None:
+                    self.gateway_client = GatewayClient()
+                return self.gateway_client.invoke(tu.name, input_dict), False
             return tool.call_multimodal(input_dict), False
+        except GatewayClientError as e:
+            return ToolResultContent.text(f"gateway error: {e}"), True
         except ToolError as e:
             return ToolResultContent.text(str(e)), True
         except Exception as e:  # defensive: surface any tool crash to the model
             return ToolResultContent.text(f"tool '{tu.name}' crashed: {e}"), True
+
+    def close(self) -> None:
+        if self.gateway_client is not None:
+            self.gateway_client.close()

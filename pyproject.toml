@@ -10,14 +10,14 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
-# Zero runtime dependencies — the core engine uses only the standard library.
-dependencies = []
+# Runtime dependency for keychain-backed API-key storage.
+dependencies = ["keyring>=25"]
 
 [project.scripts]
 semagentic = "semagentic.cli:main"
 
 [tool.setuptools]
-packages = ["semagentic", "semagentic.providers", "semagentic.tools"]
+packages = ["semagentic", "semagentic.providers", "semagentic.tools", "semagentic.gateway"]
 
 [tool.setuptools.package-data]
 semagentic = ["default_prompts/*.md"]

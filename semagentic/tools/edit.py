@@ -8,7 +8,7 @@ must supply more surrounding context. Mutating → requires approval under
 from __future__ import annotations
 
 from ..errors import ToolError
-from ..sandbox import Sandbox
+from ..workspace_path import WorkspacePath
 from . import Tool, req_str
 
 
@@ -36,7 +36,7 @@ class EditTool(Tool):
         }
 
     def call(self, input: dict) -> str:
-        path = Sandbox.check(req_str(input, "path"), for_write=True)
+        path = WorkspacePath.check(req_str(input, "path"), for_write=True)
         old = req_str(input, "old_string")
         new = req_str(input, "new_string")
         replace_all = bool(input.get("replace_all", False))
@@ -52,11 +52,11 @@ class EditTool(Tool):
         count = content.count(old)
         if count == 0:
             raise ToolError(
-                f"old_string not found in {Sandbox.display(path)} — it must match exactly"
+                f"old_string not found in {WorkspacePath.display(path)} — it must match exactly"
             )
         if count > 1 and not replace_all:
             raise ToolError(
-                f"old_string is not unique in {Sandbox.display(path)} ({count} matches); "
+                f"old_string is not unique in {WorkspacePath.display(path)} ({count} matches); "
                 f"add surrounding context or set replace_all"
             )
         updated = content.replace(old, new) if replace_all else content.replace(old, new, 1)
@@ -65,4 +65,4 @@ class EditTool(Tool):
         except OSError as e:
             raise ToolError(f"write {path}: {e}")
         n = count if replace_all else 1
-        return f"Replaced {n} occurrence(s) in {Sandbox.display(path)}"
+        return f"Replaced {n} occurrence(s) in {WorkspacePath.display(path)}"
