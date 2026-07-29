@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, Optional
 
 from ..errors import ProviderError
-from ..secrets import has_secret, secret_name_from_env
+from ...secrets import has_secret, secret_name_from_env
 from ..types import Message, ToolDef
 
 

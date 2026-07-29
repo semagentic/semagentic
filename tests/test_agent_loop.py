@@ -16,10 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.agent import Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
-from semagentic.context_manager import ContextManager  # noqa: E402
-from semagentic.errors import ProviderError  # noqa: E402
-from semagentic.providers import (  # noqa: E402
+from semagentic.runtime.agent import Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.runtime.context_manager import ContextManager  # noqa: E402
+from semagentic.runtime.errors import ProviderError  # noqa: E402
+from semagentic.runtime.providers import (  # noqa: E402
     ContentBlockStop,
     MessageStart,
     MessageStop,
@@ -32,9 +32,9 @@ from semagentic.providers import (  # noqa: E402
     kind_from_model,
     strip_prefix,
 )
-from semagentic.workspace_path import WorkspacePath  # noqa: E402
-from semagentic.tools import ToolRegistry  # noqa: E402
-from semagentic.types import Message, Role, ToolResult, ToolResultContent  # noqa: E402
+from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
+from semagentic.runtime.tools import ToolRegistry  # noqa: E402
+from semagentic.runtime.types import Message, Role, ToolResult, ToolResultContent  # noqa: E402
 
 
 class ScriptedProvider(Provider):

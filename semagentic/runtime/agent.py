@@ -39,7 +39,7 @@ from .providers import (
     build_provider,
 )
 from .tools import ToolRegistry
-from .tools.gateway.client import GatewayClient, GatewayClientError
+from ..gateway.client import GatewayClient, GatewayClientError
 from .types import (
     Message,
     Role,

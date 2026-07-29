@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.secrets as secrets_mod  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
-from semagentic.providers import ProviderKind  # noqa: E402
+from semagentic.runtime.providers import ProviderKind  # noqa: E402
 
 
 class FakeKeyring:

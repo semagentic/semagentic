@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.agent import Agent, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
-from semagentic.providers import (  # noqa: E402
+from semagentic.runtime.agent import Agent, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.runtime.providers import (  # noqa: E402
     ContentBlockStop,
     MessageStart,
     MessageStop,
@@ -20,9 +20,9 @@ from semagentic.providers import (  # noqa: E402
     ToolUseStart,
     Usage,
 )
-from semagentic.tools import Tool, ToolRegistry  # noqa: E402
-from semagentic.types import ToolResultContent  # noqa: E402
-from semagentic.workspace_path import WorkspacePath  # noqa: E402
+from semagentic.runtime.tools import Tool, ToolRegistry  # noqa: E402
+from semagentic.runtime.types import ToolResultContent  # noqa: E402
+from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 
 
 class ScriptedProvider(Provider):

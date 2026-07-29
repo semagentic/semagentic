@@ -17,7 +17,7 @@ import os
 from typing import Iterator, List
 
 from ..errors import ProviderError
-from ..secrets import get_secret, SecretStoreError, secret_name_from_env
+from ...secrets import get_secret, SecretStoreError, secret_name_from_env
 from ..types import (
     Message,
     Role,

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sys
 
-from .. import ToolRegistry
+from ..runtime.tools import ToolRegistry
 
 
 def _emit(payload: dict) -> None:

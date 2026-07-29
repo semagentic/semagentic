@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from .errors import EigenError
+from .runtime.errors import EigenError
 
 try:
     import keyring

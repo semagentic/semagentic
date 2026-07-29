@@ -10,8 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.cli import _validate_model_against_discovery  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
-from semagentic.errors import ProviderError  # noqa: E402
-from semagentic.providers import (  # noqa: E402
+from semagentic.runtime.errors import ProviderError  # noqa: E402
+from semagentic.runtime.providers import (  # noqa: E402
     Provider,
     ProviderKind,
     VLLM_DEFAULT_OPENAI_BASE_URL,

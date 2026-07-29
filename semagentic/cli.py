@@ -24,7 +24,7 @@ from .startup_env import load_local_env_file
 load_local_env_file()
 
 from . import __version__
-from .agent import (
+from .runtime.agent import (
     Agent,
     Notice,
     TextChunk,
@@ -34,11 +34,11 @@ from .agent import (
     TurnDone,
 )
 from .config import AppConfig
-from .errors import EigenError
+from .runtime.errors import EigenError
 from .prompts import PRODUCT, build_system_prompt
-from .providers import Provider, ProviderError, build_provider, kind_from_model, strip_prefix
-from .workspace_path import WorkspacePath
-from .tools import ToolRegistry
+from .runtime.providers import Provider, ProviderError, build_provider, kind_from_model, strip_prefix
+from .runtime.workspace_path import WorkspacePath
+from .runtime.tools import ToolRegistry
 
 # -- ANSI helpers -----------------------------------------------------------
 
@@ -77,7 +77,7 @@ def _short_output(text: str, limit: int = 400) -> str:
 # -- approval -----------------------------------------------------------
 
 def _interactive_approver(name: str, input: dict) -> bool:
-    from .tools.bash import is_destructive
+    from .runtime.tools.bash import is_destructive
 
     detail = ""
     if name == "Bash":

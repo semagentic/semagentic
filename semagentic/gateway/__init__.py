@@ -6,7 +6,7 @@ workspace-local tools.
 
 from __future__ import annotations
 
-from .. import ToolRegistry
+from ..runtime.tools import ToolRegistry
 
 
 def default() -> ToolRegistry:

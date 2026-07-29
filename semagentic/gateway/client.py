@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ...types import ToolResultContent
+from ..runtime.types import ToolResultContent
 
 
 class GatewayClientError(Exception):
@@ -25,7 +25,7 @@ class GatewayClient:
         if self._proc is not None and self._proc.poll() is None:
             return
 
-        cmd = self.command or [sys.executable, "-m", "semagentic.tools.gateway.worker"]
+        cmd = self.command or [sys.executable, "-m", "semagentic.gateway.worker"]
         try:
             self._proc = subprocess.Popen(
                 cmd,

@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.tools.gateway.client import GatewayClient  # noqa: E402
+from semagentic.gateway.client import GatewayClient  # noqa: E402
 
 
 def test_gateway_worker_ping_and_shutdown():
