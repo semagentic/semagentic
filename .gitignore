@@ -13,5 +13,5 @@ venv/
 # semagentic runtime state (sandbox todos, etc.)
 .semagentic/
 
-# Local environment secrets
-.env.local
+# Secrets
+.secrets.local

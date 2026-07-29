@@ -6,7 +6,7 @@ input; ``requires_approval`` gates mutating tools under the ``ask`` permission
 mode, and ``parallelizable`` marks read-only tools that are safe to fan out.
 
 Workspace tools stay in the runtime and are registered by ``ToolRegistry.default``.
-Credentialed tools live in ``semagentic.gateway`` and are registered by
+Credentialed tools live in ``semagentic.tools.gateway`` and are registered by
 ``ToolRegistry.gateway_default``.
 """
 
@@ -110,7 +110,7 @@ class ToolRegistry:
 
     @staticmethod
     def gateway_default() -> "ToolRegistry":
-        from ..gateway import default as gateway_default
+        from .gateway import default as gateway_default
 
         return gateway_default()
 

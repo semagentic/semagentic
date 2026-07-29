@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.errors import ToolError  # noqa: E402
-from semagentic.gateway.web import WebFetchTool, truncate_for_bytes  # noqa: E402
+from semagentic.tools.gateway.web import WebFetchTool, truncate_for_bytes  # noqa: E402
 
 
 def test_rejects_non_http_scheme():
