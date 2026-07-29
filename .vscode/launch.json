@@ -5,6 +5,7 @@
       "name": "CLI (Claude)",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -18,6 +19,7 @@
       "name": "CLI (vLLM Qwen)",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -31,6 +33,7 @@
       "name": "One Shot",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -44,6 +47,7 @@
       "name": "One Shot (vLLM Qwen)",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -59,6 +63,7 @@
       "name": "Python: Debug Current File",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "program": "${file}",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
@@ -68,6 +73,7 @@
       "name": "Pytest: Debug Current File",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "pytest",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -82,6 +88,7 @@
       "name": "Pytest: Debug Current Test",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "pytest",
       "cwd": "${workspaceFolder}",
       "args": [

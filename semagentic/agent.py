@@ -25,7 +25,6 @@ from typing import Callable, Iterator, List, Optional
 
 from .context_manager import ContextManager
 from .errors import ProviderError, ToolError
-from .gateway.client import GatewayClient, GatewayClientError
 from .providers import (
     ContentBlockStop,
     MessageStart,
@@ -40,6 +39,7 @@ from .providers import (
     build_provider,
 )
 from .tools import ToolRegistry
+from .tools.gateway.client import GatewayClient, GatewayClientError
 from .types import (
     Message,
     Role,

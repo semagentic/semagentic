@@ -51,16 +51,18 @@ Models are routed to a backend by name prefix:
 
 API keys are read from the OS keychain, not from config files or env vars.
 
-To populate the keychain directly from `.env.local`:
+Local startup settings such as `PYTHON_KEYRING_BACKEND` are loaded from `.env.local` in the project root before the CLI imports the rest of the application.
+
+To populate the keychain directly from `secrets.local`:
 
 ```bash
-python tools/import_env_local_to_keychain.py --file .env.local
+python tools/import_secrets_to_os_keychain.py --file secrets.local
 ```
 
 Preview without writing:
 
 ```bash
-python tools/import_env_local_to_keychain.py --file .env.local --dry-run
+python tools/import_secrets_to_os_keychain.py --file secrets.local --dry-run
 ```
 
 ### Linux keychain setup
@@ -89,16 +91,16 @@ Expected output includes `keyring.backends.SecretService.Keyring`.
 5. Preview the import first:
 
 ```bash
-python tools/import_env_local_to_keychain.py --dry-run
+python tools/import_secrets_to_os_keychain.py --dry-run
 ```
 
 6. Run the real import and accept the keyring prompt to create or unlock the collection:
 
 ```bash
-python tools/import_env_local_to_keychain.py
+python tools/import_secrets_to_os_keychain.py
 ```
 
-If the command is run from SSH or from a shell without access to the active graphical session, the Secret Service prompt may fail or be dismissed. Commands like `seahorse` will also fail with `cannot open display` in that case. If Linux keychain setup is not available on that machine, keep using `.env.local` directly instead of the keychain import flow.
+If the command is run from SSH or from a shell without access to the active graphical session, the Secret Service prompt may fail or be dismissed. Commands like `seahorse` will also fail with `cannot open display` in that case. If Linux keychain setup is not available on that machine, keep using `secrets.local` directly instead of the keychain import flow.
 
 ### Headless Linux (keyrings.cryptfile)
 
@@ -121,31 +123,29 @@ PY
 
 Expected output includes `CryptFileKeyring`.
 
-3. Import API keys from `.env.local` into the encrypted keyring file:
+3. Put `PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring` in `.env.local` at the project root so the CLI and import script load it automatically.
+
+4. Import API keys from `secrets.local` into the encrypted keyring file:
 
 ```bash
-PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring \
-python tools/import_env_local_to_keychain.py
+python tools/import_secrets_to_os_keychain.py
 ```
 
-4. Run Semagentic with the same backend setting so runtime reads use the same secret store:
+5. Run Semagentic; it will read `.env.local` first so runtime reads use the same secret store:
 
 ```bash
-PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring \
 python -m semagentic --model vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
 ```
-
-You can export `PYTHON_KEYRING_BACKEND` once per shell session instead of prefixing each command.
 
 To use Qwen via vLLM, point the OpenAI-compatible provider at your vLLM server and use a `vllm/` model prefix, for example:
 
 ```bash
 export OPENAI_BASE_URL=http://localhost:8000/v1
-python tools/import_env_local_to_keychain.py --file .env.local
+python tools/import_secrets_to_os_keychain.py --file secrets.local
 python -m semagentic -m vllm/Qwen2.5-Coder-32B-Instruct
 ```
 
-The first command imports any API keys from `.env.local` into the OS keychain once; after that, remove the source values.
+The first command imports any API keys from `secrets.local` into the OS keychain once; after that, remove the source values.
 If `OPENAI_BASE_URL` is unset, `vllm/` models default to `http://localhost:8000/v1`.
 
 ## REPL commands
@@ -173,13 +173,13 @@ semagentic/
     openai.py         OpenAI /v1/chat/completions streaming with tool-call reassembly
     ollama.py         local models via Ollama /api/chat NDJSON streaming
     _http.py          urllib helpers for streaming and JSON requests
-  gateway/
-    __init__.py       credentialed tool registry
-    search.py         WebSearch backed by keychain-stored API keys
-    web.py            WebFetch
   tools/
     __init__.py       Tool base class and ToolRegistry
     read.py write.py edit.py ls.py glob.py grep.py search.py web.py bash.py todo.py
+    gateway/
+      __init__.py     credentialed tool registry
+      search.py       WebSearch backed by keychain-stored API keys
+      web.py          WebFetch
   agent.py            the agent loop: assemble events, dispatch tools, iterate
   config.py           AppConfig and layered settings resolution
   prompts.py          system prompt assembly + AGENTS.md walk-up

@@ -1,4 +1,4 @@
-"""Gateway worker process.
+"""Tool gateway worker process.
 
 Runs credentialed tools out-of-process and communicates over JSON lines on
 stdin/stdout.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sys
 
-from ..tools import ToolRegistry
+from .. import ToolRegistry
 
 
 def _emit(payload: dict) -> None:

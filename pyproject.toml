@@ -17,7 +17,7 @@ dependencies = ["keyring>=25"]
 semagentic = "semagentic.cli:main"
 
 [tool.setuptools]
-packages = ["semagentic", "semagentic.providers", "semagentic.tools", "semagentic.gateway"]
+packages = ["semagentic", "semagentic.providers", "semagentic.tools", "semagentic.tools.gateway"]
 
 [tool.setuptools.package-data]
 semagentic = ["default_prompts/*.md"]

@@ -19,6 +19,10 @@ import subprocess
 import sys
 from typing import Optional
 
+from .startup_env import load_local_env_file
+
+load_local_env_file()
+
 from . import __version__
 from .agent import (
     Agent,

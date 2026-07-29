@@ -10,8 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from ..errors import ToolError
-from ..tools import Tool, opt_int, req_str
+from ...errors import ToolError
+from .. import Tool, opt_int, req_str
 
 DEFAULT_MAX_BYTES = 100 * 1024
 MAX_BYTES_CAP = 2 * 1024 * 1024

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import API keys from a .env.local file into the OS keychain.
+"""Import API keys from a secrets.local file into the OS keychain.
 
 This script reads known Semagentic API key env vars and stores them using
 the keychain service/name mapping defined in semagentic.secrets.
@@ -15,26 +15,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from semagentic.startup_env import load_local_env_file, parse_env_file
+
+load_local_env_file()
+
 from semagentic.secrets import SECRET_NAMES, SecretStoreError, set_secret
-
-
-def parse_env_file(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-            value = value[1:-1]
-        values[key] = value
-    return values
 
 
 def format_secret_store_error(error: SecretStoreError) -> str:
@@ -49,12 +34,12 @@ def format_secret_store_error(error: SecretStoreError) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Import Semagentic API keys from .env.local into OS keychain."
+        description="Import Semagentic API keys from secrets.local into OS keychain."
     )
     parser.add_argument(
         "--file",
-        default=".env.local",
-        help="Path to env file (default: .env.local)",
+        default=".secrets.local",
+        help="Path to env file (default: secrets.local)",
     )
     parser.add_argument(
         "--dry-run",
@@ -81,7 +66,7 @@ def main() -> int:
             if value:
                 if not args.dry_run:
                     set_secret(secret_name, value)
-                imported.append((env_name, secret_name))
+                imported.append((env_name, secret_name, value))
             else:
                 missing.append(env_name)
     except SecretStoreError as e:
@@ -91,8 +76,8 @@ def main() -> int:
     if imported:
         mode = "Would import" if args.dry_run else "Imported"
         print(f"{mode} {len(imported)} key(s) from {env_path}:")
-        for env_name, secret_name in imported:
-            print(f"  {env_name} -> {secret_name}")
+        for env_name, secret_name, value in imported:
+            print(f"  {env_name} -> {secret_name} = {value}")
     else:
         print(f"No recognized API keys found in {env_path}.")
 
