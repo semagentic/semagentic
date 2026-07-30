@@ -27,6 +27,7 @@ from ..types import (
     ToolUse,
 )
 from . import (
+    ContentBlockStop,
     MessageStart,
     MessageStop,
     Provider,
@@ -41,6 +42,7 @@ from . import (
     strip_prefix,
 )
 from ._http import post_json, post_stream
+from .tool_recovery import recover_tool_from_text
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
@@ -48,12 +50,11 @@ DEFAULT_BASE_URL = "https://api.openai.com/v1"
 class OpenAIProvider(Provider):
     kind = ProviderKind.OPENAI
 
-    def __init__(self, api_key: str | None = None, base_url: str | None = None):
-        if api_key is None:
-            try:
-                api_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
-            except SecretStoreError:
-                api_key = ""
+    def __init__(self, base_url: str | None = None):
+        try:
+            api_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
+        except SecretStoreError:
+            api_key = ""
         self.api_key = api_key
         self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
 
@@ -131,7 +132,8 @@ class OpenAIProvider(Provider):
     # -- streaming ----------------------------------------------------------
 
     def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
-        model = strip_prefix(req.model)
+        original_model = req.model
+        model = strip_prefix(original_model)
         body = {
             "model": model,
             "messages": self._messages_to_wire(req.messages, req.system),
@@ -144,11 +146,18 @@ class OpenAIProvider(Provider):
             body["max_completion_tokens"] = req.max_tokens
         if req.temperature is not None:
             body["temperature"] = req.temperature
+        qwen_thinking = _qwen_thinking_setting(original_model, model, req.thinking_budget)
+        if qwen_thinking is not None:
+            # vLLM + Qwen models can emit long <think> traces by default.
+            # Keep thinking optional: off by default, on only when budget is set.
+            body["chat_template_kwargs"] = {"enable_thinking": qwen_thinking}
 
         url = f"{self.base_url}/chat/completions"
         usage = Usage()
         stop_reason = None
-        started = False
+        content_accum: list[str] = []
+        emitted_structured_tool = False
+        in_think_block = False
         # tool_calls arrive fragmented by index; track open calls.
         open_calls: dict[int, str] = {}   # index -> tool id
         yield MessageStart(model=model)
@@ -175,10 +184,20 @@ class OpenAIProvider(Provider):
             for choice in ev.get("choices", []):
                 delta = choice.get("delta", {})
                 if delta.get("content"):
-                    yield TextDelta(text=delta["content"])
+                    content = str(delta["content"])
+                    parts, in_think_block = _split_think_content(content, in_think_block)
+                    for is_thinking, chunk in parts:
+                        if not chunk:
+                            continue
+                        if is_thinking:
+                            yield ThinkingDelta(text=chunk)
+                        else:
+                            content_accum.append(chunk)
+                            yield TextDelta(text=chunk)
                 if delta.get("reasoning_content"):
                     yield ThinkingDelta(text=delta["reasoning_content"])
                 for tc in delta.get("tool_calls", []) or []:
+                    emitted_structured_tool = True
                     idx = tc.get("index", 0)
                     fn = tc.get("function", {}) or {}
                     if idx not in open_calls:
@@ -189,6 +208,16 @@ class OpenAIProvider(Provider):
                         yield ToolUseDelta(partial_json=fn["arguments"])
                 if choice.get("finish_reason"):
                     stop_reason = _map_finish_reason(choice["finish_reason"])
+
+        if not emitted_structured_tool:
+            recovered = recover_tool_from_text("".join(content_accum), req.tools)
+            if recovered is not None:
+                name, args = recovered
+                yield ToolUseStart(id="call_0", name=name)
+                yield ToolUseDelta(partial_json=json.dumps(args))
+                yield ContentBlockStop()
+                if stop_reason in (None, "end_turn", "stop"):
+                    stop_reason = "tool_use"
 
         yield MessageStop(stop_reason=stop_reason, usage=usage)
 
@@ -236,3 +265,50 @@ def _map_finish_reason(fr: str) -> str:
         "tool_calls": "tool_use",
         "function_call": "tool_use",
     }.get(fr, fr)
+
+
+def _qwen_thinking_setting(
+    original_model: str,
+    stripped_model: str,
+    thinking_budget: int | None,
+) -> bool | None:
+    """Return explicit thinking toggle for vLLM/Qwen, otherwise ``None``.
+
+    Thinking is optional:
+    - disabled by default (no budget)
+    - enabled when a positive thinking budget is provided
+    """
+    if not (original_model.startswith("vllm/") and stripped_model.lower().startswith("qwen")):
+        return None
+    return bool(thinking_budget and thinking_budget > 0)
+
+
+def _split_think_content(text: str, in_think_block: bool) -> tuple[list[tuple[bool, str]], bool]:
+    """Split content into visible and thinking chunks using <think> tags.
+
+    Returns ``(parts, new_state)`` where each part is ``(is_thinking, chunk)``.
+    """
+    parts: list[tuple[bool, str]] = []
+    i = 0
+    while i < len(text):
+        if in_think_block:
+            end = text.find("</think>", i)
+            if end == -1:
+                parts.append((True, text[i:]))
+                i = len(text)
+            else:
+                if end > i:
+                    parts.append((True, text[i:end]))
+                i = end + len("</think>")
+                in_think_block = False
+        else:
+            start = text.find("<think>", i)
+            if start == -1:
+                parts.append((False, text[i:]))
+                i = len(text)
+            else:
+                if start > i:
+                    parts.append((False, text[i:start]))
+                i = start + len("<think>")
+                in_think_block = True
+    return parts, in_think_block

@@ -9,6 +9,7 @@ working directory are appended, then any extra ``system_prompt`` from config.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import List
 
@@ -49,6 +50,13 @@ def _walk_up_instructions(working_dir: str) -> List[str]:
 
 def build_system_prompt(cfg, tool_names: List[str]) -> str:
     parts = [_base_prompt()]
+
+    now = datetime.now().astimezone()
+    parts.append(
+        "# Runtime context\n\n"
+        f"Current local date: {now.date().isoformat()}\n"
+        f"Current local datetime: {now.isoformat()}"
+    )
 
     if tool_names:
         parts.append("# Available tools\n\n" + ", ".join(tool_names))

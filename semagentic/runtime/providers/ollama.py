@@ -15,7 +15,6 @@ bare-object heuristic.
 from __future__ import annotations
 
 import json
-import re
 from typing import Iterator, List
 
 from ..types import (
@@ -42,6 +41,7 @@ from . import (
     strip_prefix,
 )
 from ._http import post_json, post_stream
+from .tool_recovery import recover_tool_from_text
 
 
 class OllamaProvider(Provider):
@@ -50,7 +50,6 @@ class OllamaProvider(Provider):
 
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
-        self._tool_names: set[str] = set()
 
     # -- wire translation ---------------------------------------------------
 
@@ -104,7 +103,6 @@ class OllamaProvider(Provider):
 
     def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
         model = strip_prefix(req.model)
-        self._tool_names = {t.name for t in req.tools}
         body = {
             "model": model,
             "messages": self._messages_to_wire(req.messages, req.system),
@@ -160,7 +158,7 @@ class OllamaProvider(Provider):
                 stop_reason = ev.get("done_reason") or "stop"
                 # Fallback: recover a tool call the model emitted as JSON text.
                 if not emitted_structured_tool:
-                    recovered = _recover_tool_from_text("".join(content_accum), self._tool_names)
+                    recovered = recover_tool_from_text("".join(content_accum), req.tools)
                     if recovered is not None:
                         name, args = recovered
                         yield ToolUseStart(id="call_0", name=name)
@@ -175,28 +173,3 @@ class OllamaProvider(Provider):
     def list_models(self) -> List[str]:
         data = post_json(f"{self.base_url}/api/tags", {}, method="GET")
         return sorted(m["name"] for m in data.get("models", []))
-
-
-_FENCED = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
-
-
-def _recover_tool_from_text(text: str, tool_names: set[str]):
-    """Recognise a tool call a small model emitted as a JSON blob in the
-    content stream instead of via the structured channel. Returns
-    ``(name, arguments)`` or ``None``."""
-    text = text.strip()
-    if not text:
-        return None
-    candidates = _FENCED.findall(text)
-    if not candidates and text.startswith("{") and text.endswith("}"):
-        candidates = [text]
-    for cand in candidates:
-        try:
-            obj = json.loads(cand)
-        except json.JSONDecodeError:
-            continue
-        name = obj.get("name")
-        args = obj.get("arguments", obj.get("input", {}))
-        if name in tool_names and isinstance(args, dict):
-            return name, args
-    return None

@@ -1,15 +1,14 @@
 """Keychain-backed secret storage.
 
 API keys live in the OS keychain rather than env vars. This module provides a
-small wrapper around ``keyring`` plus a migration helper that can import any
-legacy environment variables once.
+small wrapper around ``keyring``.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Mapping, Optional
+from typing import Optional
 
 from .runtime.errors import EigenError
 
@@ -142,16 +141,6 @@ def set_secret(secret_name: str, value: str) -> None:
 
 def delete_secret(secret_name: str) -> None:
     _secret_backend.delete(secret_name)
-
-
-def import_env_secrets(environ: Mapping[str, str]) -> list[str]:
-    imported = []
-    for env_name, secret_name in SECRET_NAMES.items():
-        value = environ.get(env_name)
-        if value:
-            set_secret(secret_name, value)
-            imported.append(env_name)
-    return imported
 
 
 @dataclass

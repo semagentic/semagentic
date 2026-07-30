@@ -2,20 +2,6 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "CLI (Claude)",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
-      "module": "semagentic",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "--model",
-        "claude-sonnet-5"
-      ],
-      "console": "integratedTerminal",
-      "justMyCode": true
-    },
-    {
       "name": "CLI (vLLM Qwen)",
       "type": "debugpy",
       "request": "launch",
@@ -30,21 +16,7 @@
       "justMyCode": true
     },
     {
-      "name": "One Shot",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
-      "module": "semagentic",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "-p",
-        "list the python files here and summarize agent.py"
-      ],
-      "console": "integratedTerminal",
-      "justMyCode": true
-    },
-    {
-      "name": "One Shot (vLLM Qwen)",
+      "name": "CLI (Claude)",
       "type": "debugpy",
       "request": "launch",
       "python": "${workspaceFolder}/.venv/bin/python",
@@ -52,9 +24,7 @@
       "cwd": "${workspaceFolder}",
       "args": [
         "--model",
-        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
-        "-p",
-        "list the python files here and summarize agent.py"
+        "claude-sonnet-5"
       ],
       "console": "integratedTerminal",
       "justMyCode": true
@@ -97,6 +67,36 @@
         "${selectedText}",
         "-q",
         "-s"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "One Shot (vLLM Qwen)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "--model",
+        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
+        "-p",
+        "list the python files here and summarize agent.py"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "One Shot",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "-p",
+        "list the python files here and summarize agent.py"
       ],
       "console": "integratedTerminal",
       "justMyCode": true

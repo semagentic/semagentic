@@ -1,100 +1,101 @@
-"""Offline tests for CLI model validation against provider discovery."""
+"""CLI behavior tests for the supervisor-client contract."""
 
 from __future__ import annotations
 
 import os
 import sys
+import builtins
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.cli import _validate_model_against_discovery  # noqa: E402
+import semagentic.cli as cli_mod  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
-from semagentic.runtime.errors import ProviderError  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
-    Provider,
     ProviderKind,
     VLLM_DEFAULT_OPENAI_BASE_URL,
     openai_base_url_for_model,
 )
-import semagentic.cli as cli_mod  # noqa: E402
 
 
-class StubProvider(Provider):
-    kind = ProviderKind.OPENAI
+class StubClient:
+    def __init__(self, models=None):
+        self.models = models or []
+        self.requests = []
 
-    def __init__(self, models=None, error: Exception | None = None):
-        self._models = models or []
-        self._error = error
+    def request(self, method, params):
+        self.requests.append((method, params))
+        if method == "models":
+            return list(self.models)
+        if method == "status":
+            return {"history_messages": 0, "tool_names": []}
+        if method == "set_config":
+            return {"ok": True}
+        if method == "clear_history":
+            return {"cleared": True}
+        raise AssertionError(f"unexpected request: {method}")
 
-    def stream(self, req):
-        raise AssertionError("stream should not be called in this test")
-
-    def list_models(self):
-        if self._error:
-            raise self._error
-        return list(self._models)
+    def status(self):
+        return {"history_messages": 0, "tool_names": []}
 
 
-def test_validate_accepts_exact_model_id():
+class StubConfig(AppConfig):
+    pass
+
+
+def test_cli_defaults_runtime_backend_to_container(monkeypatch):
+    monkeypatch.delenv("AGENT_RUNTIME_BACKEND", raising=False)
+
+    started = {}
+
+    def fake_load(cwd=None):
+        return AppConfig()
+
+    def fake_repl(cfg):
+        started["cfg"] = cfg
+        started["backend"] = os.environ.get("AGENT_RUNTIME_BACKEND")
+        return 0
+
+    monkeypatch.setattr(cli_mod.AppConfig, "load", staticmethod(fake_load))
+    monkeypatch.setattr(cli_mod, "repl", fake_repl)
+
+    assert cli_mod.main([]) == 0
+    assert started["backend"] is None
+
+
+def test_models_command_uses_supervisor_request(capsys):
+    client = StubClient(models=["gpt-4o", "gpt-4.1"])
     cfg = AppConfig()
-    stub = StubProvider(models=["gpt-4o", "gpt-4.1"])
-    old = cli_mod.build_provider
-    cli_mod.build_provider = lambda model, _cfg: stub
-    try:
-        provider, msg = _validate_model_against_discovery("gpt-4o", cfg)
-        assert provider is stub
-        assert msg is None
-    finally:
-        cli_mod.build_provider = old
+    cfg.model = "gpt-4o"
+
+    assert cli_mod._handle_slash("/models", client, cfg) is True
+    out = capsys.readouterr().out
+    assert "gpt-4o" in out
+    assert client.requests[0][0] == "models"
 
 
-def test_validate_accepts_prefixed_alias_against_stripped_list_id():
+def test_repl_does_not_probe_credentials(monkeypatch, capsys):
+    class StubSupervisorClient(StubClient):
+        def __init__(self, backend):
+            super().__init__()
+            self.backend = backend
+
+        def start(self, cfg):
+            return {"ok": True}
+
+        def close(self):
+            return None
+
+    def fail_has_credentials(self):
+        raise AssertionError("CLI should not probe credentials")
+
+    monkeypatch.setattr(cli_mod, "SupervisorClient", StubSupervisorClient)
+    monkeypatch.setattr(ProviderKind, "has_credentials", fail_has_credentials)
+    monkeypatch.setattr(builtins, "input", lambda prompt: (_ for _ in ()).throw(EOFError()))
+
     cfg = AppConfig()
-    stub = StubProvider(models=["nvidia/Qwen3.6-35B-A3B-NVFP4"])
-    old = cli_mod.build_provider
-    cli_mod.build_provider = lambda model, _cfg: stub
-    try:
-        provider, msg = _validate_model_against_discovery(
-            "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", cfg
-        )
-        assert provider is stub
-        assert msg is None
-    finally:
-        cli_mod.build_provider = old
-
-
-def test_validate_rejects_unknown_model_when_discovery_available():
-    cfg = AppConfig()
-    stub = StubProvider(models=["gpt-4o", "gpt-4.1"])
-    old = cli_mod.build_provider
-    cli_mod.build_provider = lambda model, _cfg: stub
-    try:
-        provider, msg = _validate_model_against_discovery("gpt-9-fake", cfg)
-        assert provider is None
-        assert msg is not None
-        assert "not found in provider discovery list" in msg
-    finally:
-        cli_mod.build_provider = old
-
-
-def test_validate_warns_when_discovery_unavailable():
-    cfg = AppConfig()
-    stub = StubProvider(error=ProviderError("connection refused"))
-    old = cli_mod.build_provider
-    cli_mod.build_provider = lambda model, _cfg: stub
-    try:
-        provider, msg = _validate_model_against_discovery("gpt-4o", cfg)
-        assert provider is stub
-        assert msg is not None
-        assert "could not validate model via discovery" in msg
-    finally:
-        cli_mod.build_provider = old
-
-
-def test_appconfig_default_model_is_claude_sonnet_5():
-    cfg = AppConfig()
-    assert cfg.model == "claude-sonnet-5"
+    assert cli_mod.repl(cfg) == 0
+    capsys.readouterr()
 
 
 def test_openai_base_url_defaults_local_for_vllm_when_env_unset():
@@ -121,11 +122,8 @@ def test_openai_base_url_prefers_env_override():
 
 
 if __name__ == "__main__":
-    test_validate_accepts_exact_model_id()
-    test_validate_accepts_prefixed_alias_against_stripped_list_id()
-    test_validate_rejects_unknown_model_when_discovery_available()
-    test_validate_warns_when_discovery_unavailable()
-    test_appconfig_default_model_is_claude_sonnet_5()
+    test_cli_defaults_runtime_backend_to_container()
+    test_models_command_uses_supervisor_request()
     test_openai_base_url_defaults_local_for_vllm_when_env_unset()
     test_openai_base_url_prefers_env_override()
     print("all tests passed")
