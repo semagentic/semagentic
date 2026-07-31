@@ -7,14 +7,86 @@ stdin/stdout.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import urllib.error
+import urllib.request
 
 from ..runtime.tools import ToolRegistry
+from ..runtime.errors import ProviderError
+from ..secrets import get_secret, secret_name_from_env
+from .proxy import GatewayProxy
 
 
 def _emit(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
+
+
+def _build_gateway_proxy() -> GatewayProxy:
+    allowlist = set(os.environ.get("GATEWAY_EGRESS_ALLOWLIST", "").split(","))
+    allowlist = {item.strip().lower() for item in allowlist if item.strip()}
+
+    provider_headers = {}
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
+    if anthropic_key:
+        provider_headers["api.anthropic.com"] = {"x-api-key": anthropic_key}
+    else:
+        try:
+            anthropic_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
+        except Exception:
+            anthropic_key = ""
+        if anthropic_key:
+            provider_headers["api.anthropic.com"] = {"x-api-key": anthropic_key}
+
+    openai_key = os.environ.get("OPENAI_API_KEY")
+    if openai_key:
+        provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
+    else:
+        try:
+            openai_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
+        except Exception:
+            openai_key = ""
+        if openai_key:
+            provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
+
+    return GatewayProxy(allowlist=allowlist or None, provider_headers=provider_headers)
+
+
+def _handle_http_request(payload: dict) -> dict:
+    method = payload.get("method")
+    url = payload.get("url")
+    headers = payload.get("headers") or {}
+    body = payload.get("body")
+    timeout = float(payload.get("timeout") or 60.0)
+
+    if not isinstance(url, str) or not url:
+        raise ProviderError("missing url")
+    if method not in ("GET", "POST"):
+        raise ProviderError(f"unsupported method: {method}")
+
+    proxy = _build_gateway_proxy()
+    decision = proxy.enforce(url, headers=headers)
+    if not decision.allowed:
+        raise ProviderError(f"egress proxy blocked {url}: {decision.reason}")
+
+    effective_headers = dict(decision.headers)
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in effective_headers.items():
+        req.add_header(k, v)
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            return {"ok": True, "headers": dict(resp.headers.items()), "body": raw.decode("utf-8", "replace")}
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
+        raise ProviderError(f"HTTP {e.code} from {url}: {detail[:2000]}") from e
+    except urllib.error.URLError as e:
+        raise ProviderError(f"cannot reach {url}: {e.reason}") from e
 
 
 def main() -> int:
@@ -35,6 +107,14 @@ def main() -> int:
 
         if method == "ping":
             _emit({"id": rid, "ok": True, "result": "pong"})
+            continue
+
+        if method == "proxy_http":
+            try:
+                result = _handle_http_request(req.get("payload", {}))
+                _emit({"id": rid, "ok": True, **result})
+            except Exception as e:
+                _emit({"id": rid, "ok": False, "error": str(e)})
             continue
 
         if method == "shutdown":

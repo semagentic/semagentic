@@ -15,7 +15,6 @@ import os
 from typing import Iterator, List
 
 from ..errors import ProviderError
-from ...secrets import get_secret, SecretStoreError, secret_name_from_env
 from ..types import (
     Image,
     Message,
@@ -39,10 +38,13 @@ from . import (
     ToolUseStart,
     Usage,
 )
-from ._http import post_json, post_stream
+from ...secrets import get_secret
+from .requester import HttpRequester
 
 API_VERSION = "2023-06-01"
 DEFAULT_BASE_URL = "https://api.anthropic.com"
+
+_requester = HttpRequester()
 
 
 class AnthropicProvider(Provider):
@@ -93,29 +95,16 @@ class AnthropicProvider(Provider):
             "anthropic-version": API_VERSION,
             "accept": "text/event-stream",
         }
-        if self._requires_anthropic_api_key():
-            api_key = self._resolve_api_key()
-            if not api_key:
-                raise ProviderError("ANTHROPIC_API_KEY is not set")
-            headers["x-api-key"] = api_key
+
+        if self.base_url.startswith("http://localhost") or self.base_url.startswith("https://localhost"):
             return headers
 
-        # For Anthropic-compatible local hosts, auth can be optional.
-        if self.api_key:
-            headers["x-api-key"] = self.api_key
+        api_key = get_secret("anthropic_api_key")
+        if not api_key:
+            raise ProviderError("Anthropic API key not configured; expected ANTHROPIC_API_KEY")
+
+        headers["x-api-key"] = api_key
         return headers
-
-    def _resolve_api_key(self) -> str:
-        if self.api_key is not None:
-            return self.api_key
-        try:
-            self.api_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
-        except SecretStoreError:
-            self.api_key = ""
-        return self.api_key
-
-    def _requires_anthropic_api_key(self) -> bool:
-        return self.base_url.startswith("https://api.anthropic.com")
 
     # -- streaming ----------------------------------------------------------
 
@@ -139,7 +128,7 @@ class AnthropicProvider(Provider):
         usage = Usage()
         stop_reason = None
 
-        for line in post_stream(url, self._headers(), body):
+        for line in _requester.post_stream(url, self._headers(), body):
             if not line.startswith("data:"):
                 continue
             payload = line[len("data:"):].strip()
@@ -194,7 +183,7 @@ class AnthropicProvider(Provider):
 
     def list_models(self) -> List[str]:
         try:
-            data = post_json(f"{self.base_url}/v1/models", self._headers(), method="GET")
+            data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET")
             return sorted(m["id"] for m in data.get("data", []))
         except Exception as e:
             raise ProviderError(str(e))

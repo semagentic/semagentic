@@ -14,7 +14,6 @@ from urllib.parse import urlparse
 from typing import Iterator, List
 
 from ..errors import ProviderError
-from ...secrets import get_secret, SecretStoreError, secret_name_from_env
 from ..types import (
     Message,
     Role,
@@ -38,9 +37,11 @@ from . import (
     Usage,
     strip_prefix,
 )
-from ._http import post_json, post_stream
+from .requester import HttpRequester
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+_requester = HttpRequester()
 
 
 class OpenAIProvider(Provider):
@@ -113,32 +114,7 @@ class OpenAIProvider(Provider):
         return out
 
     def _headers(self) -> dict:
-        headers = {"Accept": "text/event-stream"}
-
-        if self._requires_openai_api_key():
-            api_key = self._resolve_api_key()
-            if not api_key:
-                raise ProviderError("OPENAI_API_KEY is not set")
-            headers["Authorization"] = f"Bearer {api_key}"
-            return headers
-
-        # For OpenAI-compatible local hosts (for example vLLM), auth is optional.
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        return headers
-
-    def _resolve_api_key(self) -> str:
-        if self.api_key is not None:
-            return self.api_key
-        try:
-            self.api_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
-        except SecretStoreError:
-            self.api_key = ""
-        return self.api_key
-
-    def _requires_openai_api_key(self) -> bool:
-        host = (urlparse(self.base_url).hostname or "").lower()
-        return host == "api.openai.com"
+        return {"Accept": "text/event-stream"}
 
     # -- streaming ----------------------------------------------------------
 
@@ -170,7 +146,7 @@ class OpenAIProvider(Provider):
         call_state: dict[str, dict] = {}
         yield MessageStart(model=model)
 
-        for line in post_stream(url, self._headers(), body):
+        for line in _requester.post_stream(url, self._headers(), body):
             if not line.startswith("data:"):
                 continue
             payload = line[len("data:"):].strip()
@@ -277,7 +253,7 @@ class OpenAIProvider(Provider):
 
     def list_models(self) -> List[str]:
         try:
-            data = post_json(f"{self.base_url}/models", self._headers(), method="GET")
+            data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET")
             return sorted(m["id"] for m in data.get("data", []))
         except Exception as e:
             raise ProviderError(str(e))
@@ -290,7 +266,7 @@ class OpenAIProvider(Provider):
         """
         target = strip_prefix(model)
         try:
-            data = post_json(f"{self.base_url}/models", self._headers(), method="GET")
+            data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET")
         except Exception:
             return None
 
@@ -358,6 +334,10 @@ def _finalize_function_call_events(state: dict) -> list[ProviderEvent]:
         ToolUseDelta(partial_json=args),
         ContentBlockStop(),
     ]
+
+
+def _gateway_json(url: str, headers: dict, *, method: str = "GET") -> dict:
+    return _requester.post_json(url, headers, body=None, method=method)
 
 
 def _reasoning_from_budget(thinking_budget: int | None) -> dict | None:

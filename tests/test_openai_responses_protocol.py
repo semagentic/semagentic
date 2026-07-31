@@ -36,56 +36,11 @@ def _mk_req(model: str, with_tools: bool) -> StreamRequest:
     return StreamRequest(model=model, messages=[], tools=tools, system="test")
 
 
-def test_provider_init_does_not_fetch_secret(monkeypatch):
-    calls = {"count": 0}
-
-    def fake_get_secret(_):
-        calls["count"] += 1
-        return "unused"
-
-    monkeypatch.setattr(openai_mod, "get_secret", fake_get_secret)
-
-    provider = openai_mod.OpenAIProvider(base_url="http://localhost:8000/v1")
-    assert calls["count"] == 0
+def test_provider_headers_do_not_resolve_secrets_directly():
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
     headers = provider._headers()
+    assert headers["Accept"] == "text/event-stream"
     assert "Authorization" not in headers
-
-
-def test_openai_auth_secret_is_loaded_lazily(monkeypatch):
-    calls = {"count": 0}
-
-    def fake_get_secret(_):
-        calls["count"] += 1
-        return "lazy-key"
-
-    monkeypatch.setattr(openai_mod, "get_secret", fake_get_secret)
-
-    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
-    assert calls["count"] == 0
-
-    headers = provider._headers()
-    assert calls["count"] == 1
-    assert headers["Authorization"] == "Bearer lazy-key"
-
-
-def test_openai_auth_raises_only_when_request_needs_it(monkeypatch):
-    calls = {"count": 0}
-
-    def fake_get_secret(_):
-        calls["count"] += 1
-        return ""
-
-    monkeypatch.setattr(openai_mod, "get_secret", fake_get_secret)
-
-    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
-    assert calls["count"] == 0
-
-    try:
-        provider._headers()
-        assert False, "expected ProviderError"
-    except ProviderError as e:
-        assert "OPENAI_API_KEY" in str(e)
-    assert calls["count"] == 1
 
 
 def test_openai_defaults_to_responses_api(monkeypatch):
@@ -104,7 +59,7 @@ def test_openai_defaults_to_responses_api(monkeypatch):
         )
         yield "data: [DONE]"
 
-    monkeypatch.setattr(openai_mod, "post_stream", fake_post_stream)
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
     events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True)))
     assert any(isinstance(ev, MessageStop) for ev in events)
@@ -130,7 +85,7 @@ def test_vllm_model_defaults_to_responses_api(monkeypatch):
         )
         yield "data: [DONE]"
 
-    monkeypatch.setattr(openai_mod, "post_stream", fake_post_stream)
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
     events = list(provider.stream(_mk_req("vllm/Qwen3.6-35B", with_tools=False)))
     assert any(isinstance(ev, MessageStop) for ev in events)
@@ -162,7 +117,7 @@ def test_responses_stream_function_call_becomes_tool_use(monkeypatch):
         )
         yield "data: [DONE]"
 
-    monkeypatch.setattr(openai_mod, "post_stream", fake_post_stream)
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
     events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True)))
 

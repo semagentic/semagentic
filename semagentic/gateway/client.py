@@ -10,6 +10,8 @@ from typing import Optional
 
 from ..runtime.types import ToolResultContent
 
+from . import shared
+
 
 class GatewayClientError(Exception):
     pass
@@ -24,6 +26,9 @@ class GatewayClient:
     def _ensure_started(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
+        if shared.GATEWAY_WORKER_PROC is not None and shared.GATEWAY_WORKER_PROC.poll() is None:
+            self._proc = shared.GATEWAY_WORKER_PROC
+            return
 
         cmd = self.command or [sys.executable, "-m", "semagentic.gateway.worker"]
         try:
@@ -35,6 +40,7 @@ class GatewayClient:
                 text=True,
                 bufsize=1,
             )
+            shared.GATEWAY_WORKER_PROC = self._proc
         except OSError as e:
             raise GatewayClientError(f"failed to start gateway worker: {e}")
 

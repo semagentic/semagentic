@@ -38,7 +38,10 @@ from . import (
     Usage,
     strip_prefix,
 )
-from ._http import post_json, post_stream
+from .requester import HttpRequester
+
+
+_requester = HttpRequester()
 
 
 class OllamaProvider(Provider):
@@ -121,7 +124,7 @@ class OllamaProvider(Provider):
         emitted_structured_tool = False
         yield MessageStart(model=model)
 
-        for line in post_stream(url, {}, body):
+        for line in _requester.post_stream(url, {}, body):
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:
@@ -157,7 +160,7 @@ class OllamaProvider(Provider):
                 break
 
     def list_models(self) -> List[str]:
-        data = post_json(f"{self.base_url}/api/tags", {}, method="GET")
+        data = _requester.post_json(f"{self.base_url}/api/tags", {}, method="GET")
         return sorted(m["name"] for m in data.get("models", []))
 
 
