@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, Optional
 
 from ..errors import ProviderError
-from ...secrets import has_secret, secret_name_from_env
+from ...secrets import SECRET_NAMES, has_secret
 from ..types import Message, ToolDef
 
 
@@ -168,8 +168,8 @@ class ProviderKind(enum.Enum):
 
     def api_key_secret_name(self) -> Optional[str]:
         return {
-            ProviderKind.ANTHROPIC: secret_name_from_env("ANTHROPIC_API_KEY"),
-            ProviderKind.OPENAI: secret_name_from_env("OPENAI_API_KEY"),
+            ProviderKind.ANTHROPIC: SECRET_NAMES["ANTHROPIC_API_KEY"],
+            ProviderKind.OPENAI: SECRET_NAMES["OPENAI_API_KEY"],
             ProviderKind.OLLAMA: None,  # local, no auth
         }[self]
 

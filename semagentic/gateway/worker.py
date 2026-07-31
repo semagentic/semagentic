@@ -14,7 +14,7 @@ import urllib.request
 
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import ProviderError
-from ..secrets import get_secret, secret_name_from_env
+from ..secrets import SECRET_NAMES, get_secret
 from .proxy import GatewayProxy
 
 
@@ -28,27 +28,19 @@ def _build_gateway_proxy() -> GatewayProxy:
     allowlist = {item.strip().lower() for item in allowlist if item.strip()}
 
     provider_headers = {}
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
+    try:
+        anthropic_key = get_secret(SECRET_NAMES["ANTHROPIC_API_KEY"]) or ""
+    except Exception:
+        anthropic_key = ""
     if anthropic_key:
         provider_headers["api.anthropic.com"] = {"x-api-key": anthropic_key}
-    else:
-        try:
-            anthropic_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
-        except Exception:
-            anthropic_key = ""
-        if anthropic_key:
-            provider_headers["api.anthropic.com"] = {"x-api-key": anthropic_key}
 
-    openai_key = os.environ.get("OPENAI_API_KEY")
+    try:
+        openai_key = get_secret(SECRET_NAMES["OPENAI_API_KEY"]) or ""
+    except Exception:
+        openai_key = ""
     if openai_key:
         provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
-    else:
-        try:
-            openai_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
-        except Exception:
-            openai_key = ""
-        if openai_key:
-            provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
 
     return GatewayProxy(allowlist=allowlist or None, provider_headers=provider_headers)
 

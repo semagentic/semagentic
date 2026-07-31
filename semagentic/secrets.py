@@ -27,6 +27,9 @@ except ImportError as e:  # pragma: no cover - dependency missing is a setup bug
 
 SERVICE_NAME = "semagentic"
 
+# Central registry of secret names used by the keychain backend.
+# The keys are the environment variable names used by the app, and the values
+# are the corresponding secret names stored in the OS keychain.
 SECRET_NAMES = {
     "ANTHROPIC_API_KEY": "anthropic_api_key",
     "OPENAI_API_KEY": "openai_api_key",
@@ -60,20 +63,6 @@ class Secret(ABC):
             return bool(self.get(secret_name))
         except SecretStoreError:
             return False
-
-
-def secret_name_from_env(env_name: str) -> str:
-    try:
-        return SECRET_NAMES[env_name]
-    except KeyError as e:
-        raise KeyError(f"unknown secret env name: {env_name}") from e
-
-
-def env_name_from_secret(secret_name: str) -> str:
-    for env_name, stored_name in SECRET_NAMES.items():
-        if stored_name == secret_name:
-            return env_name
-    raise KeyError(f"unknown secret name: {secret_name}")
 
 
 def _get_keyring():
