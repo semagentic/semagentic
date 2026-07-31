@@ -49,11 +49,9 @@ class AnthropicProvider(Provider):
     kind = ProviderKind.ANTHROPIC
 
     def __init__(self, base_url: str | None = None):
-        try:
-            api_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
-        except SecretStoreError:
-            api_key = ""
-        self.api_key = api_key
+        # Keep provider startup side-effect free: resolve secrets lazily
+        # only when an authenticated Anthropic request is executed.
+        self.api_key: str | None = None
         self.base_url = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
@@ -91,13 +89,33 @@ class AnthropicProvider(Provider):
         return out
 
     def _headers(self) -> dict:
-        if not self.api_key:
-            raise ProviderError("ANTHROPIC_API_KEY is not set")
-        return {
-            "x-api-key": self.api_key,
+        headers = {
             "anthropic-version": API_VERSION,
             "accept": "text/event-stream",
         }
+        if self._requires_anthropic_api_key():
+            api_key = self._resolve_api_key()
+            if not api_key:
+                raise ProviderError("ANTHROPIC_API_KEY is not set")
+            headers["x-api-key"] = api_key
+            return headers
+
+        # For Anthropic-compatible local hosts, auth can be optional.
+        if self.api_key:
+            headers["x-api-key"] = self.api_key
+        return headers
+
+    def _resolve_api_key(self) -> str:
+        if self.api_key is not None:
+            return self.api_key
+        try:
+            self.api_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
+        except SecretStoreError:
+            self.api_key = ""
+        return self.api_key
+
+    def _requires_anthropic_api_key(self) -> bool:
+        return self.base_url.startswith("https://api.anthropic.com")
 
     # -- streaming ----------------------------------------------------------
 

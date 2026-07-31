@@ -16,7 +16,7 @@
       "justMyCode": true
     },
     {
-      "name": "CLI (Claude)",
+      "name": "CLI (OpenAI)",
       "type": "debugpy",
       "request": "launch",
       "python": "${workspaceFolder}/.venv/bin/python",
@@ -24,7 +24,7 @@
       "cwd": "${workspaceFolder}",
       "args": [
         "--model",
-        "claude-sonnet-5"
+        "gpt-5.6-luna"
       ],
       "console": "integratedTerminal",
       "justMyCode": true

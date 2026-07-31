@@ -7,9 +7,7 @@ DeepSeek, etc. Default base URL ``http://localhost:11434``, no auth.
 Ollama's ``/api/chat`` streams newline-delimited JSON objects, each with a
 ``message`` fragment and a ``done`` flag. Tool calls arrive on the structured
 ``message.tool_calls`` channel where ``function.arguments`` is already a JSON
-object (not a string). Smaller models sometimes emit a tool call as a JSON
-blob inside ``content`` instead — we recover those with a fenced-``json`` /
-bare-object heuristic.
+object (not a string).
 """
 
 from __future__ import annotations
@@ -41,7 +39,6 @@ from . import (
     strip_prefix,
 )
 from ._http import post_json, post_stream
-from .tool_recovery import recover_tool_from_text
 
 
 class OllamaProvider(Provider):
@@ -121,7 +118,6 @@ class OllamaProvider(Provider):
         url = f"{self.base_url}/api/chat"
         usage = Usage()
         stop_reason = None
-        content_accum: list[str] = []
         emitted_structured_tool = False
         yield MessageStart(model=model)
 
@@ -149,22 +145,12 @@ class OllamaProvider(Provider):
 
             content = msg.get("content", "")
             if content:
-                content_accum.append(content)
                 yield TextDelta(text=content)
 
             if ev.get("done"):
                 usage.input_tokens = int(ev.get("prompt_eval_count", 0) or 0)
                 usage.output_tokens = int(ev.get("eval_count", 0) or 0)
                 stop_reason = ev.get("done_reason") or "stop"
-                # Fallback: recover a tool call the model emitted as JSON text.
-                if not emitted_structured_tool:
-                    recovered = recover_tool_from_text("".join(content_accum), req.tools)
-                    if recovered is not None:
-                        name, args = recovered
-                        yield ToolUseStart(id="call_0", name=name)
-                        yield ToolUseDelta(partial_json=json.dumps(args))
-                        yield ContentBlockStop()
-                        stop_reason = "tool_use"
                 if stop_reason == "stop":
                     stop_reason = "tool_use" if emitted_structured_tool else "end_turn"
                 yield MessageStop(stop_reason=stop_reason, usage=usage)
@@ -173,3 +159,5 @@ class OllamaProvider(Provider):
     def list_models(self) -> List[str]:
         data = post_json(f"{self.base_url}/api/tags", {}, method="GET")
         return sorted(m["name"] for m in data.get("models", []))
+
+

@@ -1,19 +1,16 @@
-"""OpenAI provider — ``POST /v1/chat/completions`` with SSE streaming.
+"""OpenAI provider.
 
-Canonical messages are converted to OpenAI's role/tool_calls shape;
-streamed ``choices[].delta`` frames — which
-deliver ``tool_calls`` in fragments keyed by ``index`` — are reassembled and
-re-emitted as canonical ``ProviderEvent``s.
+Uses ``POST /v1/responses`` for all OpenAI-provider model routes.
 
-The canonical ``ToolResult`` block becomes an OpenAI ``role: "tool"`` message
-(matched to the originating call by ``tool_call_id``), and an assistant
-``ToolUse`` becomes an assistant message carrying ``tool_calls``.
+Emits canonical ``ProviderEvent`` values so the agent loop remains
+provider-agnostic.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from urllib.parse import urlparse
 from typing import Iterator, List
 
 from ..errors import ProviderError
@@ -42,7 +39,6 @@ from . import (
     strip_prefix,
 )
 from ._http import post_json, post_stream
-from .tool_recovery import recover_tool_from_text
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
@@ -51,115 +47,127 @@ class OpenAIProvider(Provider):
     kind = ProviderKind.OPENAI
 
     def __init__(self, base_url: str | None = None):
-        try:
-            api_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
-        except SecretStoreError:
-            api_key = ""
-        self.api_key = api_key
+        # Keep provider startup side-effect free: resolve secrets lazily
+        # only when a request actually needs OpenAI auth.
+        self.api_key: str | None = None
         self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
 
-    def _tools_to_wire(self, tools) -> list:
+    def _tools_to_responses_wire(self, tools) -> list:
         return [
             {
                 "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.input_schema or {"type": "object", "properties": {}},
-                },
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.input_schema or {"type": "object", "properties": {}},
             }
             for t in tools
         ]
 
-    def _messages_to_wire(self, messages: List[Message], system: str | None) -> list:
+    def _messages_to_responses_input(self, messages: List[Message], system: str | None) -> list:
         out = []
         if system:
             out.append({"role": "system", "content": system})
+
         for m in messages:
             if m.role is Role.SYSTEM:
                 out.append({"role": "system", "content": m.text()})
                 continue
+
             if m.role is Role.ASSISTANT:
                 text_parts = []
-                tool_calls = []
                 for b in m.content:
                     if isinstance(b, Text):
                         text_parts.append(b.text)
-                    elif isinstance(b, Thinking):
-                        pass  # OpenAI chat-completions has no reasoning echo slot
                     elif isinstance(b, ToolUse):
-                        tool_calls.append(
+                        out.append(
                             {
-                                "id": b.id,
-                                "type": "function",
-                                "function": {
-                                    "name": b.name,
-                                    "arguments": json.dumps(b.input),
-                                },
+                                "type": "function_call",
+                                "call_id": b.id,
+                                "name": b.name,
+                                "arguments": json.dumps(b.input),
                             }
                         )
-                msg = {"role": "assistant", "content": "".join(text_parts) or None}
-                if tool_calls:
-                    msg["tool_calls"] = tool_calls
-                out.append(msg)
-            else:  # user
-                # tool_results become individual role:"tool" messages;
-                # everything else collapses to a single user text message.
-                tool_results = [b for b in m.content if isinstance(b, ToolResult)]
-                text_parts = [b.text for b in m.content if isinstance(b, Text)]
+                    elif isinstance(b, Thinking):
+                        # Opaque reasoning items are server-owned; replaying assistant
+                        # visible text and prior function calls is sufficient.
+                        pass
                 if text_parts:
-                    out.append({"role": "user", "content": "".join(text_parts)})
-                for tr in tool_results:
-                    out.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tr.tool_use_id,
-                            "content": tr.content.to_text(),
-                        }
-                    )
+                    out.append({"role": "assistant", "content": "".join(text_parts)})
+                continue
+
+            text_parts = [b.text for b in m.content if isinstance(b, Text)]
+            if text_parts:
+                out.append({"role": "user", "content": "".join(text_parts)})
+
+            for tr in [b for b in m.content if isinstance(b, ToolResult)]:
+                out.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": tr.tool_use_id,
+                        "output": tr.content.to_text(),
+                    }
+                )
+
         return out
 
     def _headers(self) -> dict:
-        if not self.api_key:
-            raise ProviderError("OPENAI_API_KEY is not set")
-        return {
-            "Authorization": f"Bearer {self.api_key}",
-            "Accept": "text/event-stream",
-        }
+        headers = {"Accept": "text/event-stream"}
+
+        if self._requires_openai_api_key():
+            api_key = self._resolve_api_key()
+            if not api_key:
+                raise ProviderError("OPENAI_API_KEY is not set")
+            headers["Authorization"] = f"Bearer {api_key}"
+            return headers
+
+        # For OpenAI-compatible local hosts (for example vLLM), auth is optional.
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _resolve_api_key(self) -> str:
+        if self.api_key is not None:
+            return self.api_key
+        try:
+            self.api_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
+        except SecretStoreError:
+            self.api_key = ""
+        return self.api_key
+
+    def _requires_openai_api_key(self) -> bool:
+        host = (urlparse(self.base_url).hostname or "").lower()
+        return host == "api.openai.com"
 
     # -- streaming ----------------------------------------------------------
 
     def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
-        original_model = req.model
-        model = strip_prefix(original_model)
+        model = strip_prefix(req.model)
+        yield from self._stream_responses(req, model)
+
+    def _stream_responses(self, req: StreamRequest, model: str) -> Iterator[ProviderEvent]:
         body = {
             "model": model,
-            "messages": self._messages_to_wire(req.messages, req.system),
+            "input": self._messages_to_responses_input(req.messages, req.system),
             "stream": True,
-            "stream_options": {"include_usage": True},
         }
         if req.tools:
-            body["tools"] = self._tools_to_wire(req.tools)
+            body["tools"] = self._tools_to_responses_wire(req.tools)
         if req.max_tokens:
-            body["max_completion_tokens"] = req.max_tokens
+            body["max_output_tokens"] = req.max_tokens
         if req.temperature is not None:
             body["temperature"] = req.temperature
-        qwen_thinking = _qwen_thinking_setting(original_model, model, req.thinking_budget)
-        if qwen_thinking is not None:
-            # vLLM + Qwen models can emit long <think> traces by default.
-            # Keep thinking optional: off by default, on only when budget is set.
-            body["chat_template_kwargs"] = {"enable_thinking": qwen_thinking}
 
-        url = f"{self.base_url}/chat/completions"
+        reasoning = _reasoning_from_budget(req.thinking_budget)
+        if reasoning is not None:
+            body["reasoning"] = reasoning
+
+        url = f"{self.base_url}/responses"
         usage = Usage()
         stop_reason = None
-        content_accum: list[str] = []
         emitted_structured_tool = False
-        in_think_block = False
-        # tool_calls arrive fragmented by index; track open calls.
-        open_calls: dict[int, str] = {}   # index -> tool id
+        call_state: dict[str, dict] = {}
         yield MessageStart(model=model)
 
         for line in post_stream(url, self._headers(), body):
@@ -173,51 +181,97 @@ class OpenAIProvider(Provider):
             except json.JSONDecodeError:
                 continue
 
-            if ev.get("usage"):
-                u = ev["usage"]
-                usage.input_tokens = int(u.get("prompt_tokens", 0) or 0)
-                usage.output_tokens = int(u.get("completion_tokens", 0) or 0)
-                details = u.get("completion_tokens_details") or {}
-                if "reasoning_tokens" in details:
-                    usage.reasoning_output_tokens = int(details["reasoning_tokens"] or 0)
+            et = ev.get("type")
 
-            for choice in ev.get("choices", []):
-                delta = choice.get("delta", {})
-                if delta.get("content"):
-                    content = str(delta["content"])
-                    parts, in_think_block = _split_think_content(content, in_think_block)
-                    for is_thinking, chunk in parts:
-                        if not chunk:
-                            continue
-                        if is_thinking:
-                            yield ThinkingDelta(text=chunk)
-                        else:
-                            content_accum.append(chunk)
-                            yield TextDelta(text=chunk)
-                if delta.get("reasoning_content"):
-                    yield ThinkingDelta(text=delta["reasoning_content"])
-                for tc in delta.get("tool_calls", []) or []:
-                    emitted_structured_tool = True
-                    idx = tc.get("index", 0)
-                    fn = tc.get("function", {}) or {}
-                    if idx not in open_calls:
-                        tid = tc.get("id") or f"call_{idx}"
-                        open_calls[idx] = tid
-                        yield ToolUseStart(id=tid, name=fn.get("name", ""))
-                    if fn.get("arguments"):
-                        yield ToolUseDelta(partial_json=fn["arguments"])
-                if choice.get("finish_reason"):
-                    stop_reason = _map_finish_reason(choice["finish_reason"])
+            if et == "response.output_text.delta":
+                delta = str(ev.get("delta") or "")
+                if delta:
+                    yield TextDelta(text=delta)
+                continue
 
-        if not emitted_structured_tool:
-            recovered = recover_tool_from_text("".join(content_accum), req.tools)
-            if recovered is not None:
-                name, args = recovered
-                yield ToolUseStart(id="call_0", name=name)
-                yield ToolUseDelta(partial_json=json.dumps(args))
-                yield ContentBlockStop()
-                if stop_reason in (None, "end_turn", "stop"):
-                    stop_reason = "tool_use"
+            if et in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
+                delta = ev.get("delta") or ev.get("text")
+                if delta:
+                    yield ThinkingDelta(text=str(delta))
+                continue
+
+            if et == "response.output_item.added":
+                item = ev.get("item") or {}
+                _seed_function_call_state(call_state, item)
+                continue
+
+            if et == "response.function_call_arguments.delta":
+                item_id = str(ev.get("item_id") or "")
+                if item_id:
+                    st = call_state.setdefault(
+                        item_id,
+                        {
+                            "name": "",
+                            "call_id": item_id,
+                            "args_parts": [],
+                            "emitted": False,
+                        },
+                    )
+                    delta = ev.get("delta")
+                    if delta:
+                        st["args_parts"].append(str(delta))
+                continue
+
+            if et == "response.function_call_arguments.done":
+                item_id = str(ev.get("item_id") or "")
+                if item_id:
+                    st = call_state.setdefault(
+                        item_id,
+                        {
+                            "name": "",
+                            "call_id": item_id,
+                            "args_parts": [],
+                            "emitted": False,
+                        },
+                    )
+                    args = ev.get("arguments")
+                    if args and not st["args_parts"]:
+                        st["args_parts"].append(str(args))
+                    if not st["emitted"]:
+                        for out_ev in _finalize_function_call_events(st):
+                            yield out_ev
+                        st["emitted"] = True
+                        emitted_structured_tool = True
+                continue
+
+            if et == "response.output_item.done":
+                item = ev.get("item") or {}
+                if item.get("type") == "function_call":
+                    st = _seed_function_call_state(call_state, item)
+                    if not st["args_parts"] and item.get("arguments"):
+                        st["args_parts"].append(str(item.get("arguments") or ""))
+                    if not st["emitted"]:
+                        for out_ev in _finalize_function_call_events(st):
+                            yield out_ev
+                        st["emitted"] = True
+                        emitted_structured_tool = True
+                continue
+
+            if et in ("response.completed", "response.incomplete"):
+                response = ev.get("response") or {}
+                _apply_responses_usage(usage, response.get("usage") or {})
+
+                for item in response.get("output") or []:
+                    if item.get("type") == "function_call":
+                        st = _seed_function_call_state(call_state, item)
+                        if not st["args_parts"] and item.get("arguments"):
+                            st["args_parts"].append(str(item.get("arguments") or ""))
+                        if not st["emitted"]:
+                            for out_ev in _finalize_function_call_events(st):
+                                yield out_ev
+                            st["emitted"] = True
+                            emitted_structured_tool = True
+
+                stop_reason = _map_responses_stop_reason(response, emitted_structured_tool)
+                continue
+
+        if stop_reason is None:
+            stop_reason = "tool_use" if emitted_structured_tool else "end_turn"
 
         yield MessageStop(stop_reason=stop_reason, usage=usage)
 
@@ -257,58 +311,65 @@ class OpenAIProvider(Provider):
         return None
 
 
-def _map_finish_reason(fr: str) -> str:
-    # Normalise to the Anthropic-style vocabulary the agent loop expects.
-    return {
-        "stop": "end_turn",
-        "length": "max_tokens",
-        "tool_calls": "tool_use",
-        "function_call": "tool_use",
-    }.get(fr, fr)
+def _map_responses_stop_reason(response: dict, emitted_structured_tool: bool) -> str:
+    status = response.get("status")
+    if status == "incomplete":
+        details = response.get("incomplete_details") or {}
+        if details.get("reason") == "max_output_tokens":
+            return "max_tokens"
+    if emitted_structured_tool:
+        return "tool_use"
+    return "end_turn"
 
 
-def _qwen_thinking_setting(
-    original_model: str,
-    stripped_model: str,
-    thinking_budget: int | None,
-) -> bool | None:
-    """Return explicit thinking toggle for vLLM/Qwen, otherwise ``None``.
+def _apply_responses_usage(usage: Usage, payload: dict) -> None:
+    usage.input_tokens = int(payload.get("input_tokens", 0) or 0)
+    usage.output_tokens = int(payload.get("output_tokens", 0) or 0)
+    details = payload.get("output_tokens_details") or {}
+    if "reasoning_tokens" in details:
+        usage.reasoning_output_tokens = int(details.get("reasoning_tokens") or 0)
 
-    Thinking is optional:
-    - disabled by default (no budget)
-    - enabled when a positive thinking budget is provided
+
+def _seed_function_call_state(state: dict[str, dict], item: dict) -> dict:
+    item_id = str(item.get("id") or "")
+    if not item_id:
+        item_id = f"function_call_{len(state)}"
+
+    st = state.setdefault(
+        item_id,
+        {
+            "name": "",
+            "call_id": item_id,
+            "args_parts": [],
+            "emitted": False,
+        },
+    )
+    if item.get("name"):
+        st["name"] = str(item.get("name") or "")
+    if item.get("call_id"):
+        st["call_id"] = str(item.get("call_id") or "")
+    return st
+
+
+def _finalize_function_call_events(state: dict) -> list[ProviderEvent]:
+    args = "".join(state.get("args_parts") or []).strip() or "{}"
+    return [
+        ToolUseStart(id=str(state.get("call_id") or "call_0"), name=str(state.get("name") or "")),
+        ToolUseDelta(partial_json=args),
+        ContentBlockStop(),
+    ]
+
+
+def _reasoning_from_budget(thinking_budget: int | None) -> dict | None:
+    """Map semagentic thinking budget to Responses reasoning effort.
+
+    The runtime uses a coarse optional thinking budget; map it to low/no
+    reasoning guidance without forcing a model-specific high-effort policy.
     """
-    if not (original_model.startswith("vllm/") and stripped_model.lower().startswith("qwen")):
+    if thinking_budget is None:
         return None
-    return bool(thinking_budget and thinking_budget > 0)
+    if thinking_budget <= 0:
+        return {"effort": "none"}
+    return {"effort": "low"}
 
 
-def _split_think_content(text: str, in_think_block: bool) -> tuple[list[tuple[bool, str]], bool]:
-    """Split content into visible and thinking chunks using <think> tags.
-
-    Returns ``(parts, new_state)`` where each part is ``(is_thinking, chunk)``.
-    """
-    parts: list[tuple[bool, str]] = []
-    i = 0
-    while i < len(text):
-        if in_think_block:
-            end = text.find("</think>", i)
-            if end == -1:
-                parts.append((True, text[i:]))
-                i = len(text)
-            else:
-                if end > i:
-                    parts.append((True, text[i:end]))
-                i = end + len("</think>")
-                in_think_block = False
-        else:
-            start = text.find("<think>", i)
-            if start == -1:
-                parts.append((False, text[i:]))
-                i = len(text)
-            else:
-                if start > i:
-                    parts.append((False, text[i:start]))
-                i = start + len("<think>")
-                in_think_block = True
-    return parts, in_think_block
