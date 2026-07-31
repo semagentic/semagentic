@@ -1,26 +1,25 @@
 """Supervisor process.
 
-- The CLI runs as a client and talks to this process over JSON lines.
+- The CLI runs as a client and talks to this process over a transport.
 - The supervisor owns runtime lifecycle through a uniform backend interface.
 - Runtime events are serialized and streamed back to the client.
 
- This module intentionally keeps transport simple (stdio JSONL) so container
-swap only the backend implementation for container sandboxes.
+This module keeps the protocol separate from the transport so local stdio and
+future remote transports can share the same session contract.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from typing import Callable, Dict, Iterator, Optional
 
-from .config import AppConfig
-from .prompts import build_system_prompt
-from .runtime.agent import (
+from ..config import AppConfig
+from ..prompts import build_system_prompt
+from ..runtime.agent import (
     Agent,
     Notice,
     TextChunk,
@@ -29,18 +28,11 @@ from .runtime.agent import (
     ToolResultEvent,
     TurnDone,
 )
-from .runtime.errors import EigenError
-from .runtime.providers import Usage, build_provider, kind_from_model
-from .runtime.tools import ToolRegistry
-from .runtime.workspace_path import WorkspacePath
-
-
-# ---------------- protocol ----------------
-
-
-def _emit(payload: dict) -> None:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
-    sys.stdout.flush()
+from ..runtime.errors import EigenError
+from ..runtime.providers import Usage, build_provider, kind_from_model
+from ..runtime.tools import ToolRegistry
+from ..runtime.workspace_path import WorkspacePath
+from .transport import ServerSideLocalTransport, Transport
 
 
 def _usage_to_dict(usage: Usage) -> dict:
@@ -78,9 +70,6 @@ def serialize_agent_event(ev) -> dict:
             "usage": _usage_to_dict(ev.usage),
         }
     return {"type": "unknown", "repr": repr(ev)}
-
-
-# ---------------- backend abstraction ----------------
 
 
 ApprovalHandler = Callable[[str, dict], bool]
@@ -239,17 +228,14 @@ class ContainerSandboxBackend(SandboxBackend):
         raise EigenError("container backend is not implemented yet")
 
 
-# ---------------- supervisor runtime ----------------
-
-
 class Supervisor:
-    def __init__(self, backend: SandboxBackend):
+    def __init__(self, backend: SandboxBackend, transport: Optional[Transport] = None):
         self.backend = backend
-        self._approval_wait: Optional[dict] = None
+        self.transport = transport or ServerSideLocalTransport()
 
     def _approval_callback(self, req_id: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
-        _emit(
+        self.transport.send(
             {
                 "id": req_id,
                 "type": "event",
@@ -262,18 +248,16 @@ class Supervisor:
             }
         )
 
-        # Block until client sends an approval_decision command for this id.
         while True:
-            raw = sys.stdin.readline()
-            if not raw:
-                return False
             try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
+                msg = self.transport.receive()
+            except EigenError:
                 continue
+            if msg is None:
+                return False
 
             if msg.get("method") != "approval_decision":
-                _emit(
+                self.transport.send(
                     {
                         "id": msg.get("id"),
                         "type": "result",
@@ -285,7 +269,7 @@ class Supervisor:
 
             params = msg.get("params") or {}
             if int(params.get("approval_id", -1)) != approval_id:
-                _emit(
+                self.transport.send(
                     {
                         "id": msg.get("id"),
                         "type": "result",
@@ -296,7 +280,7 @@ class Supervisor:
                 continue
 
             approved = bool(params.get("approved", False))
-            _emit({"id": msg.get("id"), "type": "result", "ok": True, "result": {"accepted": approved}})
+            self.transport.send({"id": msg.get("id"), "type": "result", "ok": True, "result": {"accepted": approved}})
             return approved
 
     def _cfg_from_payload(self, payload: dict) -> AppConfig:
@@ -324,15 +308,17 @@ class Supervisor:
             setattr(cfg, k, v)
         return cfg
 
-    def serve_stdio(self) -> int:
-        for raw in sys.stdin:
-            line = raw.strip()
-            if not line:
-                continue
+    def serve(self) -> int:
+        self.transport.open()
+        while True:
             try:
-                req = json.loads(line)
-            except json.JSONDecodeError:
-                _emit({"id": None, "type": "result", "ok": False, "error": "invalid JSON request"})
+                req = self.transport.receive()
+            except EigenError as e:
+                self.transport.send({"id": None, "type": "result", "ok": False, "error": str(e)})
+                continue
+            if req is None:
+                break
+            if not req:
                 continue
 
             rid = req.get("id")
@@ -343,33 +329,33 @@ class Supervisor:
                 if method == "start_session":
                     cfg = self._cfg_from_payload(params.get("config") or {})
                     self.backend.start_session(cfg, lambda n, i, _rid=rid: self._approval_callback(_rid, n, i))
-                    _emit({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "run_turn":
                     prompt = str(params.get("prompt", ""))
                     for event in self.backend.run_turn(prompt):
-                        _emit({"id": rid, "type": "event", "event": event})
-                    _emit({"id": rid, "type": "result", "ok": True, "result": {"done": True}})
+                        self.transport.send({"id": rid, "type": "event", "event": event})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"done": True}})
                 elif method == "clear_history":
                     self.backend.clear_history()
-                    _emit({"id": rid, "type": "result", "ok": True, "result": {"cleared": True}})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"cleared": True}})
                 elif method == "set_config":
                     cfg = self._cfg_from_payload(params.get("config") or {})
                     self.backend.update_config(cfg)
-                    _emit({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "status":
-                    _emit({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "models":
-                    _emit({"id": rid, "type": "result", "ok": True, "result": self.backend.list_models()})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": self.backend.list_models()})
                 elif method == "approval_decision":
-                    _emit({"id": rid, "type": "result", "ok": False, "error": "no pending approval"})
+                    self.transport.send({"id": rid, "type": "result", "ok": False, "error": "no pending approval"})
                 elif method == "shutdown":
                     self.backend.stop_session()
-                    _emit({"id": rid, "type": "result", "ok": True, "result": {"bye": True}})
+                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"bye": True}})
                     return 0
                 else:
-                    _emit({"id": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
+                    self.transport.send({"id": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
             except Exception as e:
-                _emit({"id": rid, "type": "result", "ok": False, "error": str(e)})
+                self.transport.send({"id": rid, "type": "result", "ok": False, "error": str(e)})
 
         return 0
 
@@ -393,7 +379,7 @@ def main(argv=None) -> int:
         return 2
 
     sup = Supervisor(_build_backend(args.backend))
-    return sup.serve_stdio()
+    return sup.serve()
 
 
 if __name__ == "__main__":

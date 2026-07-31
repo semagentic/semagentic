@@ -14,13 +14,14 @@ import subprocess
 import sys
 from typing import Optional
 
-from . import __version__
-from .config import AppConfig
-from .prompts import PRODUCT
-from .runtime.errors import EigenError
-from .runtime.providers import kind_from_model
-from .runtime.workspace_path import WorkspacePath
-from .startup_env import load_local_env_file
+from .. import __version__
+from ..config import AppConfig
+from ..prompts import PRODUCT
+from ..runtime.errors import EigenError
+from ..runtime.providers import kind_from_model
+from ..runtime.workspace_path import WorkspacePath
+from ..startup_env import load_local_env_file
+from ..supervisor.transport import ClientSideLocalTransport, Transport
 
 load_local_env_file()
 
@@ -74,7 +75,7 @@ def input_prompt(prompt: str) -> str:
 
 
 def _interactive_approver(name: str, input: dict) -> bool:
-    from .runtime.tools.bash import is_destructive
+    from ..runtime.tools.bash import is_destructive
 
     detail = ""
     if name == "Bash":
@@ -92,61 +93,40 @@ def _interactive_approver(name: str, input: dict) -> bool:
 
 
 class SupervisorClient:
-    def __init__(self, backend: str):
-        self.backend = backend
-        self._proc: Optional[subprocess.Popen] = None
+    def __init__(self, backend: Optional[str] = None, transport: Optional[Transport] = None):
+        self.transport = transport or ClientSideLocalTransport(backend or "container")
         self._seq = 0
         self._pending_approval_ids: set[int] = set()
 
     def start(self, cfg: AppConfig) -> dict:
-        if self._proc is not None and self._proc.poll() is None:
+        if self.transport.is_open():
             return self.status()
-
-        cmd = [sys.executable, "-m", "semagentic.supervisor", "--stdio", "--backend", self.backend]
-        self._proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            cwd=str(WorkspacePath.root),
-        )
+        self.transport.open()
         return self.request("start_session", {"config": asdict(cfg)})
 
     def close(self) -> None:
-        if self._proc is None:
+        if not self.transport.is_open():
             return
         try:
             self.request("shutdown", {})
         except Exception:
             pass
-        proc = self._proc
-        self._proc = None
-        if proc.poll() is None:
-            proc.terminate()
+        self.transport.close()
 
     def _next_id(self) -> int:
         self._seq += 1
         return self._seq
 
     def _send(self, payload: dict) -> None:
-        if self._proc is None or self._proc.stdin is None:
-            raise EigenError("supervisor is not running")
-        self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
-        self._proc.stdin.flush()
+        self.transport.send(payload)
 
     def _read(self) -> dict:
-        if self._proc is None or self._proc.stdout is None:
-            raise EigenError("supervisor is not running")
-        line = self._proc.stdout.readline()
-        if not line:
-            code = self._proc.poll() if self._proc else None
+        msg = self.transport.receive()
+        if msg is None:
+            proc = getattr(self.transport, "process", None)
+            code = proc.poll() if proc is not None else None
             raise EigenError(f"supervisor exited unexpectedly (exit={code})")
-        try:
-            return json.loads(line)
-        except json.JSONDecodeError as e:
-            raise EigenError(f"invalid supervisor response: {e}")
+        return msg
 
     def request(self, method: str, params: dict) -> dict:
         rid = self._next_id()

@@ -1,6 +1,6 @@
 """Entrypoint so ``python -m semagentic`` launches the CLI."""
 
-from .cli import main
+from .client.cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

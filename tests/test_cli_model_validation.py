@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import semagentic.cli as cli_mod  # noqa: E402
+import semagentic.client.cli as cli_mod  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
     ProviderKind,

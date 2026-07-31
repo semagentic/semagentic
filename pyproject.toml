@@ -14,15 +14,17 @@ keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
 dependencies = ["keyring>=25"]
 
 [project.scripts]
-semagentic = "semagentic.cli:main"
+semagentic = "semagentic.client.cli:main"
 
 [tool.setuptools]
 packages = [
 	"semagentic",
+	"semagentic.client",
 	"semagentic.gateway",
 	"semagentic.runtime",
 	"semagentic.runtime.providers",
 	"semagentic.runtime.tools",
+	"semagentic.supervisor",
 ]
 
 [tool.setuptools.package-data]
