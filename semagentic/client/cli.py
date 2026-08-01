@@ -1,0 +1,385 @@
+"""CLI - interactive REPL and one-shot entrypoint.
+
+The CLI is a thin client: it launches the supervisor, receives serialized
+runtime events, and renders them. It does not touch long-lived credentials.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+import os
+import subprocess
+import sys
+from typing import Optional
+
+from .. import __version__
+from ..config import AppConfig
+from ..prompts import PRODUCT
+from ..runtime.errors import EigenError
+from ..runtime.providers import kind_from_model
+from ..runtime.workspace_path import WorkspacePath
+from ..startup_env import load_local_env_file
+from ..supervisor.transport import ClientSideLocalTransport, Transport
+
+load_local_env_file()
+
+
+_USE_COLOR = sys.stdout.isatty()
+
+
+def _c(code: str, s: str) -> str:
+    return f"\x1b[{code}m{s}\x1b[0m" if _USE_COLOR else s
+
+
+DIM = lambda s: _c("2", s)
+BOLD = lambda s: _c("1", s)
+CYAN = lambda s: _c("36", s)
+GREEN = lambda s: _c("32", s)
+YELLOW = lambda s: _c("33", s)
+RED = lambda s: _c("31", s)
+
+
+BANNER = r"""
+   _____                                       __  _
+  / ___/___  ____ ___  ____  ____  ___  ____  / /_(_)____
+  \__ \/ _ \/ __ `__ \/ __ `/ __ `/ _ \/ __ \/ __/ / ___/
+ ___/ /  __/ / / / / / /_/ / /_/ /  __/ / / / /_/ / /__
+/____/\___/_/ /_/ /_/\__,_/\__, /\___/_/ /_/\__/_/____/
+                          /____/
+"""
+
+
+def _short_output(text: str, limit: int = 400) -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + DIM(f" … (+{len(text) - limit} chars)")
+
+
+def _compact_args(input: dict) -> str:
+    if not isinstance(input, dict):
+        return ""
+    bits = []
+    for k, v in input.items():
+        sv = str(v)
+        if len(sv) > 60:
+            sv = sv[:60] + "…"
+        bits.append(f"{k}={sv}")
+    return " ".join(bits)
+
+
+def input_prompt(prompt: str) -> str:
+    return input(prompt)
+
+
+def _interactive_approver(name: str, input: dict) -> bool:
+    from ..runtime.tools.bash import is_destructive
+
+    detail = ""
+    if name == "Bash":
+        cmd = input.get("command", "")
+        detail = f": {cmd}"
+        if is_destructive(cmd):
+            detail = ": " + RED(cmd) + YELLOW(" (looks destructive)")
+    elif "path" in input:
+        detail = f": {input['path']}"
+    try:
+        ans = input_prompt(YELLOW(f"⚠ approve {name}{detail}? [y/N] "))
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return ans.strip().lower() in ("y", "yes")
+
+
+class SupervisorClient:
+    def __init__(self, backend: Optional[str] = None, transport: Optional[Transport] = None):
+        self.transport = transport or ClientSideLocalTransport(backend or "container")
+        self._seq = 0
+        self._pending_approval_ids: set[int] = set()
+
+    def start(self, cfg: AppConfig) -> dict:
+        if self.transport.is_open():
+            return self.status()
+        self.transport.open()
+        return self.request("start_session", {"config": asdict(cfg)})
+
+    def close(self) -> None:
+        if not self.transport.is_open():
+            return
+        try:
+            self.request("shutdown", {})
+        except Exception:
+            pass
+        self.transport.close()
+
+    def _next_id(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _send(self, payload: dict) -> None:
+        self.transport.send(payload)
+
+    def _read(self) -> dict:
+        msg = self.transport.receive()
+        if msg is None:
+            proc = getattr(self.transport, "process", None)
+            code = proc.poll() if proc is not None else None
+            raise EigenError(f"supervisor exited unexpectedly (exit={code})")
+        return msg
+
+    def request(self, method: str, params: dict) -> dict:
+        rid = self._next_id()
+        self._send({"id": rid, "method": method, "params": params})
+        while True:
+            msg = self._read()
+            if msg.get("id") != rid:
+                continue
+            if msg.get("type") != "result":
+                continue
+            if not msg.get("ok", False):
+                raise EigenError(msg.get("error", f"supervisor {method} failed"))
+            return msg.get("result", {})
+
+    def send_approval(self, approval_id: int, approved: bool) -> None:
+        rid = self._next_id()
+        self._pending_approval_ids.add(rid)
+        self._send(
+            {
+                "id": rid,
+                "method": "approval_decision",
+                "params": {"approval_id": approval_id, "approved": bool(approved)},
+            }
+        )
+
+    def run_turn(self, prompt: str):
+        rid = self._next_id()
+        self._send({"id": rid, "method": "run_turn", "params": {"prompt": prompt}})
+        while True:
+            msg = self._read()
+            mid = msg.get("id")
+            if mid in self._pending_approval_ids and msg.get("type") == "result":
+                self._pending_approval_ids.discard(mid)
+                continue
+            if mid != rid:
+                continue
+            mtype = msg.get("type")
+            if mtype == "event":
+                yield msg.get("event", {})
+                continue
+            if mtype == "result":
+                if not msg.get("ok", False):
+                    raise EigenError(msg.get("error", "run_turn failed"))
+                return
+
+    def status(self) -> dict:
+        return self.request("status", {})
+
+
+def _run_turn(client: SupervisorClient, user_input: str, *, show_thinking: bool = False) -> None:
+    at_line_start = True
+    for ev in client.run_turn(user_input):
+        etype = ev.get("type")
+        if etype == "text_chunk":
+            text = str(ev.get("text", ""))
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            at_line_start = text.endswith("\n")
+        elif etype == "thinking_chunk":
+            if show_thinking:
+                text = str(ev.get("text", ""))
+                sys.stdout.write(DIM(text))
+                sys.stdout.flush()
+        elif etype == "tool_call":
+            if not at_line_start:
+                print()
+            print(CYAN(f"● {ev.get('name', '')}") + DIM(f" {_compact_args(ev.get('input', {}))}"))
+            at_line_start = True
+        elif etype == "tool_result":
+            tag = RED("✗") if bool(ev.get("is_error", False)) else GREEN("✓")
+            print(f"  {tag} " + DIM(_short_output(str(ev.get("output", "")))))
+            at_line_start = True
+        elif etype == "notice":
+            print(YELLOW(f"! {ev.get('text', '')}"))
+            at_line_start = True
+        elif etype == "turn_done":
+            if not at_line_start:
+                print()
+            usage = ev.get("usage") or {}
+            print(DIM(f"[{ev.get('stop_reason') or 'done'} · {usage.get('summary', '')}]"))
+        elif etype == "approval_request":
+            name = str(ev.get("tool_name", ""))
+            input_dict = ev.get("input") if isinstance(ev.get("input"), dict) else {}
+            approved = _interactive_approver(name, input_dict)
+            client.send_approval(int(ev.get("approval_id", 0)), approved)
+
+
+HELP = """\
+Commands:
+  /help                 show this help
+  /model [id]           show or switch the active model
+  /provider             show the active provider + credential status
+  /models               list models available from the active provider
+  /tools                list registered tools
+  /permissions [mode]   show or set permission mode (ask/auto/plan)
+  /history              show conversation length
+  /clear                clear conversation history
+  /quit, /exit          leave the REPL
+  ! <command>           run a shell command directly (no model round-trip)
+"""
+
+
+def _handle_slash(line: str, client: SupervisorClient, cfg: AppConfig) -> bool:
+    parts = line.strip().split(maxsplit=1)
+    cmd = parts[0]
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/quit", "/exit"):
+        return False
+    if cmd == "/help":
+        print(HELP)
+    elif cmd == "/clear":
+        client.request("clear_history", {})
+        print(DIM("history cleared."))
+    elif cmd == "/history":
+        status = client.status()
+        print(DIM(f"{status.get('history_messages', 0)} messages in history."))
+    elif cmd == "/tools":
+        status = client.status()
+        for name in status.get("tool_names", []):
+            print(f"  {GREEN('·')} {BOLD(name)}")
+    elif cmd == "/provider":
+        kind = kind_from_model(cfg.model)
+        print(f"  provider: {BOLD(kind.value)}  model: {cfg.model}")
+    elif cmd == "/models":
+        models = client.request("models", {})
+        print("\n".join("  " + m for m in models) if models else DIM("(none)"))
+    elif cmd == "/model":
+        if not arg:
+            print(f"  current model: {BOLD(cfg.model)}")
+        else:
+            cfg.model = arg
+            client.request("set_config", {"config": asdict(cfg)})
+            print(DIM(f"model → {arg} (provider: {kind_from_model(arg).value})"))
+    elif cmd == "/permissions":
+        if not arg:
+            print(f"  permissions: {BOLD(cfg.permissions)}")
+        elif arg in ("ask", "auto", "plan"):
+            cfg.permissions = arg
+            client.request("set_config", {"config": asdict(cfg)})
+            print(DIM(f"permissions → {arg}"))
+        else:
+            print(RED("mode must be one of: ask, auto, plan"))
+    else:
+        print(RED(f"unknown command: {cmd} (try /help)"))
+    return True
+
+
+def _shell_escape(command: str) -> None:
+    if not command:
+        return
+    try:
+        proc = subprocess.run(command, shell=True, cwd=str(WorkspacePath.root))
+        if proc.returncode != 0:
+            print(DIM(f"[exit {proc.returncode}]"))
+    except OSError as e:
+        print(RED(f"shell error: {e}"))
+
+
+def repl(cfg: AppConfig) -> int:
+    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
+    client = SupervisorClient(runtime_backend)
+    client.start(cfg)
+
+    print(CYAN(BANNER))
+    kind = kind_from_model(cfg.model)
+    print(f"  {PRODUCT} v{__version__}  ·  model {BOLD(cfg.model)}  ·  provider {kind.value}")
+    print(DIM(f"  cwd: {WorkspacePath.root}  ·  permissions: {cfg.permissions}"))
+    print(DIM("  type /help for commands, /quit to exit\n"))
+
+    try:
+        while True:
+            try:
+                line = input(BOLD("❯ "))
+            except EOFError:
+                print()
+                break
+            except KeyboardInterrupt:
+                print(DIM("  (^C — /quit to exit)"))
+                continue
+
+            if not line.strip():
+                continue
+            if line.startswith("!"):
+                _shell_escape(line[1:].strip())
+                continue
+            if line.startswith("/"):
+                if not _handle_slash(line, client, cfg):
+                    break
+                continue
+
+            try:
+                _run_turn(client, line)
+            except KeyboardInterrupt:
+                print(DIM("\n  (turn interrupted)"))
+            except EigenError as e:
+                print(RED(f"error: {e}"))
+        return 0
+    finally:
+        client.close()
+
+
+def one_shot(cfg: AppConfig, prompt: str) -> int:
+    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
+    client = SupervisorClient(runtime_backend)
+    client.start(cfg)
+    try:
+        try:
+            _run_turn(client, prompt)
+        except EigenError as e:
+            print(RED(f"error: {e}"), file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        client.close()
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="semagentic",
+        description="Python port of a core agent engine (CLI).",
+    )
+    parser.add_argument("-p", "--prompt", help="run a single turn non-interactively and exit")
+    parser.add_argument("-m", "--model", help="model id (routes provider by prefix)")
+    parser.add_argument("--cli", action="store_true", help="force interactive REPL (default)")
+    parser.add_argument("--permissions", choices=["ask", "auto", "plan"], help="permission mode")
+    parser.add_argument("-C", "--cwd", help="working directory (sandbox root)")
+    parser.add_argument("--max-tokens", type=int, help="max output tokens")
+    parser.add_argument("--thinking-budget", type=int, help="enable extended thinking budget")
+    parser.add_argument(
+        "--runtime-backend",
+        choices=["local", "container"],
+        default=None,
+        help="runtime sandbox backend used by supervisor",
+    )
+    parser.add_argument("--version", action="version", version=f"semagentic {__version__}")
+    args = parser.parse_args(argv)
+
+    cfg = AppConfig.load(cwd=args.cwd or None)
+    cfg.apply_cli_overrides(
+        model=args.model,
+        permissions=args.permissions,
+        max_tokens=args.max_tokens,
+        thinking_budget=args.thinking_budget,
+    )
+    WorkspacePath.set_root(cfg.working_dir)
+    if args.runtime_backend:
+        os.environ["AGENT_RUNTIME_BACKEND"] = args.runtime_backend
+
+    if args.prompt:
+        return one_shot(cfg, args.prompt)
+    return repl(cfg)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

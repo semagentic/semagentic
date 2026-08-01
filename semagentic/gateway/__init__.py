@@ -6,7 +6,11 @@ workspace-local tools.
 
 from __future__ import annotations
 
-from .. import ToolRegistry
+from ..runtime.tools import ToolRegistry
+
+from .proxy import GatewayProxy, ProxyDecision
+
+__all__ = ["GatewayProxy", "ProxyDecision", "default"]
 
 
 def default() -> ToolRegistry:

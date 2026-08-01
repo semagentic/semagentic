@@ -7,15 +7,12 @@ DeepSeek, etc. Default base URL ``http://localhost:11434``, no auth.
 Ollama's ``/api/chat`` streams newline-delimited JSON objects, each with a
 ``message`` fragment and a ``done`` flag. Tool calls arrive on the structured
 ``message.tool_calls`` channel where ``function.arguments`` is already a JSON
-object (not a string). Smaller models sometimes emit a tool call as a JSON
-blob inside ``content`` instead — we recover those with a fenced-``json`` /
-bare-object heuristic.
+object (not a string).
 """
 
 from __future__ import annotations
 
 import json
-import re
 from typing import Iterator, List
 
 from ..types import (
@@ -41,7 +38,10 @@ from . import (
     Usage,
     strip_prefix,
 )
-from ._http import post_json, post_stream
+from .requester import HttpRequester
+
+
+_requester = HttpRequester()
 
 
 class OllamaProvider(Provider):
@@ -50,7 +50,6 @@ class OllamaProvider(Provider):
 
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
-        self._tool_names: set[str] = set()
 
     # -- wire translation ---------------------------------------------------
 
@@ -104,7 +103,6 @@ class OllamaProvider(Provider):
 
     def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
         model = strip_prefix(req.model)
-        self._tool_names = {t.name for t in req.tools}
         body = {
             "model": model,
             "messages": self._messages_to_wire(req.messages, req.system),
@@ -123,11 +121,10 @@ class OllamaProvider(Provider):
         url = f"{self.base_url}/api/chat"
         usage = Usage()
         stop_reason = None
-        content_accum: list[str] = []
         emitted_structured_tool = False
         yield MessageStart(model=model)
 
-        for line in post_stream(url, {}, body):
+        for line in _requester.post_stream(url, {}, body):
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:
@@ -151,52 +148,19 @@ class OllamaProvider(Provider):
 
             content = msg.get("content", "")
             if content:
-                content_accum.append(content)
                 yield TextDelta(text=content)
 
             if ev.get("done"):
                 usage.input_tokens = int(ev.get("prompt_eval_count", 0) or 0)
                 usage.output_tokens = int(ev.get("eval_count", 0) or 0)
                 stop_reason = ev.get("done_reason") or "stop"
-                # Fallback: recover a tool call the model emitted as JSON text.
-                if not emitted_structured_tool:
-                    recovered = _recover_tool_from_text("".join(content_accum), self._tool_names)
-                    if recovered is not None:
-                        name, args = recovered
-                        yield ToolUseStart(id="call_0", name=name)
-                        yield ToolUseDelta(partial_json=json.dumps(args))
-                        yield ContentBlockStop()
-                        stop_reason = "tool_use"
                 if stop_reason == "stop":
                     stop_reason = "tool_use" if emitted_structured_tool else "end_turn"
                 yield MessageStop(stop_reason=stop_reason, usage=usage)
                 break
 
     def list_models(self) -> List[str]:
-        data = post_json(f"{self.base_url}/api/tags", {}, method="GET")
+        data = _requester.post_json(f"{self.base_url}/api/tags", {}, method="GET")
         return sorted(m["name"] for m in data.get("models", []))
 
 
-_FENCED = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
-
-
-def _recover_tool_from_text(text: str, tool_names: set[str]):
-    """Recognise a tool call a small model emitted as a JSON blob in the
-    content stream instead of via the structured channel. Returns
-    ``(name, arguments)`` or ``None``."""
-    text = text.strip()
-    if not text:
-        return None
-    candidates = _FENCED.findall(text)
-    if not candidates and text.startswith("{") and text.endswith("}"):
-        candidates = [text]
-    for cand in candidates:
-        try:
-            obj = json.loads(cand)
-        except json.JSONDecodeError:
-            continue
-        name = obj.get("name")
-        args = obj.get("arguments", obj.get("input", {}))
-        if name in tool_names and isinstance(args, dict):
-            return name, args
-    return None

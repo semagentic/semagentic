@@ -1,0 +1,134 @@
+"""Tests for the supervisor transport abstraction."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from semagentic.client.cli import SupervisorClient  # noqa: E402
+from semagentic.config import AppConfig  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.supervisor import SandboxBackend, SessionStatus, Supervisor  # noqa: E402
+from semagentic.supervisor.transport import Transport  # noqa: E402
+
+
+class ScriptedTransport(Transport):
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.sent = []
+        self.opened = False
+        self.closed = False
+
+    def open(self) -> None:
+        self.opened = True
+
+    def is_open(self) -> bool:
+        return self.opened and not self.closed
+
+    def send(self, payload: dict) -> None:
+        self.sent.append(payload)
+
+    def receive(self):
+        if not self.responses:
+            return None
+        return self.responses.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeBackend(SandboxBackend):
+    def __init__(self):
+        self.started = False
+        self.stopped = False
+        self.prompts = []
+
+    def start_session(self, cfg: AppConfig, approver):
+        self.started = True
+
+    def run_turn(self, prompt: str):
+        self.prompts.append(prompt)
+        yield {"type": "notice", "text": "turn"}
+
+    def stop_session(self) -> None:
+        self.stopped = True
+
+    def clear_history(self) -> None:
+        return None
+
+    def update_config(self, cfg: AppConfig) -> None:
+        return None
+
+    def status(self) -> SessionStatus:
+        return SessionStatus(
+            model="fake",
+            permissions="ask",
+            provider_kind="openai",
+            history_messages=0,
+            tool_names=["Read"],
+        )
+
+    def list_models(self) -> list[str]:
+        return ["fake"]
+
+
+def test_supervisor_client_uses_transport_contract():
+    transport = ScriptedTransport(
+        [
+            {"id": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
+            {"id": 2, "type": "event", "event": {"type": "notice", "text": "hello"}},
+            {"id": 2, "type": "result", "ok": True, "result": {"done": True}},
+            {"id": 3, "type": "result", "ok": True, "result": {"bye": True}},
+        ]
+    )
+    client = SupervisorClient(transport=transport)
+
+    cfg = AppConfig.load()
+    assert client.start(cfg) == {"model": "fake"}
+    events = list(client.run_turn("hi"))
+    assert events == [{"type": "notice", "text": "hello"}]
+    client.close()
+
+    assert transport.opened is True
+    assert transport.closed is True
+    assert [msg["method"] for msg in transport.sent] == ["start_session", "run_turn", "shutdown"]
+
+
+def test_supervisor_serve_uses_transport_contract():
+    transport = ScriptedTransport(
+        [
+            {"id": 1, "method": "start_session", "params": {"config": {}}},
+            {"id": 2, "method": "run_turn", "params": {"prompt": "hello"}},
+            {"id": 3, "method": "shutdown", "params": {}},
+        ]
+    )
+    backend = FakeBackend()
+
+    code = Supervisor(backend, transport=transport).serve()
+
+    assert code == 0
+    assert transport.opened is True
+    assert backend.started is True
+    assert backend.prompts == ["hello"]
+    assert backend.stopped is True
+    assert transport.sent == [
+        {"id": 1, "type": "result", "ok": True, "result": {"model": "fake", "permissions": "ask", "provider_kind": "openai", "history_messages": 0, "tool_names": ["Read"]}},
+        {"id": 2, "type": "event", "event": {"type": "notice", "text": "turn"}},
+        {"id": 2, "type": "result", "ok": True, "result": {"done": True}},
+        {"id": 3, "type": "result", "ok": True, "result": {"bye": True}},
+    ]
+
+
+def test_supervisor_client_raises_on_transport_eof():
+    transport = ScriptedTransport([])
+    client = SupervisorClient(transport=transport)
+    transport.open()
+
+    try:
+        client.request("status", {})
+    except EigenError as e:
+        assert "supervisor exited unexpectedly" in str(e)
+    else:
+        raise AssertionError("expected request failure on EOF")

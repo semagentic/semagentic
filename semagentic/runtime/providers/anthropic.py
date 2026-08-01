@@ -15,7 +15,6 @@ import os
 from typing import Iterator, List
 
 from ..errors import ProviderError
-from ..secrets import get_secret, SecretStoreError, secret_name_from_env
 from ..types import (
     Image,
     Message,
@@ -39,22 +38,22 @@ from . import (
     ToolUseStart,
     Usage,
 )
-from ._http import post_json, post_stream
+from ...secrets import get_secret
+from .requester import HttpRequester
 
 API_VERSION = "2023-06-01"
 DEFAULT_BASE_URL = "https://api.anthropic.com"
+
+_requester = HttpRequester()
 
 
 class AnthropicProvider(Provider):
     kind = ProviderKind.ANTHROPIC
 
-    def __init__(self, api_key: str | None = None, base_url: str | None = None):
-        if api_key is None:
-            try:
-                api_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
-            except SecretStoreError:
-                api_key = ""
-        self.api_key = api_key
+    def __init__(self, base_url: str | None = None):
+        # Keep provider startup side-effect free: resolve secrets lazily
+        # only when an authenticated Anthropic request is executed.
+        self.api_key: str | None = None
         self.base_url = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
@@ -92,13 +91,20 @@ class AnthropicProvider(Provider):
         return out
 
     def _headers(self) -> dict:
-        if not self.api_key:
-            raise ProviderError("ANTHROPIC_API_KEY is not set")
-        return {
-            "x-api-key": self.api_key,
+        headers = {
             "anthropic-version": API_VERSION,
             "accept": "text/event-stream",
         }
+
+        if self.base_url.startswith("http://localhost") or self.base_url.startswith("https://localhost"):
+            return headers
+
+        api_key = get_secret("anthropic_api_key")
+        if not api_key:
+            raise ProviderError("Anthropic API key not configured; expected ANTHROPIC_API_KEY")
+
+        headers["x-api-key"] = api_key
+        return headers
 
     # -- streaming ----------------------------------------------------------
 
@@ -122,7 +128,7 @@ class AnthropicProvider(Provider):
         usage = Usage()
         stop_reason = None
 
-        for line in post_stream(url, self._headers(), body):
+        for line in _requester.post_stream(url, self._headers(), body):
             if not line.startswith("data:"):
                 continue
             payload = line[len("data:"):].strip()
@@ -177,7 +183,7 @@ class AnthropicProvider(Provider):
 
     def list_models(self) -> List[str]:
         try:
-            data = post_json(f"{self.base_url}/v1/models", self._headers(), method="GET")
+            data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET")
             return sorted(m["id"] for m in data.get("data", []))
         except Exception as e:
             raise ProviderError(str(e))

@@ -1,17 +1,16 @@
 """Keychain-backed secret storage.
 
 API keys live in the OS keychain rather than env vars. This module provides a
-small wrapper around ``keyring`` plus a migration helper that can import any
-legacy environment variables once.
+small wrapper around ``keyring``.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Mapping, Optional
+from typing import Optional
 
-from .errors import EigenError
+from .runtime.errors import EigenError
 
 try:
     import keyring
@@ -28,6 +27,9 @@ except ImportError as e:  # pragma: no cover - dependency missing is a setup bug
 
 SERVICE_NAME = "semagentic"
 
+# Central registry of secret names used by the keychain backend.
+# The keys are the environment variable names used by the app, and the values
+# are the corresponding secret names stored in the OS keychain.
 SECRET_NAMES = {
     "ANTHROPIC_API_KEY": "anthropic_api_key",
     "OPENAI_API_KEY": "openai_api_key",
@@ -61,20 +63,6 @@ class Secret(ABC):
             return bool(self.get(secret_name))
         except SecretStoreError:
             return False
-
-
-def secret_name_from_env(env_name: str) -> str:
-    try:
-        return SECRET_NAMES[env_name]
-    except KeyError as e:
-        raise KeyError(f"unknown secret env name: {env_name}") from e
-
-
-def env_name_from_secret(secret_name: str) -> str:
-    for env_name, stored_name in SECRET_NAMES.items():
-        if stored_name == secret_name:
-            return env_name
-    raise KeyError(f"unknown secret name: {secret_name}")
 
 
 def _get_keyring():
@@ -142,16 +130,6 @@ def set_secret(secret_name: str, value: str) -> None:
 
 def delete_secret(secret_name: str) -> None:
     _secret_backend.delete(secret_name)
-
-
-def import_env_secrets(environ: Mapping[str, str]) -> list[str]:
-    imported = []
-    for env_name, secret_name in SECRET_NAMES.items():
-        value = environ.get(env_name)
-        if value:
-            set_secret(secret_name, value)
-            imported.append(env_name)
-    return imported
 
 
 @dataclass

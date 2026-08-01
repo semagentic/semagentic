@@ -2,4 +2,4 @@
 
 from __future__ import annotations
 
-from .gateway.search import WebSearchTool
+from ...gateway.search import WebSearchTool

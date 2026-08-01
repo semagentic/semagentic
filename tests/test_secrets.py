@@ -1,4 +1,4 @@
-"""Tests for keychain-backed secrets and migration helpers."""
+"""Tests for keychain-backed secrets."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.secrets as secrets_mod  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
-from semagentic.providers import ProviderKind  # noqa: E402
+from semagentic.runtime.providers import ProviderKind  # noqa: E402
 
 
 class FakeKeyring:
@@ -47,22 +47,6 @@ class MemorySecret(secrets_mod.Secret):
 
     def delete(self, secret_name: str) -> None:
         self.data.pop(secret_name, None)
-
-
-def test_import_env_secrets_writes_to_keychain():
-    old, fake = _swap_keyring()
-    try:
-        imported = secrets_mod.import_env_secrets(
-            {
-                "ANTHROPIC_API_KEY": "a",
-                "OPENAI_API_KEY": "o",
-            }
-        )
-        assert imported == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
-        assert fake.get_password(secrets_mod.SERVICE_NAME, "anthropic_api_key") == "a"
-        assert fake.get_password(secrets_mod.SERVICE_NAME, "openai_api_key") == "o"
-    finally:
-        secrets_mod.keyring = old
 
 
 def test_provider_kind_uses_keychain_for_credentials():
@@ -109,7 +93,6 @@ def test_secret_backend_can_be_swapped_without_changing_callers():
 
 
 if __name__ == "__main__":
-    test_import_env_secrets_writes_to_keychain()
     test_provider_kind_uses_keychain_for_credentials()
     test_appconfig_does_not_load_dotenv_secrets()
     test_secret_backend_can_be_swapped_without_changing_callers()

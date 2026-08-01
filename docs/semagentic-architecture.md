@@ -534,11 +534,11 @@ start.
 
 All of these belong to the user, not to you.
 
-| Secret | Needed by | Never seen by | Storage (local) | Storage (remote) |
-|---|---|---|---|---|
-| LLM API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) | egress proxy | agent runtime, client | OS keychain → proxy env | the user's own secret store |
-| Search keys (`TAVILY_API_KEY`, `BRAVE_*`, `SERPAPI_*`) | tool gateway | agent runtime, client | OS keychain → gateway | same |
-| SaaS OAuth tokens (Drive, Slack…) | tool gateway | agent runtime, client | OS keychain, encrypted at rest | same |
+| Secret | Needed by | Loaded by | Never seen by | Storage (local) | Storage (remote) |
+|---|---|---|---|---|---|
+| LLM API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) | egress proxy | proxy process (later), supervisor only as a temporary stopgap | agent runtime, client | OS keychain → proxy env | the user's own secret store |
+| Search keys (`TAVILY_API_KEY`, `BRAVE_*`, `SERPAPI_*`) | tool gateway | gateway process | agent runtime, client | OS keychain → gateway | same |
+| SaaS OAuth tokens (Drive, Slack…) | tool gateway | gateway process | agent runtime, client | OS keychain, encrypted at rest | same |
 | Session token | client + agent runtime | — | minted per session, TTL ≤ session | same |
 
 **Credentials are held per user but granted per agent.** The keychain entry belongs to
@@ -549,8 +549,9 @@ before it mints anything (§4.5).
 
 **Use the OS keychain, not `.env`.** macOS Keychain, Windows Credential Manager, and
 libsecret on Linux all give you per-user encryption at rest for free, and none of them
-are readable by a stray `cat`. The runtime stores API keys in the keychain, and any
-developer-only import flow should live in a standalone tool rather than the core CLI.
+are readable by a stray `cat`. The CLI should not read long-lived secrets at all.
+The supervisor may load them as a temporary stopgap until the proxy and gateway own
+their respective secret stores.
 
 ### 4.3 The sandbox environment — complete list
 
@@ -573,7 +574,8 @@ The agent runtime must call the LLM, but must not hold the key. Two options:
 
 **(a) Proxy header injection — recommended.** The agent sends the request with no
 `Authorization` header. Squid/Envoy matches `api.anthropic.com` and injects the key on
-the way out.
+the way out. The proxy process is the one that loads the LLM key from the secret store;
+the runtime never sees it and the CLI should not either.
 
 - `providers/` barely changes — it already routes through `HTTPS_PROXY`
 - the key exists only in the proxy's process
