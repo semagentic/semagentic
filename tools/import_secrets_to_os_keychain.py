@@ -19,7 +19,12 @@ from semagentic.startup_env import load_local_env_file, parse_env_file
 
 load_local_env_file()
 
-from semagentic.secrets import SECRET_NAMES, SecretStoreError, set_secret
+from semagentic.secrets import (
+    SECRET_NAMES,
+    SecretStoreError,
+    secret_name_from_env,
+    set_secret,
+)
 
 
 def format_secret_store_error(error: SecretStoreError) -> str:
@@ -61,7 +66,8 @@ def main() -> int:
     imported = []
     missing = []
     try:
-        for env_name, secret_name in SECRET_NAMES.items():
+        for env_name in SECRET_NAMES:
+            secret_name = secret_name_from_env(env_name)
             value = values.get(env_name)
             if value:
                 if not args.dry_run:

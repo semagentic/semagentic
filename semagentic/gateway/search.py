@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import List
 
 from ..runtime.errors import ToolError
-from ..secrets import SECRET_NAMES, get_secret, SecretStoreError
+from ..secrets import get_secret, secret_name_from_env, SecretStoreError
 from ..runtime.tools import Tool, opt_int, req_str
 
 DEFAULT_MAX_RESULTS = 5
@@ -107,7 +107,7 @@ class WebSearchTool(Tool):
     def _resolve_candidates(self, engine: str) -> List[_Backend]:
         def read_secret(env_name: str) -> str:
             try:
-                return (get_secret(SECRET_NAMES[env_name]) or "").strip()
+                return (get_secret(secret_name_from_env(env_name)) or "").strip()
             except SecretStoreError:
                 if engine in ("", "auto"):
                     return ""

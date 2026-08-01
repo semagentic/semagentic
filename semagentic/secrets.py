@@ -39,6 +39,20 @@ SECRET_NAMES = {
 }
 
 
+def secret_name_from_env(env_name: str) -> str:
+    try:
+        return SECRET_NAMES[env_name]
+    except KeyError as e:
+        raise KeyError(f"unknown secret env name: {env_name}") from e
+
+
+def env_name_from_secret(secret_name: str) -> str:
+    for env_name, stored_name in SECRET_NAMES.items():
+        if stored_name == secret_name:
+            return env_name
+    raise KeyError(f"unknown secret name: {secret_name}")
+
+
 class SecretStoreError(EigenError):
     """Raised when the OS keychain cannot be accessed."""
 
