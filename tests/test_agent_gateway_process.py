@@ -81,11 +81,11 @@ def test_agent_websearch_uses_gateway_process_path():
             system="test",
             model="fake",
             permissions="auto",
-            approver=lambda n, i: True,
+            approver=lambda _rid, _n, _i: True,
         )
 
         try:
-            events = list(agent.run("search web"))
+            events = list(agent.run(1, "search web"))
             results = [e for e in events if isinstance(e, ToolResultEvent)]
             done = [e for e in events if isinstance(e, TurnDone)]
             assert results and results[0].name == "WebSearch"

@@ -2,20 +2,6 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "CLI (vLLM Qwen)",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
-      "module": "semagentic",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "--model",
-        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4"
-      ],
-      "console": "integratedTerminal",
-      "justMyCode": true
-    },
-    {
       "name": "CLI (OpenAI)",
       "type": "debugpy",
       "request": "launch",
@@ -27,6 +13,22 @@
         "gpt-5.6-luna"
       ],
       "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "CLI (vLLM Qwen)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "module": "semagentic",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "--model",
+        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4"
+      ],
+      "console": "integratedTerminal",
+      "redirectOutput": false,
       "justMyCode": true
     },
     {
@@ -36,7 +38,11 @@
       "python": "${workspaceFolder}/.venv/bin/python",
       "program": "${file}",
       "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
       "console": "integratedTerminal",
+      "redirectOutput": false,
       "justMyCode": true
     },
     {
@@ -51,7 +57,11 @@
         "-q",
         "-s"
       ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
       "console": "integratedTerminal",
+      "redirectOutput": false,
       "justMyCode": true
     },
     {
@@ -68,7 +78,11 @@
         "-q",
         "-s"
       ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
       "console": "integratedTerminal",
+      "redirectOutput": false,
       "justMyCode": true
     },
     {
@@ -84,7 +98,11 @@
         "-p",
         "list the python files here and summarize agent.py"
       ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
       "console": "integratedTerminal",
+      "redirectOutput": false,
       "justMyCode": true
     },
     {
@@ -98,7 +116,11 @@
         "-p",
         "list the python files here and summarize agent.py"
       ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
       "console": "integratedTerminal",
+      "redirectOutput": false,
       "justMyCode": true
     }
   ]

@@ -144,6 +144,8 @@ class OpenAIProvider(Provider):
         stop_reason = None
         emitted_structured_tool = False
         call_state: dict[str, dict] = {}
+        emitted_tool_call_keys: set[str] = set()
+        emitted_tool_signatures: dict[str, int] = {}
         yield MessageStart(model=model)
 
         for line in _requester.post_stream(url, self._headers(), body):
@@ -209,10 +211,14 @@ class OpenAIProvider(Provider):
                     if args and not st["args_parts"]:
                         st["args_parts"].append(str(args))
                     if not st["emitted"]:
-                        for out_ev in _finalize_function_call_events(st):
+                        for out_ev in _emit_function_call_once(
+                            st,
+                            emitted_tool_call_keys,
+                            emitted_tool_signatures,
+                            "stream",
+                        ):
                             yield out_ev
-                        st["emitted"] = True
-                        emitted_structured_tool = True
+                            emitted_structured_tool = True
                 continue
 
             if et == "response.output_item.done":
@@ -222,10 +228,14 @@ class OpenAIProvider(Provider):
                     if not st["args_parts"] and item.get("arguments"):
                         st["args_parts"].append(str(item.get("arguments") or ""))
                     if not st["emitted"]:
-                        for out_ev in _finalize_function_call_events(st):
+                        for out_ev in _emit_function_call_once(
+                            st,
+                            emitted_tool_call_keys,
+                            emitted_tool_signatures,
+                            "stream",
+                        ):
                             yield out_ev
-                        st["emitted"] = True
-                        emitted_structured_tool = True
+                            emitted_structured_tool = True
                 continue
 
             if et in ("response.completed", "response.incomplete"):
@@ -238,10 +248,14 @@ class OpenAIProvider(Provider):
                         if not st["args_parts"] and item.get("arguments"):
                             st["args_parts"].append(str(item.get("arguments") or ""))
                         if not st["emitted"]:
-                            for out_ev in _finalize_function_call_events(st):
+                            for out_ev in _emit_function_call_once(
+                                st,
+                                emitted_tool_call_keys,
+                                emitted_tool_signatures,
+                                "completed",
+                            ):
                                 yield out_ev
-                            st["emitted"] = True
-                            emitted_structured_tool = True
+                                emitted_structured_tool = True
 
                 stop_reason = _map_responses_stop_reason(response, emitted_structured_tool)
                 continue
@@ -304,6 +318,62 @@ def _apply_responses_usage(usage: Usage, payload: dict) -> None:
     details = payload.get("output_tokens_details") or {}
     if "reasoning_tokens" in details:
         usage.reasoning_output_tokens = int(details.get("reasoning_tokens") or 0)
+
+
+def _tool_call_dedupe_key(state: dict) -> str | None:
+    call_id = str(state.get("call_id") or "").strip()
+    if call_id:
+        return f"call_id:{call_id}"
+
+    name = str(state.get("name") or "").strip()
+    args = "".join(state.get("args_parts") or []).strip() or "{}"
+    if name:
+        return f"sig:{name}:{args}"
+    return None
+
+
+def _tool_call_signature(state: dict) -> str | None:
+    name = str(state.get("name") or "").strip()
+    if not name:
+        return None
+
+    args_raw = "".join(state.get("args_parts") or []).strip() or "{}"
+    try:
+        parsed = json.loads(args_raw)
+        args_norm = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    except json.JSONDecodeError:
+        args_norm = args_raw
+    return f"{name}:{args_norm}"
+
+
+def _emit_function_call_once(
+    state: dict,
+    emitted_keys: set[str],
+    emitted_signatures: dict[str, int],
+    source: str,
+) -> list[ProviderEvent]:
+    call_id = str(state.get("call_id") or "")
+    sig = _tool_call_signature(state)
+
+    # Some OpenAI-compatible backends replay the same call in
+    # response.completed with a chatcmpl-tool-* id after a streamed call_* id.
+    if source == "completed" and call_id.startswith("chatcmpl-tool-") and sig:
+        if emitted_signatures.get(sig, 0) > 0:
+            state["emitted"] = True
+            return []
+
+    key = _tool_call_dedupe_key(state)
+    if key and key in emitted_keys:
+        state["emitted"] = True
+        return []
+
+    out = _finalize_function_call_events(state)
+    state["emitted"] = True
+    if key:
+        emitted_keys.add(key)
+    if sig:
+        emitted_signatures[sig] = emitted_signatures.get(sig, 0) + 1
+    return out
 
 
 def _seed_function_call_state(state: dict[str, dict], item: dict) -> dict:

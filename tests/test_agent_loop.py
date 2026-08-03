@@ -84,7 +84,7 @@ class ContextAwareProvider(Provider):
 
 
 def _collect(agent, prompt):
-    events = list(agent.run(prompt))
+    events = list(agent.run(1, prompt))
     text = "".join(e.text for e in events if isinstance(e, TextChunk))
     tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
     done = [e for e in events if isinstance(e, TurnDone)]
@@ -129,7 +129,7 @@ def test_write_then_read_cycle():
             system="test",
             model="fake",
             permissions="auto",            # auto-approve Write
-            approver=lambda n, i: True,
+            approver=lambda _rid, _n, _i: True,
         )
 
         text, tool_results, done = _collect(agent, "make a note and read it")
@@ -172,7 +172,7 @@ def test_denied_mutation_is_reported_to_model():
             system="test",
             model="fake",
             permissions="ask",
-            approver=lambda n, i: False,   # deny everything
+            approver=lambda _rid, _n, _i: False,   # deny everything
         )
         _, tool_results, done = _collect(agent, "write a file")
         assert tool_results[0].is_error
@@ -204,7 +204,7 @@ def test_sandbox_blocks_escape():
             system="test",
             model="fake",
             permissions="auto",
-            approver=lambda n, i: True,
+            approver=lambda _rid, _n, _i: True,
         )
         _, tool_results, _ = _collect(agent, "read the password file")
         assert tool_results[0].is_error
@@ -226,7 +226,7 @@ def test_context_overflow_triggers_compaction_and_retry():
             system="test",
             model="fake",
             permissions="auto",
-            approver=lambda n, i: True,
+            approver=lambda _rid, _n, _i: True,
             max_history_messages=10,
             max_history_chars=600,
             context_overflow_retries=1,
@@ -238,7 +238,7 @@ def test_context_overflow_triggers_compaction_and_retry():
                 Message.user(f"old-message-{i}: " + ("x" * 80))
             )
 
-        events = list(agent.run("latest request"))
+        events = list(agent.run(1, "latest request"))
         text = "".join(e.text for e in events if isinstance(e, TextChunk))
         notices = [e.text for e in events if isinstance(e, Notice)]
 
@@ -277,11 +277,11 @@ def test_context_budget_adapts_from_model_metadata():
         system="test",
         model="fake",
         permissions="auto",
-        approver=lambda n, i: True,
+        approver=lambda _rid, _n, _i: True,
         max_history_chars=120_000,
     )
 
-    events = list(agent.run("hello"))
+    events = list(agent.run(1, "hello"))
     notices = [e.text for e in events if isinstance(e, Notice)]
     assert any("adapted history budget" in n for n in notices)
     assert agent.context_manager.max_history_chars > 120_000

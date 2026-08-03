@@ -48,7 +48,7 @@ class FakeBackend(SandboxBackend):
     def start_session(self, cfg: AppConfig, approver):
         self.started = True
 
-    def run_turn(self, prompt: str):
+    def run_turn(self, rid: int, prompt: str):
         self.prompts.append(prompt)
         yield {"type": "notice", "text": "turn"}
 
@@ -94,6 +94,20 @@ def test_supervisor_client_uses_transport_contract():
     assert transport.opened is True
     assert transport.closed is True
     assert [msg["method"] for msg in transport.sent] == ["start_session", "run_turn", "shutdown"]
+
+
+def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
+    transport = ScriptedTransport(
+        [
+            {"id": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
+            {"id": 2, "type": "result", "ok": True, "result": {"bye": True}},
+        ]
+    )
+
+    client = SupervisorClient(transport=transport)
+    cfg = AppConfig.load()
+    client.start(cfg)
+    client.close()
 
 
 def test_supervisor_serve_uses_transport_contract():

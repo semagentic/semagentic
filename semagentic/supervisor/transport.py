@@ -8,6 +8,7 @@ import sys
 from abc import ABC, abstractmethod
 from typing import IO, Optional
 
+from ..logger import log_message
 from ..runtime.errors import EigenError
 from ..runtime.workspace_path import WorkspacePath
 
@@ -56,7 +57,7 @@ class ClientSideLocalTransport(Transport):
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=None,
                 text=True,
                 bufsize=1,
                 cwd=self.cwd or str(WorkspacePath.root),
@@ -71,6 +72,7 @@ class ClientSideLocalTransport(Transport):
         if self._proc is None or self._proc.stdin is None:
             raise EigenError("supervisor transport is not connected")
         try:
+            log_message("cli", "supervisor", payload, "send")
             self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -83,7 +85,9 @@ class ClientSideLocalTransport(Transport):
         if not line:
             return None
         try:
-            return json.loads(line)
+            payload = json.loads(line)
+            log_message("supervisor", "cli", payload, "receive")
+            return payload
         except json.JSONDecodeError as e:
             raise EigenError(f"invalid supervisor response: {e}")
 
@@ -117,6 +121,7 @@ class ServerSideLocalTransport(Transport):
         return True
 
     def send(self, payload: dict) -> None:
+        log_message("supervisor", "cli", payload, "send")
         self.writer.write(json.dumps(payload, ensure_ascii=True) + "\n")
         self.writer.flush()
 
@@ -125,7 +130,9 @@ class ServerSideLocalTransport(Transport):
         if not raw:
             return None
         try:
-            return json.loads(raw)
+            payload = json.loads(raw)
+            log_message("cli", "supervisor", payload, "receive")
+            return payload
         except json.JSONDecodeError as e:
             raise EigenError(f"invalid JSON request: {e}")
 

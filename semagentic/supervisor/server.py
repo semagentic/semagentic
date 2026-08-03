@@ -72,7 +72,7 @@ def serialize_agent_event(ev) -> dict:
     return {"type": "unknown", "repr": repr(ev)}
 
 
-ApprovalHandler = Callable[[str, dict], bool]
+ApprovalHandler = Callable[[int, str, dict], bool]
 
 
 @dataclass
@@ -90,7 +90,7 @@ class SandboxBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def run_turn(self, prompt: str) -> Iterator[dict]:
+    def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         raise NotImplementedError
 
     @abstractmethod
@@ -140,10 +140,10 @@ class LocalSandboxBackend(SandboxBackend):
             gateway_registry=self.gateway_registry,
         )
 
-    def run_turn(self, prompt: str) -> Iterator[dict]:
+    def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         if self.agent is None:
             raise EigenError("session not started")
-        for ev in self.agent.run(prompt):
+        for ev in self.agent.run(rid, prompt):
             yield serialize_agent_event(ev)
 
     def stop_session(self) -> None:
@@ -209,7 +209,7 @@ class ContainerSandboxBackend(SandboxBackend):
     def start_session(self, cfg: AppConfig, approver: ApprovalHandler) -> None:
         raise EigenError("container backend is not implemented yet")
 
-    def run_turn(self, prompt: str) -> Iterator[dict]:
+    def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         raise EigenError("container backend is not implemented yet")
 
     def stop_session(self) -> None:
@@ -328,11 +328,11 @@ class Supervisor:
             try:
                 if method == "start_session":
                     cfg = self._cfg_from_payload(params.get("config") or {})
-                    self.backend.start_session(cfg, lambda n, i, _rid=rid: self._approval_callback(_rid, n, i))
+                    self.backend.start_session(cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i))
                     self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "run_turn":
                     prompt = str(params.get("prompt", ""))
-                    for event in self.backend.run_turn(prompt):
+                    for event in self.backend.run_turn(rid, prompt):
                         self.transport.send({"id": rid, "type": "event", "event": event})
                     self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"done": True}})
                 elif method == "clear_history":

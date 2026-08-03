@@ -15,3 +15,6 @@ venv/
 
 # Secrets
 .secrets.local
+
+# log files
+logs/
