@@ -127,5 +127,50 @@ def test_responses_stream_function_call_becomes_tool_use(monkeypatch):
     assert any(isinstance(ev, MessageStop) and ev.stop_reason == "tool_use" for ev in events)
 
 
+def test_responses_stream_dedupes_same_call_id_across_done_and_completed(monkeypatch):
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    provider.api_key = "test-key"
+
+    def fake_post_stream(url, headers, body):
+        yield (
+            'data: {"type":"response.output_item.added","item":{'
+            '"type":"function_call","id":"fc_1","call_id":"call_1",'
+            '"name":"Bash","arguments":""}}'
+        )
+        yield (
+            'data: {"type":"response.function_call_arguments.done",'
+            '"item_id":"fc_1","arguments":"{\\"command\\":\\"pwd\\"}"}'
+        )
+        yield (
+            'data: {"type":"response.output_item.done","item":{'
+            '"type":"function_call","id":"fc_1","call_id":"call_1",'
+            '"name":"Bash","arguments":"{\\"command\\":\\"pwd\\"}"}}'
+        )
+        yield (
+            'data: {"type":"response.completed","response":{'
+            '"status":"completed",'
+            '"output":[{"type":"function_call","id":"chatcmpl-tool-abc",'
+            '"call_id":"chatcmpl-tool-abc","name":"Bash","arguments":"{\\"command\\":\\"pwd\\"}"}],'
+            '"usage":{"input_tokens":2,"output_tokens":2}}}'
+        )
+        yield "data: [DONE]"
+
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
+
+    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True)))
+
+    starts = [ev for ev in events if isinstance(ev, ToolUseStart)]
+    deltas = [ev for ev in events if isinstance(ev, ToolUseDelta)]
+    stops = [ev for ev in events if isinstance(ev, ContentBlockStop)]
+
+    assert len(starts) == 1
+    assert starts[0].id == "call_1"
+    assert starts[0].name == "Bash"
+    assert len(deltas) == 1
+    assert "pwd" in deltas[0].partial_json
+    assert len(stops) == 1
+    assert any(isinstance(ev, MessageStop) and ev.stop_reason == "tool_use" for ev in events)
+
+
 if __name__ == "__main__":
     print("Run with pytest")

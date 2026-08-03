@@ -60,7 +60,7 @@ class StubGatewayClient:
 
 
 def _collect(agent, prompt):
-    events = list(agent.run(prompt))
+    events = list(agent.run(1, prompt))
     text = "".join(e.text for e in events if isinstance(e, TextChunk))
     tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
     done = [e for e in events if isinstance(e, TurnDone)]
@@ -107,7 +107,7 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
             system="test",
             model="fake",
             permissions="auto",
-            approver=lambda n, i: True,
+            approver=lambda _rid, _n, _i: True,
         )
         agent.gateway_registry.register(GatewayEchoTool())
 

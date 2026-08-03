@@ -113,9 +113,12 @@ def test_gateway_client_and_provider_proxy_share_worker_process(monkeypatch):
 
     gateway_client_mod.shared.GATEWAY_WORKER_PROC = None
 
-    client = gateway_client_mod.GatewayClient()
-    proxy = requester_mod.HttpRequester()
-    client._ensure_started()
-    proxy._ensure_started()
+    try:
+        client = gateway_client_mod.GatewayClient()
+        proxy = requester_mod.HttpRequester()
+        client._ensure_started()
+        proxy._ensure_started()
 
-    assert len(starts) == 1
+        assert len(starts) == 1
+    finally:
+        gateway_client_mod.shared.GATEWAY_WORKER_PROC = None

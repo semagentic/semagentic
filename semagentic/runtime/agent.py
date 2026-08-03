@@ -94,8 +94,9 @@ class Notice(AgentEvent):
     text: str
 
 
-# Approval callback: (tool_name, input_dict) -> bool. Return False to deny.
-Approver = Callable[[str, dict], bool]
+# Approval callback: (request_id, tool_name, input_dict) -> bool.
+# Return False to deny.
+Approver = Callable[[int, str, dict], bool]
 
 
 @dataclass
@@ -163,11 +164,11 @@ class Agent:
 
     # -- public entry ---------------------------------------------------
 
-    def run(self, user_input: str) -> Iterator[AgentEvent]:
+    def run(self, rid: int, user_input: str) -> Iterator[AgentEvent]:
         self.history.append(Message.user(user_input))
-        yield from self._loop()
+        yield from self._loop(rid)
 
-    def _loop(self) -> Iterator[AgentEvent]:
+    def _loop(self, rid: int) -> Iterator[AgentEvent]:
         cumulative = Usage()
         last_tool_signature = None
         repeat_count = 0
@@ -248,7 +249,7 @@ class Agent:
             result_blocks: List[ToolResult] = []
             for tu in tool_uses:
                 yield ToolCallEvent(id=tu.id, name=tu.name, input=tu.input)
-                content, is_error = self._dispatch(tu)
+                content, is_error = self._dispatch(rid, tu)
                 result_blocks.append(
                     ToolResult(tool_use_id=tu.id, content=content, is_error=is_error)
                 )
@@ -371,7 +372,7 @@ class Agent:
         # Preserve order while deduplicating.
         return list(dict.fromkeys(names))
 
-    def _dispatch(self, tu: ToolUse):
+    def _dispatch(self, rid: int, tu: ToolUse):
         tool = self.registry.get(tu.name)
         use_gateway = False
         if tool is None and self.gateway_registry is not None:
@@ -391,7 +392,7 @@ class Agent:
                 True,
             )
         if self.permissions == "ask" and tool.requires_approval(input_dict):
-            approved = self.approver(tu.name, input_dict) if self.approver else False
+            approved = self.approver(rid, tu.name, input_dict) if self.approver else False
             if not approved:
                 return ToolResultContent.text(f"User denied running '{tu.name}'."), True
 

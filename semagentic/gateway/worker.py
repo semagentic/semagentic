@@ -12,6 +12,7 @@ import sys
 import urllib.error
 import urllib.request
 
+from ..logger import log_message
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import ProviderError
 from ..secrets import get_secret, secret_name_from_env
@@ -19,6 +20,7 @@ from .proxy import GatewayProxy
 
 
 def _emit(payload: dict) -> None:
+    log_message("gateway", "supervisor", payload, "send")
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
@@ -93,6 +95,8 @@ def main() -> int:
         except json.JSONDecodeError:
             _emit({"id": None, "ok": False, "error": "invalid JSON request"})
             continue
+
+        log_message("supervisor", "gateway", req, "receive")
 
         rid = req.get("id")
         method = req.get("method")

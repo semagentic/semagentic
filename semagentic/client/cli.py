@@ -111,7 +111,8 @@ class SupervisorClient:
             self.request("shutdown", {})
         except Exception:
             pass
-        self.transport.close()
+        finally:
+            self.transport.close()
 
     def _next_id(self) -> int:
         self._seq += 1

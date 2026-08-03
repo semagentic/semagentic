@@ -8,6 +8,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ..logger import log_message
 from ..runtime.types import ToolResultContent
 
 from . import shared
@@ -36,7 +37,7 @@ class GatewayClient:
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=None,
                 text=True,
                 bufsize=1,
             )
@@ -55,6 +56,7 @@ class GatewayClient:
         payload["id"] = self._seq
 
         try:
+            log_message("supervisor", "gateway", payload, "send")
             self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -68,6 +70,8 @@ class GatewayClient:
             resp = json.loads(line)
         except json.JSONDecodeError:
             raise GatewayClientError("gateway worker returned invalid JSON")
+
+        log_message("gateway", "supervisor", resp, "receive")
 
         if resp.get("id") != self._seq:
             raise GatewayClientError("gateway response id mismatch")

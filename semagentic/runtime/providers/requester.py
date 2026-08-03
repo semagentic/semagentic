@@ -11,6 +11,7 @@ from typing import Iterator, Optional
 
 from ..errors import ProviderError
 from ...gateway import shared
+from ...logger import log_message
 
 
 class RequesterError(Exception):
@@ -34,7 +35,7 @@ class HttpRequester:
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=None,
             text=True,
             bufsize=1,
             env={**os.environ, "SEMAGENTIC_PROVIDER_PROXY": "1"},
@@ -57,6 +58,7 @@ class HttpRequester:
                 "timeout": timeout,
             },
         }
+        log_message("supervisor", "gateway", payload, "send")
         self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
         self._proc.stdin.flush()
 
@@ -67,6 +69,7 @@ class HttpRequester:
             resp = json.loads(line)
         except json.JSONDecodeError as exc:
             raise RequesterError("invalid gateway provider proxy response") from exc
+        log_message("gateway", "supervisor", resp, "receive")
         if not resp.get("ok", False):
             raise RequesterError(str(resp.get("error", "gateway provider proxy failed")))
         return resp.get("headers", {}), resp.get("body", "")
