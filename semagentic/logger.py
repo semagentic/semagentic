@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import json
 import os
 from pathlib import Path
 import sys
 from typing import Any
 
-_PST = timezone(timedelta(hours=-8), name="PST")
+_PACIFIC = ZoneInfo("America/Los_Angeles")
 _STATUS_SEND = "send"
 _STATUS_RECEIVE = "receive"
 _OUTPUT_PRINT = "print"
 _OUTPUT_FILE = "file"
 
-_FILE_CLEARED_THIS_SESSION = False
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+def _parse_utc(s: str) -> datetime:
+    return datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
+
+def _to_pacific(s: str) -> datetime:
+    return _parse_utc(s).astimezone(_PACIFIC)
 
 
 def _default_log_path() -> Path:
@@ -51,10 +60,6 @@ def clear_log() -> None:
         return
 
 
-def _now_pst() -> str:
-    return datetime.now(_PST).strftime("%Y%m%d%H%M%S")
-
-
 def _compact_body(message_body: Any, limit: int = 160) -> str:
     try:
         body = json.dumps(message_body, ensure_ascii=True)
@@ -76,10 +81,10 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
         return
 
     entry = {
-        "time": _now_pst(),
+        "time": _now_utc(),
         "status": status,
-        "sender": sender_process,
-        "receiver": receiver_process,
+        "from": sender_process,
+        "to": receiver_process,
         "message": message_body
     }
 
@@ -93,7 +98,7 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
                     sender_process=sender_process,
                     receiver_process=receiver_process,
                     status=status,
-                    logged_time=entry["logged_time"],
+                    logged_time=entry["time"],
                     message_body=message_body,
                 ),
                 file=sys.stderr,

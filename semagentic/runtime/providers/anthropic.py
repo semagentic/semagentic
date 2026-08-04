@@ -108,7 +108,7 @@ class AnthropicProvider(Provider):
 
     # -- streaming ----------------------------------------------------------
 
-    def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
+    def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
         body = {
             "model": req.model,
             "max_tokens": req.max_tokens,
@@ -128,7 +128,7 @@ class AnthropicProvider(Provider):
         usage = Usage()
         stop_reason = None
 
-        for line in _requester.post_stream(url, self._headers(), body):
+        for line in _requester.post_stream(url, self._headers(), body, rid=rid):
             if not line.startswith("data:"):
                 continue
             payload = line[len("data:"):].strip()

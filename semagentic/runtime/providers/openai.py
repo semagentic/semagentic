@@ -118,11 +118,11 @@ class OpenAIProvider(Provider):
 
     # -- streaming ----------------------------------------------------------
 
-    def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
+    def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
         model = strip_prefix(req.model)
-        yield from self._stream_responses(req, model)
+        yield from self._stream_responses(req, model, rid=rid)
 
-    def _stream_responses(self, req: StreamRequest, model: str) -> Iterator[ProviderEvent]:
+    def _stream_responses(self, req: StreamRequest, model: str, rid: int) -> Iterator[ProviderEvent]:
         body = {
             "model": model,
             "input": self._messages_to_responses_input(req.messages, req.system),
@@ -148,7 +148,7 @@ class OpenAIProvider(Provider):
         emitted_tool_signatures: dict[str, int] = {}
         yield MessageStart(model=model)
 
-        for line in _requester.post_stream(url, self._headers(), body):
+        for line in _requester.post_stream(url, self._headers(), body, rid=rid):
             if not line.startswith("data:"):
                 continue
             payload = line[len("data:"):].strip()
@@ -272,7 +272,7 @@ class OpenAIProvider(Provider):
         except Exception as e:
             raise ProviderError(str(e))
 
-    def get_model_max_context(self, model: str) -> int | None:
+    def get_model_max_context(self, model: str, rid: int) -> int | None:
         """Best-effort context-length discovery from OpenAI-compatible `/models`.
 
         vLLM commonly exposes `max_model_len`; other providers may expose
@@ -280,7 +280,7 @@ class OpenAIProvider(Provider):
         """
         target = strip_prefix(model)
         try:
-            data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET")
+            data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
         except Exception:
             return None
 
@@ -406,8 +406,8 @@ def _finalize_function_call_events(state: dict) -> list[ProviderEvent]:
     ]
 
 
-def _gateway_json(url: str, headers: dict, *, method: str = "GET") -> dict:
-    return _requester.post_json(url, headers, body=None, method=method)
+def _gateway_json(url: str, headers: dict, *, method: str = "GET", rid: int) -> dict:
+    return _requester.post_json(url, headers, body=None, method=method, rid=rid)
 
 
 def _reasoning_from_budget(thinking_budget: int | None) -> dict | None:

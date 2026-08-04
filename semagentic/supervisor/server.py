@@ -233,11 +233,11 @@ class Supervisor:
         self.backend = backend
         self.transport = transport or ServerSideLocalTransport()
 
-    def _approval_callback(self, req_id: int, tool_name: str, input_dict: dict) -> bool:
+    def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
         self.transport.send(
             {
-                "id": req_id,
+                "rid": rid,
                 "type": "event",
                 "event": {
                     "type": "approval_request",
@@ -259,7 +259,7 @@ class Supervisor:
             if msg.get("method") != "approval_decision":
                 self.transport.send(
                     {
-                        "id": msg.get("id"),
+                        "rid": msg.get("rid"),
                         "type": "result",
                         "ok": False,
                         "error": "supervisor is waiting for approval_decision",
@@ -271,7 +271,7 @@ class Supervisor:
             if int(params.get("approval_id", -1)) != approval_id:
                 self.transport.send(
                     {
-                        "id": msg.get("id"),
+                        "rid": msg.get("rid"),
                         "type": "result",
                         "ok": False,
                         "error": "approval_id mismatch",
@@ -280,7 +280,7 @@ class Supervisor:
                 continue
 
             approved = bool(params.get("approved", False))
-            self.transport.send({"id": msg.get("id"), "type": "result", "ok": True, "result": {"accepted": approved}})
+            self.transport.send({"rid": msg.get("rid"), "type": "result", "ok": True, "result": {"accepted": approved}})
             return approved
 
     def _cfg_from_payload(self, payload: dict) -> AppConfig:
@@ -314,14 +314,14 @@ class Supervisor:
             try:
                 req = self.transport.receive()
             except EigenError as e:
-                self.transport.send({"id": None, "type": "result", "ok": False, "error": str(e)})
+                self.transport.send({"rid": None, "type": "result", "ok": False, "error": str(e)})
                 continue
             if req is None:
                 break
             if not req:
                 continue
 
-            rid = req.get("id")
+            rid = req.get("rid")
             method = req.get("method")
             params = req.get("params") or {}
 
@@ -329,33 +329,33 @@ class Supervisor:
                 if method == "start_session":
                     cfg = self._cfg_from_payload(params.get("config") or {})
                     self.backend.start_session(cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i))
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "run_turn":
                     prompt = str(params.get("prompt", ""))
                     for event in self.backend.run_turn(rid, prompt):
-                        self.transport.send({"id": rid, "type": "event", "event": event})
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"done": True}})
+                        self.transport.send({"rid": rid, "type": "event", "event": event})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
                 elif method == "clear_history":
                     self.backend.clear_history()
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"cleared": True}})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
                 elif method == "set_config":
                     cfg = self._cfg_from_payload(params.get("config") or {})
                     self.backend.update_config(cfg)
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "status":
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "models":
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": self.backend.list_models()})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models()})
                 elif method == "approval_decision":
-                    self.transport.send({"id": rid, "type": "result", "ok": False, "error": "no pending approval"})
+                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
                 elif method == "shutdown":
                     self.backend.stop_session()
-                    self.transport.send({"id": rid, "type": "result", "ok": True, "result": {"bye": True}})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
                     return 0
                 else:
-                    self.transport.send({"id": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
+                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
             except Exception as e:
-                self.transport.send({"id": rid, "type": "result", "ok": False, "error": str(e)})
+                self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
 
         return 0
 

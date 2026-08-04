@@ -137,7 +137,7 @@ class SupervisorClient:
         self._send({"rid": rid, "method": method, "params": params})
         while True:
             msg = self._read()
-            if msg.get("id") != rid:
+            if msg.get("rid") != rid:
                 continue
             if msg.get("type") != "result":
                 continue
