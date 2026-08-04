@@ -32,11 +32,11 @@ def test_process_logging_writes_required_fields(monkeypatch, tmp_path):
     raw = lines[0]
     assert raw.startswith('{"time":')
     entry = json.loads(raw)
-    assert entry["sender"] == "cli"
-    assert entry["receiver"] == "super"
+    assert entry["from"] == "cli"
+    assert entry["to"] == "super"
     assert entry["message"] == payload
     assert entry["status"] == "send"
-    assert re.fullmatch(r"\d{14}", entry["time"]) is not None
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", entry["time"]) is not None
 
 
 def test_process_logging_ignores_invalid_status(monkeypatch, tmp_path):
@@ -60,8 +60,8 @@ def test_process_logging_defaults_to_print(monkeypatch, tmp_path, capsys):
 
     captured = capsys.readouterr()
     text = captured.err.strip()
-    # Current implementation swallows the print-path formatting error and emits nothing.
-    assert text == ""
+    assert "SEND cli -> super" in text
+    assert 'body: {"id": 1}' in text
     assert not log_path.exists()
 
 

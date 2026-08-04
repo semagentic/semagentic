@@ -49,9 +49,10 @@ def test_openai_defaults_to_responses_api(monkeypatch):
 
     captured = {}
 
-    def fake_post_stream(url, headers, body):
+    def fake_post_stream(url, headers, body, *, rid):
         captured["url"] = url
         captured["body"] = body
+        captured["rid"] = rid
         yield (
             'data: {"type":"response.completed","response":{"status":"completed",'
             '"usage":{"input_tokens":3,"output_tokens":5,'
@@ -61,9 +62,10 @@ def test_openai_defaults_to_responses_api(monkeypatch):
 
     monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
-    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True)))
+    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True), rid=7))
     assert any(isinstance(ev, MessageStop) for ev in events)
     assert captured["url"].endswith("/responses")
+    assert captured["rid"] == 7
     assert "input" in captured["body"]
     assert "tools" in captured["body"]
     assert "max_output_tokens" in captured["body"]
@@ -76,9 +78,10 @@ def test_vllm_model_defaults_to_responses_api(monkeypatch):
 
     captured = {}
 
-    def fake_post_stream(url, headers, body):
+    def fake_post_stream(url, headers, body, *, rid):
         captured["url"] = url
         captured["body"] = body
+        captured["rid"] = rid
         yield (
             'data: {"type":"response.completed","response":{"status":"completed",'
             '"usage":{"input_tokens":1,"output_tokens":1}}}'
@@ -87,9 +90,10 @@ def test_vllm_model_defaults_to_responses_api(monkeypatch):
 
     monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
-    events = list(provider.stream(_mk_req("vllm/Qwen3.6-35B", with_tools=False)))
+    events = list(provider.stream(_mk_req("vllm/Qwen3.6-35B", with_tools=False), rid=11))
     assert any(isinstance(ev, MessageStop) for ev in events)
     assert captured["url"].endswith("/responses")
+    assert captured["rid"] == 11
     assert "input" in captured["body"]
 
 
@@ -97,7 +101,7 @@ def test_responses_stream_function_call_becomes_tool_use(monkeypatch):
     provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
     provider.api_key = "test-key"
 
-    def fake_post_stream(url, headers, body):
+    def fake_post_stream(url, headers, body, *, rid):
         yield (
             'data: {"type":"response.output_item.added","item":{'
             '"type":"function_call","id":"fc_1","call_id":"call_1",'
@@ -119,7 +123,7 @@ def test_responses_stream_function_call_becomes_tool_use(monkeypatch):
 
     monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
-    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True)))
+    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True), rid=3))
 
     assert any(isinstance(ev, ToolUseStart) and ev.id == "call_1" and ev.name == "WebSearch" for ev in events)
     assert any(isinstance(ev, ToolUseDelta) and "news" in ev.partial_json for ev in events)
@@ -131,7 +135,7 @@ def test_responses_stream_dedupes_same_call_id_across_done_and_completed(monkeyp
     provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
     provider.api_key = "test-key"
 
-    def fake_post_stream(url, headers, body):
+    def fake_post_stream(url, headers, body, *, rid):
         yield (
             'data: {"type":"response.output_item.added","item":{'
             '"type":"function_call","id":"fc_1","call_id":"call_1",'
@@ -157,7 +161,7 @@ def test_responses_stream_dedupes_same_call_id_across_done_and_completed(monkeyp
 
     monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
-    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True)))
+    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True), rid=5))
 
     starts = [ev for ev in events if isinstance(ev, ToolUseStart)]
     deltas = [ev for ev in events if isinstance(ev, ToolUseDelta)]

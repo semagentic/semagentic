@@ -32,7 +32,7 @@ class ScriptedProvider(Provider):
         self._turns = list(turns)
         self._i = 0
 
-    def stream(self, req):
+    def stream(self, req, rid: int):
         turn = self._turns[self._i]
         self._i += 1
         for ev in turn:
@@ -51,8 +51,8 @@ class StubGatewayClient:
     def __init__(self):
         self.calls = []
 
-    def invoke(self, tool_name: str, input_dict: dict) -> ToolResultContent:
-        self.calls.append((tool_name, input_dict))
+    def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
+        self.calls.append((rid, tool_name, input_dict))
         return ToolResultContent.text(f"gateway:{input_dict.get('message', '')}")
 
     def close(self) -> None:
@@ -117,7 +117,7 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
         assert [tr.name for tr in tool_results] == ["GatewayEcho"]
         assert tool_results[0].output == "gateway:hello"
         assert not tool_results[0].is_error
-        assert stub_client.calls == [("GatewayEcho", {"message": "hello"})]
+        assert stub_client.calls == [(1, "GatewayEcho", {"message": "hello"})]
         assert done[0].stop_reason == "end_turn"
 
 

@@ -45,7 +45,7 @@ class ScriptedProvider(Provider):
         self._turns = list(turns)
         self._i = 0
 
-    def stream(self, req):
+    def stream(self, req, rid: int):
         turn = self._turns[self._i]
         self._i += 1
         for ev in turn:
