@@ -72,7 +72,7 @@ class ClientSideLocalTransport(Transport):
         if self._proc is None or self._proc.stdin is None:
             raise EigenError("supervisor transport is not connected")
         try:
-            log_message("cli", "supervisor", payload, "send")
+            log_message("cli", "super", payload, "send")
             self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -86,7 +86,7 @@ class ClientSideLocalTransport(Transport):
             return None
         try:
             payload = json.loads(line)
-            log_message("supervisor", "cli", payload, "receive")
+            log_message("super", "cli", payload, "receive")
             return payload
         except json.JSONDecodeError as e:
             raise EigenError(f"invalid supervisor response: {e}")
@@ -121,7 +121,7 @@ class ServerSideLocalTransport(Transport):
         return True
 
     def send(self, payload: dict) -> None:
-        log_message("supervisor", "cli", payload, "send")
+        log_message("super", "cli", payload, "send")
         self.writer.write(json.dumps(payload, ensure_ascii=True) + "\n")
         self.writer.flush()
 
@@ -131,7 +131,7 @@ class ServerSideLocalTransport(Transport):
             return None
         try:
             payload = json.loads(raw)
-            log_message("cli", "supervisor", payload, "receive")
+            log_message("cli", "super", payload, "receive")
             return payload
         except json.JSONDecodeError as e:
             raise EigenError(f"invalid JSON request: {e}")

@@ -20,7 +20,7 @@ from .proxy import GatewayProxy
 
 
 def _emit(payload: dict) -> None:
-    log_message("gateway", "supervisor", payload, "send")
+    log_message("gate", "agent", payload, "send")
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
@@ -96,7 +96,7 @@ def main() -> int:
             _emit({"id": None, "ok": False, "error": "invalid JSON request"})
             continue
 
-        log_message("supervisor", "gateway", req, "receive")
+        log_message("agent", "gate", req, "receive")
 
         rid = req.get("id")
         method = req.get("method")
@@ -108,9 +108,9 @@ def main() -> int:
         if method == "proxy_http":
             try:
                 result = _handle_http_request(req.get("payload", {}))
-                _emit({"id": rid, "ok": True, **result})
+                _emit({"ok": True, **result})
             except Exception as e:
-                _emit({"id": rid, "ok": False, "error": str(e)})
+                _emit({"ok": False, "error": str(e)})
             continue
 
         if method == "shutdown":

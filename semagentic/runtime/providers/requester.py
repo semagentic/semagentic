@@ -58,7 +58,7 @@ class HttpRequester:
                 "timeout": timeout,
             },
         }
-        log_message("supervisor", "gateway", payload, "send")
+        log_message("agent", "gate", payload, "send")
         self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
         self._proc.stdin.flush()
 
@@ -69,7 +69,7 @@ class HttpRequester:
             resp = json.loads(line)
         except json.JSONDecodeError as exc:
             raise RequesterError("invalid gateway provider proxy response") from exc
-        log_message("gateway", "supervisor", resp, "receive")
+        log_message("gate", "agent", resp, "receive")
         if not resp.get("ok", False):
             raise RequesterError(str(resp.get("error", "gateway provider proxy failed")))
         return resp.get("headers", {}), resp.get("body", "")

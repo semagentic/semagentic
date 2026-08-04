@@ -52,16 +52,7 @@ def clear_log() -> None:
 
 
 def _now_pst() -> str:
-    return datetime.now(_PST).strftime("%Y/%m/%d/%H/%M")
-
-
-def _clear_on_first_file_write(path: Path) -> None:
-    global _FILE_CLEARED_THIS_SESSION
-    if _FILE_CLEARED_THIS_SESSION:
-        return
-
-    path.write_text("", encoding="utf-8")
-    _FILE_CLEARED_THIS_SESSION = True
+    return datetime.now(_PST).strftime("%Y%m%d%H%M%S")
 
 
 def _compact_body(message_body: Any, limit: int = 160) -> str:
@@ -85,11 +76,11 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
         return
 
     entry = {
+        "time": _now_pst(),
         "status": status,
-        "sender_process": sender_process,
-        "receiver_process": receiver_process,
-        "message_body": message_body,
-        "logged_time": _now_pst(),
+        "sender": sender_process,
+        "receiver": receiver_process,
+        "message": message_body
     }
 
     try:
@@ -112,7 +103,6 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
 
         path = process_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        _clear_on_first_file_write(path)
         payload = (line + "\n").encode("utf-8")
         fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
         try:

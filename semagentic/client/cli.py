@@ -22,6 +22,8 @@ from ..runtime.providers import kind_from_model
 from ..runtime.workspace_path import WorkspacePath
 from ..startup_env import load_local_env_file
 from ..supervisor.transport import ClientSideLocalTransport, Transport
+from ..logger import clear_log
+
 
 load_local_env_file()
 
@@ -97,6 +99,7 @@ class SupervisorClient:
         self.transport = transport or ClientSideLocalTransport(backend or "container")
         self._seq = 0
         self._pending_approval_ids: set[int] = set()
+        clear_log()
 
     def start(self, cfg: AppConfig) -> dict:
         if self.transport.is_open():
@@ -131,7 +134,7 @@ class SupervisorClient:
 
     def request(self, method: str, params: dict) -> dict:
         rid = self._next_id()
-        self._send({"id": rid, "method": method, "params": params})
+        self._send({"rid": rid, "method": method, "params": params})
         while True:
             msg = self._read()
             if msg.get("id") != rid:
@@ -147,7 +150,7 @@ class SupervisorClient:
         self._pending_approval_ids.add(rid)
         self._send(
             {
-                "id": rid,
+                "rid": rid,
                 "method": "approval_decision",
                 "params": {"approval_id": approval_id, "approved": bool(approved)},
             }
@@ -155,10 +158,10 @@ class SupervisorClient:
 
     def run_turn(self, prompt: str):
         rid = self._next_id()
-        self._send({"id": rid, "method": "run_turn", "params": {"prompt": prompt}})
+        self._send({"rid": rid, "method": "run_turn", "params": {"prompt": prompt}})
         while True:
             msg = self._read()
-            mid = msg.get("id")
+            mid = msg.get("rid")
             if mid in self._pending_approval_ids and msg.get("type") == "result":
                 self._pending_approval_ids.discard(mid)
                 continue

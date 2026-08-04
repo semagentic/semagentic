@@ -56,7 +56,7 @@ class GatewayClient:
         payload["id"] = self._seq
 
         try:
-            log_message("supervisor", "gateway", payload, "send")
+            log_message("agent", "gate", payload, "send")
             self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -71,7 +71,7 @@ class GatewayClient:
         except json.JSONDecodeError:
             raise GatewayClientError("gateway worker returned invalid JSON")
 
-        log_message("gateway", "supervisor", resp, "receive")
+        log_message("gate", "agent", resp, "receive")
 
         if resp.get("id") != self._seq:
             raise GatewayClientError("gateway response id mismatch")
