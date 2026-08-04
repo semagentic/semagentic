@@ -22,7 +22,6 @@ class GatewayClientError(Exception):
 class GatewayClient:
     command: Optional[list[str]] = None
     _proc: Optional[subprocess.Popen] = field(default=None, init=False, repr=False)
-    _seq: int = field(default=0, init=False, repr=False)
 
     def _ensure_started(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -51,12 +50,10 @@ class GatewayClient:
         assert self._proc.stdin is not None
         assert self._proc.stdout is not None
 
-        self._seq += 1
         payload = dict(payload)
-        payload["id"] = self._seq
 
         try:
-            log_message("supervisor", "gateway", payload, "send")
+            log_message("agent", "gate", payload, "send")
             self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -71,9 +68,9 @@ class GatewayClient:
         except json.JSONDecodeError:
             raise GatewayClientError("gateway worker returned invalid JSON")
 
-        log_message("gateway", "supervisor", resp, "receive")
+        log_message("gate", "agent", resp, "receive")
 
-        if resp.get("id") != self._seq:
+        if resp.get("rid") != payload.get("rid"):
             raise GatewayClientError("gateway response id mismatch")
         return resp
 
@@ -81,8 +78,8 @@ class GatewayClient:
         resp = self._request({"method": "ping"})
         return bool(resp.get("ok") and resp.get("result") == "pong")
 
-    def invoke(self, tool_name: str, input_dict: dict) -> ToolResultContent:
-        resp = self._request({"method": "invoke", "tool": tool_name, "input": input_dict})
+    def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
+        resp = self._request({"method": "invoke", "tool": tool_name, "input": input_dict, "rid": rid})
         if not resp.get("ok"):
             raise GatewayClientError(str(resp.get("error", "gateway invocation failed")))
         return ToolResultContent.from_wire(resp.get("content", ""))

@@ -101,7 +101,7 @@ class OllamaProvider(Provider):
 
     # -- streaming ----------------------------------------------------------
 
-    def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
+    def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
         model = strip_prefix(req.model)
         body = {
             "model": model,
@@ -124,7 +124,7 @@ class OllamaProvider(Provider):
         emitted_structured_tool = False
         yield MessageStart(model=model)
 
-        for line in _requester.post_stream(url, {}, body):
+        for line in _requester.post_stream(url, {}, body, rid=rid):
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:

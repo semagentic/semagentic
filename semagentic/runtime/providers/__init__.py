@@ -143,13 +143,13 @@ class Provider:
     def name(self) -> str:
         return self.kind.value
 
-    def stream(self, req: StreamRequest) -> Iterator[ProviderEvent]:
+    def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
         raise NotImplementedError
 
     def list_models(self) -> List[str]:
         raise ProviderError("list_models not supported by this provider")
 
-    def get_model_max_context(self, model: str) -> Optional[int]:
+    def get_model_max_context(self, model: str, rid: int) -> Optional[int]:
         """Best-effort context-window discovery for a model id.
 
         Returns max context length in tokens when available; otherwise None.

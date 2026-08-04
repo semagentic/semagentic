@@ -34,7 +34,7 @@ def test_gateway_worker_invoke_unknown_tool_errors():
         first_pid = client._proc.pid
 
         try:
-            client.invoke("DoesNotExist", {})
+            client.invoke(1, "DoesNotExist", {})
         except Exception as e:
             assert "unknown tool" in str(e)
         else:

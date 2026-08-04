@@ -176,7 +176,7 @@ class Agent:
         overflow_retries = 0
 
         for _ in range(effective_max):
-            budget_notice = self._maybe_adapt_context_budget_from_model_metadata()
+            budget_notice = self._maybe_adapt_context_budget_from_model_metadata(rid)
             if budget_notice:
                 yield Notice(budget_notice)
 
@@ -203,7 +203,7 @@ class Agent:
             )
 
             try:
-                assistant_content, stop_reason, usage = yield from self._stream_and_assemble(req)
+                assistant_content, stop_reason, usage = yield from self._stream_and_assemble(req, rid)
                 overflow_retries = 0
             except ProviderError as e:
                 if (
@@ -263,7 +263,7 @@ class Agent:
         yield Notice(f"Stopping: hit max_iterations ({self.max_iterations}).")
         yield TurnDone(stop_reason="max_iterations", usage=cumulative)
 
-    def _maybe_adapt_context_budget_from_model_metadata(self) -> str | None:
+    def _maybe_adapt_context_budget_from_model_metadata(self, rid: int) -> str | None:
         if self._model_context_checked:
             return None
         self._model_context_checked = True
@@ -271,7 +271,7 @@ class Agent:
             return None
 
         try:
-            max_ctx = self.provider.get_model_max_context(self.model)
+            max_ctx = self.provider.get_model_max_context(self.model, rid)
         except Exception:
             return None
         if not isinstance(max_ctx, int) or max_ctx <= 0:
@@ -291,7 +291,7 @@ class Agent:
 
     # -- streaming assembly --------------------------------------------
 
-    def _stream_and_assemble(self, req: StreamRequest):
+    def _stream_and_assemble(self, req: StreamRequest, rid: int):
         """Consume provider events, streaming text/thinking to the CLI and
         building the final assistant content blocks. Returns
         (content_blocks, stop_reason, usage)."""
@@ -326,7 +326,7 @@ class Agent:
             )
             pending_tool = None
 
-        for ev in self.provider.stream(req):
+        for ev in self.provider.stream(req, rid):
             if isinstance(ev, MessageStart):
                 continue
             if isinstance(ev, TextDelta):
@@ -400,7 +400,7 @@ class Agent:
             if use_gateway:
                 if self.gateway_client is None:
                     self.gateway_client = GatewayClient()
-                return self.gateway_client.invoke(tu.name, input_dict), False
+                return self.gateway_client.invoke(rid, tu.name, input_dict), False
             return tool.call_multimodal(input_dict), False
         except GatewayClientError as e:
             return ToolResultContent.text(f"gateway error: {e}"), True

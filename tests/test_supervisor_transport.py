@@ -77,10 +77,10 @@ class FakeBackend(SandboxBackend):
 def test_supervisor_client_uses_transport_contract():
     transport = ScriptedTransport(
         [
-            {"id": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
-            {"id": 2, "type": "event", "event": {"type": "notice", "text": "hello"}},
-            {"id": 2, "type": "result", "ok": True, "result": {"done": True}},
-            {"id": 3, "type": "result", "ok": True, "result": {"bye": True}},
+            {"rid": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
+            {"rid": 2, "type": "event", "event": {"type": "notice", "text": "hello"}},
+            {"rid": 2, "type": "result", "ok": True, "result": {"done": True}},
+            {"rid": 3, "type": "result", "ok": True, "result": {"bye": True}},
         ]
     )
     client = SupervisorClient(transport=transport)
@@ -99,8 +99,8 @@ def test_supervisor_client_uses_transport_contract():
 def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
     transport = ScriptedTransport(
         [
-            {"id": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
-            {"id": 2, "type": "result", "ok": True, "result": {"bye": True}},
+            {"rid": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
+            {"rid": 2, "type": "result", "ok": True, "result": {"bye": True}},
         ]
     )
 
@@ -113,9 +113,9 @@ def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
 def test_supervisor_serve_uses_transport_contract():
     transport = ScriptedTransport(
         [
-            {"id": 1, "method": "start_session", "params": {"config": {}}},
-            {"id": 2, "method": "run_turn", "params": {"prompt": "hello"}},
-            {"id": 3, "method": "shutdown", "params": {}},
+            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
+            {"rid": 3, "method": "shutdown", "params": {}},
         ]
     )
     backend = FakeBackend()
@@ -128,10 +128,10 @@ def test_supervisor_serve_uses_transport_contract():
     assert backend.prompts == ["hello"]
     assert backend.stopped is True
     assert transport.sent == [
-        {"id": 1, "type": "result", "ok": True, "result": {"model": "fake", "permissions": "ask", "provider_kind": "openai", "history_messages": 0, "tool_names": ["Read"]}},
-        {"id": 2, "type": "event", "event": {"type": "notice", "text": "turn"}},
-        {"id": 2, "type": "result", "ok": True, "result": {"done": True}},
-        {"id": 3, "type": "result", "ok": True, "result": {"bye": True}},
+        {"rid": 1, "type": "result", "ok": True, "result": {"model": "fake", "permissions": "ask", "provider_kind": "openai", "history_messages": 0, "tool_names": ["Read"]}},
+        {"rid": 2, "type": "event", "event": {"type": "notice", "text": "turn"}},
+        {"rid": 2, "type": "result", "ok": True, "result": {"done": True}},
+        {"rid": 3, "type": "result", "ok": True, "result": {"bye": True}},
     ]
 
 

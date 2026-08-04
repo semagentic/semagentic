@@ -20,7 +20,7 @@ from .proxy import GatewayProxy
 
 
 def _emit(payload: dict) -> None:
-    log_message("gateway", "supervisor", payload, "send")
+    log_message("gate", "agent", payload, "send")
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
@@ -93,52 +93,52 @@ def main() -> int:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
-            _emit({"id": None, "ok": False, "error": "invalid JSON request"})
+            _emit({"rid": None, "ok": False, "error": "invalid JSON request"})
             continue
 
-        log_message("supervisor", "gateway", req, "receive")
+        log_message("agent", "gate", req, "receive")
 
-        rid = req.get("id")
+        rid = req.get("rid")
         method = req.get("method")
 
         if method == "ping":
-            _emit({"id": rid, "ok": True, "result": "pong"})
+            _emit({"rid": rid, "ok": True, "result": "pong"})
             continue
 
         if method == "proxy_http":
             try:
                 result = _handle_http_request(req.get("payload", {}))
-                _emit({"id": rid, "ok": True, **result})
+                _emit({"rid": rid, "ok": True, **result})
             except Exception as e:
-                _emit({"id": rid, "ok": False, "error": str(e)})
+                _emit({"rid": rid, "ok": False, "error": str(e)})
             continue
 
         if method == "shutdown":
-            _emit({"id": rid, "ok": True, "result": "bye"})
+            _emit({"rid": rid, "ok": True, "result": "bye"})
             return 0
 
         if method != "invoke":
-            _emit({"id": rid, "ok": False, "error": f"unknown method: {method}"})
+            _emit({"rid": rid, "ok": False, "error": f"unknown method: {method}"})
             continue
 
         tool_name = req.get("tool")
         input_dict = req.get("input")
         if not isinstance(tool_name, str):
-            _emit({"id": rid, "ok": False, "error": "'tool' must be a string"})
+            _emit({"rid": rid, "ok": False, "error": "'tool' must be a string"})
             continue
         if not isinstance(input_dict, dict):
             input_dict = {}
 
         tool = registry.get(tool_name)
         if tool is None:
-            _emit({"id": rid, "ok": False, "error": f"unknown tool: {tool_name}"})
+            _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}"})
             continue
 
         try:
             content = tool.call_multimodal(input_dict)
-            _emit({"id": rid, "ok": True, "content": content.to_wire()})
+            _emit({"rid": rid, "ok": True, "content": content.to_wire()})
         except Exception as e:
-            _emit({"id": rid, "ok": False, "error": str(e)})
+            _emit({"rid": rid, "ok": False, "error": str(e)})
 
     return 0
 

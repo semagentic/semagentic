@@ -47,7 +47,7 @@ class ScriptedProvider(Provider):
         self._turns = list(turns)
         self._i = 0
 
-    def stream(self, req):
+    def stream(self, req, rid: int):
         turn = self._turns[self._i]
         self._i += 1
         for ev in turn:
@@ -62,7 +62,7 @@ class OverflowThenSuccessProvider(Provider):
     def __init__(self):
         self._calls = 0
 
-    def stream(self, req):
+    def stream(self, req, rid: int):
         self._calls += 1
         if self._calls == 1:
             raise ProviderError("maximum context length exceeded")
@@ -74,10 +74,10 @@ class OverflowThenSuccessProvider(Provider):
 class ContextAwareProvider(Provider):
     kind = ProviderKind.OPENAI
 
-    def get_model_max_context(self, model: str):
+    def get_model_max_context(self, model: str, rid: int):
         return 262_144
 
-    def stream(self, req):
+    def stream(self, req, rid: int):
         yield MessageStart(model="fake")
         yield TextDelta(text="ok")
         yield MessageStop(stop_reason="end_turn", usage=Usage())

@@ -42,13 +42,14 @@ class HttpRequester:
         )
         shared.GATEWAY_WORKER_PROC = self._proc
 
-    def request(self, *, method: str, url: str, headers: dict, body: dict | None = None, timeout: float = 60.0) -> tuple[dict, str]:
+    def request(self, *, method: str, url: str, headers: dict, body: dict | None = None, timeout: float = 60.0, rid: int) -> tuple[dict, str]:
         self._ensure_started()
         assert self._proc is not None
         assert self._proc.stdin is not None
         assert self._proc.stdout is not None
 
         payload = {
+            "rid": rid,
             "method": "proxy_http",
             "payload": {
                 "method": method,
@@ -56,9 +57,9 @@ class HttpRequester:
                 "headers": headers,
                 "body": body,
                 "timeout": timeout,
-            },
+            }
         }
-        log_message("supervisor", "gateway", payload, "send")
+        log_message("agent", "gate", payload, "send")
         self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
         self._proc.stdin.flush()
 
@@ -69,14 +70,14 @@ class HttpRequester:
             resp = json.loads(line)
         except json.JSONDecodeError as exc:
             raise RequesterError("invalid gateway provider proxy response") from exc
-        log_message("gateway", "supervisor", resp, "receive")
+        log_message("gate", "agent", resp, "receive")
         if not resp.get("ok", False):
             raise RequesterError(str(resp.get("error", "gateway provider proxy failed")))
         return resp.get("headers", {}), resp.get("body", "")
 
-    def post_stream(self, url: str, headers: dict, body: dict, *, timeout: float = 600.0) -> Iterator[str]:
+    def post_stream(self, url: str, headers: dict, body: dict, *, timeout: float = 600.0, rid: int) -> Iterator[str]:
         try:
-            _, body_text = self.request(method="POST", url=url, headers=headers, body=body, timeout=timeout)
+            _, body_text = self.request(method="POST", url=url, headers=headers, body=body, timeout=timeout, rid=rid)
         except RequesterError as e:
             raise ProviderError(str(e)) from e
 
@@ -84,9 +85,9 @@ class HttpRequester:
             if line:
                 yield line
 
-    def post_json(self, url: str, headers: dict, body: dict | None = None, *, method: str = "POST", timeout: float = 60.0) -> dict:
+    def post_json(self, url: str, headers: dict, body: dict | None = None, *, method: str = "POST", timeout: float = 60.0, rid: int) -> dict:
         try:
-            _, body_text = self.request(method=method, url=url, headers=headers, body=body, timeout=timeout)
+            _, body_text = self.request(method=method, url=url, headers=headers, body=body, timeout=timeout, rid=rid)
         except RequesterError as e:
             raise ProviderError(str(e)) from e
         return json.loads(body_text)

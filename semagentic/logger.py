@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import json
 import os
 from pathlib import Path
 import sys
 from typing import Any
 
-_PST = timezone(timedelta(hours=-8), name="PST")
+_PACIFIC = ZoneInfo("America/Los_Angeles")
 _STATUS_SEND = "send"
 _STATUS_RECEIVE = "receive"
 _OUTPUT_PRINT = "print"
 _OUTPUT_FILE = "file"
 
-_FILE_CLEARED_THIS_SESSION = False
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+def _parse_utc(s: str) -> datetime:
+    return datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
+
+def _to_pacific(s: str) -> datetime:
+    return _parse_utc(s).astimezone(_PACIFIC)
 
 
 def _default_log_path() -> Path:
@@ -51,19 +60,6 @@ def clear_log() -> None:
         return
 
 
-def _now_pst() -> str:
-    return datetime.now(_PST).strftime("%Y/%m/%d/%H/%M")
-
-
-def _clear_on_first_file_write(path: Path) -> None:
-    global _FILE_CLEARED_THIS_SESSION
-    if _FILE_CLEARED_THIS_SESSION:
-        return
-
-    path.write_text("", encoding="utf-8")
-    _FILE_CLEARED_THIS_SESSION = True
-
-
 def _compact_body(message_body: Any, limit: int = 160) -> str:
     try:
         body = json.dumps(message_body, ensure_ascii=True)
@@ -85,11 +81,11 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
         return
 
     entry = {
+        "time": _now_utc(),
         "status": status,
-        "sender_process": sender_process,
-        "receiver_process": receiver_process,
-        "message_body": message_body,
-        "logged_time": _now_pst(),
+        "from": sender_process,
+        "to": receiver_process,
+        "message": message_body
     }
 
     try:
@@ -102,7 +98,7 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
                     sender_process=sender_process,
                     receiver_process=receiver_process,
                     status=status,
-                    logged_time=entry["logged_time"],
+                    logged_time=entry["time"],
                     message_body=message_body,
                 ),
                 file=sys.stderr,
@@ -112,7 +108,6 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
 
         path = process_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        _clear_on_first_file_write(path)
         payload = (line + "\n").encode("utf-8")
         fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
         try:

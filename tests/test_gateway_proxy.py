@@ -73,9 +73,17 @@ def test_provider_proxy_wraps_http_requests_for_gateway_worker(monkeypatch):
     monkeypatch.setattr(requester_mod.subprocess, "Popen", fake_popen)
 
     proxy = requester_mod.HttpRequester()
-    proxy.request(method="POST", url="https://api.openai.com/v1/responses", headers={"Accept": "text/event-stream"}, body={"foo": "bar"}, timeout=12)
+    proxy.request(
+        method="POST",
+        url="https://api.openai.com/v1/responses",
+        headers={"Accept": "text/event-stream"},
+        body={"foo": "bar"},
+        timeout=12,
+        rid=9,
+    )
 
     written = json.loads(proc.stdin.getvalue())
+    assert written["rid"] == 9
     assert written["method"] == "proxy_http"
     assert written["payload"]["method"] == "POST"
     assert written["payload"]["url"].endswith("/responses")
