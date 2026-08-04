@@ -110,7 +110,7 @@ class SandboxBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def list_models(self) -> list[str]:
+    def list_models(self, rid: int) -> list[str]:
         raise NotImplementedError
 
 
@@ -192,11 +192,11 @@ class LocalSandboxBackend(SandboxBackend):
             tool_names=self.agent.tool_names(),
         )
 
-    def list_models(self) -> list[str]:
+    def list_models(self, rid: int) -> list[str]:
         if self.cfg is None:
             raise EigenError("session not started")
         provider = build_provider(self.cfg.model, self.cfg)
-        return provider.list_models()
+        return provider.list_models(rid=rid)
 
 
 class ContainerSandboxBackend(SandboxBackend):
@@ -224,7 +224,7 @@ class ContainerSandboxBackend(SandboxBackend):
     def status(self) -> SessionStatus:
         raise EigenError("container backend is not implemented yet")
 
-    def list_models(self) -> list[str]:
+    def list_models(self, rid: int) -> list[str]:
         raise EigenError("container backend is not implemented yet")
 
 
@@ -345,7 +345,7 @@ class Supervisor:
                 elif method == "status":
                     self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                 elif method == "models":
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models()})
+                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models(rid)})
                 elif method == "approval_decision":
                     self.transport.send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
                 elif method == "shutdown":

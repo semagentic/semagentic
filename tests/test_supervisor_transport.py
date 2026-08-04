@@ -70,7 +70,7 @@ class FakeBackend(SandboxBackend):
             tool_names=["Read"],
         )
 
-    def list_models(self) -> list[str]:
+    def list_models(self, rid: int) -> list[str]:
         return ["fake"]
 
 

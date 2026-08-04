@@ -159,8 +159,8 @@ class OllamaProvider(Provider):
                 yield MessageStop(stop_reason=stop_reason, usage=usage)
                 break
 
-    def list_models(self) -> List[str]:
-        data = _requester.post_json(f"{self.base_url}/api/tags", {}, method="GET")
+    def list_models(self, rid: int) -> List[str]:
+        data = _requester.post_json(f"{self.base_url}/api/tags", {}, method="GET", rid=rid)
         return sorted(m["name"] for m in data.get("models", []))
 
 

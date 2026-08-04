@@ -146,7 +146,7 @@ class Provider:
     def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
         raise NotImplementedError
 
-    def list_models(self) -> List[str]:
+    def list_models(self, rid: int) -> List[str]:
         raise ProviderError("list_models not supported by this provider")
 
     def get_model_max_context(self, model: str, rid: int) -> Optional[int]:
