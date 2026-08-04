@@ -181,9 +181,9 @@ class AnthropicProvider(Provider):
             elif etype == "error":
                 raise ProviderError(f"anthropic stream error: {ev.get('error')}")
 
-    def list_models(self) -> List[str]:
+    def list_models(self, rid: int) -> List[str]:
         try:
-            data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET")
+            data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET", rid=rid)
             return sorted(m["id"] for m in data.get("data", []))
         except Exception as e:
             raise ProviderError(str(e))
