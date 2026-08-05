@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic.gateway.proxy import GatewayProxy, ProxyDecision  # noqa: E402
 from semagentic.gateway import client as gateway_client_mod  # noqa: E402
 from semagentic.runtime.providers import requester as requester_mod  # noqa: E402
+from semagentic.secrets import SecretStoreError  # noqa: E402
 
 
 def test_rejects_unallowlisted_host():
@@ -130,3 +131,24 @@ def test_gateway_client_and_provider_proxy_share_worker_process(monkeypatch):
         assert len(starts) == 1
     finally:
         gateway_client_mod.shared.GATEWAY_WORKER_PROC = None
+
+
+def test_gateway_client_raises_secret_store_error_for_fatal_gateway_response(monkeypatch):
+    client = gateway_client_mod.GatewayClient()
+
+    def fake_request(_payload):
+        return {
+            "rid": 7,
+            "ok": False,
+            "fatal": "secret_store",
+            "error": "keychain access failed: unavailable",
+        }
+
+    monkeypatch.setattr(client, "_request", fake_request)
+
+    try:
+        client.invoke(7, "WebSearch", {"query": "x"})
+    except SecretStoreError as e:
+        assert "keychain access failed" in str(e)
+    else:
+        raise AssertionError("expected SecretStoreError")

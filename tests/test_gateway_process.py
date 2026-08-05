@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -12,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.gateway.client import GatewayClient  # noqa: E402
 from semagentic.gateway import worker as worker_mod  # noqa: E402
+from semagentic.secrets import SecretStoreError  # noqa: E402
+from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 
 
 def test_gateway_worker_ping_and_shutdown():
@@ -63,6 +67,52 @@ def test_gateway_worker_uses_secrets_without_env_reads(monkeypatch):
     assert proxy.provider_headers["api.anthropic.com"]["x-api-key"] == "secret-from-keyring"
     assert proxy.provider_headers["api.openai.com"]["Authorization"] == "Bearer secret-from-keyring"
     assert calls == ["anthropic_api_key", "openai_api_key"]
+
+
+def test_gateway_worker_secret_store_failure_is_fatal(monkeypatch):
+    def raising_get_secret(_secret_name):
+        raise SecretStoreError("keychain access failed: unavailable")
+
+    monkeypatch.setattr(worker_mod, "get_secret", raising_get_secret)
+
+    with pytest.raises(SecretStoreError):
+        worker_mod._build_gateway_proxy()
+
+
+def test_gateway_worker_stays_alive_after_secret_store_fatal(monkeypatch):
+    class FailingTool:
+        name = "WebSearch"
+
+        def call_multimodal(self, _input):
+            raise SecretStoreError("keychain access failed: unavailable")
+
+    registry = ToolRegistry()
+    registry.register(FailingTool())
+
+    payloads = [
+        {"rid": 1, "method": "invoke", "tool": "WebSearch", "input": {}},
+        {"rid": 2, "method": "ping"},
+        {"rid": 3, "method": "shutdown"},
+    ]
+    fake_in = io.StringIO("".join(json.dumps(p) + "\n" for p in payloads))
+    fake_out = io.StringIO()
+
+    monkeypatch.setattr(worker_mod.ToolRegistry, "gateway_default", staticmethod(lambda: registry))
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    code = worker_mod.main()
+    lines = [json.loads(line) for line in fake_out.getvalue().splitlines() if line.strip()]
+
+    assert code == 0
+    assert lines[0] == {
+        "rid": 1,
+        "ok": False,
+        "fatal": "secret_store",
+        "error": "keychain access failed: unavailable",
+    }
+    assert lines[1] == {"rid": 2, "ok": True, "result": "pong"}
+    assert lines[2] == {"rid": 3, "ok": True, "result": "bye"}
 
 
 if __name__ == "__main__":

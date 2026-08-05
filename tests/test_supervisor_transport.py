@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic.client.cli import SupervisorClient  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.secrets import SecretStoreError  # noqa: E402
 from semagentic.supervisor import SandboxBackend, SessionStatus, Supervisor  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 
@@ -72,6 +73,12 @@ class FakeBackend(SandboxBackend):
 
     def list_models(self, rid: int) -> list[str]:
         return ["fake"]
+
+
+class SecretFailBackend(FakeBackend):
+    def run_turn(self, rid: int, prompt: str):
+        raise SecretStoreError("keychain access failed: unavailable")
+        yield  # pragma: no cover
 
 
 def test_supervisor_client_uses_transport_contract():
@@ -146,3 +153,26 @@ def test_supervisor_client_raises_on_transport_eof():
         assert "supervisor exited unexpectedly" in str(e)
     else:
         raise AssertionError("expected request failure on EOF")
+
+
+def test_supervisor_tears_down_on_secret_store_error():
+    transport = ScriptedTransport(
+        [
+            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
+        ]
+    )
+    backend = SecretFailBackend()
+
+    code = Supervisor(backend, transport=transport).serve()
+
+    assert code == 0
+    assert backend.started is True
+    assert backend.stopped is True
+    assert transport.sent[0]["ok"] is True
+    assert transport.sent[1] == {
+        "rid": 2,
+        "type": "result",
+        "ok": False,
+        "error": "keychain access failed: unavailable",
+    }

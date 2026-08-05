@@ -40,6 +40,7 @@ from .providers import (
 )
 from .tools import ToolRegistry
 from ..gateway.client import GatewayClient, GatewayClientError
+from ..secrets import SecretStoreError
 from .types import (
     Message,
     Role,
@@ -273,7 +274,7 @@ class Agent:
         try:
             max_ctx = self.provider.get_model_max_context(self.model, rid)
         except Exception:
-            return None
+            raise
         if not isinstance(max_ctx, int) or max_ctx <= 0:
             return None
 
@@ -402,6 +403,8 @@ class Agent:
                     self.gateway_client = GatewayClient()
                 return self.gateway_client.invoke(rid, tu.name, input_dict), False
             return tool.call_multimodal(input_dict), False
+        except SecretStoreError:
+            raise
         except GatewayClientError as e:
             return ToolResultContent.text(f"gateway error: {e}"), True
         except ToolError as e:
