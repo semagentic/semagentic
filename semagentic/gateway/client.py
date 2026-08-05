@@ -79,7 +79,7 @@ class GatewayClient:
         return bool(resp.get("ok") and resp.get("result") == "pong")
 
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
-        resp = self._request({"method": "invoke", "tool": tool_name, "input": input_dict, "rid": rid})
+        resp = self._request({"rid": rid, "method": "invoke", "tool": tool_name, "input": input_dict})
         if not resp.get("ok"):
             raise GatewayClientError(str(resp.get("error", "gateway invocation failed")))
         return ToolResultContent.from_wire(resp.get("content", ""))
