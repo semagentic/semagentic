@@ -20,6 +20,7 @@ from ..prompts import PRODUCT
 from ..runtime.errors import EigenError
 from ..runtime.providers import kind_from_model
 from ..runtime.workspace_path import WorkspacePath
+from ..secrets import SecretStoreError
 from ..startup_env import load_local_env_file
 from ..supervisor.transport import ClientSideLocalTransport, Transport
 from ..logger import clear_log
@@ -142,6 +143,8 @@ class SupervisorClient:
             if msg.get("type") != "result":
                 continue
             if not msg.get("ok", False):
+                if msg.get("fatal") == "secret_store":
+                    raise SecretStoreError(msg.get("error", "secret store failure"))
                 raise EigenError(msg.get("error", f"supervisor {method} failed"))
             return msg.get("result", {})
 
@@ -173,6 +176,8 @@ class SupervisorClient:
                 continue
             if mtype == "result":
                 if not msg.get("ok", False):
+                    if msg.get("fatal") == "secret_store":
+                        raise SecretStoreError(msg.get("error", "secret store failure"))
                     raise EigenError(msg.get("error", "run_turn failed"))
                 return
 
@@ -293,7 +298,16 @@ def _shell_escape(command: str) -> None:
 def repl(cfg: AppConfig) -> int:
     runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
     client = SupervisorClient(runtime_backend)
-    client.start(cfg)
+    try:
+        client.start(cfg)
+    except SecretStoreError as e:
+        print(RED(f"error: {e}"))
+        client.close()
+        return 2
+    except EigenError as e:
+        print(RED(f"error: {e}"))
+        client.close()
+        return 1
 
     print(CYAN(BANNER))
     kind = kind_from_model(cfg.model)
@@ -326,6 +340,9 @@ def repl(cfg: AppConfig) -> int:
                 _run_turn(client, line)
             except KeyboardInterrupt:
                 print(DIM("\n  (turn interrupted)"))
+            except SecretStoreError as e:
+                print(RED(f"error: {e}"))
+                return 2
             except EigenError as e:
                 print(RED(f"error: {e}"))
         return 0
@@ -336,10 +353,22 @@ def repl(cfg: AppConfig) -> int:
 def one_shot(cfg: AppConfig, prompt: str) -> int:
     runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
     client = SupervisorClient(runtime_backend)
-    client.start(cfg)
+    try:
+        client.start(cfg)
+    except SecretStoreError as e:
+        print(RED(f"error: {e}"), file=sys.stderr)
+        client.close()
+        return 2
+    except EigenError as e:
+        print(RED(f"error: {e}"), file=sys.stderr)
+        client.close()
+        return 1
     try:
         try:
             _run_turn(client, prompt)
+        except SecretStoreError as e:
+            print(RED(f"error: {e}"), file=sys.stderr)
+            return 2
         except EigenError as e:
             print(RED(f"error: {e}"), file=sys.stderr)
             return 1
@@ -386,4 +415,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

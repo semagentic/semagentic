@@ -15,7 +15,7 @@ import urllib.request
 from ..logger import log_message
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import ProviderError
-from ..secrets import get_secret, secret_name_from_env
+from ..secrets import SecretStoreError, get_secret, secret_name_from_env
 from .proxy import GatewayProxy
 
 
@@ -30,17 +30,11 @@ def _build_gateway_proxy() -> GatewayProxy:
     allowlist = {item.strip().lower() for item in allowlist if item.strip()}
 
     provider_headers = {}
-    try:
-        anthropic_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
-    except Exception:
-        anthropic_key = ""
+    anthropic_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
     if anthropic_key:
         provider_headers["api.anthropic.com"] = {"x-api-key": anthropic_key}
 
-    try:
-        openai_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
-    except Exception:
-        openai_key = ""
+    openai_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""
     if openai_key:
         provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
 
@@ -109,6 +103,10 @@ def main() -> int:
             try:
                 result = _handle_http_request(req.get("payload", {}))
                 _emit({"rid": rid, "ok": True, **result})
+            except SecretStoreError as e:
+                _emit({"rid": rid, "ok": False, "fatal": "secret_store", "error": str(e)})
+                # Keep the worker alive so the caller can orchestrate orderly shutdown.
+                continue
             except Exception as e:
                 _emit({"rid": rid, "ok": False, "error": str(e)})
             continue
@@ -137,6 +135,10 @@ def main() -> int:
         try:
             content = tool.call_multimodal(input_dict)
             _emit({"rid": rid, "ok": True, "content": content.to_wire()})
+        except SecretStoreError as e:
+            _emit({"rid": rid, "ok": False, "fatal": "secret_store", "error": str(e)})
+            # Keep the worker alive so the caller can orchestrate orderly shutdown.
+            continue
         except Exception as e:
             _emit({"rid": rid, "ok": False, "error": str(e)})
 
@@ -144,4 +146,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -28,7 +28,7 @@ from ..runtime.agent import (
     ToolResultEvent,
     TurnDone,
 )
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, ProviderError
 from ..runtime.providers import Usage, build_provider, kind_from_model
 from ..runtime.tools import ToolRegistry
 from ..runtime.workspace_path import WorkspacePath
@@ -308,56 +308,71 @@ class Supervisor:
             setattr(cfg, k, v)
         return cfg
 
+    def _teardown_session(self) -> None:
+        try:
+            self.backend.stop_session()
+        except Exception:
+            # Teardown should be best-effort and never mask the root failure.
+            pass
+
     def serve(self) -> int:
         self.transport.open()
-        while True:
-            try:
-                req = self.transport.receive()
-            except EigenError as e:
-                self.transport.send({"rid": None, "type": "result", "ok": False, "error": str(e)})
-                continue
-            if req is None:
-                break
-            if not req:
-                continue
+        try:
+            while True:
+                try:
+                    req = self.transport.receive()
+                except EigenError as e:
+                    self.transport.send({"rid": None, "type": "result", "ok": False, "error": str(e)})
+                    continue
+                if req is None:
+                    break
+                if not req:
+                    continue
 
-            rid = req.get("rid")
-            method = req.get("method")
-            params = req.get("params") or {}
+                rid = req.get("rid")
+                method = req.get("method")
+                params = req.get("params") or {}
 
-            try:
-                if method == "start_session":
-                    cfg = self._cfg_from_payload(params.get("config") or {})
-                    self.backend.start_session(cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i))
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
-                elif method == "run_turn":
-                    prompt = str(params.get("prompt", ""))
-                    for event in self.backend.run_turn(rid, prompt):
-                        self.transport.send({"rid": rid, "type": "event", "event": event})
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
-                elif method == "clear_history":
-                    self.backend.clear_history()
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
-                elif method == "set_config":
-                    cfg = self._cfg_from_payload(params.get("config") or {})
-                    self.backend.update_config(cfg)
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
-                elif method == "status":
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
-                elif method == "models":
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models(rid)})
-                elif method == "approval_decision":
-                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
-                elif method == "shutdown":
-                    self.backend.stop_session()
-                    self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
+                try:
+                    if method == "start_session":
+                        cfg = self._cfg_from_payload(params.get("config") or {})
+                        self.backend.start_session(cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i))
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    elif method == "run_turn":
+                        prompt = str(params.get("prompt", ""))
+                        for event in self.backend.run_turn(rid, prompt):
+                            self.transport.send({"rid": rid, "type": "event", "event": event})
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
+                    elif method == "clear_history":
+                        self.backend.clear_history()
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
+                    elif method == "set_config":
+                        cfg = self._cfg_from_payload(params.get("config") or {})
+                        self.backend.update_config(cfg)
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    elif method == "status":
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                    elif method == "models":
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models(rid)})
+                    elif method == "approval_decision":
+                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
+                    elif method == "shutdown":
+                        self._teardown_session()
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
+                        return 0
+                    else:
+                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
+                except ProviderError as e:
+                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e), "fatal": "secret_store"})
                     return 0
-                else:
-                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
-            except Exception as e:
-                self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
+                except Exception as e:
+                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
+                    return 0
 
-        return 0
+            return 0
+        finally:
+            self._teardown_session()
+            self.transport.close()
 
 
 def _build_backend(name: str) -> SandboxBackend:
@@ -383,4 +398,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

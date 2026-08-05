@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import List
 
 from ..runtime.errors import ToolError
-from ..secrets import get_secret, secret_name_from_env, SecretStoreError
+from ..secrets import get_secret, secret_name_from_env
 from ..runtime.tools import Tool, opt_int, req_str
 
 DEFAULT_MAX_RESULTS = 5
@@ -106,12 +106,7 @@ class WebSearchTool(Tool):
 
     def _resolve_candidates(self, engine: str) -> List[_Backend]:
         def read_secret(env_name: str) -> str:
-            try:
-                return (get_secret(secret_name_from_env(env_name)) or "").strip()
-            except SecretStoreError:
-                if engine in ("", "auto"):
-                    return ""
-                raise ToolError("keychain access failed while resolving search credentials")
+            return (get_secret(secret_name_from_env(env_name)) or "").strip()
 
         tavily = read_secret("TAVILY_API_KEY")
         brave = read_secret("BRAVE_SEARCH_API_KEY")

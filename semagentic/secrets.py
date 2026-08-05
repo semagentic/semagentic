@@ -99,21 +99,27 @@ class KeyringSecret(Secret):
         kr = _get_keyring()
         try:
             return kr.get_password(self.service_name, secret_name)
-        except (KeyringError, NoKeyringError, RuntimeError, OSError) as e:
+        except SecretStoreError:
+            raise
+        except Exception as e:
             raise _wrap_keyring_error(e)
 
     def set(self, secret_name: str, value: str) -> None:
         kr = _get_keyring()
         try:
             kr.set_password(self.service_name, secret_name, value)
-        except (KeyringError, NoKeyringError, RuntimeError, OSError) as e:
+        except SecretStoreError:
+            raise
+        except Exception as e:
             raise _wrap_keyring_error(e)
 
     def delete(self, secret_name: str) -> None:
         kr = _get_keyring()
         try:
             kr.delete_password(self.service_name, secret_name)
-        except (KeyringError, NoKeyringError, RuntimeError, OSError) as e:
+        except SecretStoreError:
+            raise
+        except Exception as e:
             raise _wrap_keyring_error(e)
 
 

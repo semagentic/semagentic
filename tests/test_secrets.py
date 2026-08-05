@@ -28,6 +28,17 @@ class FakeKeyring:
         self.data.pop((service, username), None)
 
 
+class FailingEncryptedKeyring(FakeKeyring):
+    def get_password(self, service, username):
+        print("Please enter password for encrypted keyring:", file=sys.stderr)
+        print("error: MAC check failed", file=sys.stderr)
+        raise ValueError("MAC check failed")
+
+
+class UnlockedEncryptedKeyring(FakeKeyring):
+    keyring_key = b"unlocked"
+
+
 def _swap_keyring():
     fake = FakeKeyring()
     old = secrets_mod.keyring
@@ -92,8 +103,39 @@ def test_secret_backend_can_be_swapped_without_changing_callers():
         secrets_mod.configure_secret_backend(original_backend)
 
 
+def test_failing_encrypted_backend_raises_secret_store_error():
+    old_keyring = secrets_mod.keyring
+    old_backend = secrets_mod.active_secret_backend()
+    secrets_mod.keyring = FailingEncryptedKeyring()
+    secrets_mod.configure_secret_backend(secrets_mod.KeyringSecret())
+    try:
+        try:
+            secrets_mod.get_secret("anthropic_api_key")
+        except secrets_mod.SecretStoreError as e:
+            assert "MAC check failed" in str(e)
+        else:
+            raise AssertionError("expected SecretStoreError")
+    finally:
+        secrets_mod.configure_secret_backend(old_backend)
+        secrets_mod.keyring = old_keyring
+
+
+def test_unlocked_encrypted_backend_missing_secret_is_not_error():
+    old_keyring = secrets_mod.keyring
+    old_backend = secrets_mod.active_secret_backend()
+    secrets_mod.keyring = UnlockedEncryptedKeyring()
+    secrets_mod.configure_secret_backend(secrets_mod.KeyringSecret())
+    try:
+        assert secrets_mod.get_secret("anthropic_api_key") is None
+    finally:
+        secrets_mod.configure_secret_backend(old_backend)
+        secrets_mod.keyring = old_keyring
+
+
 if __name__ == "__main__":
     test_provider_kind_uses_keychain_for_credentials()
     test_appconfig_does_not_load_dotenv_secrets()
     test_secret_backend_can_be_swapped_without_changing_callers()
+    test_failing_encrypted_backend_raises_secret_store_error()
+    test_unlocked_encrypted_backend_missing_secret_is_not_error()
     print("all tests passed")

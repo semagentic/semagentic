@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..logger import log_message
+from ..secrets import SecretStoreError
 from ..runtime.types import ToolResultContent
 
 from . import shared
@@ -81,6 +82,8 @@ class GatewayClient:
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
         resp = self._request({"rid": rid, "method": "invoke", "tool": tool_name, "input": input_dict})
         if not resp.get("ok"):
+            if resp.get("fatal") == "secret_store":
+                raise SecretStoreError(str(resp.get("error", "secret store failure")))
             raise GatewayClientError(str(resp.get("error", "gateway invocation failed")))
         return ToolResultContent.from_wire(resp.get("content", ""))
 

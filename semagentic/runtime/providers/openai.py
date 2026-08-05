@@ -282,7 +282,7 @@ class OpenAIProvider(Provider):
         try:
             data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
         except Exception:
-            return None
+            raise
 
         for row in data.get("data", []):
             rid = row.get("id")
