@@ -65,6 +65,66 @@ Preview without writing:
 python tools/import_secrets_to_os_keychain.py --file secrets.local --dry-run
 ```
 
+### Secret backends
+
+`semagentic.secrets` selects a backend by platform at import time. Every backend implements the same `Secret` contract (`get` / `set` / `delete` / `has`), so nothing outside `secrets.py` changes between platforms:
+
+| Platform | Backend class | Store |
+| --- | --- | --- |
+| Windows | `WindowsKeyringSecret` | Windows Credential Manager (pinned `WinVaultKeyring`) |
+| Linux, macOS, other | `KeyringSecret` | whichever backend `keyring` auto-selects |
+
+Tests and embedders can substitute any implementation with `configure_secret_backend(...)`.
+
+Note that `PYTHON_KEYRING_BACKEND` only affects `KeyringSecret`. On Windows the Credential Manager backend is pinned deliberately, so a misconfigured environment raises a `SecretStoreError` instead of quietly writing API keys to a different store.
+
+### Windows keychain setup
+
+On Windows, secrets go into Credential Manager under the `semagentic` service. `pywin32-ctypes` provides the Win32 bindings and installs automatically with the project dependencies.
+
+The `PYTHON_KEYRING_BACKEND` line in `.env.local` is a Linux-only setting. `WindowsKeyringSecret` pins Credential Manager and ignores it, so you can leave it in place while working on both platforms.
+
+To check the environment and rebuild `.venv` from scratch, run the bootstrap script. It diagnoses by default and changes nothing until you pass `-Build`:
+
+```powershell
+.\tools\setup_windows_venv.ps1          # report only
+.\tools\setup_windows_venv.ps1 -Build   # rebuild .venv and install deps
+```
+
+Or do it by hand:
+
+1. Install dependencies (from PowerShell or Command Prompt):
+
+```powershell
+pip install -r requirements.txt
+```
+
+2. Confirm the Credential Manager backend is available:
+
+```powershell
+python -c "from keyring.backends import Windows; print(Windows.WinVaultKeyring.viable)"
+```
+
+Expected output is `True`. If it prints `False`, run `pip install pywin32-ctypes`.
+
+3. Preview the import first:
+
+```powershell
+python tools\import_secrets_to_os_keychain.py --dry-run
+```
+
+4. Run the real import:
+
+```powershell
+python tools\import_secrets_to_os_keychain.py
+```
+
+Unlike Secret Service on Linux, Credential Manager needs no unlock prompt — it is unlocked with the interactive user session. There is no headless story: the account must be logged in.
+
+To inspect or remove entries by hand, open **Control Panel → Credential Manager → Windows Credentials** and look for targets named `semagentic:<secret_name>`, for example `semagentic:anthropic_api_key`.
+
+Credential Manager caps a credential blob at 2560 bytes. `WindowsKeyringSecret` checks this before writing and raises a `SecretStoreError` naming the secret, rather than surfacing an opaque Win32 error.
+
 ### Linux keychain setup
 
 On Linux, `keyring` needs a working secret backend. The simplest supported path today is a local user session with `gnome-keyring`.

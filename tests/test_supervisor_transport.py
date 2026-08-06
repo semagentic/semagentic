@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic.client.cli import SupervisorClient  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
-from semagentic.secrets import SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import SecretStoreError  # noqa: E402
 from semagentic.supervisor import SandboxBackend, SessionStatus, Supervisor  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 

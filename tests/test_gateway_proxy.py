@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic.gateway.proxy import GatewayProxy, ProxyDecision  # noqa: E402
 from semagentic.gateway import client as gateway_client_mod  # noqa: E402
 from semagentic.runtime.providers import requester as requester_mod  # noqa: E402
-from semagentic.secrets import SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import SecretStoreError  # noqa: E402
 
 
 def test_rejects_unallowlisted_host():

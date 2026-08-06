@@ -38,7 +38,6 @@ from . import (
     ToolUseStart,
     Usage,
 )
-from ...secrets import get_secret
 from .requester import HttpRequester
 
 API_VERSION = "2023-06-01"
@@ -91,20 +90,7 @@ class AnthropicProvider(Provider):
         return out
 
     def _headers(self) -> dict:
-        headers = {
-            "anthropic-version": API_VERSION,
-            "accept": "text/event-stream",
-        }
-
-        if self.base_url.startswith("http://localhost") or self.base_url.startswith("https://localhost"):
-            return headers
-
-        api_key = get_secret("anthropic_api_key")
-        if not api_key:
-            raise ProviderError("Anthropic API key not configured; expected ANTHROPIC_API_KEY")
-
-        headers["x-api-key"] = api_key
-        return headers
+        return {"Accept": "text/event-stream"}
 
     # -- streaming ----------------------------------------------------------
 

@@ -30,9 +30,19 @@ def _use_fake_keyring(data: dict[str, str] | None = None):
     if data:
         for username, password in data.items():
             fake.set_password(secrets_mod.SERVICE_NAME, username, password)
-    old = secrets_mod.keyring
+    # Pin the generic KeyringSecret backend so the fake module-level keyring is
+    # actually consulted. On Windows the default backend is WindowsKeyringSecret,
+    # which reads Credential Manager directly and ignores secrets_mod.keyring.
+    old = (secrets_mod.keyring, secrets_mod.active_secret_backend())
     secrets_mod.keyring = fake
+    secrets_mod.configure_secret_backend(secrets_mod.KeyringSecret())
     return old, fake
+
+
+def _restore(old):
+    old_keyring, old_backend = old
+    secrets_mod.keyring = old_keyring
+    secrets_mod.configure_secret_backend(old_backend)
 
 
 def test_candidates_auto_with_keys_and_ddg_floor():
@@ -48,7 +58,7 @@ def test_candidates_auto_with_keys_and_ddg_floor():
         chain = [b.name for b in tool._resolve_candidates("auto")]
         assert chain == ["tavily", "brave", "serpapi", "duckduckgo"]
     finally:
-        secrets_mod.keyring = old
+        _restore(old)
 
 
 def test_candidates_auto_without_keys_uses_ddg_only():
@@ -58,7 +68,7 @@ def test_candidates_auto_without_keys_uses_ddg_only():
         chain = [b.name for b in tool._resolve_candidates("auto")]
         assert chain == ["duckduckgo"]
     finally:
-        secrets_mod.keyring = old
+        _restore(old)
 
 
 def test_candidates_pinned_engine_still_falls_back_to_ddg():
@@ -68,7 +78,7 @@ def test_candidates_pinned_engine_still_falls_back_to_ddg():
         chain = [b.name for b in tool._resolve_candidates("tavily")]
         assert chain == ["tavily", "duckduckgo"]
     finally:
-        secrets_mod.keyring = old
+        _restore(old)
 
 
 def test_candidates_pinned_ddg_has_no_extra_fallback():
@@ -84,7 +94,7 @@ def test_candidates_pinned_ddg_has_no_extra_fallback():
         chain = [b.name for b in tool._resolve_candidates("ddg")]
         assert chain == ["duckduckgo"]
     finally:
-        secrets_mod.keyring = old
+        _restore(old)
 
 
 def test_source_header_includes_backend_name():
@@ -101,7 +111,7 @@ def test_source_header_includes_backend_name():
         out = tool.call({"query": "example"})
         assert out.startswith("Source: DuckDuckGo (web search)")
     finally:
-        secrets_mod.keyring = old
+        _restore(old)
 
 
 def test_parse_ddg_lite_single_quote_markup():

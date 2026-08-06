@@ -40,10 +40,23 @@ class UnlockedEncryptedKeyring(FakeKeyring):
 
 
 def _swap_keyring():
+    """Install a fake keyring module and a backend that reads from it.
+
+    The active backend is pinned to the generic KeyringSecret so the test
+    behaves identically regardless of the host platform (on Windows the default
+    backend is WindowsKeyringSecret, which ignores the module-level keyring).
+    """
     fake = FakeKeyring()
-    old = secrets_mod.keyring
+    old = (secrets_mod.keyring, secrets_mod.active_secret_backend())
     secrets_mod.keyring = fake
+    secrets_mod.configure_secret_backend(secrets_mod.KeyringSecret())
     return old, fake
+
+
+def _restore_keyring(old):
+    old_keyring, old_backend = old
+    secrets_mod.keyring = old_keyring
+    secrets_mod.configure_secret_backend(old_backend)
 
 
 class MemorySecret(secrets_mod.Secret):
@@ -60,15 +73,14 @@ class MemorySecret(secrets_mod.Secret):
         self.data.pop(secret_name, None)
 
 
-def test_provider_kind_uses_keychain_for_credentials():
-    old, fake = _swap_keyring()
-    try:
-        fake.set_password(secrets_mod.SERVICE_NAME, "anthropic_api_key", "secret")
-        assert ProviderKind.ANTHROPIC.has_credentials() is True
-        fake.delete_password(secrets_mod.SERVICE_NAME, "anthropic_api_key")
-        assert ProviderKind.ANTHROPIC.has_credentials() is False
-    finally:
-        secrets_mod.keyring = old
+def test_provider_kind_credential_flags():
+    # has_credentials() reports whether a provider requires auth at all: the
+    # remote providers (Anthropic, OpenAI) do, the local Ollama provider does
+    # not. It is a static property of the provider and does not consult the
+    # keychain.
+    assert ProviderKind.ANTHROPIC.has_credentials() is True
+    assert ProviderKind.OPENAI.has_credentials() is True
+    assert ProviderKind.OLLAMA.has_credentials() is False
 
 
 def test_appconfig_does_not_load_dotenv_secrets():
@@ -86,7 +98,7 @@ def test_appconfig_does_not_load_dotenv_secrets():
             os.environ.pop("ANTHROPIC_API_KEY", None)
         else:
             os.environ["ANTHROPIC_API_KEY"] = previous
-        secrets_mod.keyring = old
+        _restore_keyring(old)
 
 
 def test_secret_backend_can_be_swapped_without_changing_callers():
@@ -132,10 +144,97 @@ def test_unlocked_encrypted_backend_missing_secret_is_not_error():
         secrets_mod.keyring = old_keyring
 
 
+def test_default_backend_is_windows_on_win32():
+    old_platform = sys.platform
+    try:
+        sys.platform = "win32"
+        assert isinstance(
+            secrets_mod.default_secret_backend(), secrets_mod.WindowsKeyringSecret
+        )
+        sys.platform = "linux"
+        backend = secrets_mod.default_secret_backend()
+        assert isinstance(backend, secrets_mod.KeyringSecret)
+        assert not isinstance(backend, secrets_mod.WindowsKeyringSecret)
+    finally:
+        sys.platform = old_platform
+
+
+def test_windows_backend_honours_the_same_secret_contract():
+    """WindowsKeyringSecret must be a drop-in for KeyringSecret."""
+    fake = FakeKeyring()
+    backend = secrets_mod.WindowsKeyringSecret(keyring_backend=fake)
+    old_backend = secrets_mod.active_secret_backend()
+    secrets_mod.configure_secret_backend(backend)
+    try:
+        assert secrets_mod.get_secret("tavily_api_key") is None
+        assert secrets_mod.has_secret("tavily_api_key") is False
+        secrets_mod.set_secret("tavily_api_key", "tvly-123")
+        assert secrets_mod.get_secret("tavily_api_key") == "tvly-123"
+        assert secrets_mod.has_secret("tavily_api_key") is True
+        # Stored under the shared service name, same as every other backend.
+        assert fake.data[(secrets_mod.SERVICE_NAME, "tavily_api_key")] == "tvly-123"
+        secrets_mod.delete_secret("tavily_api_key")
+        assert secrets_mod.get_secret("tavily_api_key") is None
+    finally:
+        secrets_mod.configure_secret_backend(old_backend)
+
+
+def test_windows_backend_rejects_oversized_secret():
+    fake = FakeKeyring()
+    backend = secrets_mod.WindowsKeyringSecret(keyring_backend=fake)
+    oversized = "x" * (secrets_mod.WINDOWS_MAX_BLOB_BYTES // 2 + 1)
+    try:
+        backend.set("openai_api_key", oversized)
+    except secrets_mod.SecretStoreError as e:
+        assert "exceeds the Windows Credential Manager limit" in str(e)
+    else:
+        raise AssertionError("expected SecretStoreError")
+    # Nothing was written.
+    assert fake.data == {}
+    # A normal-sized key still goes through.
+    backend.set("openai_api_key", "sk-short")
+    assert backend.get("openai_api_key") == "sk-short"
+
+
+def test_windows_backend_errors_carry_setup_hint():
+    class BrokenKeyring(FakeKeyring):
+        def get_password(self, service, username):
+            raise OSError("Element not found")
+
+    backend = secrets_mod.WindowsKeyringSecret(keyring_backend=BrokenKeyring())
+    try:
+        backend.get("anthropic_api_key")
+    except secrets_mod.SecretStoreError as e:
+        assert "Element not found" in str(e)
+        assert "pywin32-ctypes" in str(e)
+    else:
+        raise AssertionError("expected SecretStoreError")
+
+
+def test_windows_backend_resolution_fails_loudly_without_backend():
+    """No silent fallback to some other store when the Win32 backend is unusable."""
+    old_keyring = secrets_mod.keyring
+    secrets_mod.keyring = None
+    backend = secrets_mod.WindowsKeyringSecret()
+    try:
+        backend.get("anthropic_api_key")
+    except secrets_mod.SecretStoreError as e:
+        assert "keyring is not installed" in str(e)
+    else:
+        raise AssertionError("expected SecretStoreError")
+    finally:
+        secrets_mod.keyring = old_keyring
+
+
 if __name__ == "__main__":
-    test_provider_kind_uses_keychain_for_credentials()
+    test_provider_kind_credential_flags()
     test_appconfig_does_not_load_dotenv_secrets()
     test_secret_backend_can_be_swapped_without_changing_callers()
     test_failing_encrypted_backend_raises_secret_store_error()
     test_unlocked_encrypted_backend_missing_secret_is_not_error()
+    test_default_backend_is_windows_on_win32()
+    test_windows_backend_honours_the_same_secret_contract()
+    test_windows_backend_rejects_oversized_secret()
+    test_windows_backend_errors_carry_setup_hint()
+    test_windows_backend_resolution_fails_loudly_without_backend()
     print("all tests passed")

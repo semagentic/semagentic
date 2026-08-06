@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..logger import log_message
-from ..secrets import SecretStoreError
+from ..runtime.errors import SecretStoreError
 from ..runtime.types import ToolResultContent
 
 from . import shared

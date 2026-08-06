@@ -23,3 +23,7 @@ class ToolError(EigenError):
 
 class SandboxError(EigenError):
     """A file path escaped the working-directory sandbox."""
+
+
+class SecretStoreError(EigenError):
+    """Raised when the OS keychain cannot be accessed."""

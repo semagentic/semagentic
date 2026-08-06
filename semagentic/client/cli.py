@@ -17,10 +17,9 @@ from typing import Optional
 from .. import __version__
 from ..config import AppConfig
 from ..prompts import PRODUCT
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, SecretStoreError
 from ..runtime.providers import kind_from_model
 from ..runtime.workspace_path import WorkspacePath
-from ..secrets import SecretStoreError
 from ..startup_env import load_local_env_file
 from ..supervisor.transport import ClientSideLocalTransport, Transport
 from ..logger import clear_log

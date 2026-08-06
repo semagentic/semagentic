@@ -15,7 +15,8 @@ import urllib.request
 from ..logger import log_message
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import ProviderError
-from ..secrets import SecretStoreError, get_secret, secret_name_from_env
+from ..runtime.errors import SecretStoreError
+from ..secrets import get_secret, secret_name_from_env
 from .proxy import GatewayProxy
 
 

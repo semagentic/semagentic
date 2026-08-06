@@ -21,7 +21,9 @@ load_local_env_file()
 
 from semagentic.secrets import (
     SECRET_NAMES,
+    SERVICE_NAME,
     SecretStoreError,
+    active_secret_backend,
     secret_name_from_env,
     set_secret,
 )
@@ -33,6 +35,18 @@ def format_secret_store_error(error: SecretStoreError) -> str:
         return (
             f"{message}\n"
             "The OS keychain prompt was dismissed. Re-run this command and unlock or create the keychain when prompted."
+        )
+    # A missing dependency is a setup problem, not a keychain problem. The
+    # message already says what to install, so don't bury it under keychain
+    # troubleshooting advice.
+    if "keyring is not installed" in message:
+        return message
+    if sys.platform == "win32" and "Credential Manager" not in message:
+        return (
+            f"{message}\n"
+            "On Windows, secrets are stored in Credential Manager under the "
+            f"'{SERVICE_NAME}' service. Check Control Panel > Credential Manager > "
+            "Windows Credentials if the import does not appear."
         )
     return message
 
@@ -81,7 +95,8 @@ def main() -> int:
 
     if imported:
         mode = "Would import" if args.dry_run else "Imported"
-        print(f"{mode} {len(imported)} key(s) from {env_path}:")
+        backend = type(active_secret_backend()).__name__
+        print(f"{mode} {len(imported)} key(s) from {env_path} via {backend}:")
         for env_name, secret_name, value in imported:
             print(f"  {env_name} -> {secret_name} = {value}")
     else:

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.gateway.client import GatewayClient  # noqa: E402
 from semagentic.gateway import worker as worker_mod  # noqa: E402
-from semagentic.secrets import SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import SecretStoreError  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 
 

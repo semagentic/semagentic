@@ -40,7 +40,7 @@ from .providers import (
 )
 from .tools import ToolRegistry
 from ..gateway.client import GatewayClient, GatewayClientError
-from ..secrets import SecretStoreError
+from .errors import SecretStoreError
 from .types import (
     Message,
     Role,

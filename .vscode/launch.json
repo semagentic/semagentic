@@ -5,7 +5,7 @@
       "name": "CLI (OpenAI)",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -20,7 +20,7 @@
       "name": "CLI (vLLM Qwen)",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -35,7 +35,7 @@
       "name": "Python: Debug Current File",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "program": "${file}",
       "cwd": "${workspaceFolder}",
       "env": {
@@ -49,7 +49,7 @@
       "name": "Pytest: Debug Current File",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "module": "pytest",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -68,7 +68,7 @@
       "name": "Pytest: Debug Current Test",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "module": "pytest",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -89,7 +89,7 @@
       "name": "One Shot (vLLM Qwen)",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
@@ -109,7 +109,7 @@
       "name": "One Shot",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${command:python.interpreterPath}",
       "module": "semagentic",
       "cwd": "${workspaceFolder}",
       "args": [
