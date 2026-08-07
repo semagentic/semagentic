@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from typing import IO, Optional
 
 from ..logger import log_message
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, TransportError
 from ..runtime.workspace_path import WorkspacePath
 
 
@@ -89,7 +89,7 @@ class ClientSideLocalTransport(Transport):
             log_message("super", "cli", payload, "receive")
             return payload
         except json.JSONDecodeError as e:
-            raise EigenError(f"invalid supervisor response: {e}")
+            raise TransportError(f"invalid supervisor response: {e}")
 
     def close(self) -> None:
         if self._proc is None:
@@ -134,7 +134,7 @@ class ServerSideLocalTransport(Transport):
             log_message("cli", "super", payload, "receive")
             return payload
         except json.JSONDecodeError as e:
-            raise EigenError(f"invalid JSON request: {e}")
+            raise TransportError(f"invalid JSON request: {e}")
 
     def close(self) -> None:
         return None

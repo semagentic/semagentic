@@ -13,7 +13,7 @@ import os
 from urllib.parse import urlparse
 from typing import Iterator, List
 
-from ..errors import ProviderError
+from ..errors import EigenError, ProviderError
 from ..types import (
     Message,
     Role,
@@ -269,8 +269,8 @@ class OpenAIProvider(Provider):
         try:
             data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
             return sorted(m["id"] for m in data.get("data", []))
-        except Exception as e:
-            raise ProviderError(str(e))
+        except EigenError as e:
+            raise ProviderError(str(e)) from e
 
     def get_model_max_context(self, model: str, rid: int) -> int | None:
         """Best-effort context-length discovery from OpenAI-compatible `/models`.
@@ -279,10 +279,7 @@ class OpenAIProvider(Provider):
         alternative keys or none at all.
         """
         target = strip_prefix(model)
-        try:
-            data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
-        except Exception:
-            raise
+        data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
 
         for row in data.get("data", []):
             rid = row.get("id")

@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable, Dict, Iterator, Optional
 
 from ..config import AppConfig
+from ..gateway.client import GatewayClient
 from ..prompts import build_system_prompt
 from ..runtime.agent import (
     Agent,
@@ -28,7 +29,9 @@ from ..runtime.agent import (
     ToolResultEvent,
     TurnDone,
 )
-from ..runtime.errors import EigenError, ProviderError
+from ..logger import log_fatal
+from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
+from ..runtime.gateway_catalog import GatewayToolCatalog
 from ..runtime.providers import Usage, build_provider, kind_from_model
 from ..runtime.tools import ToolRegistry
 from ..runtime.workspace_path import WorkspacePath
@@ -121,7 +124,8 @@ class LocalSandboxBackend(SandboxBackend):
         self.cfg: Optional[AppConfig] = None
         self.agent: Optional[Agent] = None
         self.registry: Optional[ToolRegistry] = None
-        self.gateway_registry: Optional[ToolRegistry] = None
+        self.gateway_catalog: Optional[GatewayToolCatalog] = None
+        self.gateway_client: Optional[GatewayClient] = None
         self._approver: Optional[ApprovalHandler] = None
 
     def start_session(self, cfg: AppConfig, approver: ApprovalHandler) -> None:
@@ -130,14 +134,28 @@ class LocalSandboxBackend(SandboxBackend):
         WorkspacePath.set_root(cfg.working_dir)
 
         self.registry = ToolRegistry.default()
-        self.gateway_registry = ToolRegistry.gateway_default()
-        system = build_system_prompt(cfg, self.registry.names() + self.gateway_registry.names())
+
+        # The gateway is the only process allowed to read the user's secrets,
+        # which also makes it the authority on which credentialed tools exist.
+        # Ask it before building the agent; if it cannot answer, the session
+        # does not start (GatewayCatalogError) rather than starting without its
+        # credentialed half.
+        client = GatewayClient()
+        try:
+            self.gateway_catalog = GatewayToolCatalog.fetch(client)
+        except BaseException:
+            client.close()
+            raise
+        self.gateway_client = client
+
+        system = build_system_prompt(cfg, self.registry.names() + self.gateway_catalog.names())
         self.agent = Agent.build(
             cfg,
             system,
             self.registry,
+            self.gateway_catalog,
+            self.gateway_client,
             approver=approver,
-            gateway_registry=self.gateway_registry,
         )
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
@@ -148,10 +166,14 @@ class LocalSandboxBackend(SandboxBackend):
 
     def stop_session(self) -> None:
         if self.agent is not None:
+            # Agent.close() owns the shared gateway client.
             self.agent.close()
+        elif self.gateway_client is not None:
+            self.gateway_client.close()
         self.agent = None
         self.registry = None
-        self.gateway_registry = None
+        self.gateway_catalog = None
+        self.gateway_client = None
 
     def clear_history(self) -> None:
         if self.agent is None:
@@ -251,7 +273,11 @@ class Supervisor:
         while True:
             try:
                 msg = self.transport.receive()
-            except EigenError:
+            except EigenError as e:
+                if not e.recoverable:
+                    raise
+                # A malformed frame is recoverable: skip it and keep waiting
+                # for the decision. Anything unrecoverable must not be spun on.
                 continue
             if msg is None:
                 return False
@@ -315,6 +341,19 @@ class Supervisor:
             # Teardown should be best-effort and never mask the root failure.
             pass
 
+    def _fatal(self, rid, error: str) -> None:
+        """End this process's life in the right order.
+
+        Log it, tear down the gateway worker we created, then tell the client.
+        Children die before we do, and the client learns we are finished so it
+        can terminate us rather than discover a dead handle later.
+        """
+        log_fatal("super", error)
+        self._teardown_session()
+        self.transport.send(
+            {"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error}
+        )
+
     def serve(self) -> int:
         self.transport.open()
         try:
@@ -359,17 +398,24 @@ class Supervisor:
                     elif method == "shutdown":
                         self._teardown_session()
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
-                        return 0
+                        return EXIT_OK
                     else:
                         self.transport.send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
-                except ProviderError as e:
-                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e), "fatal": "secret_store"})
-                    return 0
+                except EigenError as e:
+                    if e.recoverable:
+                        # A failed turn is not a failed session: report it and
+                        # keep serving so the user can try again.
+                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
+                        continue
+                    self._fatal(rid, str(e))
+                    return EXIT_FATAL
                 except Exception as e:
-                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
-                    return 0
+                    # Unknown, so unrecoverable by definition — this process is
+                    # in a state nobody reasoned about.
+                    self._fatal(rid, f"unknown: {e!r}")
+                    return EXIT_FATAL
 
-            return 0
+            return EXIT_OK
         finally:
             self._teardown_session()
             self.transport.close()

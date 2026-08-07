@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
 from .context_manager import ContextManager
-from .errors import ProviderError, ToolError
+from .errors import EigenError, GatewayClientError, ProviderError
 from .providers import (
     ContentBlockStop,
     MessageStart,
@@ -38,9 +38,9 @@ from .providers import (
     Usage,
     build_provider,
 )
+from .gateway_catalog import GatewayToolCatalog
 from .tools import ToolRegistry
-from ..gateway.client import GatewayClient, GatewayClientError
-from ..secrets import SecretStoreError
+from ..gateway.client import GatewayClient
 from .types import (
     Message,
     Role,
@@ -113,7 +113,9 @@ class Agent:
     permissions: str = "ask"
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
-    gateway_registry: ToolRegistry = field(default_factory=ToolRegistry.gateway_default)
+    # Credentialed tools, as descriptors only. The runtime advertises them and
+    # gates them; the gateway process is the only place they execute.
+    gateway_catalog: Optional[GatewayToolCatalog] = None
     gateway_client: Optional[GatewayClient] = None
     approver: Optional[Approver] = None
     context_management: str = "auto"
@@ -130,7 +132,7 @@ class Agent:
             max_history_messages=self.max_history_messages,
             max_history_chars=self.max_history_chars,
         )
-        if self.gateway_registry is not None and self.gateway_client is None:
+        if self.gateway_catalog is not None and self.gateway_client is None:
             # Gateway tools always execute out-of-process.
             self.gateway_client = GatewayClient()
 
@@ -139,14 +141,18 @@ class Agent:
         cfg,
         system: str,
         registry: ToolRegistry,
+        gateway_catalog: GatewayToolCatalog,
+        gateway_client: GatewayClient,
         approver: Optional[Approver] = None,
-        gateway_registry: Optional[ToolRegistry] = None,
     ) -> "Agent":
+        # The catalog and client are required rather than defaulted: the caller
+        # has to have talked to the gateway before it can build an agent, which
+        # is what keeps "no catalog" from quietly becoming "no web tools".
         return Agent(
             provider=build_provider(cfg.model, cfg),
             registry=registry,
-            gateway_registry=gateway_registry or ToolRegistry.gateway_default(),
-            gateway_client=GatewayClient(),
+            gateway_catalog=gateway_catalog,
+            gateway_client=gateway_client,
             system=system,
             model=cfg.model,
             max_tokens=cfg.max_tokens,
@@ -271,10 +277,7 @@ class Agent:
         if self.context_management != "auto":
             return None
 
-        try:
-            max_ctx = self.provider.get_model_max_context(self.model, rid)
-        except Exception:
-            raise
+        max_ctx = self.provider.get_model_max_context(self.model, rid)
         if not isinstance(max_ctx, int) or max_ctx <= 0:
             return None
 
@@ -362,55 +365,62 @@ class Agent:
 
     def _tool_defs(self) -> List[ToolDef]:
         defs = self.registry.defs(self.allowed_tools, self.disallowed_tools)
-        if self.gateway_registry is not None:
-            defs.extend(self.gateway_registry.defs(self.allowed_tools, self.disallowed_tools))
+        if self.gateway_catalog is not None:
+            defs.extend(self.gateway_catalog.defs(self.allowed_tools, self.disallowed_tools))
         return defs
 
     def tool_names(self) -> List[str]:
         names = list(self.registry.names())
-        if self.gateway_registry is not None:
-            names.extend(self.gateway_registry.names())
+        if self.gateway_catalog is not None:
+            names.extend(self.gateway_catalog.names())
         # Preserve order while deduplicating.
         return list(dict.fromkeys(names))
 
     def _dispatch(self, rid: int, tu: ToolUse):
-        tool = self.registry.get(tu.name)
-        use_gateway = False
-        if tool is None and self.gateway_registry is not None:
-            tool = self.gateway_registry.get(tu.name)
-            use_gateway = tool is not None
-        if tool is None:
-            return ToolResultContent.text(f"unknown tool: {tu.name}"), True
-
         input_dict = tu.input if isinstance(tu.input, dict) else {}
 
+        # ``workspace_tool`` can only ever come from ``self.registry``, so the
+        # in-process call below can only ever run a workspace tool. Credentialed
+        # tools resolve to a descriptor with no ``call`` on it — there is no
+        # branch here that could execute one locally.
+        workspace_tool = self.registry.get(tu.name)
+        if workspace_tool is not None:
+            needs_approval = workspace_tool.requires_approval(input_dict)
+        elif self.gateway_catalog is not None and self.gateway_catalog.has(tu.name):
+            needs_approval = self.gateway_catalog.requires_approval(tu.name, input_dict)
+        else:
+            return ToolResultContent.text(f"unknown tool: {tu.name}"), True
+
         # Permission gate.
-        if self.permissions == "plan" and tool.requires_approval(input_dict):
+        if self.permissions == "plan" and needs_approval:
             return (
                 ToolResultContent.text(
                     f"[plan mode] refused to run mutating tool '{tu.name}'."
                 ),
                 True,
             )
-        if self.permissions == "ask" and tool.requires_approval(input_dict):
+        if self.permissions == "ask" and needs_approval:
             approved = self.approver(rid, tu.name, input_dict) if self.approver else False
             if not approved:
                 return ToolResultContent.text(f"User denied running '{tu.name}'."), True
 
         try:
-            if use_gateway:
-                if self.gateway_client is None:
-                    self.gateway_client = GatewayClient()
-                return self.gateway_client.invoke(rid, tu.name, input_dict), False
-            return tool.call_multimodal(input_dict), False
-        except SecretStoreError:
-            raise
-        except GatewayClientError as e:
-            return ToolResultContent.text(f"gateway error: {e}"), True
-        except ToolError as e:
+            if workspace_tool is not None:
+                return workspace_tool.call_multimodal(input_dict), False
+            if self.gateway_client is None:
+                self.gateway_client = GatewayClient()
+            return self.gateway_client.invoke(rid, tu.name, input_dict), False
+        except EigenError as e:
+            if not e.recoverable:
+                raise
+            if isinstance(e, GatewayClientError):
+                return ToolResultContent.text(f"gateway error: {e}"), True
             return ToolResultContent.text(str(e)), True
-        except Exception as e:  # defensive: surface any tool crash to the model
-            return ToolResultContent.text(f"tool '{tu.name}' crashed: {e}"), True
+        # Anything else is an unknown error. It is deliberately NOT caught here:
+        # handing the model "tool X crashed: <internal detail>" and continuing
+        # the loop turns a fatal into a recoverable one and leaks our internals
+        # into the context window. It propagates to the supervisor's fatal
+        # boundary, which tears the process down in an orderly fashion.
 
     def close(self) -> None:
         if self.gateway_client is not None:

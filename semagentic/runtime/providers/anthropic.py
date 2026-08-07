@@ -14,7 +14,7 @@ import json
 import os
 from typing import Iterator, List
 
-from ..errors import ProviderError
+from ..errors import EigenError, ProviderError
 from ..types import (
     Image,
     Message,
@@ -38,7 +38,6 @@ from . import (
     ToolUseStart,
     Usage,
 )
-from ...secrets import get_secret
 from .requester import HttpRequester
 
 API_VERSION = "2023-06-01"
@@ -91,20 +90,7 @@ class AnthropicProvider(Provider):
         return out
 
     def _headers(self) -> dict:
-        headers = {
-            "anthropic-version": API_VERSION,
-            "accept": "text/event-stream",
-        }
-
-        if self.base_url.startswith("http://localhost") or self.base_url.startswith("https://localhost"):
-            return headers
-
-        api_key = get_secret("anthropic_api_key")
-        if not api_key:
-            raise ProviderError("Anthropic API key not configured; expected ANTHROPIC_API_KEY")
-
-        headers["x-api-key"] = api_key
-        return headers
+        return {"Accept": "text/event-stream"}
 
     # -- streaming ----------------------------------------------------------
 
@@ -185,8 +171,8 @@ class AnthropicProvider(Provider):
         try:
             data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET", rid=rid)
             return sorted(m["id"] for m in data.get("data", []))
-        except Exception as e:
-            raise ProviderError(str(e))
+        except EigenError as e:
+            raise ProviderError(str(e)) from e
 
 
 def _opt_add(a, b):

@@ -1,4 +1,8 @@
-"""Gateway registry and runtime tests."""
+"""Gateway catalog and runtime dispatch tests.
+
+The process boundary these tests exist to protect is asserted separately, in
+``test_secret_process_boundary.py``.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +10,21 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 
 from semagentic.runtime.agent import Agent, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.runtime.errors import (  # noqa: E402
+    GatewayCatalogError,
+    GatewayClientError,
+    SecretStoreError,
+)
+from semagentic.runtime.gateway_catalog import (  # noqa: E402
+    GatewayToolCatalog,
+    GatewayToolDescriptor,
+)
 from semagentic.runtime.providers import (  # noqa: E402
     ContentBlockStop,
     MessageStart,
@@ -20,7 +36,7 @@ from semagentic.runtime.providers import (  # noqa: E402
     ToolUseStart,
     Usage,
 )
-from semagentic.runtime.tools import Tool, ToolRegistry  # noqa: E402
+from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.types import ToolResultContent  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 
@@ -39,17 +55,16 @@ class ScriptedProvider(Provider):
             yield ev
 
 
-class GatewayEchoTool(Tool):
-    name = "GatewayEcho"
-    description = "Echoes a message from the gateway registry."
-
-    def call(self, input: dict) -> str:
-        return f"gateway:{input.get('message', '')}"
-
-
 class StubGatewayClient:
-    def __init__(self):
+    def __init__(self, tools=None, error=None):
         self.calls = []
+        self._tools = tools
+        self._error = error
+
+    def describe(self, rid: int = 0):
+        if self._error is not None:
+            raise self._error
+        return self._tools
 
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
         self.calls.append((rid, tool_name, input_dict))
@@ -57,6 +72,18 @@ class StubGatewayClient:
 
     def close(self) -> None:
         pass
+
+
+def _echo_catalog() -> GatewayToolCatalog:
+    return GatewayToolCatalog(
+        [
+            GatewayToolDescriptor(
+                name="GatewayEcho",
+                description="Echoes a message from the gateway.",
+                input_schema={"type": "object", "properties": {"message": {"type": "string"}}},
+            )
+        ]
+    )
 
 
 def _collect(agent, prompt):
@@ -75,9 +102,90 @@ def test_default_registry_keeps_workspace_tools_only():
     assert "WebFetch" not in names
 
 
-def test_gateway_registry_contains_web_tools():
-    names = ToolRegistry.gateway_default().names()
-    assert names == ["WebSearch", "WebFetch"]
+def test_runtime_registry_cannot_build_the_credentialed_registry():
+    # The removed helper is what dragged semagentic.secrets into this process.
+    assert not hasattr(ToolRegistry, "gateway_default")
+
+
+def test_catalog_exposes_defs_and_names_for_the_model():
+    catalog = _echo_catalog()
+    assert catalog.names() == ["GatewayEcho"]
+    assert catalog.has("GatewayEcho")
+    assert not catalog.has("Nope")
+
+    defs = catalog.defs()
+    assert [d.name for d in defs] == ["GatewayEcho"]
+    assert defs[0].input_schema["type"] == "object"
+
+    assert catalog.defs(allowed=["Read"]) == []
+    assert catalog.defs(disallowed=["GatewayEcho"]) == []
+
+
+def test_catalog_descriptors_cannot_be_executed_in_process():
+    descriptor = _echo_catalog().get("GatewayEcho")
+    assert not hasattr(descriptor, "call")
+    assert not hasattr(descriptor, "call_multimodal")
+
+
+def test_empty_catalog_is_rejected():
+    with pytest.raises(GatewayCatalogError):
+        GatewayToolCatalog([])
+    with pytest.raises(GatewayCatalogError):
+        GatewayToolCatalog.from_wire([])
+
+
+def test_catalog_from_wire_rejects_malformed_rows():
+    with pytest.raises(GatewayCatalogError):
+        GatewayToolCatalog.from_wire({"name": "GatewayEcho"})  # not a list
+    with pytest.raises(GatewayCatalogError):
+        GatewayToolCatalog.from_wire([{"description": "d", "input_schema": {}}])  # no name
+    with pytest.raises(GatewayCatalogError):
+        GatewayToolCatalog.from_wire([{"name": "X", "input_schema": {}}])  # no description
+    with pytest.raises(GatewayCatalogError):
+        GatewayToolCatalog.from_wire([{"name": "X", "description": "d"}])  # no schema
+
+
+def test_catalog_fetch_round_trips_wire_rows():
+    client = StubGatewayClient(
+        tools=[
+            {
+                "name": "WebSearch",
+                "description": "Search the web.",
+                "input_schema": {"type": "object", "properties": {}},
+                "requires_approval": True,
+                "parallelizable": True,
+            }
+        ]
+    )
+    catalog = GatewayToolCatalog.fetch(client)
+    assert catalog.names() == ["WebSearch"]
+    assert catalog.requires_approval("WebSearch", {}) is True
+    assert catalog.get("WebSearch").parallelizable is True
+
+
+def test_catalog_fetch_wraps_a_known_transport_failure():
+    client = StubGatewayClient(error=GatewayClientError("worker stopped unexpectedly"))
+    with pytest.raises(GatewayCatalogError) as excinfo:
+        GatewayToolCatalog.fetch(client)
+    assert "worker stopped unexpectedly" in str(excinfo.value)
+    # Recoverable on its own, but not when it means the session cannot start.
+    assert excinfo.value.recoverable is False
+
+
+def test_catalog_fetch_lets_an_unknown_failure_through_untouched():
+    # Translating it would dress an unknown error as a known one. It belongs at
+    # the fatal boundary, as itself.
+    client = StubGatewayClient(error=RuntimeError("something nobody declared"))
+    with pytest.raises(RuntimeError):
+        GatewayToolCatalog.fetch(client)
+
+
+def test_catalog_fetch_preserves_secret_store_failure():
+    # SecretStoreError carries its own fatal wire code; wrapping it would lose
+    # the "your keychain is broken" message the CLI shows.
+    client = StubGatewayClient(error=SecretStoreError("keychain access failed"))
+    with pytest.raises(SecretStoreError):
+        GatewayToolCatalog.fetch(client)
 
 
 def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it():
@@ -102,14 +210,13 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
         agent = Agent(
             provider=ScriptedProvider(turns),
             registry=ToolRegistry.default(),
-            gateway_registry=ToolRegistry(),
+            gateway_catalog=_echo_catalog(),
             gateway_client=stub_client,
             system="test",
             model="fake",
             permissions="auto",
             approver=lambda _rid, _n, _i: True,
         )
-        agent.gateway_registry.register(GatewayEchoTool())
 
         text, tool_results, done = _collect(agent, "call the gateway tool")
 
@@ -121,8 +228,24 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
         assert done[0].stop_reason == "end_turn"
 
 
+def test_agent_advertises_workspace_and_gateway_tools_together():
+    agent = Agent(
+        provider=ScriptedProvider([]),
+        registry=ToolRegistry.default(),
+        gateway_catalog=_echo_catalog(),
+        gateway_client=StubGatewayClient(),
+        system="test",
+        model="fake",
+        permissions="auto",
+    )
+    names = agent.tool_names()
+    assert "Read" in names
+    assert "GatewayEcho" in names
+
+
 if __name__ == "__main__":
     test_default_registry_keeps_workspace_tools_only()
-    test_gateway_registry_contains_web_tools()
+    test_runtime_registry_cannot_build_the_credentialed_registry()
+    test_catalog_exposes_defs_and_names_for_the_model()
     test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
     print("all tests passed")

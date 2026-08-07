@@ -16,5 +16,8 @@ venv/
 # Secrets
 .secrets.local
 
-# log files
+# Log files
 logs/
+
+# Per-user vscode settings
+.vscode/settings.json

@@ -22,7 +22,6 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, Optional
 
 from ..errors import ProviderError
-from ...secrets import has_secret, secret_name_from_env
 from ..types import Message, ToolDef
 
 
@@ -166,26 +165,19 @@ class ProviderKind(enum.Enum):
     OPENAI = "openai"
     OLLAMA = "ollama"
 
-    def api_key_secret_name(self) -> Optional[str]:
-        return {
-            ProviderKind.ANTHROPIC: secret_name_from_env("ANTHROPIC_API_KEY"),
-            ProviderKind.OPENAI: secret_name_from_env("OPENAI_API_KEY"),
-            ProviderKind.OLLAMA: None,  # local, no auth
-        }[self]
-
     def default_model(self) -> str:
         return {
             ProviderKind.ANTHROPIC: "claude-sonnet-4-6",
-            ProviderKind.OPENAI: "gpt-4o",
+            ProviderKind.OPENAI: "gpt-5.6-luna",
             ProviderKind.OLLAMA: "qwen3.5",
         }[self]
 
     def has_credentials(self) -> bool:
-        secret_name = self.api_key_secret_name()
-        if secret_name is None:
-            return True  # local provider
-        return has_secret(secret_name)
-
+        return {
+            ProviderKind.ANTHROPIC: True,
+            ProviderKind.OPENAI: True,
+            ProviderKind.OLLAMA: False  # local, no auth
+        }[self]
 
 def kind_from_model(model: str) -> ProviderKind:
     """Route a model id to a provider by name prefix.
