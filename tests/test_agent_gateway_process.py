@@ -9,7 +9,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.secrets as secrets_mod  # noqa: E402
+from semagentic.gateway.client import GatewayClient  # noqa: E402
 from semagentic.runtime.agent import Agent, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.runtime.gateway_catalog import GatewayToolCatalog  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
     ContentBlockStop,
     MessageStart,
@@ -74,10 +76,17 @@ def test_agent_websearch_uses_gateway_process_path():
             ],
         ]
 
+        # The catalog comes from the worker process over the wire — the runtime
+        # never builds the credentialed registry itself.
+        client = GatewayClient()
+        catalog = GatewayToolCatalog.fetch(client)
+        assert catalog.names() == ["WebSearch", "WebFetch"]
+
         agent = Agent(
             provider=ScriptedProvider(turns),
             registry=ToolRegistry.default(),
-            gateway_registry=ToolRegistry.gateway_default(),
+            gateway_catalog=catalog,
+            gateway_client=client,
             system="test",
             model="fake",
             permissions="auto",

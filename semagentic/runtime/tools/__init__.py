@@ -6,8 +6,12 @@ input; ``requires_approval`` gates mutating tools under the ``ask`` permission
 mode, and ``parallelizable`` marks read-only tools that are safe to fan out.
 
 Workspace tools stay in the runtime and are registered by ``ToolRegistry.default``.
-Credentialed tools live in ``semagentic.gateway`` and are registered by
-``ToolRegistry.gateway_default``.
+Credentialed tools live in ``semagentic.gateway`` and are registered there, by
+``semagentic.gateway.default``. This module deliberately offers no way to build
+that registry: constructing a credentialed tool here would put the code that
+reads the user's keychain in the runtime's process, which is exactly the
+boundary the architecture draws (§1.2, §4.2). The runtime sees those tools only
+as :class:`~semagentic.runtime.gateway_catalog.GatewayToolCatalog` descriptors.
 """
 
 from __future__ import annotations
@@ -107,12 +111,6 @@ class ToolRegistry:
         r.register(BashTool())
         r.register(TodoWriteTool())
         return r
-
-    @staticmethod
-    def gateway_default() -> "ToolRegistry":
-        from ...gateway import default as gateway_default
-
-        return gateway_default()
 
 
 # -- small shared helpers, mirroring tools::{req_str, opt_*} ----------------

@@ -27,3 +27,12 @@ class SandboxError(EigenError):
 
 class SecretStoreError(EigenError):
     """Raised when the OS keychain cannot be accessed."""
+
+
+class GatewayCatalogError(EigenError):
+    """The runtime could not obtain the gateway's credentialed-tool catalog.
+
+    Always fatal to session startup. An absent or empty catalog is not a
+    degraded mode to run in: the model would simply never be told the
+    credentialed tools exist, and the session would look healthy while
+    silently missing half its capability."""

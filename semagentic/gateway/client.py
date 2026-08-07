@@ -79,6 +79,22 @@ class GatewayClient:
         resp = self._request({"method": "ping"})
         return bool(resp.get("ok") and resp.get("result") == "pong")
 
+    def describe(self, rid: int = 0) -> list[dict]:
+        """Fetch the gateway's credentialed-tool catalog as wire rows.
+
+        The caller turns these into descriptors; see
+        :meth:`semagentic.runtime.gateway_catalog.GatewayToolCatalog.fetch`.
+        """
+        resp = self._request({"rid": rid, "method": "describe"})
+        if not resp.get("ok"):
+            if resp.get("fatal") == "secret_store":
+                raise SecretStoreError(str(resp.get("error", "secret store failure")))
+            raise GatewayClientError(str(resp.get("error", "gateway describe failed")))
+        tools = resp.get("tools")
+        if not isinstance(tools, list):
+            raise GatewayClientError("gateway describe returned no tool list")
+        return tools
+
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
         resp = self._request({"rid": rid, "method": "invoke", "tool": tool_name, "input": input_dict})
         if not resp.get("ok"):

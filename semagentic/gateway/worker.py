@@ -17,6 +17,7 @@ from ..runtime.tools import ToolRegistry
 from ..runtime.errors import ProviderError
 from ..runtime.errors import SecretStoreError
 from ..secrets import get_secret, secret_name_from_env
+from . import default as gateway_default
 from .proxy import GatewayProxy
 
 
@@ -40,6 +41,36 @@ def _build_gateway_proxy() -> GatewayProxy:
         provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
 
     return GatewayProxy(allowlist=allowlist or None, provider_headers=provider_headers)
+
+
+def _describe(registry: ToolRegistry) -> list[dict]:
+    """Catalog this process's tools as plain data for the runtime.
+
+    This is the whole reason the runtime no longer builds the credentialed
+    registry itself: it needs the tools' names, descriptions and schemas to
+    show the model, and nothing more. Descriptions cross the boundary; the
+    implementations that read the keychain do not.
+
+    ``requires_approval`` is probed with an empty input because the runtime
+    holds no tool object to re-evaluate it against. For credentialed tools it
+    is a constant today; one that genuinely varies by input belongs behind the
+    gateway's own approval round-trip.
+    """
+    rows = []
+    for name in registry.names():
+        tool = registry.get(name)
+        if tool is None:  # pragma: no cover - names() and get() cannot disagree
+            continue
+        rows.append(
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema(),
+                "requires_approval": bool(tool.requires_approval({})),
+                "parallelizable": bool(tool.parallelizable()),
+            }
+        )
+    return rows
 
 
 def _handle_http_request(payload: dict) -> dict:
@@ -79,7 +110,7 @@ def _handle_http_request(payload: dict) -> dict:
 
 
 def main() -> int:
-    registry = ToolRegistry.gateway_default()
+    registry = gateway_default()
 
     for raw in sys.stdin:
         line = raw.strip()
@@ -98,6 +129,10 @@ def main() -> int:
 
         if method == "ping":
             _emit({"rid": rid, "ok": True, "result": "pong"})
+            continue
+
+        if method == "describe":
+            _emit({"rid": rid, "ok": True, "tools": _describe(registry)})
             continue
 
         if method == "proxy_http":

@@ -51,6 +51,20 @@ def test_gateway_worker_invoke_unknown_tool_errors():
         client.close()
 
 
+def test_gateway_worker_describe_serves_the_credentialed_catalog():
+    client = GatewayClient()
+    try:
+        rows = client.describe()
+        assert [row["name"] for row in rows] == ["WebSearch", "WebFetch"]
+        for row in rows:
+            assert row["description"]
+            assert row["input_schema"]["type"] == "object"
+            assert row["requires_approval"] is False
+            assert row["parallelizable"] is True
+    finally:
+        client.close()
+
+
 def test_gateway_worker_uses_secrets_without_env_reads(monkeypatch):
     calls = []
 
@@ -97,7 +111,7 @@ def test_gateway_worker_stays_alive_after_secret_store_fatal(monkeypatch):
     fake_in = io.StringIO("".join(json.dumps(p) + "\n" for p in payloads))
     fake_out = io.StringIO()
 
-    monkeypatch.setattr(worker_mod.ToolRegistry, "gateway_default", staticmethod(lambda: registry))
+    monkeypatch.setattr(worker_mod, "gateway_default", lambda: registry)
     monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
     monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
 
@@ -118,4 +132,5 @@ def test_gateway_worker_stays_alive_after_secret_store_fatal(monkeypatch):
 if __name__ == "__main__":
     test_gateway_worker_ping_and_shutdown()
     test_gateway_worker_invoke_unknown_tool_errors()
+    test_gateway_worker_describe_serves_the_credentialed_catalog()
     print("all tests passed")
