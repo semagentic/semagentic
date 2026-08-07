@@ -1,4 +1,22 @@
+# Line endings are a property of this repo, not of each developer's machine.
+#
+# text=auto  -> store text as LF in the index, whatever the working tree has.
+# eol=lf     -> check text out as LF everywhere, Windows included.
+#
+# LF in the Windows working tree is deliberate, not just tidiness: this tree is
+# copied into WSL and into Linux OCI images, and a CRLF shebang there fails with
+# "bad interpreter: /bin/bash^M".
+#
+# Order matters. Rules below override rules above for the same attribute, so the
+# blanket rule comes first and the binary exemptions follow it.
+* text=auto eol=lf
+
+# Binary types Git must never convert. Their -text overrides the rule above.
 *.zip filter=lfs diff=lfs merge=lfs -text
 *.onnx filter=lfs diff=lfs merge=lfs -text
 *.parquet filter=lfs diff=lfs merge=lfs -text
 *.mp4 filter=lfs diff=lfs merge=lfs -text
+*.pdf binary
+*.png binary
+*.jpg binary
+*.ico binary
