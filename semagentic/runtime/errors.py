@@ -1,32 +1,116 @@
 """Error types, mirroring the original ``Error`` enum's variants that
-matter for the core engine."""
+matter for the core engine.
+
+Every error in the system is one of exactly two things:
+
+* **Known** — declared below. Each one is either ``recoverable`` (the hosting
+  process carries on) or not (the process is torn down in an orderly fashion).
+* **Unknown** — anything not declared below. Always treated as unrecoverable,
+  because a process that raised something nobody anticipated is, by
+  definition, in a state nobody has reasoned about.
+
+Both unrecoverable cases end the same way: log ``fatal: True`` via
+:func:`semagentic.logger.log_fatal`, tear down any child process this one
+created, report upward, and let the creating process terminate us. A process
+must never destroy itself and leave its creator holding a dangling handle.
+"""
 
 from __future__ import annotations
 
 
+# Process exit codes. Kept here with the errors so the meaning of a status code
+# and the meaning of an exception are defined in one place.
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_FATAL = 2
+
+
 class EigenError(Exception):
-    """Base error."""
+    """Base error.
+
+    ``recoverable`` decides the fate of the hosting process. It defaults to
+    ``False`` so a newly added error type is unrecoverable until someone
+    deliberately decides otherwise — forgetting to classify one costs an
+    orderly shutdown, not a process continuing in a state it cannot describe.
+    """
+
+    recoverable: bool = False
 
 
 class ConfigError(EigenError):
-    """Bad or missing configuration."""
+    """Bad or missing configuration. Nothing downstream can run."""
 
 
 class ProviderError(EigenError):
-    """A provider (LLM backend) failed — network, auth, or bad response."""
+    """A provider (LLM backend) failed — network, auth, or bad response.
+
+    Recoverable: the agent loop retries context overflow, and the client can
+    start another turn after a transient network failure."""
+
+    recoverable = True
 
 
 class ToolError(EigenError):
     """A tool failed to execute. The message is surfaced back to the model
     as an ``is_error`` tool_result so it can recover."""
 
+    recoverable = True
+
 
 class SandboxError(EigenError):
-    """A file path escaped the working-directory sandbox."""
+    """A file path escaped the working-directory sandbox.
+
+    Recoverable: the guardrail did its job. The model is told no and picks a
+    different path."""
+
+    recoverable = True
 
 
 class SecretStoreError(EigenError):
-    """Raised when the OS keychain cannot be accessed."""
+    """Raised when the OS keychain cannot be accessed.
+
+    Unrecoverable: every credentialed capability depends on it, and retrying
+    a broken keychain just produces the same failure once per tool call."""
+
+
+class TransportError(EigenError):
+    """A frame could not be parsed off the wire.
+
+    Recoverable: one malformed frame does not invalidate the connection, so the
+    reader reports it and waits for the next one. A connection that cannot be
+    opened at all is a different thing and stays unrecoverable."""
+
+    recoverable = True
+
+
+class FatalError(EigenError):
+    """A process we created reported an unrecoverable failure.
+
+    Carries that process's own message across the wire. Distinct from the
+    errors above because the failure happened somewhere else — this end has
+    only the text, not the original type."""
+
+
+class GatewayClientError(EigenError):
+    """A request to the tool gateway could not be completed.
+
+    Transport-level: the worker would not start, died mid-request, or answered
+    with something unparseable. A tool that runs and fails is not this — that
+    comes back as an ordinary ``is_error`` tool_result.
+
+    Recoverable: the client restarts the worker on the next request, so one
+    failed call does not condemn the session."""
+
+    recoverable = True
+
+
+class RequesterError(EigenError):
+    """A provider's outbound HTTP call through the gateway proxy failed.
+
+    Recoverable for the same reason as :class:`GatewayClientError`; callers
+    translate it into a :class:`ProviderError`."""
+
+    recoverable = True
 
 
 class GatewayCatalogError(EigenError):

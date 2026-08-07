@@ -29,7 +29,8 @@ from ..runtime.agent import (
     ToolResultEvent,
     TurnDone,
 )
-from ..runtime.errors import EigenError, ProviderError
+from ..logger import log_fatal
+from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from ..runtime.gateway_catalog import GatewayToolCatalog
 from ..runtime.providers import Usage, build_provider, kind_from_model
 from ..runtime.tools import ToolRegistry
@@ -272,7 +273,11 @@ class Supervisor:
         while True:
             try:
                 msg = self.transport.receive()
-            except EigenError:
+            except EigenError as e:
+                if not e.recoverable:
+                    raise
+                # A malformed frame is recoverable: skip it and keep waiting
+                # for the decision. Anything unrecoverable must not be spun on.
                 continue
             if msg is None:
                 return False
@@ -336,6 +341,19 @@ class Supervisor:
             # Teardown should be best-effort and never mask the root failure.
             pass
 
+    def _fatal(self, rid, error: str) -> None:
+        """End this process's life in the right order.
+
+        Log it, tear down the gateway worker we created, then tell the client.
+        Children die before we do, and the client learns we are finished so it
+        can terminate us rather than discover a dead handle later.
+        """
+        log_fatal("super", error)
+        self._teardown_session()
+        self.transport.send(
+            {"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error}
+        )
+
     def serve(self) -> int:
         self.transport.open()
         try:
@@ -380,17 +398,24 @@ class Supervisor:
                     elif method == "shutdown":
                         self._teardown_session()
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
-                        return 0
+                        return EXIT_OK
                     else:
                         self.transport.send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
-                except ProviderError as e:
-                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e), "fatal": "secret_store"})
-                    return 0
+                except EigenError as e:
+                    if e.recoverable:
+                        # A failed turn is not a failed session: report it and
+                        # keep serving so the user can try again.
+                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
+                        continue
+                    self._fatal(rid, str(e))
+                    return EXIT_FATAL
                 except Exception as e:
-                    self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
-                    return 0
+                    # Unknown, so unrecoverable by definition — this process is
+                    # in a state nobody reasoned about.
+                    self._fatal(rid, f"unknown: {e!r}")
+                    return EXIT_FATAL
 
-            return 0
+            return EXIT_OK
         finally:
             self._teardown_session()
             self.transport.close()

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
 from .context_manager import ContextManager
-from .errors import ProviderError, ToolError
+from .errors import EigenError, GatewayClientError, ProviderError
 from .providers import (
     ContentBlockStop,
     MessageStart,
@@ -40,8 +40,7 @@ from .providers import (
 )
 from .gateway_catalog import GatewayToolCatalog
 from .tools import ToolRegistry
-from ..gateway.client import GatewayClient, GatewayClientError
-from .errors import SecretStoreError
+from ..gateway.client import GatewayClient
 from .types import (
     Message,
     Role,
@@ -278,10 +277,7 @@ class Agent:
         if self.context_management != "auto":
             return None
 
-        try:
-            max_ctx = self.provider.get_model_max_context(self.model, rid)
-        except Exception:
-            raise
+        max_ctx = self.provider.get_model_max_context(self.model, rid)
         if not isinstance(max_ctx, int) or max_ctx <= 0:
             return None
 
@@ -414,14 +410,17 @@ class Agent:
             if self.gateway_client is None:
                 self.gateway_client = GatewayClient()
             return self.gateway_client.invoke(rid, tu.name, input_dict), False
-        except SecretStoreError:
-            raise
-        except GatewayClientError as e:
-            return ToolResultContent.text(f"gateway error: {e}"), True
-        except ToolError as e:
+        except EigenError as e:
+            if not e.recoverable:
+                raise
+            if isinstance(e, GatewayClientError):
+                return ToolResultContent.text(f"gateway error: {e}"), True
             return ToolResultContent.text(str(e)), True
-        except Exception as e:  # defensive: surface any tool crash to the model
-            return ToolResultContent.text(f"tool '{tu.name}' crashed: {e}"), True
+        # Anything else is an unknown error. It is deliberately NOT caught here:
+        # handing the model "tool X crashed: <internal detail>" and continuing
+        # the loop turns a fatal into a recoverable one and leaks our internals
+        # into the context window. It propagates to the supervisor's fatal
+        # boundary, which tears the process down in an orderly fashion.
 
     def close(self) -> None:
         if self.gateway_client is not None:

@@ -14,7 +14,7 @@ import json
 import os
 from typing import Iterator, List
 
-from ..errors import ProviderError
+from ..errors import EigenError, ProviderError
 from ..types import (
     Image,
     Message,
@@ -171,8 +171,8 @@ class AnthropicProvider(Provider):
         try:
             data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET", rid=rid)
             return sorted(m["id"] for m in data.get("data", []))
-        except Exception as e:
-            raise ProviderError(str(e))
+        except EigenError as e:
+            raise ProviderError(str(e)) from e
 
 
 def _opt_add(a, b):

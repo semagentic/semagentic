@@ -247,6 +247,24 @@ class WebSearchTool(Tool):
         except urllib.error.URLError as e:
             raise ToolError(f"duckduckgo: {e.reason}")
 
+    @staticmethod
+    def _looks_like_ddg_block_page(html_text: str) -> bool:
+        """Whether DuckDuckGo served an anti-bot page rather than results.
+
+        These come back with HTTP 200 and a plausible-looking body, so status
+        code is no signal and parsing can even yield a few anchors. Detecting
+        them is what lets ``_search_ddg`` retry against /lite.
+        """
+        lowered = html_text.lower()
+        return any(
+            marker in lowered
+            for marker in (
+                "anomaly_modal",
+                "unfortunately, bots use duckduckgo too",
+                "detected unusual activity",
+            )
+        )
+
     def _parse_ddg_results(self, html_text: str, max_results: int) -> tuple[list[tuple[str, str]], list[str]]:
         anchor_re = re.compile(r"<a\s+([^>]*?)>(.*?)</a>", re.IGNORECASE | re.DOTALL)
         href_attr_re = re.compile(r"\bhref\s*=\s*['\"]([^'\"]+)['\"]", re.IGNORECASE)

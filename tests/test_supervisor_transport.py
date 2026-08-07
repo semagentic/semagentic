@@ -9,8 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.client.cli import SupervisorClient  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
-from semagentic.runtime.errors import EigenError  # noqa: E402
-from semagentic.runtime.errors import SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import (  # noqa: E402
+    EXIT_FATAL,
+    EXIT_OK,
+    EigenError,
+    ProviderError,
+    SecretStoreError,
+)
 from semagentic.supervisor import SandboxBackend, SessionStatus, Supervisor  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 
@@ -78,6 +83,18 @@ class FakeBackend(SandboxBackend):
 class SecretFailBackend(FakeBackend):
     def run_turn(self, rid: int, prompt: str):
         raise SecretStoreError("keychain access failed: unavailable")
+        yield  # pragma: no cover
+
+
+class ProviderFailBackend(FakeBackend):
+    def run_turn(self, rid: int, prompt: str):
+        raise ProviderError("anthropic stream error: overloaded")
+        yield  # pragma: no cover
+
+
+class UnknownFailBackend(FakeBackend):
+    def run_turn(self, rid: int, prompt: str):
+        raise RuntimeError("something nobody declared")
         yield  # pragma: no cover
 
 
@@ -166,13 +183,57 @@ def test_supervisor_tears_down_on_secret_store_error():
 
     code = Supervisor(backend, transport=transport).serve()
 
-    assert code == 0
+    assert code == EXIT_FATAL
     assert backend.started is True
+    # Torn down before the client was told, so no orphan gateway worker.
     assert backend.stopped is True
     assert transport.sent[0]["ok"] is True
     assert transport.sent[1] == {
         "rid": 2,
         "type": "result",
         "ok": False,
+        "fatal": True,
         "error": "keychain access failed: unavailable",
     }
+
+
+def test_supervisor_keeps_serving_after_a_recoverable_error():
+    transport = ScriptedTransport(
+        [
+            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
+            {"rid": 3, "method": "shutdown"},
+        ]
+    )
+    backend = ProviderFailBackend()
+
+    code = Supervisor(backend, transport=transport).serve()
+
+    assert code == EXIT_OK
+    # The failed turn is reported without a fatal marker...
+    assert transport.sent[1] == {
+        "rid": 2,
+        "type": "result",
+        "ok": False,
+        "error": "anthropic stream error: overloaded",
+    }
+    # ...and the session survives to serve the next request.
+    assert transport.sent[2]["result"] == {"bye": True}
+
+
+def test_supervisor_treats_an_unknown_error_as_fatal():
+    transport = ScriptedTransport(
+        [
+            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
+        ]
+    )
+    backend = UnknownFailBackend()
+
+    code = Supervisor(backend, transport=transport).serve()
+
+    assert code == EXIT_FATAL
+    assert backend.stopped is True
+    assert transport.sent[1]["fatal"] is True
+    # The text names it as unknown rather than dressing it as a known type.
+    assert "unknown" in transport.sent[1]["error"]

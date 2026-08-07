@@ -12,10 +12,9 @@ import sys
 import urllib.error
 import urllib.request
 
-from ..logger import log_message
+from ..logger import log_fatal, log_message
 from ..runtime.tools import ToolRegistry
-from ..runtime.errors import ProviderError
-from ..runtime.errors import SecretStoreError
+from ..runtime.errors import EXIT_OK, EigenError, ProviderError
 from ..secrets import get_secret, secret_name_from_env
 from . import default as gateway_default
 from .proxy import GatewayProxy
@@ -109,6 +108,17 @@ def _handle_http_request(payload: dict) -> dict:
         raise ProviderError(f"cannot reach {url}: {e.reason}") from e
 
 
+def _emit_fatal(rid, error: str) -> None:
+    """Report an unrecoverable failure and keep serving.
+
+    The worker does not exit on its own. Its creator — the supervisor — reads
+    ``fatal`` and tears it down through ``GatewayClient.close()``, so the
+    handle on that side is released rather than left pointing at a corpse.
+    """
+    log_fatal("gate", error)
+    _emit({"rid": rid, "ok": False, "fatal": True, "error": error})
+
+
 def main() -> int:
     registry = gateway_default()
 
@@ -139,17 +149,18 @@ def main() -> int:
             try:
                 result = _handle_http_request(req.get("payload", {}))
                 _emit({"rid": rid, "ok": True, **result})
-            except SecretStoreError as e:
-                _emit({"rid": rid, "ok": False, "fatal": "secret_store", "error": str(e)})
-                # Keep the worker alive so the caller can orchestrate orderly shutdown.
-                continue
+            except EigenError as e:
+                if e.recoverable:
+                    _emit({"rid": rid, "ok": False, "error": str(e)})
+                else:
+                    _emit_fatal(rid, str(e))
             except Exception as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)})
+                _emit_fatal(rid, f"unknown: {e!r}")
             continue
 
         if method == "shutdown":
             _emit({"rid": rid, "ok": True, "result": "bye"})
-            return 0
+            return EXIT_OK
 
         if method != "invoke":
             _emit({"rid": rid, "ok": False, "error": f"unknown method: {method}"})
@@ -171,14 +182,15 @@ def main() -> int:
         try:
             content = tool.call_multimodal(input_dict)
             _emit({"rid": rid, "ok": True, "content": content.to_wire()})
-        except SecretStoreError as e:
-            _emit({"rid": rid, "ok": False, "fatal": "secret_store", "error": str(e)})
-            # Keep the worker alive so the caller can orchestrate orderly shutdown.
-            continue
+        except EigenError as e:
+            if e.recoverable:
+                _emit({"rid": rid, "ok": False, "error": str(e)})
+            else:
+                _emit_fatal(rid, str(e))
         except Exception as e:
-            _emit({"rid": rid, "ok": False, "error": str(e)})
+            _emit_fatal(rid, f"unknown: {e!r}")
 
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic.gateway.proxy import GatewayProxy, ProxyDecision  # noqa: E402
 from semagentic.gateway import client as gateway_client_mod  # noqa: E402
 from semagentic.runtime.providers import requester as requester_mod  # noqa: E402
-from semagentic.runtime.errors import SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import FatalError, GatewayClientError  # noqa: E402
 
 
 def test_rejects_unallowlisted_host():
@@ -133,14 +133,14 @@ def test_gateway_client_and_provider_proxy_share_worker_process(monkeypatch):
         gateway_client_mod.shared.GATEWAY_WORKER_PROC = None
 
 
-def test_gateway_client_raises_secret_store_error_for_fatal_gateway_response(monkeypatch):
+def test_gateway_client_raises_fatal_error_for_fatal_gateway_response(monkeypatch):
     client = gateway_client_mod.GatewayClient()
 
     def fake_request(_payload):
         return {
             "rid": 7,
             "ok": False,
-            "fatal": "secret_store",
+            "fatal": True,
             "error": "keychain access failed: unavailable",
         }
 
@@ -148,7 +148,25 @@ def test_gateway_client_raises_secret_store_error_for_fatal_gateway_response(mon
 
     try:
         client.invoke(7, "WebSearch", {"query": "x"})
-    except SecretStoreError as e:
+    except FatalError as e:
+        # The type does not survive the wire; the message does, and `fatal`
+        # being a boolean is what tells this end to stop.
         assert "keychain access failed" in str(e)
+        assert e.recoverable is False
     else:
-        raise AssertionError("expected SecretStoreError")
+        raise AssertionError("expected FatalError")
+
+
+def test_gateway_client_raises_recoverable_error_for_ordinary_failure(monkeypatch):
+    client = gateway_client_mod.GatewayClient()
+
+    monkeypatch.setattr(
+        client, "_request", lambda _p: {"rid": 7, "ok": False, "error": "tavily timed out"}
+    )
+
+    try:
+        client.invoke(7, "WebSearch", {"query": "x"})
+    except FatalError:
+        raise AssertionError("an ordinary tool failure must not be fatal")
+    except GatewayClientError as e:
+        assert e.recoverable is True

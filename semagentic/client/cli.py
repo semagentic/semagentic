@@ -17,7 +17,7 @@ from typing import Optional
 from .. import __version__
 from ..config import AppConfig
 from ..prompts import PRODUCT
-from ..runtime.errors import EigenError, SecretStoreError
+from ..runtime.errors import EXIT_ERROR, EXIT_FATAL, EXIT_OK, EigenError, FatalError
 from ..runtime.providers import kind_from_model
 from ..runtime.workspace_path import WorkspacePath
 from ..startup_env import load_local_env_file
@@ -142,8 +142,8 @@ class SupervisorClient:
             if msg.get("type") != "result":
                 continue
             if not msg.get("ok", False):
-                if msg.get("fatal") == "secret_store":
-                    raise SecretStoreError(msg.get("error", "secret store failure"))
+                if msg.get("fatal") is True:
+                    raise FatalError(msg.get("error", "supervisor reported a fatal error"))
                 raise EigenError(msg.get("error", f"supervisor {method} failed"))
             return msg.get("result", {})
 
@@ -175,8 +175,8 @@ class SupervisorClient:
                 continue
             if mtype == "result":
                 if not msg.get("ok", False):
-                    if msg.get("fatal") == "secret_store":
-                        raise SecretStoreError(msg.get("error", "secret store failure"))
+                    if msg.get("fatal") is True:
+                        raise FatalError(msg.get("error", "supervisor reported a fatal error"))
                     raise EigenError(msg.get("error", "run_turn failed"))
                 return
 
@@ -294,19 +294,21 @@ def _shell_escape(command: str) -> None:
         print(RED(f"shell error: {e}"))
 
 
+def _exit_code(e: EigenError) -> int:
+    """Unrecoverable failures exit distinctly, so a caller can tell a bad turn
+    from a session that could not continue."""
+    return EXIT_ERROR if e.recoverable else EXIT_FATAL
+
+
 def repl(cfg: AppConfig) -> int:
     runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
     client = SupervisorClient(runtime_backend)
     try:
         client.start(cfg)
-    except SecretStoreError as e:
-        print(RED(f"error: {e}"))
-        client.close()
-        return 2
     except EigenError as e:
         print(RED(f"error: {e}"))
         client.close()
-        return 1
+        return _exit_code(e)
 
     print(CYAN(BANNER))
     kind = kind_from_model(cfg.model)
@@ -339,12 +341,13 @@ def repl(cfg: AppConfig) -> int:
                 _run_turn(client, line)
             except KeyboardInterrupt:
                 print(DIM("\n  (turn interrupted)"))
-            except SecretStoreError as e:
-                print(RED(f"error: {e}"))
-                return 2
             except EigenError as e:
                 print(RED(f"error: {e}"))
-        return 0
+                if not e.recoverable:
+                    # The supervisor is gone or unusable; keeping the prompt up
+                    # would just fail every subsequent turn.
+                    return _exit_code(e)
+        return EXIT_OK
     finally:
         client.close()
 
@@ -354,24 +357,17 @@ def one_shot(cfg: AppConfig, prompt: str) -> int:
     client = SupervisorClient(runtime_backend)
     try:
         client.start(cfg)
-    except SecretStoreError as e:
-        print(RED(f"error: {e}"), file=sys.stderr)
-        client.close()
-        return 2
     except EigenError as e:
         print(RED(f"error: {e}"), file=sys.stderr)
         client.close()
-        return 1
+        return _exit_code(e)
     try:
         try:
             _run_turn(client, prompt)
-        except SecretStoreError as e:
-            print(RED(f"error: {e}"), file=sys.stderr)
-            return 2
         except EigenError as e:
             print(RED(f"error: {e}"), file=sys.stderr)
-            return 1
-        return 0
+            return _exit_code(e)
+        return EXIT_OK
     finally:
         client.close()
 

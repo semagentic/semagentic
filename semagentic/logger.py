@@ -13,6 +13,7 @@ from typing import Any
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 _STATUS_SEND = "send"
 _STATUS_RECEIVE = "receive"
+_STATUS_FATAL = "fatal"
 _OUTPUT_PRINT = "print"
 _OUTPUT_FILE = "file"
 
@@ -76,17 +77,48 @@ def _format_console_line(*, sender_process: str, receiver_process: str, status: 
     return f"{header}\n  body: {body}"
 
 
+def log_fatal(process: str, error: str) -> None:
+    """Record an unrecoverable failure in ``process``.
+
+    The last thing a process does before its creator tears it down, so it goes
+    through the same write path as everything else — which never raises, and
+    therefore cannot turn a fatal into a second, worse fatal.
+
+    ``fatal`` is a boolean, never a category string: a reader needs to know
+    *whether* this ended the process, and ``error`` already carries the text
+    explaining why.
+    """
+    _write_entry(
+        {
+            "time": _now_utc(),
+            "status": _STATUS_FATAL,
+            "from": process,
+            "to": process,
+            "message": {"fatal": True, "error": error},
+        }
+    )
+
+
 def log_message(sender_process: str, receiver_process: str, message_body: Any, status: str) -> None:
     if status not in {_STATUS_SEND, _STATUS_RECEIVE}:
         return
 
-    entry = {
-        "time": _now_utc(),
-        "status": status,
-        "from": sender_process,
-        "to": receiver_process,
-        "message": message_body
-    }
+    _write_entry(
+        {
+            "time": _now_utc(),
+            "status": status,
+            "from": sender_process,
+            "to": receiver_process,
+            "message": message_body,
+        }
+    )
+
+
+def _write_entry(entry: dict) -> None:
+    sender_process = entry["from"]
+    receiver_process = entry["to"]
+    status = entry["status"]
+    message_body = entry["message"]
 
     try:
         line = json.dumps(entry, ensure_ascii=True)

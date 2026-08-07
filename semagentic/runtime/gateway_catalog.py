@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
 
-from .errors import EigenError, GatewayCatalogError
+from .errors import EigenError, GatewayCatalogError, SecretStoreError
 from .types import ToolDef
 
 
@@ -101,11 +101,16 @@ class GatewayToolCatalog:
         """
         try:
             rows = client.describe()
-        except EigenError:
-            # SecretStoreError and friends already carry the right meaning
-            # (and the right fatal wire code); do not bury them.
+        except SecretStoreError:
+            # Carries its own fatal wire code and its own actionable message
+            # ("your keychain is unreachable"); wrapping it would bury both.
+            # Deliberately narrow: a GatewayClientError is a transport failure
+            # and *should* be wrapped as a catalog failure below.
             raise
-        except Exception as e:
+        except EigenError as e:
+            # A known transport failure means the session cannot start, which
+            # GatewayCatalogError already says. An *unknown* error is not
+            # translated — it propagates to the fatal boundary as itself.
             raise GatewayCatalogError(f"cannot reach the tool gateway: {e}") from e
         return GatewayToolCatalog.from_wire(rows)
 

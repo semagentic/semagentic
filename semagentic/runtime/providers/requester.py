@@ -9,13 +9,9 @@ import sys
 from dataclasses import dataclass, field
 from typing import Iterator, Optional
 
-from ..errors import ProviderError
+from ..errors import ProviderError, RequesterError
 from ...gateway import shared
 from ...logger import log_message
-
-
-class RequesterError(Exception):
-    pass
 
 
 @dataclass

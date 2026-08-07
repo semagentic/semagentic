@@ -144,6 +144,12 @@ class KeyringSecret(Secret):
         except SecretStoreError:
             raise
         except Exception as e:
+            # Deliberately broad, and safe because of how tightly it is scoped:
+            # the try body is a single call into keyring, whose backends raise
+            # whatever their platform layer produces — ValueError from the
+            # encrypted backend's MAC check, OSError from Win32, KeyringError
+            # from keyring itself. There is no list to enumerate. Nothing of
+            # ours runs inside the try, so this cannot swallow one of our bugs.
             raise _wrap_keyring_error(e, self.error_hint)
 
     def set(self, secret_name: str, value: str) -> None:
@@ -153,7 +159,7 @@ class KeyringSecret(Secret):
             kr.set_password(self.service_name, secret_name, value)
         except SecretStoreError:
             raise
-        except Exception as e:
+        except Exception as e:  # scoped to the keyring call — see get()
             raise _wrap_keyring_error(e, self.error_hint)
 
     def delete(self, secret_name: str) -> None:
@@ -162,7 +168,7 @@ class KeyringSecret(Secret):
             kr.delete_password(self.service_name, secret_name)
         except SecretStoreError:
             raise
-        except Exception as e:
+        except Exception as e:  # scoped to the keyring call — see get()
             raise _wrap_keyring_error(e, self.error_hint)
 
 

@@ -16,7 +16,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from semagentic.runtime.agent import Agent, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
-from semagentic.runtime.errors import GatewayCatalogError, SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import (  # noqa: E402
+    GatewayCatalogError,
+    GatewayClientError,
+    SecretStoreError,
+)
 from semagentic.runtime.gateway_catalog import (  # noqa: E402
     GatewayToolCatalog,
     GatewayToolDescriptor,
@@ -159,11 +163,21 @@ def test_catalog_fetch_round_trips_wire_rows():
     assert catalog.get("WebSearch").parallelizable is True
 
 
-def test_catalog_fetch_wraps_transport_failure():
-    client = StubGatewayClient(error=RuntimeError("worker stopped unexpectedly"))
+def test_catalog_fetch_wraps_a_known_transport_failure():
+    client = StubGatewayClient(error=GatewayClientError("worker stopped unexpectedly"))
     with pytest.raises(GatewayCatalogError) as excinfo:
         GatewayToolCatalog.fetch(client)
     assert "worker stopped unexpectedly" in str(excinfo.value)
+    # Recoverable on its own, but not when it means the session cannot start.
+    assert excinfo.value.recoverable is False
+
+
+def test_catalog_fetch_lets_an_unknown_failure_through_untouched():
+    # Translating it would dress an unknown error as a known one. It belongs at
+    # the fatal boundary, as itself.
+    client = StubGatewayClient(error=RuntimeError("something nobody declared"))
+    with pytest.raises(RuntimeError):
+        GatewayToolCatalog.fetch(client)
 
 
 def test_catalog_fetch_preserves_secret_store_failure():

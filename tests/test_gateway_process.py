@@ -122,7 +122,7 @@ def test_gateway_worker_stays_alive_after_secret_store_fatal(monkeypatch):
     assert lines[0] == {
         "rid": 1,
         "ok": False,
-        "fatal": "secret_store",
+        "fatal": True,
         "error": "keychain access failed: unavailable",
     }
     assert lines[1] == {"rid": 2, "ok": True, "result": "pong"}
