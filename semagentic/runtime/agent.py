@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
 from .context_manager import ContextManager
-from .errors import EigenError, GatewayClientError, ProviderError
+from .errors import EigenError, GatewayClientError, GatewayLinkError, ProviderError
 from .providers import (
     ContentBlockStop,
     MessageStart,
@@ -39,8 +39,8 @@ from .providers import (
     build_provider,
 )
 from .gateway_catalog import GatewayToolCatalog
+from .gateway_link import GatewayLink
 from .tools import ToolRegistry
-from ..gateway.client import GatewayClient
 from .types import (
     Message,
     Role,
@@ -116,7 +116,10 @@ class Agent:
     # Credentialed tools, as descriptors only. The runtime advertises them and
     # gates them; the gateway process is the only place they execute.
     gateway_catalog: Optional[GatewayToolCatalog] = None
-    gateway_client: Optional[GatewayClient] = None
+    # Injected, never constructed here. The agent loop is the part of this
+    # process the model steers, so it gets a way to *call* the gateway and no
+    # way to start, stop or reconfigure one.
+    gateway_link: Optional[GatewayLink] = None
     approver: Optional[Approver] = None
     context_management: str = "auto"
     max_history_messages: int = 80
@@ -132,9 +135,14 @@ class Agent:
             max_history_messages=self.max_history_messages,
             max_history_chars=self.max_history_chars,
         )
-        if self.gateway_catalog is not None and self.gateway_client is None:
-            # Gateway tools always execute out-of-process.
-            self.gateway_client = GatewayClient()
+        if self.gateway_catalog is not None and self.gateway_link is None:
+            # Advertising a tool the model can name but this process cannot
+            # reach is the silent half-capability failure GatewayCatalogError
+            # exists to prevent, one step later in startup.
+            raise GatewayLinkError(
+                "an agent was given a credentialed-tool catalog but no gateway "
+                "link; it would advertise tools it cannot call"
+            )
 
     @staticmethod
     def build(
@@ -142,17 +150,17 @@ class Agent:
         system: str,
         registry: ToolRegistry,
         gateway_catalog: GatewayToolCatalog,
-        gateway_client: GatewayClient,
+        gateway_link: GatewayLink,
         approver: Optional[Approver] = None,
     ) -> "Agent":
-        # The catalog and client are required rather than defaulted: the caller
+        # The catalog and link are required rather than defaulted: the caller
         # has to have talked to the gateway before it can build an agent, which
         # is what keeps "no catalog" from quietly becoming "no web tools".
         return Agent(
             provider=build_provider(cfg.model, cfg),
             registry=registry,
             gateway_catalog=gateway_catalog,
-            gateway_client=gateway_client,
+            gateway_link=gateway_link,
             system=system,
             model=cfg.model,
             max_tokens=cfg.max_tokens,
@@ -407,9 +415,10 @@ class Agent:
         try:
             if workspace_tool is not None:
                 return workspace_tool.call_multimodal(input_dict), False
-            if self.gateway_client is None:
-                self.gateway_client = GatewayClient()
-            return self.gateway_client.invoke(rid, tu.name, input_dict), False
+            # __post_init__ rejects a catalog without a link, and the branch
+            # above proved this name is in the catalog, so there is no
+            # "construct one now" fallback to write here — which is the point.
+            return self.gateway_link.invoke(rid, tu.name, input_dict), False
         except EigenError as e:
             if not e.recoverable:
                 raise
@@ -422,6 +431,6 @@ class Agent:
         # into the context window. It propagates to the supervisor's fatal
         # boundary, which tears the process down in an orderly fashion.
 
-    def close(self) -> None:
-        if self.gateway_client is not None:
-            self.gateway_client.close()
+    # There is deliberately no ``close``. The agent owns no process: the
+    # gateway belongs to the supervisor, and the registry's tools are ordinary
+    # objects. Session teardown is the runtime server's job, not the loop's.

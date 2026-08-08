@@ -55,7 +55,7 @@ class ScriptedProvider(Provider):
             yield ev
 
 
-class StubGatewayClient:
+class StubGatewayLink:
     def __init__(self, tools=None, error=None):
         self.calls = []
         self._tools = tools
@@ -70,8 +70,8 @@ class StubGatewayClient:
         self.calls.append((rid, tool_name, input_dict))
         return ToolResultContent.text(f"gateway:{input_dict.get('message', '')}")
 
-    def close(self) -> None:
-        pass
+    # No ``close``: the runtime's view of the gateway does not have one, so a
+    # stub that offered it would let a test pass that production cannot.
 
 
 def _echo_catalog() -> GatewayToolCatalog:
@@ -146,7 +146,7 @@ def test_catalog_from_wire_rejects_malformed_rows():
 
 
 def test_catalog_fetch_round_trips_wire_rows():
-    client = StubGatewayClient(
+    client = StubGatewayLink(
         tools=[
             {
                 "name": "WebSearch",
@@ -164,7 +164,7 @@ def test_catalog_fetch_round_trips_wire_rows():
 
 
 def test_catalog_fetch_wraps_a_known_transport_failure():
-    client = StubGatewayClient(error=GatewayClientError("worker stopped unexpectedly"))
+    client = StubGatewayLink(error=GatewayClientError("worker stopped unexpectedly"))
     with pytest.raises(GatewayCatalogError) as excinfo:
         GatewayToolCatalog.fetch(client)
     assert "worker stopped unexpectedly" in str(excinfo.value)
@@ -175,7 +175,7 @@ def test_catalog_fetch_wraps_a_known_transport_failure():
 def test_catalog_fetch_lets_an_unknown_failure_through_untouched():
     # Translating it would dress an unknown error as a known one. It belongs at
     # the fatal boundary, as itself.
-    client = StubGatewayClient(error=RuntimeError("something nobody declared"))
+    client = StubGatewayLink(error=RuntimeError("something nobody declared"))
     with pytest.raises(RuntimeError):
         GatewayToolCatalog.fetch(client)
 
@@ -183,7 +183,7 @@ def test_catalog_fetch_lets_an_unknown_failure_through_untouched():
 def test_catalog_fetch_preserves_secret_store_failure():
     # SecretStoreError carries its own fatal wire code; wrapping it would lose
     # the "your keychain is broken" message the CLI shows.
-    client = StubGatewayClient(error=SecretStoreError("keychain access failed"))
+    client = StubGatewayLink(error=SecretStoreError("keychain access failed"))
     with pytest.raises(SecretStoreError):
         GatewayToolCatalog.fetch(client)
 
@@ -206,12 +206,12 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
             ],
         ]
 
-        stub_client = StubGatewayClient()
+        stub_client = StubGatewayLink()
         agent = Agent(
             provider=ScriptedProvider(turns),
             registry=ToolRegistry.default(),
             gateway_catalog=_echo_catalog(),
-            gateway_client=stub_client,
+            gateway_link=stub_client,
             system="test",
             model="fake",
             permissions="auto",
@@ -233,7 +233,7 @@ def test_agent_advertises_workspace_and_gateway_tools_together():
         provider=ScriptedProvider([]),
         registry=ToolRegistry.default(),
         gateway_catalog=_echo_catalog(),
-        gateway_client=StubGatewayClient(),
+        gateway_link=StubGatewayLink(),
         system="test",
         model="fake",
         permissions="auto",

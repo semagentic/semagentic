@@ -41,9 +41,8 @@ from semagentic.runtime.errors import (  # noqa: E402
 NO_THROW_PATHS = {
     "semagentic/logger.py",
     "semagentic/client/cli.py",
-    "semagentic/gateway/client.py",
+    "semagentic/supervisor/gateway_link.py",
     "semagentic/supervisor/transport.py",
-    "semagentic/runtime/providers/requester.py",
 }
 
 # The two fatal boundaries. These are *supposed* to catch everything, because
@@ -117,12 +116,13 @@ def test_log_fatal_cannot_raise(monkeypatch):
     def explode(*_a, **_kw):
         raise OSError("disk gone")
 
-    with tempfile.TemporaryDirectory() as d:
-        monkeypatch.setenv("LOG_PATH", str(Path(d) / "log.jsonl"))
-        monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
-        monkeypatch.setattr(logger_mod.os, "open", explode)
+    # Patch the logger's own seam, not `os.open` — `logger_mod.os` is the global
+    # os module, so patching through it also breaks unrelated file work such as
+    # tempdir cleanup.
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    monkeypatch.setattr(logger_mod, "process_log_path", explode)
 
-        logger_mod.log_fatal("gate", "anything")
+    logger_mod.log_fatal("gate", "anything")
 
 
 # -- no broad handlers outside the places that earn them --------------------

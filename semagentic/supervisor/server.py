@@ -2,10 +2,20 @@
 
 - The CLI runs as a client and talks to this process over a transport.
 - The supervisor owns runtime lifecycle through a uniform backend interface.
+- The supervisor owns the tool gateway, which outlives every session.
 - Runtime events are serialized and streamed back to the client.
 
 This module keeps the protocol separate from the transport so local stdio and
 future remote transports can share the same session contract.
+
+Two lifetimes meet here, and keeping them apart is the design (architecture
+§3.4). The **gateway** is install-lifetime: started once when this process
+starts serving, shared by every session, stopped when this process exits. A
+**session** is transient: the supervisor mints its identity, registers it with
+the gateway *before* the runtime can make a single call, and revokes it on the
+way out. Registering first is not tidiness — a runtime whose first tool call
+reaches a gateway that has never heard of its session gets a correct refusal,
+which presents as a permissions bug.
 """
 
 from __future__ import annotations
@@ -13,83 +23,45 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import uuid
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass
-from typing import Callable, Dict, Iterator, Optional
+from dataclasses import asdict
+from typing import Iterator, Optional
 
 from ..config import AppConfig
-from ..gateway.client import GatewayClient
-from ..prompts import build_system_prompt
-from ..runtime.agent import (
-    Agent,
-    Notice,
-    TextChunk,
-    ThinkingChunk,
-    ToolCallEvent,
-    ToolResultEvent,
-    TurnDone,
-)
 from ..logger import log_fatal
+from ..runtime.agent import Approver
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
-from ..runtime.gateway_catalog import GatewayToolCatalog
-from ..runtime.providers import Usage, build_provider, kind_from_model
-from ..runtime.tools import ToolRegistry
-from ..runtime.workspace_path import WorkspacePath
+from ..runtime.gateway_link import GatewayLink
+from ..runtime.server import RuntimeServer, SessionStatus
+from .gateway_link import SubprocessGatewayLink
 from .transport import ServerSideLocalTransport, Transport
 
 
-def _usage_to_dict(usage: Usage) -> dict:
-    return {
-        "input_tokens": usage.input_tokens,
-        "output_tokens": usage.output_tokens,
-        "cache_creation_input_tokens": usage.cache_creation_input_tokens,
-        "cache_read_input_tokens": usage.cache_read_input_tokens,
-        "reasoning_output_tokens": usage.reasoning_output_tokens,
-        "summary": usage.summary(),
-    }
+def mint_session_id() -> str:
+    return uuid.uuid4().hex
 
 
-def serialize_agent_event(ev) -> dict:
-    if isinstance(ev, TextChunk):
-        return {"type": "text_chunk", "text": ev.text}
-    if isinstance(ev, ThinkingChunk):
-        return {"type": "thinking_chunk", "text": ev.text}
-    if isinstance(ev, ToolCallEvent):
-        return {"type": "tool_call", "id": ev.id, "name": ev.name, "input": ev.input}
-    if isinstance(ev, ToolResultEvent):
-        return {
-            "type": "tool_result",
-            "id": ev.id,
-            "name": ev.name,
-            "output": ev.output,
-            "is_error": ev.is_error,
-        }
-    if isinstance(ev, Notice):
-        return {"type": "notice", "text": ev.text}
-    if isinstance(ev, TurnDone):
-        return {
-            "type": "turn_done",
-            "stop_reason": ev.stop_reason,
-            "usage": _usage_to_dict(ev.usage),
-        }
-    return {"type": "unknown", "repr": repr(ev)}
+def mint_session_token() -> str:
+    """A bearer token for one session.
 
-
-ApprovalHandler = Callable[[int, str, dict], bool]
-
-
-@dataclass
-class SessionStatus:
-    model: str
-    permissions: str
-    provider_kind: str
-    history_messages: int
-    tool_names: list[str]
+    Opaque and unguessable, because it is the only thing that will distinguish
+    one sandbox's calls from another's once the gateway is reachable over a
+    socket rather than a pipe whose only writer is this process.
+    """
+    return os.urandom(32).hex()
 
 
 class SandboxBackend(ABC):
+    """Where an agent runtime runs.
+
+    The backends differ in one thing only: how far away the runtime is. Each is
+    handed the gateway rather than making one, so no backend has the option of
+    giving the runtime a gateway of its own.
+    """
+
     @abstractmethod
-    def start_session(self, cfg: AppConfig, approver: ApprovalHandler) -> None:
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -118,107 +90,38 @@ class SandboxBackend(ABC):
 
 
 class LocalSandboxBackend(SandboxBackend):
-    """Non-container backend used for debugging and parity tests."""
+    """Runtime in this process. Used for debugging and parity tests.
+
+    A thin adapter over :class:`~semagentic.runtime.server.RuntimeServer` and
+    nothing more. Every line of session logic lives in the runtime, so the
+    containerized backend inherits behaviour instead of reimplementing it —
+    which is what lets one golden transcript hold both backends to the same
+    result.
+    """
 
     def __init__(self):
-        self.cfg: Optional[AppConfig] = None
-        self.agent: Optional[Agent] = None
-        self.registry: Optional[ToolRegistry] = None
-        self.gateway_catalog: Optional[GatewayToolCatalog] = None
-        self.gateway_client: Optional[GatewayClient] = None
-        self._approver: Optional[ApprovalHandler] = None
+        self.runtime = RuntimeServer()
 
-    def start_session(self, cfg: AppConfig, approver: ApprovalHandler) -> None:
-        self.cfg = cfg
-        self._approver = approver
-        WorkspacePath.set_root(cfg.working_dir)
-
-        self.registry = ToolRegistry.default()
-
-        # The gateway is the only process allowed to read the user's secrets,
-        # which also makes it the authority on which credentialed tools exist.
-        # Ask it before building the agent; if it cannot answer, the session
-        # does not start (GatewayCatalogError) rather than starting without its
-        # credentialed half.
-        client = GatewayClient()
-        try:
-            self.gateway_catalog = GatewayToolCatalog.fetch(client)
-        except BaseException:
-            client.close()
-            raise
-        self.gateway_client = client
-
-        system = build_system_prompt(cfg, self.registry.names() + self.gateway_catalog.names())
-        self.agent = Agent.build(
-            cfg,
-            system,
-            self.registry,
-            self.gateway_catalog,
-            self.gateway_client,
-            approver=approver,
-        )
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
+        self.runtime.start_session(cfg, approver, gateway)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
-        if self.agent is None:
-            raise EigenError("session not started")
-        for ev in self.agent.run(rid, prompt):
-            yield serialize_agent_event(ev)
+        return self.runtime.run_turn(rid, prompt)
 
     def stop_session(self) -> None:
-        if self.agent is not None:
-            # Agent.close() owns the shared gateway client.
-            self.agent.close()
-        elif self.gateway_client is not None:
-            self.gateway_client.close()
-        self.agent = None
-        self.registry = None
-        self.gateway_catalog = None
-        self.gateway_client = None
+        self.runtime.stop_session()
 
     def clear_history(self) -> None:
-        if self.agent is None:
-            raise EigenError("session not started")
-        self.agent.history.clear()
+        self.runtime.clear_history()
 
     def update_config(self, cfg: AppConfig) -> None:
-        if self.agent is None:
-            raise EigenError("session not started")
-
-        model_changed = cfg.model != self.cfg.model
-        self.cfg = cfg
-
-        self.agent.model = cfg.model
-        self.agent.permissions = cfg.permissions
-        self.agent.max_tokens = cfg.max_tokens
-        self.agent.thinking_budget = cfg.thinking_budget
-        self.agent.temperature = cfg.temperature
-        self.agent.max_iterations = cfg.max_iterations
-        self.agent.allowed_tools = cfg.allowed_tools
-        self.agent.disallowed_tools = cfg.disallowed_tools
-        self.agent.context_management = cfg.context_management
-        self.agent.max_history_messages = cfg.max_history_messages
-        self.agent.max_history_chars = cfg.max_history_chars
-        self.agent.context_overflow_retries = cfg.context_overflow_retries
-
-        if model_changed:
-            self.agent.provider = build_provider(cfg.model, cfg)
+        self.runtime.update_config(cfg)
 
     def status(self) -> SessionStatus:
-        if self.agent is None or self.cfg is None:
-            raise EigenError("session not started")
-        return SessionStatus(
-            model=self.cfg.model,
-            permissions=self.cfg.permissions,
-            provider_kind=kind_from_model(self.cfg.model).value,
-            history_messages=len(self.agent.history),
-            tool_names=self.agent.tool_names(),
-        )
+        return self.runtime.status()
 
     def list_models(self, rid: int) -> list[str]:
-        if self.cfg is None:
-            raise EigenError("session not started")
-        provider = build_provider(self.cfg.model, self.cfg)
-        return provider.list_models(rid=rid)
+        return self.runtime.list_models(rid)
 
 
 class ContainerSandboxBackend(SandboxBackend):
@@ -228,7 +131,7 @@ class ContainerSandboxBackend(SandboxBackend):
     container runtime lifecycle will be implemented.
     """
 
-    def start_session(self, cfg: AppConfig, approver: ApprovalHandler) -> None:
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
         raise EigenError("container backend is not implemented yet")
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
@@ -251,9 +154,16 @@ class ContainerSandboxBackend(SandboxBackend):
 
 
 class Supervisor:
-    def __init__(self, backend: SandboxBackend, transport: Optional[Transport] = None):
+    def __init__(
+        self,
+        backend: SandboxBackend,
+        transport: Optional[Transport] = None,
+        gateway: Optional[SubprocessGatewayLink] = None,
+    ):
         self.backend = backend
         self.transport = transport or ServerSideLocalTransport()
+        self.gateway = gateway or SubprocessGatewayLink()
+        self.session_id: Optional[str] = None
 
     def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
@@ -334,28 +244,76 @@ class Supervisor:
             setattr(cfg, k, v)
         return cfg
 
-    def _teardown_session(self) -> None:
+    def _start_session(self, cfg: AppConfig, rid: int) -> None:
+        """Register the session, then start the runtime. In that order.
+
+        The gateway must know the session before anything can call it. Reverse
+        these two and the runtime's first tool call races a gateway that has
+        never heard of it.
+        """
+        session_id = mint_session_id()
+        self.gateway.register_session(session_id, mint_session_token(), rid)
+        self.session_id = session_id
+        try:
+            self.backend.start_session(
+                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), self.gateway
+            )
+        except Exception:
+            # A session that never started must leave nothing behind: no live
+            # grant at the gateway, and no link still bound in the runtime.
+            #
+            # This is here for the *recoverable* failure specifically. The
+            # other two exits already revoke: an unrecoverable one goes through
+            # ``_fatal``, and anything unwinding out of ``serve`` hits its
+            # ``finally``. A recoverable one does neither — ``serve`` reports
+            # it and carries on — so without this the supervisor would keep
+            # serving while the gateway held a credential for a session that
+            # does not exist.
+            #
+            # It unwinds and re-raises: nothing is classified here, and the
+            # error reaches the same handler it would have reached anyway.
+            self._teardown_session(rid)
+            raise
+
+    def _end_session(self, rid: int) -> None:
+        if self.session_id is None:
+            return
+        self.session_id = None
+        try:
+            self.gateway.end_session(rid)
+        except Exception:
+            # Teardown is best-effort and must never mask the root failure.
+            pass
+
+    def _teardown_session(self, rid: int) -> None:
         try:
             self.backend.stop_session()
         except Exception:
             # Teardown should be best-effort and never mask the root failure.
             pass
+        # Revoke after the runtime has stopped calling, but unconditionally:
+        # a backend that failed to stop must not keep a usable grant.
+        self._end_session(rid)
 
     def _fatal(self, rid, error: str) -> None:
         """End this process's life in the right order.
 
-        Log it, tear down the gateway worker we created, then tell the client.
-        Children die before we do, and the client learns we are finished so it
-        can terminate us rather than discover a dead handle later.
+        Log it, tear down the session we created, then tell the client. The
+        gateway is not torn down here — it belongs to ``serve``, which stops it
+        once, on the way out, however this process ends.
         """
         log_fatal("super", error)
-        self._teardown_session()
+        self._teardown_session(rid)
         self.transport.send(
             {"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error}
         )
 
     def serve(self) -> int:
         self.transport.open()
+        # Install-lifetime, and started before a single session exists: a
+        # gateway that cannot start is a supervisor that cannot serve, said
+        # once here rather than as a puzzling tool failure later.
+        self.gateway.start()
         try:
             while True:
                 try:
@@ -375,7 +333,7 @@ class Supervisor:
                 try:
                     if method == "start_session":
                         cfg = self._cfg_from_payload(params.get("config") or {})
-                        self.backend.start_session(cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i))
+                        self._start_session(cfg, rid)
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
                     elif method == "run_turn":
                         prompt = str(params.get("prompt", ""))
@@ -396,7 +354,7 @@ class Supervisor:
                     elif method == "approval_decision":
                         self.transport.send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
                     elif method == "shutdown":
-                        self._teardown_session()
+                        self._teardown_session(rid)
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
                         return EXIT_OK
                     else:
@@ -417,7 +375,10 @@ class Supervisor:
 
             return EXIT_OK
         finally:
-            self._teardown_session()
+            self._teardown_session(rid)
+            # Strict reverse of startup: the session goes before the gateway it
+            # was calling, and the gateway before this process's own transport.
+            self.gateway.close(rid)
             self.transport.close()
 
 

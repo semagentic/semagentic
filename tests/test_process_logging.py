@@ -39,6 +39,55 @@ def test_process_logging_writes_required_fields(monkeypatch, tmp_path):
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", entry["time"]) is not None
 
 
+def test_session_tokens_never_reach_the_log(monkeypatch, tmp_path):
+    """A log that records session tokens is a credential store by accident.
+
+    The token is what proves a caller may spend the user's credentials, and the
+    supervisor logs every frame it exchanges with the gateway — so the scrub
+    has to happen in the logger, not at each call site that might forget.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    payload = {
+        "rid": 0,
+        "method": "register_session",
+        "session_id": "abc123",
+        "token": "super-secret-token",
+        "headers": {"Authorization": "Bearer sk-live-key", "Accept": "text/event-stream"},
+    }
+    logger.log_message("super", "gate", payload, "send")
+
+    raw = log_path.read_text(encoding="utf-8")
+    assert "super-secret-token" not in raw
+    assert "sk-live-key" not in raw
+
+    entry = json.loads(raw)
+    assert entry["message"]["token"] == "<redacted>"
+    assert entry["message"]["headers"]["Authorization"] == "<redacted>"
+    # Redaction is targeted: everything that is not a secret survives, or the
+    # log stops being useful for the debugging it exists for.
+    assert entry["message"]["session_id"] == "abc123"
+    assert entry["message"]["method"] == "register_session"
+    assert entry["message"]["headers"]["Accept"] == "text/event-stream"
+
+
+def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
+    # The caller is logging a live frame on its way to another process. A
+    # scrub that mutated it in place would send "<redacted>" over the wire.
+    logger = _reload_logger()
+    monkeypatch.setenv("LOG_PATH", str(tmp_path / "ipc.jsonl"))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    payload = {"token": "still-needed", "nested": [{"password": "hunter2"}]}
+    logger.log_message("super", "gate", payload, "send")
+
+    assert payload["token"] == "still-needed"
+    assert payload["nested"][0]["password"] == "hunter2"
+
+
 def test_process_logging_ignores_invalid_status(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "ipc.jsonl"

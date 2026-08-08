@@ -16,8 +16,37 @@ from semagentic.runtime.errors import (  # noqa: E402
     ProviderError,
     SecretStoreError,
 )
-from semagentic.supervisor import SandboxBackend, SessionStatus, Supervisor  # noqa: E402
+from semagentic.runtime.server import SessionStatus  # noqa: E402
+from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
+
+
+class FakeGateway:
+    """Stands in for the gateway process the supervisor owns.
+
+    These tests are about the client/supervisor protocol, so the gateway is
+    faked — but its lifecycle is recorded, because "the supervisor starts it
+    before serving and stops it on the way out" is part of that protocol's
+    contract now.
+    """
+
+    def __init__(self):
+        self.started = False
+        self.closed = False
+        self.sessions = []
+        self.ended = 0
+
+    def start(self) -> None:
+        self.started = True
+
+    def register_session(self, session_id: str, token: str, rid: int) -> None:
+        self.sessions.append((session_id, token))
+
+    def end_session(self, rid: int) -> None:
+        self.ended += 1
+
+    def close(self, rid: int) -> None:
+        self.closed = True
 
 
 class ScriptedTransport(Transport):
@@ -50,9 +79,11 @@ class FakeBackend(SandboxBackend):
         self.started = False
         self.stopped = False
         self.prompts = []
+        self.gateway = None
 
-    def start_session(self, cfg: AppConfig, approver):
+    def start_session(self, cfg: AppConfig, approver, gateway):
         self.started = True
+        self.gateway = gateway
 
     def run_turn(self, rid: int, prompt: str):
         self.prompts.append(prompt)
@@ -144,7 +175,7 @@ def test_supervisor_serve_uses_transport_contract():
     )
     backend = FakeBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == 0
     assert transport.opened is True
@@ -181,7 +212,7 @@ def test_supervisor_tears_down_on_secret_store_error():
     )
     backend = SecretFailBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_FATAL
     assert backend.started is True
@@ -207,7 +238,7 @@ def test_supervisor_keeps_serving_after_a_recoverable_error():
     )
     backend = ProviderFailBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_OK
     # The failed turn is reported without a fatal marker...
@@ -230,7 +261,7 @@ def test_supervisor_treats_an_unknown_error_as_fatal():
     )
     backend = UnknownFailBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_FATAL
     assert backend.stopped is True

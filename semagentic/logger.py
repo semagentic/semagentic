@@ -61,6 +61,45 @@ def clear_log() -> None:
         return
 
 
+# Keys whose values must never reach the log. The session token is the live
+# example: it is what proves a caller may spend the user's credentials, so a
+# log file containing one is a credential store nobody meant to create. The
+# provider auth headers are here because the same frames carry them once the
+# gateway injects a key, and a diagnostics bundle that leaks one is worse than
+# no bundle at all (architecture §6.5).
+_REDACTED = "<redacted>"
+_SECRET_KEYS = {
+    "token",
+    "session_token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "x-api-key",
+    "password",
+    "secret",
+}
+
+
+def _redact(value: Any) -> Any:
+    """Copy ``value`` with every secret-named field masked.
+
+    Matches on the key rather than the shape of the value, because a secret is
+    identified by what it is *for*, not by looking like one. Returns a copy:
+    the caller is logging a live payload and must get it back unchanged.
+    """
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if isinstance(k, str) and k.lower() in _SECRET_KEYS:
+                out[k] = _REDACTED
+            else:
+                out[k] = _redact(v)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_redact(item) for item in value]
+    return value
+
+
 def _compact_body(message_body: Any, limit: int = 160) -> str:
     try:
         body = json.dumps(message_body, ensure_ascii=True)
@@ -118,9 +157,13 @@ def _write_entry(entry: dict) -> None:
     sender_process = entry["from"]
     receiver_process = entry["to"]
     status = entry["status"]
-    message_body = entry["message"]
 
     try:
+        # Inside the try, with everything else that could fail: redaction is
+        # part of writing the entry, and a logger that threw while scrubbing a
+        # secret would take down the path it was protecting.
+        message_body = _redact(entry["message"])
+        entry = {**entry, "message": message_body}
         line = json.dumps(entry, ensure_ascii=True)
         output_type = _output_type()
 
