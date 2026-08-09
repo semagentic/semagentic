@@ -61,7 +61,8 @@ class StubGatewayLink:
         self._tools = tools
         self._error = error
 
-    def describe(self, rid: int = 0):
+    def describe(self, rid: int):
+        self.calls.append((rid, "describe", {}))
         if self._error is not None:
             raise self._error
         return self._tools
@@ -157,16 +158,18 @@ def test_catalog_fetch_round_trips_wire_rows():
             }
         ]
     )
-    catalog = GatewayToolCatalog.fetch(client)
+    catalog = GatewayToolCatalog.fetch(client, rid=7)
     assert catalog.names() == ["WebSearch"]
     assert catalog.requires_approval("WebSearch", {}) is True
     assert catalog.get("WebSearch").parallelizable is True
+    # The turn that asked is carried down to the gateway, not invented there.
+    assert client.calls == [(7, "describe", {})]
 
 
 def test_catalog_fetch_wraps_a_known_transport_failure():
     client = StubGatewayLink(error=GatewayClientError("worker stopped unexpectedly"))
     with pytest.raises(GatewayCatalogError) as excinfo:
-        GatewayToolCatalog.fetch(client)
+        GatewayToolCatalog.fetch(client, rid=2)
     assert "worker stopped unexpectedly" in str(excinfo.value)
     # Recoverable on its own, but not when it means the session cannot start.
     assert excinfo.value.recoverable is False
@@ -177,7 +180,7 @@ def test_catalog_fetch_lets_an_unknown_failure_through_untouched():
     # the fatal boundary, as itself.
     client = StubGatewayLink(error=RuntimeError("something nobody declared"))
     with pytest.raises(RuntimeError):
-        GatewayToolCatalog.fetch(client)
+        GatewayToolCatalog.fetch(client, rid=3)
 
 
 def test_catalog_fetch_preserves_secret_store_failure():
@@ -185,7 +188,7 @@ def test_catalog_fetch_preserves_secret_store_failure():
     # the "your keychain is broken" message the CLI shows.
     client = StubGatewayLink(error=SecretStoreError("keychain access failed"))
     with pytest.raises(SecretStoreError):
-        GatewayToolCatalog.fetch(client)
+        GatewayToolCatalog.fetch(client, rid=4)
 
 
 def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it():

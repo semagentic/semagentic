@@ -1,4 +1,27 @@
-"""Process-to-process structured JSONL logging utilities."""
+"""Process-to-process structured JSONL logging utilities.
+
+One process writes the log; every other process hands its entries to that one.
+
+Several processes appending to one file is not available to this install: it
+needs a shared filesystem, which a containerized runtime does not have, and an
+atomic append, which Windows does not give — there ``O_APPEND`` is a seek
+followed by a write, so two large entries overwrite each other.
+
+The writer is the supervisor, being the process present in every deployment and
+the one that outlives every session. Entries reach it two ways:
+
+* **Children stream upward.** A driven child process calls
+  :func:`force_stream_output` and emits each entry as one JSON line on stderr;
+  its parent drains that pipe. This needs no environment variable and no log
+  mount, which is what keeps the sandbox environment at the four entries the
+  architecture allows (§4.3).
+* **The client sends downward.** It is the one process above the supervisor,
+  and the one absent from the host in remote mode, so it hands entries to the
+  transport it already holds via :func:`set_sink`.
+
+Redaction stays where the entry is produced. A secret must never cross a
+boundary in order to be scrubbed on the far side.
+"""
 
 from __future__ import annotations
 
@@ -8,24 +31,53 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Any
+import threading
+from typing import Any, Callable, Optional
 
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 _STATUS_SEND = "send"
 _STATUS_RECEIVE = "receive"
 _STATUS_FATAL = "fatal"
-_OUTPUT_PRINT = "print"
+_STATUSES = {_STATUS_SEND, _STATUS_RECEIVE, _STATUS_FATAL}
 _OUTPUT_FILE = "file"
+_OUTPUT_STREAM = "stream"
+_OUTPUT_NONE = "none"
 
 
 def _now_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    """The moment an entry was observed, to the microsecond.
+
+    Sub-second precision is what makes the log orderable. Entries arrive at the
+    writer from several processes and over two pipes per child, so the order
+    they reach the file is arrival order, not the order the events happened:
+    the gateway writes its reply to stdout and its entry about that reply to
+    stderr, and the supervisor's main thread is already waiting on the first
+    while a drain thread has yet to be scheduled for the second.
+
+    The timestamp is therefore the only key that recovers what happened when,
+    and whole seconds cannot separate hops that take microseconds — they would
+    collapse an entire session onto one or two values and leave
+    ``tools/log_to_csv.py`` reporting every latency as zero.
+    """
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 def _parse_utc(s: str) -> datetime:
     return datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
 
 def _to_pacific(s: str) -> datetime:
     return _parse_utc(s).astimezone(_PACIFIC)
+
+
+# Serialises the file write.
+#
+# One *process* writes the log now, but it writes from more than one thread:
+# its main loop, and a drain thread for every child it started. ``O_APPEND`` is
+# an atomic append on Linux and a seek followed by a write on Windows, where
+# two threads settle on the same offset and one entry lands on top of another.
+#
+# A lock is sufficient only because every writer is in this process, which is
+# the property the rest of this module exists to establish.
+_FILE_LOCK = threading.Lock()
 
 
 def _default_log_path() -> Path:
@@ -45,11 +97,58 @@ def process_log_path() -> Path:
     return path
 
 
+# Since this module is used by many processes in the system while the log
+# must only be written by the supervisor process, this option is used by 
+# its child processes to force their output to be on a certain channel e.g.
+# both the gateway and the agent processes would set it to "stream" so that
+# the logging messages are sent to the supervisor via stderr. On the other
+# hand, the supervisor process must not use this option, but instead use the
+# LOG_OUTPUT_TYPE environment variable to determine where to write the log entries.
+_FORCED_OUTPUT: Optional[str] = None
+
+
+def force_stream_output() -> None:
+    """Emit entries as JSON lines on stderr, for this process's parent.
+
+    Called from a module's ``__main__`` guard rather than from ``main``, so a
+    test driving the same function in-process keeps its own output mode.
+    """
+    global _FORCED_OUTPUT
+    _FORCED_OUTPUT = _OUTPUT_STREAM
+
+
 def _output_type() -> str:
-    raw = os.environ.get("LOG_OUTPUT_TYPE", _OUTPUT_PRINT).strip().lower()
-    if raw in {_OUTPUT_PRINT, _OUTPUT_FILE}:
+    """Where this process's entries go.
+
+    ``file`` writes ``logs/log.jsonl``; ``none`` writes nothing. ``none`` does
+    not stop entries being made or carried — children still stream to the
+    supervisor and the client still sends — it only stops the supervisor
+    producing anything the user can read. Anything unrecognised falls back to
+    the default rather than failing, since a bad value here must not be the
+    reason a session cannot start.
+    """
+    if _FORCED_OUTPUT is not None:
+        return _FORCED_OUTPUT
+    raw = os.environ.get("LOG_OUTPUT_TYPE", _OUTPUT_FILE).strip().lower()
+    if raw in {_OUTPUT_FILE, _OUTPUT_NONE}:
         return raw
-    return _OUTPUT_PRINT
+    return _OUTPUT_FILE
+
+
+# Where this process's entries go instead of its own output, if anywhere.
+Sink = Callable[[dict], None]
+_SINK: Optional[Sink] = None
+
+
+def set_sink(sink: Optional[Sink]) -> None:
+    """Hand this process's entries to ``sink`` rather than writing them.
+
+    The client uses this to send entries to the supervisor. It takes an
+    already-redacted entry, because scrubbing happens before an entry leaves
+    the process that produced it and a sink is a way out of that process.
+    """
+    global _SINK
+    _SINK = sink
 
 
 def clear_log() -> None:
@@ -100,22 +199,6 @@ def _redact(value: Any) -> Any:
     return value
 
 
-def _compact_body(message_body: Any, limit: int = 160) -> str:
-    try:
-        body = json.dumps(message_body, ensure_ascii=True)
-    except Exception:
-        body = str(message_body)
-    if len(body) > limit:
-        return body[:limit] + f"... (+{len(body) - limit} chars)"
-    return body
-
-
-def _format_console_line(*, sender_process: str, receiver_process: str, status: str, logged_time: str, message_body: Any) -> str:
-    body = _compact_body(message_body)
-    header = f"LOG [{logged_time} PST] {status.upper()} {sender_process} -> {receiver_process}"
-    return f"{header}\n  body: {body}"
-
-
 def log_fatal(process: str, error: str) -> None:
     """Record an unrecoverable failure in ``process``.
 
@@ -153,42 +236,61 @@ def log_message(sender_process: str, receiver_process: str, message_body: Any, s
     )
 
 
-def _write_entry(entry: dict) -> None:
-    sender_process = entry["from"]
-    receiver_process = entry["to"]
-    status = entry["status"]
+def write_entry(entry: dict) -> None:
+    """Record an entry produced by another process.
 
+    Re-redacts, because the sender is on the far side of a boundary and the
+    scrub is one line here. Never re-stamps: ``time`` belongs to the process
+    that observed the event, and restamping on arrival would fold the drain's
+    latency into the number ``tools/log_to_csv.py`` reports as the hop's.
+    """
+    if not isinstance(entry, dict):
+        return
+    if "message" not in entry or entry.get("status") not in _STATUSES:
+        return
+    _write_entry(entry)
+
+
+def _write_entry(entry: dict) -> None:
     try:
         # Inside the try, with everything else that could fail: redaction is
         # part of writing the entry, and a logger that threw while scrubbing a
         # secret would take down the path it was protecting.
-        message_body = _redact(entry["message"])
-        entry = {**entry, "message": message_body}
-        line = json.dumps(entry, ensure_ascii=True)
-        output_type = _output_type()
+        entry = {**entry, "message": _redact(entry["message"])}
 
-        if output_type == _OUTPUT_PRINT:
-            print(
-                _format_console_line(
-                    sender_process=sender_process,
-                    receiver_process=receiver_process,
-                    status=status,
-                    logged_time=entry["time"],
-                    message_body=message_body,
-                ),
-                file=sys.stderr,
-                flush=True,
-            )
+        # Read once. A sink installed between here and the emit would otherwise
+        # decide half of this call.
+        sink = _SINK
+        if sink is not None:
+            sink(entry)
             return
+        _emit_local(entry)
+    except Exception:
+        # Logging should never break runtime communication paths.
+        return
 
-        path = process_log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = (line + "\n").encode("utf-8")
+
+def _emit_local(entry: dict) -> None:
+    output_type = _output_type()
+
+    if output_type == _OUTPUT_NONE:
+        return
+
+    line = json.dumps(entry, ensure_ascii=True)
+
+    if output_type == _OUTPUT_STREAM:
+        # Whole, never abbreviated: the parent's copy is the only one that
+        # survives, and a body trimmed here cannot be reassembled there.
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+        return
+
+    path = process_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (line + "\n").encode("utf-8")
+    with _FILE_LOCK:
         fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
         try:
             os.write(fd, payload)
         finally:
             os.close(fd)
-    except Exception:
-        # Logging should never break runtime communication paths.
-        return

@@ -36,12 +36,18 @@ from semagentic.runtime.errors import (  # noqa: E402
 )
 
 # Modules where a bare `except Exception` is legitimate: shutdown and teardown
-# paths, which must not throw, and the logger, which must never turn a failure
-# into a second failure. Everything else must classify what it catches.
+# paths, which must not throw, and the logging path, which must never turn a
+# failure into a second failure. Everything else must classify what it catches.
+#
+# The drain belongs here for a reason particular to it: it is a thread reading a
+# dead child's pipe, so the failures it meets are the child's, already reported
+# by whoever is tearing it down. Raising would end the supervisor over an error
+# that has an owner elsewhere.
 NO_THROW_PATHS = {
     "semagentic/logger.py",
     "semagentic/client/cli.py",
     "semagentic/supervisor/gateway_link.py",
+    "semagentic/supervisor/log_drain.py",
     "semagentic/supervisor/transport.py",
 }
 

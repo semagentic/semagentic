@@ -60,7 +60,7 @@ def test_gateway_worker_invoke_unknown_tool_errors():
 def test_gateway_worker_describe_serves_the_credentialed_catalog():
     link = _started_link()
     try:
-        rows = link.describe()
+        rows = link.describe(rid=1)
         assert [row["name"] for row in rows] == ["WebSearch", "WebFetch"]
         for row in rows:
             assert row["description"]
@@ -81,7 +81,7 @@ def test_credentialed_calls_are_refused_before_a_session_is_registered():
     link.start()
     try:
         with pytest.raises(GatewayClientError) as excinfo:
-            link.describe()
+            link.describe(rid=1)
         assert "no session is registered" in str(excinfo.value)
     finally:
         link.close(rid=0)
@@ -90,11 +90,11 @@ def test_credentialed_calls_are_refused_before_a_session_is_registered():
 def test_a_stale_token_cannot_spend_credentials():
     link = _started_link()
     try:
-        assert link.describe()  # the live session works
-        link.end_session(rid=0)
+        assert link.describe(rid=1)  # the live session works
+        link.end_session(rid=2)
 
         with pytest.raises(GatewayClientError) as excinfo:
-            link.describe()
+            link.describe(rid=3)
         assert "no session is registered" in str(excinfo.value)
     finally:
         link.close(rid=0)
@@ -108,7 +108,7 @@ def test_a_forged_token_is_refused_while_a_session_is_live():
         link._token = "not-the-registered-token"
 
         with pytest.raises(GatewayClientError) as excinfo:
-            link.describe()
+            link.describe(rid=1)
         assert "not valid" in str(excinfo.value)
     finally:
         link.close(rid=0)
@@ -130,7 +130,7 @@ def test_the_link_refuses_to_talk_to_a_gateway_it_has_not_started():
     # a link that quietly started one would give the runtime a private gateway.
     link = SubprocessGatewayLink()
     with pytest.raises(GatewayClientError) as excinfo:
-        link.describe()
+        link.describe(rid=1)
     assert "not running" in str(excinfo.value)
 
 

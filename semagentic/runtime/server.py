@@ -112,7 +112,7 @@ class RuntimeServer:
         self.gateway_catalog: Optional[GatewayToolCatalog] = None
         self._gateway: Optional[GatewayLink] = None
 
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
         self.cfg = cfg
         self._gateway = gateway
         WorkspacePath.set_root(cfg.working_dir)
@@ -129,7 +129,7 @@ class RuntimeServer:
         # Ask it before building the agent; if it cannot answer, the session
         # does not start (GatewayCatalogError) rather than starting without its
         # credentialed half.
-        self.gateway_catalog = GatewayToolCatalog.fetch(gateway)
+        self.gateway_catalog = GatewayToolCatalog.fetch(gateway, rid)
 
         system = build_system_prompt(cfg, self.registry.names() + self.gateway_catalog.names())
         self.agent = Agent.build(

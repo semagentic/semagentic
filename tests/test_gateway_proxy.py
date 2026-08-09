@@ -125,7 +125,7 @@ def test_every_frame_names_its_sender():
             '{"rid": 0, "ok": true}\n',
         ),
         ("end_session", lambda link: link.end_session(rid=0), "super", '{"rid": 0, "ok": true}\n'),
-        ("describe", lambda link: link.describe(), "agent", '{"rid": 0, "ok": true, "tools": []}\n'),
+        ("describe", lambda link: link.describe(rid=0), "agent", '{"rid": 0, "ok": true, "tools": []}\n'),
         (
             "invoke",
             lambda link: link.invoke(0, "WebSearch", {}),

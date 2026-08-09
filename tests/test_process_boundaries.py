@@ -227,7 +227,7 @@ class RecordingBackend(SandboxBackend):
         self.events = []
         self.start_error = start_error
 
-    def start_session(self, cfg, approver, gateway):
+    def start_session(self, cfg, approver, gateway, rid: int):
         self.events.append("start_session")
         if self.start_error is not None:
             raise self.start_error

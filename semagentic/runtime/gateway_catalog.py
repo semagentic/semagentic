@@ -91,7 +91,7 @@ class GatewayToolCatalog:
         return GatewayToolCatalog(GatewayToolDescriptor.from_wire(row) for row in rows)
 
     @staticmethod
-    def fetch(link: Any) -> "GatewayToolCatalog":
+    def fetch(link: Any, rid: int) -> "GatewayToolCatalog":
         """Ask the gateway which credentialed tools it serves.
 
         ``link`` is anything exposing ``describe()`` -- a
@@ -100,7 +100,7 @@ class GatewayToolCatalog:
         empty-catalog fallback, by design.
         """
         try:
-            rows = link.describe()
+            rows = link.describe(rid)
         except SecretStoreError:
             # Carries its own fatal wire code and its own actionable message
             # ("your keychain is unreachable"); wrapping it would bury both.

@@ -29,7 +29,7 @@ from dataclasses import asdict
 from typing import Iterator, Optional
 
 from ..config import AppConfig
-from ..logger import log_fatal
+from ..logger import clear_log, log_fatal, write_entry
 from ..runtime.agent import Approver
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from ..runtime.gateway_link import GatewayLink
@@ -61,7 +61,7 @@ class SandboxBackend(ABC):
     """
 
     @abstractmethod
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -102,8 +102,8 @@ class LocalSandboxBackend(SandboxBackend):
     def __init__(self):
         self.runtime = RuntimeServer()
 
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
-        self.runtime.start_session(cfg, approver, gateway)
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
+        self.runtime.start_session(cfg, approver, gateway, rid)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         return self.runtime.run_turn(rid, prompt)
@@ -131,7 +131,7 @@ class ContainerSandboxBackend(SandboxBackend):
     container runtime lifecycle will be implemented.
     """
 
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink) -> None:
+    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
         raise EigenError("container backend is not implemented yet")
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
@@ -191,6 +191,13 @@ class Supervisor:
                 continue
             if msg is None:
                 return False
+
+            if msg.get("method") == "log":
+                # Accepted while waiting, and answered with nothing. A log line
+                # is not a decision, so refusing it here would turn an entry
+                # into an error the client has to explain away.
+                write_entry((msg.get("params") or {}).get("entry") or {})
+                continue
 
             if msg.get("method") != "approval_decision":
                 self.transport.send(
@@ -256,7 +263,7 @@ class Supervisor:
         self.session_id = session_id
         try:
             self.backend.start_session(
-                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), self.gateway
+                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), self.gateway, rid
             )
         except Exception:
             # A session that never started must leave nothing behind: no live
@@ -309,6 +316,9 @@ class Supervisor:
         )
 
     def serve(self) -> int:
+        # This process writes the log, so this process starts it. Before the
+        # transport, because opening one is the first thing worth recording.
+        clear_log()
         self.transport.open()
         # Install-lifetime, and started before a single session exists: a
         # gateway that cannot start is a supervisor that cannot serve, said
@@ -331,7 +341,12 @@ class Supervisor:
                 params = req.get("params") or {}
 
                 try:
-                    if method == "start_session":
+                    if method == "log":
+                        # Fire and forget. The client is not waiting on a
+                        # reply, and a round trip per log line would put the
+                        # log in the hot path of the thing it observes.
+                        write_entry(params.get("entry") or {})
+                    elif method == "start_session":
                         cfg = self._cfg_from_payload(params.get("config") or {})
                         self._start_session(cfg, rid)
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})

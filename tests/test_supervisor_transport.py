@@ -81,7 +81,7 @@ class FakeBackend(SandboxBackend):
         self.prompts = []
         self.gateway = None
 
-    def start_session(self, cfg: AppConfig, approver, gateway):
+    def start_session(self, cfg: AppConfig, approver, gateway, rid: int):
         self.started = True
         self.gateway = gateway
 

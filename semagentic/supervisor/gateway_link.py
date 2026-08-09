@@ -23,6 +23,7 @@ from ..logger import log_message
 from ..runtime.errors import FatalError, GatewayClientError, RequesterError
 from ..runtime.gateway_link import GatewayLink
 from ..runtime.types import ToolResultContent
+from .log_drain import LogDrain
 
 # Which caller a frame belongs to. The three ABC methods are the runtime
 # talking; everything else is the supervisor. Every frame carries this in
@@ -49,6 +50,7 @@ class SubprocessGatewayLink(GatewayLink):
         self._proc: Optional[subprocess.Popen] = None
         self._session_id: Optional[str] = None
         self._token: Optional[str] = None
+        self._log_drain: Optional[LogDrain] = None
 
     # -- lifecycle: the supervisor's half ---------------------------------
 
@@ -66,12 +68,18 @@ class SubprocessGatewayLink(GatewayLink):
                 self.command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=None,
+                # Captured rather than inherited: this is the gateway's log
+                # channel, and letting it reach the terminal directly would put
+                # a second writer in front of the same output.
+                stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
             )
         except OSError as e:
             raise GatewayClientError(f"failed to start gateway worker: {e}")
+
+        self._log_drain = LogDrain(self._proc.stderr, name=_GATEWAY)
+        self._log_drain.start()
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -136,9 +144,15 @@ class SubprocessGatewayLink(GatewayLink):
                 except Exception:
                     pass
 
+        # After the process is gone, so the entries it wrote on the way out —
+        # the ones explaining why — are read rather than left in the pipe.
+        if self._log_drain is not None:
+            drain, self._log_drain = self._log_drain, None
+            drain.join()
+
     # -- GatewayLink: the runtime's half ----------------------------------
 
-    def describe(self, rid: int = 0) -> List[dict]:
+    def describe(self, rid: int) -> List[dict]:
         resp = self._call(_AGENT, {"rid": rid, "method": "describe"})
         self._raise_for_status(resp, "gateway describe failed")
         tools = resp.get("tools")

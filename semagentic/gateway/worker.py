@@ -12,7 +12,7 @@ import sys
 import urllib.error
 import urllib.request
 
-from ..logger import log_fatal, log_message
+from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderError
 from ..secrets import get_secret, secret_name_from_env
@@ -283,4 +283,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Here rather than in ``main``: reached only when this module is a real
+    # child process, so the tests that drive ``main`` in-process keep their own
+    # output mode instead of inheriting a child's.
+    force_stream_output()
     main()

@@ -47,12 +47,17 @@ class GatewayLink(ABC):
     """
 
     @abstractmethod
-    def describe(self, rid: int = 0) -> List[dict]:
+    def describe(self, rid: int) -> List[dict]:
         """Wire rows describing the credentialed tools the gateway serves.
 
         Descriptions cross the boundary; the implementations that read the
         keychain do not. See
         :class:`~semagentic.runtime.gateway_catalog.GatewayToolCatalog`.
+
+        ``rid`` is the turn this call belongs to and is always given. A default
+        would put an arbitrary turn on every entry that forgot to pass one,
+        which is worse than no turn at all: the log would read as if the work
+        happened somewhere it did not.
         """
         raise NotImplementedError
 

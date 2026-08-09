@@ -83,7 +83,7 @@ def test_agent_websearch_uses_gateway_process_path():
         link = SubprocessGatewayLink()
         link.start()
         link.register_session("session-under-test", "token-under-test", rid=0)
-        catalog = GatewayToolCatalog.fetch(link)
+        catalog = GatewayToolCatalog.fetch(link, rid=1)
         assert catalog.names() == ["WebSearch", "WebFetch"]
 
         agent = Agent(

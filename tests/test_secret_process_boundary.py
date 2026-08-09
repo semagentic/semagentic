@@ -239,7 +239,7 @@ def test_credentialed_tool_call_reads_no_secret_in_the_runtime_process():
         with tempfile.TemporaryDirectory() as d:
             WorkspacePath.set_root(d)
             link = _started_link()
-            catalog = GatewayToolCatalog.fetch(link)
+            catalog = GatewayToolCatalog.fetch(link, rid=1)
 
             agent = Agent(
                 provider=ScriptedProvider(turns),
@@ -272,7 +272,7 @@ def test_agent_holds_no_object_that_could_read_a_secret():
     """
     link = _started_link()
     try:
-        catalog = GatewayToolCatalog.fetch(link)
+        catalog = GatewayToolCatalog.fetch(link, rid=1)
         for name in catalog.names():
             descriptor = catalog.get(name)
             assert not hasattr(descriptor, "call")
