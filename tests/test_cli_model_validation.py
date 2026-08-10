@@ -9,8 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest  # noqa: E402
+
 import semagentic.client.cli as cli_mod  # noqa: E402
 from semagentic.config import AppConfig  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
     ProviderKind,
     VLLM_DEFAULT_OPENAI_BASE_URL,
@@ -61,6 +64,47 @@ def test_cli_defaults_runtime_backend_to_container(monkeypatch):
 
     assert cli_mod.main([]) == 0
     assert started["backend"] is None
+
+
+def test_every_backend_name_the_client_accepts_the_supervisor_can_build():
+    """The two ends read the same list, so neither can grow a name alone.
+
+    A name the client takes and the supervisor refuses fails at startup, and
+    reads to the user as a typo they did not make. That is how ``subprocess``
+    came to be accepted by one end and not the other.
+    """
+    from semagentic.supervisor.backends import BACKEND_NAMES, DEFAULT_BACKEND
+    from semagentic.supervisor.server import _build_backend
+
+    for name in BACKEND_NAMES:
+        if name == "container":
+            # Its launcher is the next piece of work; refusing to construct is
+            # the current, deliberate answer rather than an unknown name.
+            with pytest.raises(EigenError) as excinfo:
+                _build_backend(name)
+            assert "launcher" in str(excinfo.value)
+            continue
+        assert _build_backend(name) is not None
+
+    assert DEFAULT_BACKEND in BACKEND_NAMES
+
+    with pytest.raises(EigenError):
+        _build_backend("nonesuch")
+
+
+def test_the_cli_offers_exactly_those_names(monkeypatch, capsys):
+    from semagentic.supervisor.backends import BACKEND_NAMES
+
+    monkeypatch.setattr(cli_mod.AppConfig, "load", staticmethod(lambda cwd=None: AppConfig()))
+    monkeypatch.setattr(cli_mod, "repl", lambda cfg: 0)
+
+    for name in BACKEND_NAMES:
+        monkeypatch.delenv("AGENT_RUNTIME_BACKEND", raising=False)
+        assert cli_mod.main(["--runtime-backend", name]) == 0
+        assert os.environ["AGENT_RUNTIME_BACKEND"] == name
+
+    with pytest.raises(SystemExit):
+        cli_mod.main(["--runtime-backend", "nonesuch"])
 
 
 def test_models_command_uses_supervisor_request(capsys):

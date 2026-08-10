@@ -47,15 +47,18 @@ NO_THROW_PATHS = {
     "semagentic/logger.py",
     "semagentic/client/cli.py",
     "semagentic/supervisor/gateway_process.py",
+    "semagentic/supervisor/launcher.py",
     "semagentic/supervisor/log_drain.py",
     "semagentic/supervisor/transport.py",
 }
 
-# The two fatal boundaries. These are *supposed* to catch everything, because
-# catching an unknown error is precisely their job.
+# The fatal boundaries. These are *supposed* to catch everything, because
+# catching an unknown error is precisely their job. There is one per process:
+# each is where that process reports what it could not classify and ends.
 FATAL_BOUNDARIES = {
     "semagentic/supervisor/server.py",
     "semagentic/gateway/worker.py",
+    "semagentic/runtime/__main__.py",
 }
 
 # Adapter boundaries: the try body is a single call into third-party code that

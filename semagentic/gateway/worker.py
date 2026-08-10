@@ -294,16 +294,26 @@ class ToolChannel:
             ).start()
 
     def _serve(self, conn: socket.socket) -> None:
+        """Answer one runtime until it goes away.
+
+        A sandbox vanishing mid-connection is ordinary, not exceptional: a
+        container is stopped, or a runtime is killed, and the peer resets
+        rather than closing. This gateway outlives every session, so that has
+        to end a thread quietly and nothing else.
+        """
         with conn:
             try:
                 reader = conn.makefile("r", encoding="utf-8")
                 writer = conn.makefile("w", encoding="utf-8")
             except OSError:
                 return
-            with reader, writer:
-                for raw in reader:
-                    if not self._serve_frame(raw, writer):
-                        return
+            try:
+                with reader, writer:
+                    for raw in reader:
+                        if not self._serve_frame(raw, writer):
+                            return
+            except OSError:
+                return
 
     def _serve_frame(self, raw: str, writer: IO[str]) -> bool:
         """Answer one frame. False ends the connection."""

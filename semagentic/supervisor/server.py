@@ -21,7 +21,9 @@ which presents as a permissions bug.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import subprocess
 import sys
 import uuid
 from abc import ABC, abstractmethod
@@ -29,14 +31,19 @@ from dataclasses import asdict
 from typing import Iterator, Optional
 
 from ..config import AppConfig
-from ..logger import clear_log, log_fatal, write_entry
+from ..logger import clear_log, log_fatal, log_message, write_entry
 from ..runtime.agent import Approver
-from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
-from ..runtime.gateway_link import GatewayLink
+from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, FatalError
 from ..runtime.server import RuntimeServer, SessionStatus
-from ..runtime.socket_gateway_link import SocketGatewayLink
+from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
+from .backends import BACKEND_NAMES, CONTAINER, DEFAULT_BACKEND, LOCAL, SUBPROCESS
 from .gateway_process import GatewayProcess
+from .launcher import LocalProcessLauncher, SandboxLauncher
+from .log_drain import LogDrain
 from .transport import ServerSideLocalTransport, Transport
+
+_SUPERVISOR = "super"
+_AGENT = "agent"
 
 
 def mint_session_id() -> str:
@@ -57,12 +64,16 @@ class SandboxBackend(ABC):
     """Where an agent runtime runs.
 
     The backends differ in one thing only: how far away the runtime is. Each is
-    handed the gateway rather than making one, so no backend has the option of
-    giving the runtime a gateway of its own.
+    told where the gateway is rather than making one, so no backend has the
+    option of giving the runtime a gateway of its own — and coordinates rather
+    than a live link, because a runtime in a container cannot be handed an
+    object.
     """
 
     @abstractmethod
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
+    def start_session(
+        self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+    ) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -102,15 +113,22 @@ class LocalSandboxBackend(SandboxBackend):
 
     def __init__(self):
         self.runtime = RuntimeServer()
+        self._link: Optional[SocketGatewayLink] = None
 
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
-        self.runtime.start_session(cfg, approver, gateway, rid)
+    def start_session(
+        self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+    ) -> None:
+        self._link = endpoint.link()
+        self.runtime.start_session(cfg, approver, self._link, rid)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         return self.runtime.run_turn(rid, prompt)
 
     def stop_session(self) -> None:
         self.runtime.stop_session()
+        link, self._link = self._link, None
+        if link is not None:
+            link.close()
 
     def clear_history(self) -> None:
         self.runtime.clear_history()
@@ -125,33 +143,162 @@ class LocalSandboxBackend(SandboxBackend):
         return self.runtime.list_models(rid)
 
 
-class ContainerSandboxBackend(SandboxBackend):
-    """Container backend seam.
+class SubprocessSandboxBackend(SandboxBackend):
+    """Runtime in its own process, driven over stdio.
 
-    The supervisor owns a uniform backend interface; this backend is where
-    container runtime lifecycle will be implemented.
+    Holds no session logic of its own — it forwards each verb and reads the
+    reply, so the runtime behaves the same here as it does in this process.
+    Which launcher started that process is the only thing a container changes.
     """
 
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
-        raise EigenError("container backend is not implemented yet")
+    def __init__(self, launcher: Optional[SandboxLauncher] = None):
+        self.launcher = launcher or LocalProcessLauncher()
+        self._proc: Optional[subprocess.Popen] = None
+        self._approver: Optional[Approver] = None
+        self._log_drain: Optional[LogDrain] = None
 
-    def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
-        raise EigenError("container backend is not implemented yet")
+    # -- lifecycle ---------------------------------------------------------
+
+    def start_session(
+        self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+    ) -> None:
+        self._approver = approver
+        self._proc = self.launcher.spawn(cfg, endpoint)
+        self._log_drain = LogDrain(self._proc.stderr, name=_AGENT)
+        self._log_drain.start()
+        self._request(rid, "start_session", {"config": asdict(cfg), "gateway": endpoint.to_wire()})
 
     def stop_session(self) -> None:
-        return None
+        proc, self._proc = self._proc, None
+        self._approver = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                self._write(proc, {"rid": None, "method": "shutdown"})
+        except EigenError:
+            pass
+        self.launcher.stop(proc)
+
+        # After the process is gone, so the entries it wrote on the way out are
+        # read rather than left in the pipe.
+        if self._log_drain is not None:
+            drain, self._log_drain = self._log_drain, None
+            drain.join()
+
+    # -- verbs -------------------------------------------------------------
+
+    def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
+        yield from self._stream(rid, "run_turn", {"prompt": prompt})
 
     def clear_history(self) -> None:
-        raise EigenError("container backend is not implemented yet")
+        self._request(None, "clear_history", {})
 
     def update_config(self, cfg: AppConfig) -> None:
-        raise EigenError("container backend is not implemented yet")
+        self._request(None, "set_config", {"config": asdict(cfg)})
 
     def status(self) -> SessionStatus:
-        raise EigenError("container backend is not implemented yet")
+        return SessionStatus(**self._request(None, "status", {}))
 
     def list_models(self, rid: int) -> list[str]:
-        raise EigenError("container backend is not implemented yet")
+        return list(self._request(rid, "models", {}))
+
+    # -- wire --------------------------------------------------------------
+
+    def _write(self, proc: subprocess.Popen, frame: dict) -> None:
+        if proc.stdin is None:
+            raise EigenError("the agent runtime has no input stream")
+        try:
+            log_message(_SUPERVISOR, _AGENT, frame, "send")
+            proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
+            proc.stdin.flush()
+        except OSError as e:
+            raise EigenError(f"failed to write to the agent runtime: {e}")
+
+    def _read(self, proc: subprocess.Popen) -> dict:
+        if proc.stdout is None:
+            raise EigenError("the agent runtime has no output stream")
+        line = proc.stdout.readline()
+        if not line:
+            raise EigenError(f"the agent runtime stopped unexpectedly (exit={proc.poll()})")
+        try:
+            frame = json.loads(line)
+        except json.JSONDecodeError:
+            raise EigenError("the agent runtime returned invalid JSON")
+        log_message(_AGENT, _SUPERVISOR, frame, "receive")
+        return frame
+
+    def _proc_or_raise(self) -> subprocess.Popen:
+        if self._proc is None:
+            raise EigenError("no agent runtime is running")
+        return self._proc
+
+    def _stream(self, rid, method: str, params: dict) -> Iterator[dict]:
+        """Send one request and yield its events until the result arrives.
+
+        Approval arrives interleaved with those events and is answered here
+        rather than surfacing to the caller, so the backend's contract stays
+        "yields events" whichever side of the boundary the runtime is on.
+        """
+        proc = self._proc_or_raise()
+        self._write(proc, {"rid": rid, "method": method, "params": params})
+
+        while True:
+            frame = self._read(proc)
+
+            if frame.get("type") == "approval_request":
+                approved = bool(
+                    self._approver
+                    and self._approver(rid, frame.get("tool_name", ""), frame.get("input") or {})
+                )
+                self._write(
+                    proc,
+                    {
+                        "rid": rid,
+                        "method": "approval_decision",
+                        "params": {
+                            "approval_id": frame.get("approval_id"),
+                            "approved": approved,
+                        },
+                    },
+                )
+                continue
+
+            if frame.get("type") == "event":
+                yield frame.get("event", {})
+                continue
+
+            self._raise_for_status(frame)
+            return
+
+    def _request(self, rid, method: str, params: dict):
+        proc = self._proc_or_raise()
+        self._write(proc, {"rid": rid, "method": method, "params": params})
+        frame = self._read(proc)
+        self._raise_for_status(frame)
+        return frame.get("result")
+
+    @staticmethod
+    def _raise_for_status(frame: dict) -> None:
+        if frame.get("ok"):
+            return
+        error = str(frame.get("error", "the agent runtime failed"))
+        if frame.get("fatal") is True:
+            raise FatalError(error)
+        raise EigenError(error)
+
+
+class ContainerSandboxBackend(SubprocessSandboxBackend):
+    """The same runtime, started in a container.
+
+    Only the launcher differs, which is the claim the seam exists to make. The
+    launcher itself is the next piece of work.
+    """
+
+    def __init__(self, launcher: Optional[SandboxLauncher] = None):
+        if launcher is None:
+            raise EigenError("the container launcher is not implemented yet")
+        super().__init__(launcher)
 
 
 class Supervisor:
@@ -165,7 +312,6 @@ class Supervisor:
         self.transport = transport or ServerSideLocalTransport()
         self.gateway = gateway or GatewayProcess()
         self.session_id: Optional[str] = None
-        self.session_link: Optional[SocketGatewayLink] = None
 
     def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
@@ -265,15 +411,14 @@ class Supervisor:
         self.gateway.register_session(session_id, token, rid)
         self.session_id = session_id
         try:
-            # The runtime calls the gateway on its own connection, carrying the
-            # token registered above. Built here because the supervisor is what
-            # knows both halves — where the gateway listens, and which session
-            # this is — and handed over as the narrow ABC, so the runtime gets
-            # a way to call a gateway and no way to start or re-point one.
+            # Where the gateway listens and which session this is: the two
+            # halves only the supervisor knows. Handed over as coordinates so
+            # the backend can connect, pass them down a pipe, or put them in a
+            # container's environment, depending on where its runtime lives.
             host, port = self.gateway.get_endpoint(rid)
-            self.session_link = SocketGatewayLink(host, port, session_id, token)
+            endpoint = GatewayEndpoint(host, port, session_id, token)
             self.backend.start_session(
-                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), self.session_link, rid
+                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), endpoint, rid
             )
         except Exception:
             # A session that never started must leave nothing behind: no live
@@ -308,16 +453,6 @@ class Supervisor:
         except Exception:
             # Teardown should be best-effort and never mask the root failure.
             pass
-
-        # The runtime's connection, not the gateway behind it. Closed after the
-        # runtime has stopped calling and before the grant is revoked, so no
-        # frame is in flight when the token stops being valid.
-        link, self.session_link = self.session_link, None
-        if link is not None:
-            try:
-                link.close()
-            except Exception:
-                pass
 
         # Revoke after the runtime has stopped calling, but unconditionally:
         # a backend that failed to stop must not keep a usable grant.
@@ -418,18 +553,26 @@ class Supervisor:
             self.transport.close()
 
 
+_BACKENDS = {
+    LOCAL: LocalSandboxBackend,
+    SUBPROCESS: SubprocessSandboxBackend,
+    CONTAINER: ContainerSandboxBackend,
+}
+
+
 def _build_backend(name: str) -> SandboxBackend:
-    if name == "local":
-        return LocalSandboxBackend()
-    if name == "container":
-        return ContainerSandboxBackend()
-    raise EigenError(f"unknown supervisor backend: {name}")
+    backend = _BACKENDS.get(name)
+    if backend is None:
+        raise EigenError(f"unknown supervisor backend: {name}")
+    return backend()
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
     parser.add_argument("--stdio", action="store_true", help="run stdio JSONL supervisor server")
-    parser.add_argument("--backend", choices=["container", "local"], default="container")
+    parser.add_argument(
+        "--backend", choices=list(BACKEND_NAMES), default=DEFAULT_BACKEND
+    )
     args = parser.parse_args(argv)
 
     if not args.stdio:

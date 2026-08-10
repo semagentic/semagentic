@@ -22,6 +22,7 @@ from ..runtime.errors import EXIT_ERROR, EXIT_FATAL, EXIT_OK, EigenError, FatalE
 from ..runtime.providers import kind_from_model
 from ..runtime.workspace_path import WorkspacePath
 from ..startup_env import load_local_env_file
+from ..supervisor.backends import BACKEND_NAMES, DEFAULT_BACKEND
 from ..supervisor.transport import ClientSideLocalTransport, Transport
 from ..logger import set_sink
 
@@ -105,7 +106,7 @@ _LOG_QUEUE_MAX = 10000
 
 class SupervisorClient:
     def __init__(self, backend: Optional[str] = None, transport: Optional[Transport] = None):
-        self.transport = transport or ClientSideLocalTransport(backend or "container")
+        self.transport = transport or ClientSideLocalTransport(backend or DEFAULT_BACKEND)
         self._seq = 0
         self._pending_approval_ids: set[int] = set()
 
@@ -359,7 +360,7 @@ def _exit_code(e: EigenError) -> int:
 
 
 def repl(cfg: AppConfig) -> int:
-    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
+    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", DEFAULT_BACKEND)
     client = SupervisorClient(runtime_backend)
     try:
         client.start(cfg)
@@ -411,7 +412,7 @@ def repl(cfg: AppConfig) -> int:
 
 
 def one_shot(cfg: AppConfig, prompt: str) -> int:
-    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
+    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", DEFAULT_BACKEND)
     client = SupervisorClient(runtime_backend)
     try:
         client.start(cfg)
@@ -444,9 +445,9 @@ def main(argv=None) -> int:
     parser.add_argument("--thinking-budget", type=int, help="enable extended thinking budget")
     parser.add_argument(
         "--runtime-backend",
-        choices=["local", "container"],
+        choices=list(BACKEND_NAMES),
         default=None,
-        help="runtime sandbox backend used by supervisor",
+        help="where the agent runtime runs (default: %s)" % DEFAULT_BACKEND,
     )
     parser.add_argument("--version", action="version", version=f"semagentic {__version__}")
     args = parser.parse_args(argv)

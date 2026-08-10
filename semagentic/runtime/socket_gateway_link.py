@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from ..logger import log_message
@@ -31,6 +32,41 @@ from .types import ToolResultContent
 
 _AGENT = "agent"
 _GATEWAY = "gate"
+
+
+@dataclass(frozen=True)
+class GatewayEndpoint:
+    """Everything a runtime needs to reach its gateway, and nothing more.
+
+    Passed to a backend rather than a live link, because a runtime in a
+    container cannot be handed an object — it gets these four values in its
+    environment and builds its own link from them.
+    """
+
+    host: str
+    port: int
+    session_id: str
+    token: str
+
+    def link(self) -> "SocketGatewayLink":
+        return SocketGatewayLink(self.host, self.port, self.session_id, self.token)
+
+    def to_wire(self) -> dict:
+        return {
+            "host": self.host,
+            "port": self.port,
+            "session_id": self.session_id,
+            "token": self.token,
+        }
+
+    @classmethod
+    def from_wire(cls, data: dict) -> "GatewayEndpoint":
+        return cls(
+            host=str(data.get("host", "")),
+            port=int(data.get("port", 0)),
+            session_id=str(data.get("session_id", "")),
+            token=str(data.get("token", "")),
+        )
 
 
 class SocketGatewayLink(GatewayLink):

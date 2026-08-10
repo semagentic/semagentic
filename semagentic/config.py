@@ -96,6 +96,21 @@ class AppConfig:
             if hasattr(self, k) and k not in ("working_dir",):
                 setattr(self, k, v)
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "AppConfig":
+        """Rebuild a config another process already resolved.
+
+        Values are taken as given. Settings files were read where the session
+        was started, and a sandbox must not re-read them: it may not have them,
+        and if it does they may not be the ones the user's session was built
+        from.
+        """
+        cfg = cls()
+        for key, value in (data or {}).items():
+            if hasattr(cfg, key):
+                setattr(cfg, key, value)
+        return cfg
+
     def apply_cli_overrides(self, **overrides) -> None:
         """Apply CLI flags last (highest precedence). Ignores ``None`` values."""
         for k, v in overrides.items():
