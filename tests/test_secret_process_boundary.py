@@ -43,16 +43,9 @@ from semagentic.runtime.providers import (  # noqa: E402
 )
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
-from semagentic.supervisor.gateway_link import SubprocessGatewayLink  # noqa: E402
+from support import RunningGateway  # noqa: E402
 
 SECRET_STORE = "semagentic.secrets"
-
-
-def _started_link() -> SubprocessGatewayLink:
-    link = SubprocessGatewayLink()
-    link.start()
-    link.register_session("session-under-test", "token-under-test", rid=0)
-    return link
 
 # The only two modules allowed to reach the keychain. Both run exclusively in
 # the gateway worker process. Adding to this list is a security decision, not a
@@ -137,7 +130,7 @@ def test_supervisor_process_never_loads_the_secret_store():
         "import sys\n"
         "import semagentic.supervisor.server\n"
         "import semagentic.runtime.server\n"
-        "import semagentic.supervisor.gateway_link\n"
+        "import semagentic.supervisor.gateway_process\n"
         "assert 'semagentic.secrets' not in sys.modules, "
         "'the supervisor process loaded the secret store'\n"
     )
@@ -238,14 +231,14 @@ def test_credentialed_tool_call_reads_no_secret_in_the_runtime_process():
     try:
         with tempfile.TemporaryDirectory() as d:
             WorkspacePath.set_root(d)
-            link = _started_link()
-            catalog = GatewayToolCatalog.fetch(link, rid=1)
+            gw = RunningGateway()
+            catalog = GatewayToolCatalog.fetch(gw.link, rid=1)
 
             agent = Agent(
                 provider=ScriptedProvider(turns),
                 registry=ToolRegistry.default(),
                 gateway_catalog=catalog,
-                gateway_link=link,
+                gateway_link=gw.link,
                 system="test",
                 model="fake",
                 permissions="auto",
@@ -254,7 +247,7 @@ def test_credentialed_tool_call_reads_no_secret_in_the_runtime_process():
             try:
                 events = list(agent.run(1, "search web"))
             finally:
-                link.close(rid=0)
+                gw.close(rid=0)
 
         results = [e for e in events if isinstance(e, ToolResultEvent)]
         assert results and results[0].name == "WebSearch"
@@ -270,9 +263,9 @@ def test_agent_holds_no_object_that_could_read_a_secret():
     There is no object in the agent's possession to invoke, so the boundary does
     not depend on ``_dispatch`` choosing the right branch.
     """
-    link = _started_link()
+    gw = RunningGateway()
     try:
-        catalog = GatewayToolCatalog.fetch(link, rid=1)
+        catalog = GatewayToolCatalog.fetch(gw.link, rid=1)
         for name in catalog.names():
             descriptor = catalog.get(name)
             assert not hasattr(descriptor, "call")
@@ -282,7 +275,7 @@ def test_agent_holds_no_object_that_could_read_a_secret():
         for name in catalog.names():
             assert workspace.get(name) is None
     finally:
-        link.close(rid=0)
+        gw.close(rid=0)
 
 
 if __name__ == "__main__":

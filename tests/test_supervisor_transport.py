@@ -39,6 +39,11 @@ class FakeGateway:
     def start(self) -> None:
         self.started = True
 
+    def get_endpoint(self, rid: int):
+        # No socket behind it: these tests never make a tool call, and the
+        # supervisor only needs an address to hand the runtime.
+        return ("127.0.0.1", 0)
+
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         self.sessions.append((session_id, token))
 

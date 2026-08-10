@@ -22,7 +22,8 @@ from semagentic.runtime.errors import (  # noqa: E402
     GatewayLinkError,
     RequesterError,
 )
-from semagentic.supervisor.gateway_link import SubprocessGatewayLink  # noqa: E402
+from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E402
+from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 
 
 def test_rejects_unallowlisted_host():
@@ -76,18 +77,34 @@ class FakeProcess:
         self._poll = 0
 
 
-def _link_over(proc) -> SubprocessGatewayLink:
-    """A link wrapped around a canned process, already past registration."""
-    link = SubprocessGatewayLink()
-    link._proc = proc
-    link._session_id = "s1"
-    link._token = "t1"
+def _process_over(proc) -> GatewayProcess:
+    """The supervisor's handle, wrapped around a canned child process."""
+    process = GatewayProcess()
+    process._proc = proc
+    process._session_id = "s1"
+    return process
+
+
+class _FakeSocket:
+    def close(self):
+        return None
+
+
+def _link_over(reply: str) -> SocketGatewayLink:
+    """A runtime's link, wrapped around a canned connection.
+
+    Set up past ``_connect`` so the frame can be asserted without a listening
+    gateway: what these tests are about is what goes on the wire.
+    """
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
+    link._sock = _FakeSocket()
+    link._reader = io.StringIO(reply)
+    link._writer = io.StringIO()
     return link
 
 
 def test_provider_egress_is_wrapped_for_the_gateway_worker():
-    proc = FakeProcess('{"rid": 9, "ok": true, "headers": {}, "body": "{}"}\n')
-    link = _link_over(proc)
+    link = _link_over('{"rid": 9, "ok": true, "headers": {}, "body": "{}"}\n')
 
     link.http_request(
         method="POST",
@@ -98,93 +115,81 @@ def test_provider_egress_is_wrapped_for_the_gateway_worker():
         rid=9,
     )
 
-    written = json.loads(proc.stdin.getvalue())
+    written = json.loads(link._writer.getvalue())
     assert written["rid"] == 9
     assert written["method"] == "proxy_http"
     assert written["payload"]["method"] == "POST"
     assert written["payload"]["url"].endswith("/responses")
-    # Egress is the runtime spending the user's LLM key, so it is labelled and
-    # credentialed as a runtime call, not as supervisor lifecycle traffic.
-    assert written["src"] == "agent"
+    # Egress is the runtime spending the user's LLM key, so it is credentialed
+    # as a runtime call rather than riding the supervisor's lifecycle channel.
     assert written["token"] == "t1"
 
 
-def test_every_frame_names_its_sender():
-    """``src`` is required on the wire, so the sender fills it every time.
+def test_no_frame_declares_who_sent_it():
+    """The route already answers it, and more reliably.
 
-    Which caller a frame came from is knowable at the sending end and only
-    guessable at the receiving one. Saying it outright means the log never has
-    to infer it, and never has to be re-taught when a method is added.
+    A name the sender writes into the frame can be wrong and nothing checks it.
+    The pipe has one writer and the socket serves one kind of caller, so the
+    receiving end derives the label instead. What a tool frame *does* carry is
+    the session token, which is the part that proves something.
     """
-    cases = [
-        ("ping", lambda link: link.ping(), "super", '{"rid": null, "ok": true, "result": "pong"}\n'),
+    control = [
+        ("ping", lambda p: p.ping(), '{"rid": null, "ok": true, "result": "pong"}\n'),
         (
             "register_session",
-            lambda link: link.register_session("s1", "t1", rid=0),
-            "super",
+            lambda p: p.register_session("s1", "t1", rid=0),
             '{"rid": 0, "ok": true}\n',
         ),
-        ("end_session", lambda link: link.end_session(rid=0), "super", '{"rid": 0, "ok": true}\n'),
-        ("describe", lambda link: link.describe(rid=0), "agent", '{"rid": 0, "ok": true, "tools": []}\n'),
+        ("end_session", lambda p: p.end_session(rid=0), '{"rid": 0, "ok": true}\n'),
+    ]
+    tools = [
+        ("describe", lambda link: link.describe(rid=0), '{"rid": 0, "ok": true, "tools": []}\n'),
         (
             "invoke",
             lambda link: link.invoke(0, "WebSearch", {}),
-            "agent",
             '{"rid": 0, "ok": true, "content": ""}\n',
         ),
         (
             "proxy_http",
             lambda link: link.http_request(method="GET", url="https://x.test", headers={}, rid=0),
-            "agent",
             '{"rid": 0, "ok": true, "headers": {}, "body": ""}\n',
         ),
     ]
 
-    for method, drive, expected_src, reply in cases:
+    for method, drive, reply in control:
         proc = FakeProcess(reply)
-        link = _link_over(proc)
-        drive(link)
-
+        drive(_process_over(proc))
         frame = json.loads(proc.stdin.getvalue())
-        assert frame["src"] == expected_src, f"{method} was sent as {frame['src']!r}"
+        assert "src" not in frame, f"{method} declared a sender"
+        assert "token" not in frame or method == "register_session"
+
+    for method, drive, reply in tools:
+        link = _link_over(reply)
+        drive(link)
+        frame = json.loads(link._writer.getvalue())
+        assert "src" not in frame, f"{method} declared a sender"
+        assert frame["token"] == "t1", f"{method} did not present the session token"
 
 
-def test_the_gateway_rejects_a_frame_that_does_not_name_its_sender(monkeypatch):
-    # Required means enforced. Defaulting a missing sender would put this end
-    # back to guessing, and a wrong guess in a log is worse than a gap.
-    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "ping"}) + "\n")
-    fake_out = io.StringIO()
-    monkeypatch.setattr(worker_mod, "gateway_default", lambda: ToolRegistry())
-    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
-    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+def test_the_control_channel_serves_no_tool_at_all(monkeypatch):
+    """The other half of the same guarantee.
 
-    worker_mod.main()
-
-    reply = json.loads(fake_out.getvalue().strip())
-    assert reply["ok"] is False
-    assert "src" in reply["error"]
-
-
-def test_the_sender_label_cannot_stand_in_for_a_session_token(monkeypatch):
-    """``src`` is trusted for the log and for nothing else.
-
-    Taking the sender's word about who it is only stays safe while that word
-    decides nothing. A frame that calls itself the supervisor must still be
-    refused without a registered token, or the label would be an authorization
-    bypass wearing a logging field's clothes.
+    Even a frame that reaches the supervisor's own pipe cannot spend a
+    credential there, so a bug that let something write that pipe would not
+    also hand it the tools.
     """
 
     class NeverCalled:
         name = "WebSearch"
 
         def call_multimodal(self, _input):
-            raise AssertionError("a tool ran for an unauthorized frame")
+            raise AssertionError("a tool ran on the control channel")
 
     registry = ToolRegistry()
     registry.register(NeverCalled())
 
     fake_in = io.StringIO(
-        json.dumps({"rid": 1, "method": "invoke", "tool": "WebSearch", "input": {}, "src": "super"})
+        json.dumps({"rid": 1, "method": "invoke", "tool": "WebSearch", "input": {}})
         + "\n"
     )
     fake_out = io.StringIO()
@@ -196,7 +201,7 @@ def test_the_sender_label_cannot_stand_in_for_a_session_token(monkeypatch):
 
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["ok"] is False
-    assert "no session is registered" in reply["error"]
+    assert "not served on the control channel" in reply["error"]
 
 
 def test_the_requester_holds_no_process_and_starts_nothing():
@@ -210,8 +215,7 @@ def test_the_requester_holds_no_process_and_starts_nothing():
 def test_the_requester_uses_whichever_link_the_process_is_bound_to():
     # One runtime process, one gateway: the tool path and the provider path are
     # the same connection, not two that happen to agree.
-    proc = FakeProcess('{"rid": 4, "ok": true, "headers": {}, "body": "{}"}\n')
-    link = _link_over(proc)
+    link = _link_over('{"rid": 4, "ok": true, "headers": {}, "body": "{}"}\n')
     gateway_link.bind(link)
     try:
         requester_mod.HttpRequester().request(
@@ -220,7 +224,7 @@ def test_the_requester_uses_whichever_link_the_process_is_bound_to():
     finally:
         gateway_link.unbind()
 
-    assert json.loads(proc.stdin.getvalue())["method"] == "proxy_http"
+    assert json.loads(link._writer.getvalue())["method"] == "proxy_http"
 
 
 def test_an_unbound_runtime_cannot_reach_a_gateway_at_all():
@@ -232,12 +236,12 @@ def test_an_unbound_runtime_cannot_reach_a_gateway_at_all():
 
 
 def test_gateway_link_raises_fatal_error_for_fatal_gateway_response(monkeypatch):
-    link = SubprocessGatewayLink()
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
 
     monkeypatch.setattr(
         link,
         "_call",
-        lambda _src, _payload: {
+        lambda _payload: {
             "rid": 7,
             "ok": False,
             "fatal": True,
@@ -257,10 +261,10 @@ def test_gateway_link_raises_fatal_error_for_fatal_gateway_response(monkeypatch)
 
 
 def test_gateway_link_raises_recoverable_error_for_ordinary_failure(monkeypatch):
-    link = SubprocessGatewayLink()
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
 
     monkeypatch.setattr(
-        link, "_call", lambda _src, _p: {"rid": 7, "ok": False, "error": "tavily timed out"}
+        link, "_call", lambda _p: {"rid": 7, "ok": False, "error": "tavily timed out"}
     )
 
     try:
@@ -274,9 +278,9 @@ def test_gateway_link_raises_recoverable_error_for_ordinary_failure(monkeypatch)
 def test_a_failed_provider_call_is_a_requester_error_not_a_gateway_error(monkeypatch):
     # Providers translate RequesterError into ProviderError, which is how a
     # failed LLM call fails the turn instead of the session.
-    link = SubprocessGatewayLink()
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
 
-    def dead(_src, _payload):
+    def dead(_payload):
         raise GatewayClientError("gateway worker stopped unexpectedly (exit=1)")
 
     monkeypatch.setattr(link, "_call", dead)

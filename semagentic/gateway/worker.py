@@ -1,16 +1,35 @@
 """Tool gateway worker process.
 
-Runs credentialed tools out-of-process and communicates over JSON lines on
-stdin/stdout.
+Two callers reach this process, and they reach it by two different routes.
+
+* **The supervisor, over stdin/stdout.** It started this process, so it is the
+  only writer of that pipe — which is what makes ``register_session`` safe to
+  honour without a credential of its own. Registration is how tokens come to
+  exist, so anything that could ask for it could mint itself a grant.
+* **An agent runtime, over a listening socket.** It runs in a sandbox and may
+  be on the other side of a container boundary, so it cannot share the pipe.
+  Every frame it sends carries the session token the supervisor registered.
+
+The split is structural rather than checked: lifecycle methods are dispatched
+only from the pipe and tool methods only from the socket, so a sandbox has no
+frame it could send that would register a session.
+
+The route also says who is calling, which is why no frame carries a sender
+name. The pipe has one writer and the socket serves one kind of caller, so this
+end derives the label — and a label derived from the channel cannot be wrong
+the way one a sender declares about itself can.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
+import threading
 import urllib.error
 import urllib.request
+from typing import IO, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
@@ -20,22 +39,28 @@ from . import default as gateway_default
 from .proxy import GatewayProxy
 
 
-# Two callers reach this process: the supervisor, for lifecycle, and the agent
-# runtime, for anything that spends a credential. Every frame says which one it
-# is in ``src``, and this end takes that at face value.
-#
-# It is a log label and only a log label. Nothing here decides anything on it —
-# a sender's claim about itself could not carry that weight, and the session
-# token is what actually authorizes. What it buys is a log that draws the real
-# boundary: the supervisor owning the gateway's lifetime, and the runtime only
-# ever spending through it.
-_UNKNOWN_PEER = "unknown"
+# Who is on the other end of each channel, and the labels ``logger`` uses for
+# these hops. Not read off the frame: the pipe's only writer is the supervisor
+# and the socket exists for agent runtimes, so the channel already answers it.
+_SUPERVISOR = "super"
+_AGENT = "agent"
+
+# What the socket will answer to. Everything else — registering a session,
+# ending one, stopping this process — is the supervisor's, and reaches this
+# process only over the pipe it owns.
+_TOOL_METHODS = {"describe", "invoke", "proxy_http"}
 
 
-def _emit(payload: dict, peer: str = _UNKNOWN_PEER) -> None:
+def _emit(payload: dict, peer: str, writer: Optional[IO[str]] = None) -> None:
+    """Answer whoever asked, on the channel they asked over.
+
+    ``sys.stdout`` is resolved at call time rather than bound as a default, so
+    a test that swaps it still sees what this process would have written.
+    """
     log_message("gate", peer, payload, "send")
-    sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
-    sys.stdout.flush()
+    out = sys.stdout if writer is None else writer
+    out.write(json.dumps(payload, ensure_ascii=True) + "\n")
+    out.flush()
 
 
 def _build_gateway_proxy() -> GatewayProxy:
@@ -138,43 +163,189 @@ class _Sessions:
     def __init__(self):
         self.session_id: str | None = None
         self.token: str | None = None
+        # The pipe and every socket connection touch this from their own
+        # threads, and a half-applied registration would authorize the wrong
+        # caller.
+        self._lock = threading.Lock()
 
     def register(self, session_id, token) -> None:
         if not isinstance(session_id, str) or not session_id:
             raise GatewaySessionError("register_session requires a session id")
         if not isinstance(token, str) or not token:
             raise GatewaySessionError("register_session requires a token")
-        self.session_id = session_id
-        self.token = token
+        with self._lock:
+            self.session_id = session_id
+            self.token = token
 
     def end(self, session_id) -> None:
-        if session_id != self.session_id:
-            raise GatewaySessionError("end_session for a session that is not registered")
-        self.session_id = None
-        self.token = None
+        with self._lock:
+            if session_id != self.session_id:
+                raise GatewaySessionError("end_session for a session that is not registered")
+            self.session_id = None
+            self.token = None
 
     def authorize(self, req: dict) -> None:
         """Raise unless this frame carries the registered session's token."""
-        if self.token is None:
-            raise GatewaySessionError("no session is registered with the gateway")
-        if req.get("session_id") != self.session_id or req.get("token") != self.token:
-            raise GatewaySessionError("session token is not valid for this gateway")
+        with self._lock:
+            if self.token is None:
+                raise GatewaySessionError("no session is registered with the gateway")
+            if req.get("session_id") != self.session_id or req.get("token") != self.token:
+                raise GatewaySessionError("session token is not valid for this gateway")
 
 
-def _emit_fatal(rid, error: str, peer: str = _UNKNOWN_PEER) -> None:
+def _emit_fatal(rid, error: str, peer: str, writer: Optional[IO[str]] = None) -> None:
     """Report an unrecoverable failure and keep serving.
 
     The worker does not exit on its own. Its creator — the supervisor — reads
-    ``fatal`` and tears it down through ``SubprocessGatewayLink.close()``, so
+    ``fatal`` and tears it down through ``GatewayProcess.close()``, so
     the handle on that side is released rather than left pointing at a corpse.
     """
     log_fatal("gate", error)
-    _emit({"rid": rid, "ok": False, "fatal": True, "error": error}, peer)
+    _emit({"rid": rid, "ok": False, "fatal": True, "error": error}, peer, writer)
+
+
+def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[str]) -> None:
+    """Serve one frame that spends the user's credentials.
+
+    Reached only from the socket, and only after the frame proves which session
+    is asking. The token is the whole of that proof: this process cannot see
+    which container opened the connection, and would not be safer if it could.
+    """
+    rid = req.get("rid")
+    method = req.get("method")
+
+    try:
+        sessions.authorize(req)
+    except EigenError as e:
+        _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+        return
+
+    if method == "describe":
+        _emit({"rid": rid, "ok": True, "tools": _describe(registry)}, _AGENT, writer)
+        return
+
+    if method == "proxy_http":
+        try:
+            result = _handle_http_request(req.get("payload", {}))
+            _emit({"rid": rid, "ok": True, **result}, _AGENT, writer)
+        except EigenError as e:
+            if e.recoverable:
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+            else:
+                _emit_fatal(rid, str(e), _AGENT, writer)
+        except Exception as e:
+            _emit_fatal(rid, f"unknown: {e!r}", _AGENT, writer)
+        return
+
+    tool_name = req.get("tool")
+    input_dict = req.get("input")
+    if not isinstance(tool_name, str):
+        _emit({"rid": rid, "ok": False, "error": "'tool' must be a string"}, _AGENT, writer)
+        return
+    if not isinstance(input_dict, dict):
+        input_dict = {}
+
+    tool = registry.get(tool_name)
+    if tool is None:
+        _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}"}, _AGENT, writer)
+        return
+
+    try:
+        content = tool.call_multimodal(input_dict)
+        _emit({"rid": rid, "ok": True, "content": content.to_wire()}, _AGENT, writer)
+    except EigenError as e:
+        if e.recoverable:
+            _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+        else:
+            _emit_fatal(rid, str(e), _AGENT, writer)
+    except Exception as e:
+        _emit_fatal(rid, f"unknown: {e!r}", _AGENT, writer)
+
+
+class ToolChannel:
+    """The socket an agent runtime calls the gateway on.
+
+    Bound on ``127.0.0.1:0`` so the OS picks the port and two installs cannot
+    collide; the supervisor asks for the address and passes it to the runtime.
+    Loopback is the local-mode form of this — the containerized runtime reaches
+    it by the host's address, and Stage 4 replaces both with a Compose name.
+    """
+
+    def __init__(self, registry, sessions: "_Sessions", host: str = "127.0.0.1"):
+        self._registry = registry
+        self._sessions = sessions
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind((host, 0))
+        self._sock.listen(8)
+        self.host, self.port = self._sock.getsockname()
+
+    def start(self) -> None:
+        threading.Thread(target=self._accept_loop, name="gateway-accept", daemon=True).start()
+
+    def _accept_loop(self) -> None:
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return  # the socket is closed; this process is going away
+            threading.Thread(
+                target=self._serve, args=(conn,), name="gateway-conn", daemon=True
+            ).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        with conn:
+            try:
+                reader = conn.makefile("r", encoding="utf-8")
+                writer = conn.makefile("w", encoding="utf-8")
+            except OSError:
+                return
+            with reader, writer:
+                for raw in reader:
+                    if not self._serve_frame(raw, writer):
+                        return
+
+    def _serve_frame(self, raw: str, writer: IO[str]) -> bool:
+        """Answer one frame. False ends the connection."""
+        line = raw.strip()
+        if not line:
+            return True
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            _emit({"rid": None, "ok": False, "error": "invalid JSON request"}, _AGENT, writer)
+            return True
+
+        log_message(_AGENT, "gate", req, "receive")
+
+        method = req.get("method")
+        if method not in _TOOL_METHODS:
+            # Including ``register_session``. Refusing it here is what makes the
+            # channel split a boundary rather than a convention: a sandbox that
+            # could register would be a sandbox that could issue itself a grant.
+            _emit(
+                {
+                    "rid": req.get("rid"),
+                    "ok": False,
+                    "error": f"'{method}' is not served on the tool channel",
+                },
+                _AGENT,
+                writer,
+            )
+            return True
+
+        try:
+            _handle_tool_frame(self._registry, self._sessions, req, writer)
+        except OSError:
+            return False  # the peer hung up mid-answer
+        return True
 
 
 def main() -> int:
     registry = gateway_default()
     sessions = _Sessions()
+    channel = ToolChannel(registry, sessions)
+    channel.start()
 
     for raw in sys.stdin:
         line = raw.strip()
@@ -183,101 +354,56 @@ def main() -> int:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
-            _emit({"rid": None, "ok": False, "error": "invalid JSON request"})
+            _emit({"rid": None, "ok": False, "error": "invalid JSON request"}, _SUPERVISOR)
             continue
 
         rid = req.get("rid")
         method = req.get("method")
 
-        # Required, not defaulted. A frame that does not name its sender is
-        # malformed: filling one in here would be this end guessing, and a
-        # guess that is wrong is worse in a log than an absence.
-        src = req.get("src")
-        if not isinstance(src, str) or not src:
-            log_message(_UNKNOWN_PEER, "gate", req, "receive")
-            _emit({"rid": rid, "ok": False, "error": "'src' must name the sending process"}, _UNKNOWN_PEER)
-            continue
-
-        log_message(src, "gate", req, "receive")
+        log_message(_SUPERVISOR, "gate", req, "receive")
 
         if method == "ping":
             # Liveness only, so it is the one method that needs no session:
             # the supervisor asks it to decide whether this process came up.
-            _emit({"rid": rid, "ok": True, "result": "pong"}, src)
+            _emit({"rid": rid, "ok": True, "result": "pong"}, _SUPERVISOR)
+            continue
+
+        if method == "endpoint":
+            # Where a runtime should call. The supervisor asks once and hands
+            # the answer to each sandbox it starts.
+            _emit(
+                {"rid": rid, "ok": True, "result": {"host": channel.host, "port": channel.port}},
+                _SUPERVISOR,
+            )
             continue
 
         if method == "register_session":
             try:
                 sessions.register(req.get("session_id"), req.get("token"))
-                _emit({"rid": rid, "ok": True, "result": "registered"}, src)
+                _emit({"rid": rid, "ok": True, "result": "registered"}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, src)
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
             continue
 
         if method == "end_session":
             try:
                 sessions.end(req.get("session_id"))
-                _emit({"rid": rid, "ok": True, "result": "ended"}, src)
+                _emit({"rid": rid, "ok": True, "result": "ended"}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, src)
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
             continue
 
         if method == "shutdown":
-            _emit({"rid": rid, "ok": True, "result": "bye"}, src)
+            _emit({"rid": rid, "ok": True, "result": "bye"}, _SUPERVISOR)
             return EXIT_OK
 
-        # Everything below this line spends the user's credentials, so every
-        # one of them has to prove which session is asking first.
-        try:
-            sessions.authorize(req)
-        except EigenError as e:
-            _emit({"rid": rid, "ok": False, "error": str(e)}, src)
-            continue
-
-        if method == "describe":
-            _emit({"rid": rid, "ok": True, "tools": _describe(registry)}, src)
-            continue
-
-        if method == "proxy_http":
-            try:
-                result = _handle_http_request(req.get("payload", {}))
-                _emit({"rid": rid, "ok": True, **result}, src)
-            except EigenError as e:
-                if e.recoverable:
-                    _emit({"rid": rid, "ok": False, "error": str(e)}, src)
-                else:
-                    _emit_fatal(rid, str(e), src)
-            except Exception as e:
-                _emit_fatal(rid, f"unknown: {e!r}", src)
-            continue
-
-        if method != "invoke":
-            _emit({"rid": rid, "ok": False, "error": f"unknown method: {method}"}, src)
-            continue
-
-        tool_name = req.get("tool")
-        input_dict = req.get("input")
-        if not isinstance(tool_name, str):
-            _emit({"rid": rid, "ok": False, "error": "'tool' must be a string"}, src)
-            continue
-        if not isinstance(input_dict, dict):
-            input_dict = {}
-
-        tool = registry.get(tool_name)
-        if tool is None:
-            _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}"}, src)
-            continue
-
-        try:
-            content = tool.call_multimodal(input_dict)
-            _emit({"rid": rid, "ok": True, "content": content.to_wire()}, src)
-        except EigenError as e:
-            if e.recoverable:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, src)
-            else:
-                _emit_fatal(rid, str(e), src)
-        except Exception as e:
-            _emit_fatal(rid, f"unknown: {e!r}", src)
+        # Anything that spends a credential arrives on the tool channel, with a
+        # token. Refusing it here keeps the two routes from converging: a bug
+        # that let a sandbox write this pipe must not also hand it the tools.
+        _emit(
+            {"rid": rid, "ok": False, "error": f"'{method}' is not served on the control channel"},
+            _SUPERVISOR,
+        )
 
     return EXIT_OK
 

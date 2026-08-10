@@ -1,15 +1,16 @@
 """The tool gateway as a child process of the supervisor.
 
-This is the concrete :class:`~semagentic.runtime.gateway_link.GatewayLink` for
-local deployment, and it lives on the supervisor's side of the boundary on
-purpose: it knows how to *start* a gateway, and the runtime must not. The
-runtime is handed the same object through the narrow ABC, which exposes only
-``describe``, ``invoke`` and ``http_request`` — no lifecycle at all.
+This is a handle on a process, not a way to call it. It can start the gateway,
+register a session with it, end that session and stop it — and it has no method
+that spends a credential, because the supervisor has no business spending one.
+A runtime reaches the gateway on its own connection, through
+:class:`~semagentic.runtime.socket_gateway_link.SocketGatewayLink`.
 
-The split runs right down this class. Everything the ABC declares is a call the
-agent runtime makes; everything else here — start, register, end, close — is
-the supervisor's, and is what will move to a Docker API call and a socket
-address when the runtime is containerized.
+The two routes are what make registration safe. This process created the pipe
+below and is its only writer, so a frame arriving on it came from the
+supervisor by construction. That is why the gateway will honour
+``register_session`` there and nowhere else: registration is how tokens come to
+exist, so anything able to ask for one could issue itself a grant.
 """
 
 from __future__ import annotations
@@ -17,27 +18,19 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from ..logger import log_message
-from ..runtime.errors import FatalError, GatewayClientError, RequesterError
-from ..runtime.gateway_link import GatewayLink
-from ..runtime.types import ToolResultContent
+from ..runtime.errors import FatalError, GatewayClientError
 from .log_drain import LogDrain
 
-# Which caller a frame belongs to. The three ABC methods are the runtime
-# talking; everything else is the supervisor. Every frame carries this in
-# ``src`` — the sender knows, so it says so, rather than leaving the far end to
-# infer it from the method and re-infer it every time a method is added.
-#
-# These are the same labels ``logger`` uses for the other hops, so one log
-# reads end to end: cli -> super -> gate, with agent -> gate alongside.
-_AGENT = "agent"
+# The labels ``logger`` uses for these hops, so one log reads end to end:
+# cli -> super -> gate, with agent -> gate alongside on the other route.
 _SUPERVISOR = "super"
 _GATEWAY = "gate"
 
 
-class SubprocessGatewayLink(GatewayLink):
+class GatewayProcess:
     """A gateway worker running as a separate OS process.
 
     Started once by the supervisor and shared by every session, so the keychain
@@ -49,7 +42,6 @@ class SubprocessGatewayLink(GatewayLink):
         self.command = command or [sys.executable, "-m", "semagentic.gateway.worker"]
         self._proc: Optional[subprocess.Popen] = None
         self._session_id: Optional[str] = None
-        self._token: Optional[str] = None
         self._log_drain: Optional[LogDrain] = None
 
     # -- lifecycle: the supervisor's half ---------------------------------
@@ -89,35 +81,52 @@ class SubprocessGatewayLink(GatewayLink):
         return self._proc.pid if self._proc is not None else None
 
     def ping(self) -> bool:
-        resp = self._call(_SUPERVISOR, {"method": "ping"})
+        resp = self._call({"method": "ping"})
         return bool(resp.get("ok") and resp.get("result") == "pong")
+
+    def get_endpoint(self, rid: int) -> Tuple[str, int]:
+        """Where a runtime should call this gateway.
+
+        The gateway binds port 0 and the OS chooses, so this is the only way to
+        learn the address; the supervisor asks once and hands the answer to
+        each sandbox it starts.
+        """
+        resp = self._call({"rid": rid, "method": "endpoint"})
+        self._raise_for_status(resp, "gateway would not report its endpoint")
+        result = resp.get("result") or {}
+        host, port = result.get("host"), result.get("port")
+        if not isinstance(host, str) or not isinstance(port, int):
+            raise GatewayClientError("gateway reported no usable endpoint")
+        return host, port
 
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         """Tell the gateway a session exists, and what will prove it.
 
-        Called before the runtime can make its first call. Today the pipe's
-        only writer is the supervisor, so the token proves little; the moment
-        the gateway is reachable over a socket by a container, it is the whole
-        of the gateway's answer to "who is asking".
+        Called before the runtime can make its first call. The token is the
+        gateway's whole answer to "who is asking" once a sandbox is calling it
+        over a socket, so this must reach the gateway first or that sandbox's
+        first tool call is correctly refused.
+
+        The token is not kept here. This end issues one and hands it to the
+        runtime that will present it; holding a copy afterwards would be a
+        second place to leak it from and no use to anybody.
         """
         resp = self._call(
-            _SUPERVISOR,
             {"rid": rid, "method": "register_session", "session_id": session_id, "token": token},
         )
         self._raise_for_status(resp, "gateway refused the session registration")
         self._session_id = session_id
-        self._token = token
 
     def end_session(self, rid: int) -> None:
         """Revoke the current session's grant.
 
         Cleared on this side first, so a failure to reach the gateway cannot
-        leave this end still presenting a token it believes is good.
+        leave this end believing a session is still live.
         """
-        session_id, self._session_id, self._token = self._session_id, None, None
+        session_id, self._session_id = self._session_id, None
         if session_id is None:
             return
-        resp = self._call(_SUPERVISOR, {"rid": rid, "method": "end_session", "session_id": session_id})
+        resp = self._call({"rid": rid, "method": "end_session", "session_id": session_id})
         self._raise_for_status(resp, "gateway refused to end the session")
 
     def close(self, rid: int) -> None:
@@ -129,7 +138,7 @@ class SubprocessGatewayLink(GatewayLink):
         if proc.poll() is None:
             try:
                 if proc.stdin is not None:
-                    frame = {"rid": rid, "method": "shutdown", "src": _SUPERVISOR}
+                    frame = {"rid": rid, "method": "shutdown"}
                     log_message(_SUPERVISOR, _GATEWAY, frame, "send")
                     proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                     proc.stdin.flush()
@@ -150,57 +159,6 @@ class SubprocessGatewayLink(GatewayLink):
             drain, self._log_drain = self._log_drain, None
             drain.join()
 
-    # -- GatewayLink: the runtime's half ----------------------------------
-
-    def describe(self, rid: int) -> List[dict]:
-        resp = self._call(_AGENT, {"rid": rid, "method": "describe"})
-        self._raise_for_status(resp, "gateway describe failed")
-        tools = resp.get("tools")
-        if not isinstance(tools, list):
-            raise GatewayClientError("gateway describe returned no tool list")
-        return tools
-
-    def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
-        resp = self._call(
-            _AGENT, {"rid": rid, "method": "invoke", "tool": tool_name, "input": input_dict}
-        )
-        self._raise_for_status(resp, "gateway invocation failed")
-        return ToolResultContent.from_wire(resp.get("content", ""))
-
-    def http_request(
-        self,
-        *,
-        method: str,
-        url: str,
-        headers: Dict[str, str],
-        body: Optional[dict] = None,
-        timeout: float = 60.0,
-        rid: int,
-    ) -> Tuple[Dict[str, str], str]:
-        payload = {
-            "rid": rid,
-            "method": "proxy_http",
-            "payload": {
-                "method": method,
-                "url": url,
-                "headers": headers,
-                "body": body,
-                "timeout": timeout,
-            },
-        }
-        # A provider's outbound call is a RequesterError when it fails, not a
-        # GatewayClientError: the caller translates it into a ProviderError so
-        # the turn fails the way any network failure does.
-        try:
-            resp = self._call(_AGENT, payload)
-        except GatewayClientError as e:
-            raise RequesterError(str(e)) from e
-        if not resp.get("ok", False):
-            if resp.get("fatal") is True:
-                raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
-            raise RequesterError(str(resp.get("error", "gateway provider proxy failed")))
-        return resp.get("headers", {}), resp.get("body", "")
-
     # -- wire -------------------------------------------------------------
 
     @staticmethod
@@ -211,19 +169,12 @@ class SubprocessGatewayLink(GatewayLink):
             raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
         raise GatewayClientError(str(resp.get("error", default)))
 
-    def _call(self, caller: str, payload: dict) -> dict:
-        """Send one frame and read its reply.
+    def _call(self, payload: dict) -> dict:
+        """Send one lifecycle frame and read its reply.
 
-        ``caller`` goes on the wire as ``src``. The supervisor's lifecycle
-        traffic and the runtime's tool traffic share this pipe today and will
-        not once the runtime moves into a container, so the log has to tell
-        them apart — and the sender is the one end that knows without having to
-        work it out. It is a label for the log and nothing else: the far end
-        authorizes on the session token, never on this.
-
-        Runtime frames carry that token. Lifecycle frames do not — they are the
-        supervisor's, and the supervisor issues tokens rather than presenting
-        them.
+        No frame here names its sender or carries a token. The gateway knows
+        both from the channel: this pipe has one writer, and this end issues
+        tokens rather than presenting them.
         """
         if not self.is_running():
             raise GatewayClientError("the tool gateway is not running")
@@ -231,13 +182,10 @@ class SubprocessGatewayLink(GatewayLink):
         assert self._proc.stdin is not None
         assert self._proc.stdout is not None
 
-        frame = {**payload, "src": caller}
-        if caller == _AGENT:
-            frame["session_id"] = self._session_id
-            frame["token"] = self._token
+        frame = dict(payload)
 
         try:
-            log_message(caller, _GATEWAY, frame, "send")
+            log_message(_SUPERVISOR, _GATEWAY, frame, "send")
             self._proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -252,7 +200,7 @@ class SubprocessGatewayLink(GatewayLink):
         except json.JSONDecodeError:
             raise GatewayClientError("gateway worker returned invalid JSON")
 
-        log_message(_GATEWAY, caller, resp, "receive")
+        log_message(_GATEWAY, _SUPERVISOR, resp, "receive")
 
         if resp.get("rid") != frame.get("rid"):
             raise GatewayClientError("gateway response id mismatch")

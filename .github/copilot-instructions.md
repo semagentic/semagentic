@@ -14,4 +14,4 @@ Honor the repo's line-ending policy at all times when generating or rewriting co
 
 Dependency management: treat `[project].dependencies` in `pyproject.toml` as the source of truth for runtime dependencies. If `requirements.txt` is present, keep it in sync with the runtime dependency set.
 
-Never commit or make a GitHub PR without first telling the user about the change and getting their approval. If you are unsure about a change, ask for clarification before proceeding, assume the user wants to own source control themselves. 
+Source control is owned by the user. Unless asked, do not stage files, make commits or PRs, and definitely do not push changes to remote branches. If you are unsure about a change, ask for clarification before proceeding.

@@ -46,7 +46,7 @@ from semagentic.runtime.errors import (  # noqa: E402
 NO_THROW_PATHS = {
     "semagentic/logger.py",
     "semagentic/client/cli.py",
-    "semagentic/supervisor/gateway_link.py",
+    "semagentic/supervisor/gateway_process.py",
     "semagentic/supervisor/log_drain.py",
     "semagentic/supervisor/transport.py",
 }

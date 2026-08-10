@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -13,21 +14,19 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.gateway import worker as worker_mod  # noqa: E402
-from semagentic.runtime.errors import GatewayClientError, SecretStoreError  # noqa: E402
+from semagentic.runtime.errors import (  # noqa: E402
+    FatalError,
+    GatewayClientError,
+    SecretStoreError,
+)
+from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
-from semagentic.supervisor.gateway_link import SubprocessGatewayLink  # noqa: E402
-
-
-def _started_link() -> SubprocessGatewayLink:
-    """A running gateway with one session registered, as the supervisor does."""
-    link = SubprocessGatewayLink()
-    link.start()
-    link.register_session("session-under-test", "token-under-test", rid=0)
-    return link
+from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
+from support import RunningGateway  # noqa: E402
 
 
 def test_gateway_worker_ping_and_shutdown():
-    link = SubprocessGatewayLink()
+    link = GatewayProcess()
     link.start()
     try:
         assert link.ping() is True
@@ -39,28 +38,28 @@ def test_gateway_worker_ping_and_shutdown():
 
 
 def test_gateway_worker_invoke_unknown_tool_errors():
-    link = _started_link()
+    gw = RunningGateway()
     try:
-        first_pid = link.pid
+        first_pid = gw.process.pid
 
         try:
-            link.invoke(1, "DoesNotExist", {})
+            gw.link.invoke(1, "DoesNotExist", {})
         except Exception as e:
             assert "unknown tool" in str(e)
         else:
             raise AssertionError("expected unknown-tool error")
 
         # Same worker process services follow-up requests.
-        assert link.is_running() is True
-        assert link.pid == first_pid
+        assert gw.process.is_running() is True
+        assert gw.process.pid == first_pid
     finally:
-        link.close(rid=0)
+        gw.close(rid=0)
 
 
 def test_gateway_worker_describe_serves_the_credentialed_catalog():
-    link = _started_link()
+    gw = RunningGateway()
     try:
-        rows = link.describe(rid=1)
+        rows = gw.link.describe(rid=1)
         assert [row["name"] for row in rows] == ["WebSearch", "WebFetch"]
         for row in rows:
             assert row["description"]
@@ -68,7 +67,7 @@ def test_gateway_worker_describe_serves_the_credentialed_catalog():
             assert row["requires_approval"] is False
             assert row["parallelizable"] is True
     finally:
-        link.close(rid=0)
+        gw.close(rid=0)
 
 
 # -- session registration ---------------------------------------------------
@@ -77,47 +76,46 @@ def test_credentialed_calls_are_refused_before_a_session_is_registered():
     # The ordering rule from architecture §3.5: registration precedes any call.
     # Without it the first tool call of a session races the gateway, and the
     # refusal reads like a permissions bug rather than a startup bug.
-    link = SubprocessGatewayLink()
-    link.start()
+    gw = RunningGateway(register=False)
     try:
         with pytest.raises(GatewayClientError) as excinfo:
-            link.describe(rid=1)
+            gw.link.describe(rid=1)
         assert "no session is registered" in str(excinfo.value)
     finally:
-        link.close(rid=0)
+        gw.close(rid=0)
 
 
 def test_a_stale_token_cannot_spend_credentials():
-    link = _started_link()
+    gw = RunningGateway()
     try:
-        assert link.describe(rid=1)  # the live session works
-        link.end_session(rid=2)
+        assert gw.link.describe(rid=1)  # the live session works
+        gw.process.end_session(rid=2)
 
         with pytest.raises(GatewayClientError) as excinfo:
-            link.describe(rid=3)
+            gw.link.describe(rid=3)
         assert "no session is registered" in str(excinfo.value)
     finally:
-        link.close(rid=0)
+        gw.close(rid=0)
 
 
 def test_a_forged_token_is_refused_while_a_session_is_live():
     # Registration is not a switch that opens the gateway to everyone: the
     # gateway checks the token it issued, not merely that some session exists.
-    link = _started_link()
+    gw = RunningGateway()
+    forged = gw.link_with(gw.session_id, "not-the-registered-token")
     try:
-        link._token = "not-the-registered-token"
-
         with pytest.raises(GatewayClientError) as excinfo:
-            link.describe(rid=1)
+            forged.describe(rid=1)
         assert "not valid" in str(excinfo.value)
     finally:
-        link.close(rid=0)
+        forged.close()
+        gw.close(rid=0)
 
 
 def test_ping_needs_no_session_because_it_spends_nothing():
     # Liveness has to be answerable before a session exists, or the supervisor
     # could never check that the gateway came up.
-    link = SubprocessGatewayLink()
+    link = GatewayProcess()
     link.start()
     try:
         assert link.ping() is True
@@ -125,13 +123,20 @@ def test_ping_needs_no_session_because_it_spends_nothing():
         link.close(rid=0)
 
 
-def test_the_link_refuses_to_talk_to_a_gateway_it_has_not_started():
+def test_the_handle_refuses_to_talk_to_a_gateway_it_has_not_started():
     # Lazily spawning on first use is exactly what the supervisor took over;
-    # a link that quietly started one would give the runtime a private gateway.
-    link = SubprocessGatewayLink()
+    # a handle that quietly started one would give the runtime a private gateway.
+    process = GatewayProcess()
+    with pytest.raises(GatewayClientError) as excinfo:
+        process.ping()
+    assert "not running" in str(excinfo.value)
+
+
+def test_a_runtime_link_cannot_reach_a_gateway_that_is_not_listening():
+    link = SocketGatewayLink("127.0.0.1", 1, "s", "t", timeout=2.0)
     with pytest.raises(GatewayClientError) as excinfo:
         link.describe(rid=1)
-    assert "not running" in str(excinfo.value)
+    assert "cannot reach the tool gateway" in str(excinfo.value)
 
 
 # -- worker internals -------------------------------------------------------
@@ -164,7 +169,13 @@ def test_gateway_worker_secret_store_failure_is_fatal(monkeypatch):
         worker_mod._build_gateway_proxy()
 
 
-def test_gateway_worker_stays_alive_after_secret_store_fatal(monkeypatch):
+def test_the_tool_channel_stays_alive_after_a_secret_store_fatal():
+    """A tool's fatal is the tool's, not the gateway's.
+
+    The worker keeps serving and lets its creator decide what happens next —
+    otherwise one broken keychain read would take down the process every later
+    session depends on.
+    """
     class FailingTool:
         name = "WebSearch"
 
@@ -174,30 +185,68 @@ def test_gateway_worker_stays_alive_after_secret_store_fatal(monkeypatch):
     registry = ToolRegistry()
     registry.register(FailingTool())
 
-    session = {"session_id": "s1", "token": "t1"}
-    payloads = [
-        {"rid": 0, "method": "register_session", "src": "super", **session},
-        {"rid": 1, "method": "invoke", "tool": "WebSearch", "input": {}, "src": "agent", **session},
-        {"rid": 2, "method": "ping", "src": "super"},
-        {"rid": 3, "method": "shutdown", "src": "super"},
-    ]
-    fake_in = io.StringIO("".join(json.dumps(p) + "\n" for p in payloads))
-    fake_out = io.StringIO()
+    sessions = worker_mod._Sessions()
+    sessions.register("s1", "t1")
+    channel = worker_mod.ToolChannel(registry, sessions)
+    channel.start()
 
-    monkeypatch.setattr(worker_mod, "gateway_default", lambda: registry)
-    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
-    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+    link = SocketGatewayLink(channel.host, channel.port, "s1", "t1")
+    try:
+        with pytest.raises(FatalError) as excinfo:
+            link.invoke(1, "WebSearch", {})
+        assert "keychain access failed" in str(excinfo.value)
 
-    code = worker_mod.main()
-    lines = [json.loads(line) for line in fake_out.getvalue().splitlines() if line.strip()]
+        # Still serving, on the same connection.
+        with pytest.raises(GatewayClientError) as excinfo:
+            link.invoke(2, "DoesNotExist", {})
+        assert "unknown tool" in str(excinfo.value)
+    finally:
+        link.close()
 
-    assert code == 0
-    assert lines[0] == {"rid": 0, "ok": True, "result": "registered"}
-    assert lines[1] == {
-        "rid": 1,
-        "ok": False,
-        "fatal": True,
-        "error": "keychain access failed: unavailable",
-    }
-    assert lines[2] == {"rid": 2, "ok": True, "result": "pong"}
-    assert lines[3] == {"rid": 3, "ok": True, "result": "bye"}
+
+def test_the_gateway_labels_each_hop_by_the_channel_it_arrived_on(monkeypatch, tmp_path):
+    """What replaces the sender name the frames used to carry.
+
+    The worker writes ``super -> gate`` for what reaches its pipe and
+    ``agent -> gate`` for what reaches its socket, deriving both from the route
+    rather than from anything the sender said about itself.
+    """
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    gw = RunningGateway()
+    try:
+        gw.process.ping()          # the pipe
+        gw.link.describe(rid=2)    # the socket
+    finally:
+        gw.close(rid=3)
+
+    entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    received = {(e["from"], e["to"]) for e in entries if e["status"] == "receive"}
+
+    # Both written by the worker, which was told neither.
+    assert ("super", "gate") in received
+    assert ("agent", "gate") in received
+    assert all("src" not in (e["message"] or {}) for e in entries)
+
+
+def test_the_tool_channel_will_not_register_a_session():
+    """The boundary that makes the two routes worth having.
+
+    Registration is how tokens come to exist, so a sandbox able to ask for one
+    could issue itself a grant. The channel does not serve the verb at all.
+    """
+    sessions = worker_mod._Sessions()
+    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
+    channel.start()
+
+    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
+        frame = {"rid": 1, "method": "register_session", "session_id": "mine", "token": "mine"}
+        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+        with conn.makefile("r", encoding="utf-8") as reader:
+            resp = json.loads(reader.readline())
+
+    assert resp["ok"] is False
+    assert "not served on the tool channel" in resp["error"]
+    assert sessions.session_id is None

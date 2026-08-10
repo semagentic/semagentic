@@ -1,6 +1,6 @@
 """Supervisor package: session lifecycle, the gateway it owns, and transport."""
 
-from .gateway_link import SubprocessGatewayLink
+from .gateway_process import GatewayProcess
 from .server import (
     ContainerSandboxBackend,
     LocalSandboxBackend,
@@ -18,7 +18,7 @@ __all__ = [
     "LocalSandboxBackend",
     "SandboxBackend",
     "ServerSideLocalTransport",
-    "SubprocessGatewayLink",
+    "GatewayProcess",
     "Supervisor",
     "Transport",
     "main",

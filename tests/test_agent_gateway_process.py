@@ -24,7 +24,7 @@ from semagentic.runtime.providers import (  # noqa: E402
 )
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
-from semagentic.supervisor.gateway_link import SubprocessGatewayLink  # noqa: E402
+from support import RunningGateway  # noqa: E402
 
 
 class FakeKeyring:
@@ -80,9 +80,8 @@ def test_agent_websearch_uses_gateway_process_path():
         # The catalog comes from the worker process over the wire — the runtime
         # never builds the credentialed registry itself. The supervisor starts
         # and registers; the agent only ever calls.
-        link = SubprocessGatewayLink()
-        link.start()
-        link.register_session("session-under-test", "token-under-test", rid=0)
+        gw = RunningGateway()
+        link = gw.link
         catalog = GatewayToolCatalog.fetch(link, rid=1)
         assert catalog.names() == ["WebSearch", "WebFetch"]
 
@@ -102,13 +101,13 @@ def test_agent_websearch_uses_gateway_process_path():
             results = [e for e in events if isinstance(e, ToolResultEvent)]
             done = [e for e in events if isinstance(e, TurnDone)]
             assert results and results[0].name == "WebSearch"
-            assert link.is_running()
-            assert link.pid != os.getpid()
+            assert gw.process.is_running()
+            assert gw.process.pid != os.getpid()
             # Network may fail in CI/dev env, but tool invocation must have been attempted and surfaced.
             assert isinstance(results[0].output, str)
             assert done and done[0].stop_reason == "end_turn"
         finally:
-            link.close(rid=0)
+            gw.close(rid=0)
             secrets_mod.keyring = old
 
 

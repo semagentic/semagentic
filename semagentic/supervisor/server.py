@@ -34,7 +34,8 @@ from ..runtime.agent import Approver
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from ..runtime.gateway_link import GatewayLink
 from ..runtime.server import RuntimeServer, SessionStatus
-from .gateway_link import SubprocessGatewayLink
+from ..runtime.socket_gateway_link import SocketGatewayLink
+from .gateway_process import GatewayProcess
 from .transport import ServerSideLocalTransport, Transport
 
 
@@ -158,12 +159,13 @@ class Supervisor:
         self,
         backend: SandboxBackend,
         transport: Optional[Transport] = None,
-        gateway: Optional[SubprocessGatewayLink] = None,
+        gateway: Optional[GatewayProcess] = None,
     ):
         self.backend = backend
         self.transport = transport or ServerSideLocalTransport()
-        self.gateway = gateway or SubprocessGatewayLink()
+        self.gateway = gateway or GatewayProcess()
         self.session_id: Optional[str] = None
+        self.session_link: Optional[SocketGatewayLink] = None
 
     def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
@@ -259,11 +261,19 @@ class Supervisor:
         never heard of it.
         """
         session_id = mint_session_id()
-        self.gateway.register_session(session_id, mint_session_token(), rid)
+        token = mint_session_token()
+        self.gateway.register_session(session_id, token, rid)
         self.session_id = session_id
         try:
+            # The runtime calls the gateway on its own connection, carrying the
+            # token registered above. Built here because the supervisor is what
+            # knows both halves — where the gateway listens, and which session
+            # this is — and handed over as the narrow ABC, so the runtime gets
+            # a way to call a gateway and no way to start or re-point one.
+            host, port = self.gateway.get_endpoint(rid)
+            self.session_link = SocketGatewayLink(host, port, session_id, token)
             self.backend.start_session(
-                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), self.gateway, rid
+                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), self.session_link, rid
             )
         except Exception:
             # A session that never started must leave nothing behind: no live
@@ -298,6 +308,17 @@ class Supervisor:
         except Exception:
             # Teardown should be best-effort and never mask the root failure.
             pass
+
+        # The runtime's connection, not the gateway behind it. Closed after the
+        # runtime has stopped calling and before the grant is revoked, so no
+        # frame is in flight when the token stops being valid.
+        link, self.session_link = self.session_link, None
+        if link is not None:
+            try:
+                link.close()
+            except Exception:
+                pass
+
         # Revoke after the runtime has stopped calling, but unconditionally:
         # a backend that failed to stop must not keep a usable grant.
         self._end_session(rid)

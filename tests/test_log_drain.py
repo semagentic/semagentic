@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.supervisor.log_drain as log_drain_mod  # noqa: E402
-from semagentic.supervisor.gateway_link import SubprocessGatewayLink  # noqa: E402
+from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 from semagentic.supervisor.log_drain import LogDrain  # noqa: E402
 from test_process_logging import assert_hops_read_forwards  # noqa: E402
 
@@ -126,7 +126,7 @@ def test_gateway_entries_reach_the_supervisors_log(monkeypatch, tmp_path):
     monkeypatch.setenv("LOG_PATH", str(log_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
-    link = SubprocessGatewayLink()
+    link = GatewayProcess()
     link.start()
     try:
         assert link.ping() is True
@@ -158,7 +158,7 @@ def test_the_gateway_child_never_writes_the_log_itself(monkeypatch, tmp_path):
 
     proc = subprocess.run(
         [sys.executable, "-m", "semagentic.gateway.worker"],
-        input=json.dumps({"rid": 1, "method": "ping", "src": "super"}) + "\n",
+        input=json.dumps({"rid": 1, "method": "ping"}) + "\n",
         capture_output=True,
         text=True,
         env={

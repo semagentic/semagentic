@@ -155,9 +155,9 @@ def test_a_runtime_process_loads_none_of_the_outside_modules():
 # -- 2. the runtime may call a gateway, not manage one ---------------------
 
 def test_the_runtime_view_of_the_gateway_carries_no_lifecycle():
-    # The narrow ABC is the enforcement. The supervisor hands the runtime the
-    # *same object* it manages the gateway with, so what keeps the runtime from
-    # closing it is that its type does not offer the verb.
+    # The narrow ABC is the enforcement. The runtime is handed a link that can
+    # call a gateway and cannot manage one; the object that starts and stops
+    # the gateway is the supervisor's and implements none of this.
     declared = {
         name
         for name, value in vars(GatewayLink).items()
@@ -211,6 +211,9 @@ class RecordingGateway:
 
     def start(self) -> None:
         self.events.append("start")
+
+    def get_endpoint(self, rid: int):
+        return ("127.0.0.1", 0)
 
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         self.events.append("register")
