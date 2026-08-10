@@ -238,16 +238,16 @@ class RecordingBackend(SandboxBackend):
     def run_turn(self, rid: int, prompt: str):
         yield {"type": "notice", "text": "turn"}
 
-    def stop_session(self) -> None:
+    def stop_session(self, rid) -> None:
         self.events.append("stop_session")
 
-    def clear_history(self) -> None:
+    def clear_history(self, rid: int) -> None:
         return None
 
-    def update_config(self, cfg) -> None:
+    def update_config(self, cfg, rid: int) -> None:
         return None
 
-    def status(self) -> SessionStatus:
+    def status(self, rid: int) -> SessionStatus:
         self.events.append("status")
         return SessionStatus(
             model="fake",

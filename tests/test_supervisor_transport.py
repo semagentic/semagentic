@@ -94,16 +94,16 @@ class FakeBackend(SandboxBackend):
         self.prompts.append(prompt)
         yield {"type": "notice", "text": "turn"}
 
-    def stop_session(self) -> None:
+    def stop_session(self, rid) -> None:
         self.stopped = True
 
-    def clear_history(self) -> None:
+    def clear_history(self, rid: int) -> None:
         return None
 
-    def update_config(self, cfg: AppConfig) -> None:
+    def update_config(self, cfg: AppConfig, rid: int) -> None:
         return None
 
-    def status(self) -> SessionStatus:
+    def status(self, rid: int) -> SessionStatus:
         return SessionStatus(
             model="fake",
             permissions="ask",
@@ -193,6 +193,24 @@ def test_supervisor_serve_uses_transport_contract():
         {"rid": 2, "type": "result", "ok": True, "result": {"done": True}},
         {"rid": 3, "type": "result", "ok": True, "result": {"bye": True}},
     ]
+
+
+def test_a_client_that_says_nothing_still_tears_down_cleanly():
+    """Teardown reads the rid of the last request, and there may not be one.
+
+    A client that dies during startup used to take the supervisor with it —
+    ``NameError`` out of the ``finally``, instead of the orderly shutdown that
+    path exists to guarantee.
+    """
+    transport = ScriptedTransport([])  # EOF on the first receive
+    gateway = FakeGateway()
+    backend = FakeBackend()
+
+    code = Supervisor(backend, transport=transport, gateway=gateway).serve()
+
+    assert code == EXIT_OK
+    assert backend.stopped is True
+    assert gateway.closed is True
 
 
 def test_supervisor_client_raises_on_transport_eof():

@@ -81,19 +81,25 @@ class SandboxBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def stop_session(self) -> None:
+    def stop_session(self, rid: Optional[int]) -> None:
+        """Stop the runtime. ``rid`` may be ``None``, and only here.
+
+        Teardown can happen before any request arrived — a client that dies
+        during startup — and there is then no turn to attribute it to. Every
+        other verb runs inside one.
+        """
         raise NotImplementedError
 
     @abstractmethod
-    def clear_history(self) -> None:
+    def clear_history(self, rid: int) -> None:
         raise NotImplementedError
 
     @abstractmethod
-    def update_config(self, cfg: AppConfig) -> None:
+    def update_config(self, cfg: AppConfig, rid: int) -> None:
         raise NotImplementedError
 
     @abstractmethod
-    def status(self) -> SessionStatus:
+    def status(self, rid: int) -> SessionStatus:
         raise NotImplementedError
 
     @abstractmethod
@@ -124,19 +130,19 @@ class LocalSandboxBackend(SandboxBackend):
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         return self.runtime.run_turn(rid, prompt)
 
-    def stop_session(self) -> None:
+    def stop_session(self, rid: Optional[int]) -> None:
         self.runtime.stop_session()
         link, self._link = self._link, None
         if link is not None:
             link.close()
 
-    def clear_history(self) -> None:
+    def clear_history(self, rid: int) -> None:
         self.runtime.clear_history()
 
-    def update_config(self, cfg: AppConfig) -> None:
+    def update_config(self, cfg: AppConfig, rid: int) -> None:
         self.runtime.update_config(cfg)
 
-    def status(self) -> SessionStatus:
+    def status(self, rid: int) -> SessionStatus:
         return self.runtime.status()
 
     def list_models(self, rid: int) -> list[str]:
@@ -168,14 +174,14 @@ class SubprocessSandboxBackend(SandboxBackend):
         self._log_drain.start()
         self._request(rid, "start_session", {"config": asdict(cfg), "gateway": endpoint.to_wire()})
 
-    def stop_session(self) -> None:
+    def stop_session(self, rid: Optional[int]) -> None:
         proc, self._proc = self._proc, None
         self._approver = None
         if proc is None:
             return
         try:
             if proc.poll() is None and proc.stdin is not None:
-                self._write(proc, {"rid": None, "method": "shutdown"})
+                self._write(proc, {"rid": rid, "method": "shutdown"})
         except EigenError:
             pass
         self.launcher.stop(proc)
@@ -191,14 +197,14 @@ class SubprocessSandboxBackend(SandboxBackend):
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         yield from self._stream(rid, "run_turn", {"prompt": prompt})
 
-    def clear_history(self) -> None:
-        self._request(None, "clear_history", {})
+    def clear_history(self, rid: int) -> None:
+        self._request(rid, "clear_history", {})
 
-    def update_config(self, cfg: AppConfig) -> None:
-        self._request(None, "set_config", {"config": asdict(cfg)})
+    def update_config(self, cfg: AppConfig, rid: int) -> None:
+        self._request(rid, "set_config", {"config": asdict(cfg)})
 
-    def status(self) -> SessionStatus:
-        return SessionStatus(**self._request(None, "status", {}))
+    def status(self, rid: int) -> SessionStatus:
+        return SessionStatus(**self._request(rid, "status", {}))
 
     def list_models(self, rid: int) -> list[str]:
         return list(self._request(rid, "models", {}))
@@ -449,7 +455,7 @@ class Supervisor:
 
     def _teardown_session(self, rid: int) -> None:
         try:
-            self.backend.stop_session()
+            self.backend.stop_session(rid)
         except Exception:
             # Teardown should be best-effort and never mask the root failure.
             pass
@@ -480,6 +486,12 @@ class Supervisor:
         # gateway that cannot start is a supervisor that cannot serve, said
         # once here rather than as a puzzling tool failure later.
         self.gateway.start()
+
+        # Bound before the loop, because teardown reads it. A client that dies
+        # during startup means no request ever arrived, and the ``None`` that
+        # reaches the log then is the true one: there is no turn to attribute
+        # the teardown to.
+        rid = None
         try:
             while True:
                 try:
@@ -505,21 +517,21 @@ class Supervisor:
                     elif method == "start_session":
                         cfg = self._cfg_from_payload(params.get("config") or {})
                         self._start_session(cfg, rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status(rid))})
                     elif method == "run_turn":
                         prompt = str(params.get("prompt", ""))
                         for event in self.backend.run_turn(rid, prompt):
                             self.transport.send({"rid": rid, "type": "event", "event": event})
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
                     elif method == "clear_history":
-                        self.backend.clear_history()
+                        self.backend.clear_history(rid)
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
                     elif method == "set_config":
                         cfg = self._cfg_from_payload(params.get("config") or {})
-                        self.backend.update_config(cfg)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                        self.backend.update_config(cfg, rid)
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status(rid))})
                     elif method == "status":
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status())})
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status(rid))})
                     elif method == "models":
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models(rid)})
                     elif method == "approval_decision":

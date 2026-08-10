@@ -58,10 +58,10 @@ def test_both_backends_report_the_same_session(tmp_path):
         gw = RunningGateway()
         try:
             backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
-            statuses.append(asdict(backend.status()))
+            statuses.append(asdict(backend.status(rid=2)))
         finally:
-            backend.stop_session()
-            gw.close(rid=2)
+            backend.stop_session(rid=3)
+            gw.close(rid=4)
 
     assert statuses[0] == statuses[1]
     assert "Bash" in statuses[0]["tool_names"]      # workspace tools, in-sandbox
@@ -77,8 +77,8 @@ def test_the_runtime_process_is_a_different_process(tmp_path):
         assert backend._proc.pid != __import__("os").getpid()
         assert backend._proc.poll() is None
     finally:
-        backend.stop_session()
-        gw.close(rid=2)
+        backend.stop_session(rid=3)
+        gw.close(rid=4)
 
 
 def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
@@ -92,10 +92,10 @@ def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
     gw = RunningGateway()
     try:
         backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
-        assert "WebSearch" in backend.status().tool_names
+        assert "WebSearch" in backend.status(rid=2).tool_names
     finally:
-        backend.stop_session()
-        gw.close(rid=2)
+        backend.stop_session(rid=3)
+        gw.close(rid=4)
 
 
 def test_a_runtime_given_a_bad_token_cannot_start_a_session(tmp_path):
@@ -108,8 +108,8 @@ def test_a_runtime_given_a_bad_token_cannot_start_a_session(tmp_path):
             backend.start_session(cfg, _no_approval, bad, rid=1)
         assert "not valid" in str(excinfo.value)
     finally:
-        backend.stop_session()
-        gw.close(rid=2)
+        backend.stop_session(rid=3)
+        gw.close(rid=4)
 
 
 # -- teardown ---------------------------------------------------------------
@@ -127,8 +127,8 @@ def test_shutdown_ends_the_session_before_the_process(tmp_path, capfd):
     try:
         backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
     finally:
-        backend.stop_session()
-        gw.close(rid=2)
+        backend.stop_session(rid=3)
+        gw.close(rid=4)
 
     assert "Exception in thread" not in capfd.readouterr().err
 
@@ -268,6 +268,58 @@ def test_a_runtime_whose_parent_is_gone_approves_nothing():
     assert session.approve(1, "Bash", {"command": "rm -rf /"}) is False
 
 
+# -- every frame belongs to a turn ------------------------------------------
+
+def test_no_verb_sends_a_frame_without_a_turn_id():
+    """``rid`` is what ties an entry to the turn that caused it.
+
+    Every one of these runs inside a request the supervisor is serving, so a
+    null here is not "no turn" — it is a turn id dropped at the boundary, and
+    the entry files itself under the log's no-rid group, detached from the work
+    that produced it.
+    """
+    cfg = AppConfig()
+    backend = SubprocessSandboxBackend()
+
+    ok = json.dumps({"rid": 4, "ok": True, "result": {}}) + "\n"
+    status = json.dumps(
+        {"rid": 4, "ok": True, "result": {"model": "m", "permissions": "ask",
+                                          "provider_kind": "openai",
+                                          "history_messages": 0, "tool_names": []}}
+    ) + "\n"
+
+    for drive, replies in (
+        (lambda: backend.clear_history(rid=4), ok),
+        (lambda: backend.update_config(cfg, rid=4), ok),
+        (lambda: backend.status(rid=4), status),
+    ):
+        proc = _FakeProc(replies)
+        backend._proc = proc
+        drive()
+        assert [f["rid"] for f in proc.sent()] == [4]
+
+    # Teardown too, which is called with the rid of the request that ended it.
+    proc = _FakeProc("")
+    backend._proc = proc
+    backend.stop_session(rid=9)
+    assert [f["rid"] for f in proc.sent()] == [9]
+
+
+def test_teardown_before_any_request_is_the_one_honest_null():
+    """A client that dies during startup leaves no turn to attribute to.
+
+    Distinguishable from a dropped id because it is the only place the type
+    allows ``None`` at all.
+    """
+    backend = SubprocessSandboxBackend()
+    proc = _FakeProc("")
+    backend._proc = proc
+
+    backend.stop_session(rid=None)
+
+    assert [f["rid"] for f in proc.sent()] == [None]
+
+
 # -- the entrypoint itself --------------------------------------------------
 
 def test_the_runtime_entrypoint_refuses_to_run_without_stdio():
@@ -296,10 +348,10 @@ def test_the_runtime_process_holds_no_secret(tmp_path):
     gw = RunningGateway()
     try:
         backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
-        assert backend.status().model == cfg.model
+        assert backend.status(rid=2).model == cfg.model
     finally:
-        backend.stop_session()
-        gw.close(rid=2)
+        backend.stop_session(rid=3)
+        gw.close(rid=4)
 
 
 def test_config_crosses_as_data_and_is_not_re_read(tmp_path):
