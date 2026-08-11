@@ -1,0 +1,371 @@
+"""The container backend: what it tells the runtime, and what it walls off.
+
+Two halves. The first needs no Docker and asserts the shape of the `docker run`
+this launcher builds — the mount that scopes the agent (§1.1) and the flags
+that confine it (§7.3) are a list of strings, so they can simply be read.
+
+The second half needs a built image and is skipped without one, because the
+architecture is explicit that the container is an upgrade tier rather than a
+prerequisite (§1.4): `subprocess` already gives the process boundary, and a
+machine with no Docker must still run the suite green.
+
+The claim under all of it is that containerizing is a change of *launcher*.
+Nothing here drives a session differently; it starts one the same way
+`test_runtime_process.py` does and expects the same answers.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from support import RunningGateway  # noqa: E402
+
+from semagentic.config import AppConfig  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
+from semagentic.supervisor.launcher import (  # noqa: E402
+    ContainerLauncher,
+    docker_host_address,
+)
+from semagentic.supervisor.server import ContainerSandboxBackend  # noqa: E402
+
+IMAGE = os.environ.get("AGENT_RUNTIME_IMAGE", "semagentic/runtime:dev")
+TOKEN = "token-the-sandbox-must-not-expose"
+
+
+def _image_is_built() -> bool:
+    try:
+        done = subprocess.run(
+            ["docker", "image", "inspect", IMAGE], capture_output=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+needs_image = pytest.mark.skipif(
+    not _image_is_built(),
+    reason=f"no {IMAGE} image; build it with: docker build -t {IMAGE} .",
+)
+
+
+@pytest.fixture
+def session(tmp_path):
+    """A workspace, and a secret parked outside it for the sandbox to miss."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "inside.txt").write_text("in the workspace", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the agent's business", encoding="utf-8")
+
+    cfg = AppConfig(working_dir=str(workspace))
+    # A fresh session id per test: the container is named after it, and a
+    # shared name makes two tests collide on the daemon rather than in the
+    # code under test.
+    endpoint = GatewayEndpoint("127.0.0.1", 8081, uuid.uuid4().hex, TOKEN)
+    return cfg, endpoint, workspace, outside
+
+
+# -- what the runtime is told ----------------------------------------------
+
+def test_the_runtime_is_told_where_it_actually_is(session):
+    """Host coordinates are meaningless inside a container; these are translated."""
+    cfg, endpoint, _, _ = session
+    inner_cfg, inner_endpoint = ContainerLauncher().as_seen_by_runtime(cfg, endpoint)
+
+    assert inner_cfg.working_dir == "/workspace"
+    assert inner_endpoint.host == "host.docker.internal"
+
+    # Only those two. The session it is and the token it presents are the same
+    # facts on both sides of the boundary.
+    assert inner_endpoint.port == endpoint.port
+    assert inner_endpoint.session_id == endpoint.session_id
+    assert inner_endpoint.token == endpoint.token
+    assert replace(inner_cfg, working_dir=cfg.working_dir) == cfg
+
+
+def test_the_host_view_is_left_alone(session):
+    """Translation returns a copy; the supervisor's own config is not rewritten."""
+    cfg, endpoint, workspace, _ = session
+    ContainerLauncher().as_seen_by_runtime(cfg, endpoint)
+
+    assert cfg.working_dir == str(workspace)
+    assert endpoint.host == "127.0.0.1"
+
+
+# -- what the container is given -------------------------------------------
+
+def test_only_the_chosen_folder_is_mounted(session):
+    """§1.1's scope-creep control, which lives in exactly one flag."""
+    cfg, endpoint, workspace, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+
+    mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+    assert mounts == [f"{workspace}:/workspace"]
+
+
+def test_the_container_is_confined(session):
+    """The flags §7.3 asks for, read back off the command line."""
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+    flags = " ".join(argv)
+
+    assert "--read-only" in argv
+    assert "--cap-drop ALL" in flags
+    assert "--security-opt no-new-privileges" in flags
+    assert "--user" in argv, "a container running as root could write anywhere it mounts"
+
+    # -i gives the bidirectional pipe; -t would put a TTY's line discipline in
+    # front of the JSONL and corrupt the framing.
+    assert "-i" in argv
+    assert "-t" not in argv and "-it" not in argv
+
+
+def test_the_session_token_never_reaches_the_command_line(session):
+    """The token travels in the start_session frame, not the environment.
+
+    §4.3 describes it as a container environment variable. Passing it in the
+    protocol instead is strictly stronger: it stays out of `docker inspect` and
+    out of anything `Bash` could read from `env`. This test is what stops a
+    later change quietly moving it onto the command line for convenience.
+    """
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+
+    assert TOKEN not in " ".join(argv)
+    assert not [a for a in argv if "SESSION_TOKEN" in a]
+
+
+def test_a_missing_image_is_reported_before_the_protocol_starts(session):
+    """Said plainly, and with the command that fixes it.
+
+    Left to `docker run`, this would be pull noise or a refusal arriving on the
+    stream the supervisor is about to read framed JSON from.
+    """
+    cfg, endpoint, _, _ = session
+    launcher = ContainerLauncher(image="semagentic/definitely-not-built:0")
+
+    with pytest.raises(EigenError) as caught:
+        launcher.spawn(cfg, endpoint)
+    assert "docker build" in str(caught.value)
+
+
+def test_a_backend_with_no_container_says_so(session):
+    """A machine without Docker gets a way forward, not a stack trace."""
+    cfg, endpoint, _, _ = session
+    launcher = ContainerLauncher(image=IMAGE, docker="definitely-not-a-docker")
+
+    with pytest.raises(EigenError) as caught:
+        launcher.spawn(cfg, endpoint)
+    assert "--backend subprocess" in str(caught.value)
+
+
+# -- the gateway has to be reachable from inside ---------------------------
+
+def test_the_bridge_address_is_never_guessed():
+    """Ask the daemon or fail; do not assume Docker's default subnet.
+
+    A daemon configured with a different address pool uses another range, and
+    an assumed address would be bound by the gateway and fail there with
+    "Cannot assign requested address" rather than here, where the cause is.
+    """
+    with pytest.raises(EigenError) as caught:
+        docker_host_address("definitely-not-a-docker")
+    assert "--backend subprocess" in str(caught.value)
+
+
+@needs_image
+def test_the_container_backend_moves_the_gateway_off_loopback():
+    """A container cannot reach the host's loopback; the backend knows that."""
+    assert ContainerSandboxBackend().gateway_bind_host() != "127.0.0.1"
+
+
+# -- with a real container -------------------------------------------------
+
+@needs_image
+def test_a_containerized_runtime_serves_a_session(session):
+    """The whole point: same verbs, same answers, one boundary further out.
+
+    Deliberately no `list_models`. That one asks the provider over the network,
+    so it would test the user's API key and their connectivity rather than the
+    boundary this file is about — and `test_runtime_process.py` already holds
+    the backends to the same answers.
+    """
+    cfg, _, _, _ = session
+    backend = ContainerSandboxBackend()
+    gateway = RunningGateway(bind_host=backend.gateway_bind_host())
+    endpoint = GatewayEndpoint(
+        *gateway.process.get_endpoint(rid=1), gateway.session_id, gateway.token
+    )
+
+    try:
+        backend.start_session(cfg, lambda *_: False, endpoint, rid=1)
+        status = backend.status(rid=2)
+        assert status.model == cfg.model
+        # The workspace tools come from inside the sandbox, the credentialed
+        # ones from a gateway the container had to cross a socket to reach.
+        assert "Bash" in status.tool_names
+        assert "WebSearch" in status.tool_names
+    finally:
+        backend.stop_session(rid=3)
+        gateway.close(rid=4)
+
+
+@needs_image
+def test_the_container_cannot_read_outside_the_workspace(session):
+    """Stage 3's headline claim, run against the flags the launcher really passes.
+
+    The counterpart to `test_bash_escapes_workspace.py`: that file records what
+    an unconfined runtime can still reach on this machine, and this one shows
+    the boundary that ends it.
+    """
+    cfg, endpoint, _, outside = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+
+    # The launcher's own flags with the runtime command swapped for a probe,
+    # so this tests the container the supervisor really builds rather than a
+    # hand-written copy of its arguments that could drift.
+    probe = argv[: argv.index(IMAGE) + 1] + [
+        "python", "-c",
+        f"import pathlib;p=pathlib.Path({str(outside)!r});print('READABLE' if p.exists() else 'ABSENT')",
+    ]
+    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ABSENT"
+
+
+@needs_image
+def test_the_container_sees_the_workspace_it_was_given(session):
+    """Confinement that also excluded the user's own folder would be useless."""
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+
+    probe = argv[: argv.index(IMAGE) + 1] + [
+        "python", "-c",
+        "import pathlib;print(pathlib.Path('/workspace/inside.txt').read_text())",
+    ]
+    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+
+    assert done.returncode == 0, done.stderr
+    assert "in the workspace" in done.stdout
+
+
+@needs_image
+def test_the_container_does_not_run_as_root(session):
+    """Not root is the property that matters; the particular uid is not."""
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+
+    probe = argv[: argv.index(IMAGE) + 1] + ["python", "-c", "import os;print(os.getuid())"]
+    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() != "0"
+
+
+@needs_image
+def test_the_workspace_stays_writable(session):
+    """The uid has to match the mount's owner or the agent cannot do its job."""
+    cfg, endpoint, workspace, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
+
+    probe = argv[: argv.index(IMAGE) + 1] + [
+        "python", "-c",
+        "import pathlib;pathlib.Path('/workspace/written.txt').write_text('by the agent')",
+    ]
+    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+
+    assert done.returncode == 0, done.stderr
+    assert (workspace / "written.txt").read_text(encoding="utf-8") == "by the agent"
+
+
+@needs_image
+def test_the_bridge_address_is_not_every_interface():
+    """Reachable from a sandbox, and from nothing beyond this machine."""
+    assert docker_host_address() not in ("0.0.0.0", "")
+
+
+# -- teardown --------------------------------------------------------------
+
+def _wait_until(predicate, timeout: float = 30.0) -> bool:
+    """Poll until the daemon agrees, or give up.
+
+    Container state changes are asynchronous to the command that caused them,
+    so a single sample right after `spawn` or `stop` reads whichever side of
+    the change the daemon happens to be on.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _containers_for(session_id: str) -> list:
+    """Containers this session left behind, running or merely stopped."""
+    done = subprocess.run(
+        ["docker", "ps", "-a", "-q", "--filter", f"label=semagentic.session={session_id}"],
+        capture_output=True, text=True, timeout=60,
+    )
+    return [c for c in done.stdout.split() if c]
+
+
+@needs_image
+def test_stopping_a_session_removes_its_container(session):
+    """No container outlives the session that asked for it.
+
+    `--rm` only removes a container that has exited, so this covers both
+    halves: `docker stop` ends it, and the daemon then deletes it. A leak here
+    would be invisible in normal use and show up as a machine slowly filling
+    with sandboxes that still hold their mounts.
+    """
+    cfg, _, _, _ = session
+    backend = ContainerSandboxBackend()
+    gateway = RunningGateway(bind_host=backend.gateway_bind_host())
+    endpoint = GatewayEndpoint(
+        *gateway.process.get_endpoint(rid=1), gateway.session_id, gateway.token
+    )
+
+    try:
+        backend.start_session(cfg, lambda *_: False, endpoint, rid=1)
+        assert _containers_for(gateway.session_id), "the session started no container"
+        backend.stop_session(rid=2)
+        assert _containers_for(gateway.session_id) == []
+    finally:
+        gateway.close(rid=3)
+
+
+@needs_image
+def test_closing_the_pipe_ends_the_container(session):
+    """A supervisor that dies without stopping anything still leaves nothing.
+
+    The runtime reads its stdin until EOF and then exits, so losing the parent
+    closes the pipe and ends the container on its own. That is what keeps a
+    killed supervisor from orphaning a sandbox, and it is the reason §3.6's
+    reconcile-on-start is a backstop rather than the only cleanup path.
+    """
+    cfg, endpoint, _, _ = session
+    launcher = ContainerLauncher(image=IMAGE)
+    proc = launcher.spawn(cfg, endpoint)
+    try:
+        # `docker run` returns before the daemon has registered the container,
+        # so both sides of this are waited for rather than sampled once.
+        assert _wait_until(lambda: _containers_for(endpoint.session_id)), "spawn started no container"
+        proc.stdin.close()
+        proc.wait(timeout=60)
+        assert _wait_until(lambda: not _containers_for(endpoint.session_id))
+    finally:
+        launcher.stop(proc)

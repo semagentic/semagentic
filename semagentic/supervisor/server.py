@@ -37,8 +37,13 @@ from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, FatalError
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
 from .backends import BACKEND_NAMES, CONTAINER, DEFAULT_BACKEND, LOCAL, SUBPROCESS
-from .gateway_process import GatewayProcess
-from .launcher import LocalProcessLauncher, SandboxLauncher
+from .gateway_process import SHUTDOWN_REPLY_TIMEOUT, GatewayProcess
+from .launcher import (
+    ContainerLauncher,
+    Launcher,
+    LocalProcessLauncher,
+    docker_host_address,
+)
 from .log_drain import LogDrain
 from .transport import ServerSideLocalTransport, Transport
 
@@ -69,6 +74,19 @@ class SandboxBackend(ABC):
     than a live link, because a runtime in a container cannot be handed an
     object.
     """
+
+    def gateway_bind_host(self) -> str:
+        """The address the gateway should listen on for this backend's runtime.
+
+        A runtime running on this machine reaches the gateway at 127.0.0.1. One
+        running in a container cannot, because a container's 127.0.0.1 is the
+        container itself, so the container backend overrides this.
+
+        The supervisor calls this before it starts the gateway. The gateway
+        binds its socket once at startup, so the address has to be chosen
+        before any runtime is started.
+        """
+        return "127.0.0.1"
 
     @abstractmethod
     def start_session(
@@ -157,11 +175,15 @@ class SubprocessSandboxBackend(SandboxBackend):
     Which launcher started that process is the only thing a container changes.
     """
 
-    def __init__(self, launcher: Optional[SandboxLauncher] = None):
+    def __init__(self, launcher: Optional[Launcher] = None):
         self.launcher = launcher or LocalProcessLauncher()
         self._proc: Optional[subprocess.Popen] = None
         self._approver: Optional[Approver] = None
         self._log_drain: Optional[LogDrain] = None
+        # Whether the runtime has said it is leaving, or already gone. Set from
+        # what it sent rather than from ``poll()``, which reports the process
+        # and not the loop inside it.
+        self._runtime_ended = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -169,10 +191,20 @@ class SubprocessSandboxBackend(SandboxBackend):
         self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
     ) -> None:
         self._approver = approver
+        self._runtime_ended = False
         self._proc = self.launcher.spawn(cfg, endpoint)
         self._log_drain = LogDrain(self._proc.stderr, name=_AGENT)
         self._log_drain.start()
-        self._request(rid, "start_session", {"config": asdict(cfg), "gateway": endpoint.to_wire()})
+
+        # The launcher decides what these should be. A runtime in a container
+        # reaches its workspace and the gateway at different addresses than the
+        # ones this process holds; one started here uses them unchanged.
+        inner_cfg, inner_endpoint = self.launcher.as_seen_by_runtime(cfg, endpoint)
+        self._request(
+            rid,
+            "start_session",
+            {"config": asdict(inner_cfg), "gateway": inner_endpoint.to_wire()},
+        )
 
     def stop_session(self, rid: Optional[int]) -> None:
         proc, self._proc = self._proc, None
@@ -180,8 +212,24 @@ class SubprocessSandboxBackend(SandboxBackend):
         if proc is None:
             return
         try:
-            if proc.poll() is None and proc.stdin is not None:
+            # ``poll()`` alone is not enough to decide this. A runtime that
+            # reported a fatal is already returning from its loop, and it is
+            # routinely still unreaped when this runs — so the check passes and
+            # the frame goes into a pipe that will never be read. Asking it to
+            # stop is only meaningful while something is listening.
+            if not self._runtime_ended and proc.poll() is None and proc.stdin is not None:
                 self._write(proc, {"rid": rid, "method": "shutdown"})
+                # The runtime answers and then exits, so waiting for the exit
+                # leaves the reply in the pipe where reading it cannot block on
+                # a runtime still busy with a turn. Read rather than discarded,
+                # so the last frame of a session is a pair in the log like every
+                # other frame — see ``read_last_reply``.
+                try:
+                    proc.wait(timeout=SHUTDOWN_REPLY_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    pass
+                else:
+                    self._read(proc)
         except EigenError:
             pass
         self.launcher.stop(proc)
@@ -226,6 +274,8 @@ class SubprocessSandboxBackend(SandboxBackend):
             raise EigenError("the agent runtime has no output stream")
         line = proc.stdout.readline()
         if not line:
+            # End of its output: the runtime is gone, however it went.
+            self._runtime_ended = True
             raise EigenError(f"the agent runtime stopped unexpectedly (exit={proc.poll()})")
         try:
             frame = json.loads(line)
@@ -284,27 +334,34 @@ class SubprocessSandboxBackend(SandboxBackend):
         self._raise_for_status(frame)
         return frame.get("result")
 
-    @staticmethod
-    def _raise_for_status(frame: dict) -> None:
+    def _raise_for_status(self, frame: dict) -> None:
         if frame.get("ok"):
             return
         error = str(frame.get("error", "the agent runtime failed"))
         if frame.get("fatal") is True:
+            # A runtime reports a fatal on its way out — it sends this frame and
+            # then returns. Taking it at its word here is what stops teardown
+            # asking a runtime that is already leaving to leave.
+            self._runtime_ended = True
             raise FatalError(error)
         raise EigenError(error)
 
 
 class ContainerSandboxBackend(SubprocessSandboxBackend):
-    """The same runtime, started in a container.
+    """The same runtime as above, started in a container instead of a process.
 
-    Only the launcher differs, which is the claim the seam exists to make. The
-    launcher itself is the next piece of work.
+    It inherits every verb, frame and failure path from
+    :class:`SubprocessSandboxBackend` and changes two things: the launcher it
+    defaults to, and the address it asks the gateway to listen on. Everything
+    that differs about running in a container lives in the launcher.
     """
 
-    def __init__(self, launcher: Optional[SandboxLauncher] = None):
-        if launcher is None:
-            raise EigenError("the container launcher is not implemented yet")
-        super().__init__(launcher)
+    def __init__(self, launcher: Optional[Launcher] = None):
+        super().__init__(launcher or ContainerLauncher())
+
+    def gateway_bind_host(self) -> str:
+        docker = getattr(self.launcher, "docker", "docker")
+        return docker_host_address(docker)
 
 
 class Supervisor:
@@ -485,7 +542,7 @@ class Supervisor:
         # Install-lifetime, and started before a single session exists: a
         # gateway that cannot start is a supervisor that cannot serve, said
         # once here rather than as a puzzling tool failure later.
-        self.gateway.start()
+        self.gateway.start(bind_host=self.backend.gateway_bind_host())
 
         # Bound before the loop, because teardown reads it. A client that dies
         # during startup means no request ever arrived, and the ``None`` that
@@ -562,7 +619,36 @@ class Supervisor:
             # Strict reverse of startup: the session goes before the gateway it
             # was calling, and the gateway before this process's own transport.
             self.gateway.close(rid)
+            self._drain_client_logs()
             self.transport.close()
+
+    def _drain_client_logs(self) -> None:
+        """Write the client's last entries before this process stops writing.
+
+        The client records receiving the final result only after this process
+        has answered it and left the request loop, so that entry arrives with
+        nothing left to collect it — the one hop in the system logged as a send
+        with no receive.
+
+        Reading on to end-of-file is what collects it. The client closes this
+        pipe before waiting for the exit, so the end always comes; a client that
+        died instead closes it by dying, which is the same end.
+
+        Entries only. A session that ended fatally leaves this process reading
+        here while its client is still working through its own shutdown, and a
+        client blocked waiting for an answer never reaches the close that would
+        end this loop. So anything that is not an entry ends it instead: the
+        transport closes, and the client reads the end of the pipe rather than
+        an answer this process is no longer serving.
+        """
+        while True:
+            try:
+                msg = self.transport.receive()
+            except Exception:
+                return  # the pipe is gone, and with it anything still unread
+            if msg is None or msg.get("method") != "log":
+                return
+            write_entry((msg.get("params") or {}).get("entry") or {})
 
 
 _BACKENDS = {

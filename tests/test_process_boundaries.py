@@ -209,8 +209,9 @@ class RecordingGateway:
     def __init__(self):
         self.events = []
 
-    def start(self) -> None:
+    def start(self, bind_host: str = "127.0.0.1") -> None:
         self.events.append("start")
+        self.bind_host = bind_host
 
     def get_endpoint(self, rid: int):
         return ("127.0.0.1", 0)
@@ -320,6 +321,62 @@ def test_the_gateway_is_closed_even_when_the_session_dies_fatally():
     assert gateway.events[-1] == "close"
 
 
+class _DrainTransport(ScriptedTransport):
+    """Counts reads, so a drain that carried on can be told from one that stopped.
+
+    Signalled by counting rather than by raising: the drain catches everything,
+    on the grounds that a broken pipe on the way out has nothing left to say —
+    so a double that raised would be indistinguishable from one that ended.
+    """
+
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.reads = 0
+
+    def receive(self):
+        self.reads += 1
+        return self.responses.pop(0) if self.responses else None
+
+
+def test_teardown_stops_reading_at_the_first_thing_it_cannot_answer():
+    """A fatal session must not leave the supervisor reading its own client.
+
+    On the way out the supervisor reads what is left of its stdin, so the
+    client's last log entries reach the writer before it goes. After a *fatal*
+    it reaches that read having already left the request loop, while the client
+    is still working through its own shutdown — so the next frame it sees is a
+    request, and the client is blocked waiting for the answer.
+
+    Reading on would hold this pipe open while the client held its own, and
+    neither would move. Both processes then sit in a pipe read until something
+    outside kills them, which is the opposite of the orderly teardown an
+    unrecoverable error is supposed to produce.
+    """
+    import semagentic.supervisor.server as server_mod
+
+    written = []
+    original, server_mod.write_entry = server_mod.write_entry, written.append
+    entry = {"from": "super", "to": "cli", "status": "receive", "message": {"rid": 1}}
+    transport = _DrainTransport(
+        [
+            {"method": "log", "params": {"entry": entry}},
+            {"rid": 9, "method": "shutdown", "params": {}},
+        ]
+    )
+    try:
+        Supervisor(
+            RecordingBackend(), transport=transport, gateway=RecordingGateway()
+        )._drain_client_logs()
+    finally:
+        server_mod.write_entry = original
+
+    assert written == [entry], "the client's last entry did not reach the writer"
+    assert transport.reads == 2, (
+        "the drain should read the entry, then the request that ends it, and stop; "
+        f"it read {transport.reads} times"
+    )
+
+
 # -- 4. a session is registered before it can call -------------------------
 
 def test_the_session_is_registered_before_the_runtime_starts():
@@ -408,8 +465,13 @@ def test_the_backends_and_the_runtime_agree_on_one_verb_set():
     that stops being true the container backend is no longer a transport change
     — it is a second implementation of session logic, and the golden transcript
     stops proving anything about it.
+
+    The verbs are the abstract methods specifically. A backend may also carry
+    concrete hooks describing where it puts its runtime — where the gateway has
+    to listen, say — and those are configuration the supervisor reads, not
+    something the runtime is ever asked.
     """
-    verbs = {name for name in vars(SandboxBackend) if not name.startswith("_")}
+    verbs = set(SandboxBackend.__abstractmethods__)
     assert verbs == {
         "start_session",
         "run_turn",

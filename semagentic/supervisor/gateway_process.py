@@ -16,9 +16,12 @@ exist, so anything able to ask for one could issue itself a grant.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from typing import List, Optional, Tuple
+
+from ..gateway.bind import DEFAULT_BIND_HOST, GATEWAY_BIND_ENV
 
 from ..logger import log_message
 from ..runtime.errors import FatalError, GatewayClientError
@@ -28,6 +31,42 @@ from .log_drain import LogDrain
 # cli -> super -> gate, with agent -> gate alongside on the other route.
 _SUPERVISOR = "super"
 _GATEWAY = "gate"
+
+# How long to let a child answer ``shutdown`` before giving up on its reply and
+# stopping it outright.
+SHUTDOWN_REPLY_TIMEOUT = 2.0
+
+
+def read_last_reply(proc: subprocess.Popen, sender: str, receiver: str) -> None:
+    """Read and log a child's answer to ``shutdown``.
+
+    Both children answer and then exit, so waiting for the exit first means the
+    reply is already sitting in the pipe and this read cannot block on a child
+    that is wedged mid-work. A child still running after the timeout is left for
+    the caller to terminate, unread.
+
+    Without this the supervisor writes ``shutdown`` and never reads what comes
+    back, which leaves the last frame of every session logged as a send with no
+    matching receive — while ``end_session`` on the same rid pairs, because it
+    goes through :meth:`GatewayProcess._call`, which does read.
+    """
+    try:
+        proc.wait(timeout=SHUTDOWN_REPLY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return
+    if proc.stdout is None:
+        return
+    try:
+        line = proc.stdout.readline()
+    except (OSError, ValueError):
+        return  # the pipe closed with the child
+    if not line.strip():
+        return  # it exited without answering; nothing to record
+    try:
+        reply = json.loads(line)
+    except json.JSONDecodeError:
+        return
+    log_message(sender, receiver, reply, "receive")
 
 
 class GatewayProcess:
@@ -46,18 +85,24 @@ class GatewayProcess:
 
     # -- lifecycle: the supervisor's half ---------------------------------
 
-    def start(self) -> None:
+    def start(self, bind_host: str = DEFAULT_BIND_HOST) -> None:
         """Start the gateway. Idempotent.
 
         Explicit rather than lazy: the architecture makes the gateway
         install-lifetime (§3.4), so the supervisor brings it up before any
         session exists and finds out immediately if it cannot.
+
+        ``bind_host`` comes from the backend, which is the only thing that
+        knows whether the runtime will be connecting from inside a container.
+        It is passed in the environment rather than appended to the command
+        line so that a caller who supplied its own command still receives it.
         """
         if self.is_running():
             return
         try:
             self._proc = subprocess.Popen(
                 self.command,
+                env={**os.environ, GATEWAY_BIND_ENV: bind_host},
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 # Captured rather than inherited: this is the gateway's log
@@ -142,6 +187,7 @@ class GatewayProcess:
                     log_message(_SUPERVISOR, _GATEWAY, frame, "send")
                     proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                     proc.stdin.flush()
+                    read_last_reply(proc, _GATEWAY, _SUPERVISOR)
             except OSError:
                 pass
             try:

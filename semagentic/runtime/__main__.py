@@ -79,6 +79,11 @@ class _Session:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            # Logged here as well as in the main loop, because this is the
+            # other place a frame is read from stdin. Without it an approval
+            # is the one exchange in the system whose send has no matching
+            # receive, and tools/log_to_csv.py reports it as unpaired.
+            log_message(_SUPERVISOR, _AGENT, msg, "receive")
             if msg.get("method") != "approval_decision":
                 continue
             params = msg.get("params") or {}

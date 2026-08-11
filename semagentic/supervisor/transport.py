@@ -13,6 +13,15 @@ from ..runtime.errors import EigenError, TransportError
 from ..runtime.workspace_path import WorkspacePath
 
 
+# How long to let the supervisor exit on its own after it has answered
+# ``shutdown``. It has to cover the teardown that follows that answer: waiting
+# on the runtime and the gateway for their own shutdown replies, then joining
+# both log drains. Comfortably longer than the sum of those, because the cost
+# of being too short is losing the record of how the session ended, and the
+# cost of being too long is only paid by a supervisor that is already wedged.
+SUPERVISOR_EXIT_GRACE = 10.0
+
+
 def _is_log_frame(payload: dict) -> bool:
     """Whether this frame is itself a log entry on its way to the writer.
 
@@ -102,19 +111,42 @@ class ClientSideLocalTransport(Transport):
             raise TransportError(f"invalid supervisor response: {e}")
 
     def close(self) -> None:
+        """Let the supervisor finish before signalling it.
+
+        By the time this runs the supervisor has already answered ``shutdown``
+        and is working through its own teardown — stopping the runtime, telling
+        the gateway to stop and reading its reply, draining both children's
+        logs. Terminating on the strength of that answer arrives in the middle
+        of all of it, and the work it interrupts is exactly the part that
+        records how the session ended.
+
+        So wait for the exit first. Signalling stays as the backstop for a
+        supervisor that is wedged rather than busy.
+        """
         if self._proc is None:
             return
         proc = self._proc
         self._proc = None
         if proc.poll() is None:
+            # Closed before the wait, not after: the supervisor reads on to
+            # end-of-file to collect the entries queued above, and this is the
+            # end. Waiting first would leave both sides waiting on each other.
             try:
-                proc.terminate()
-                proc.wait(timeout=2)
+                if proc.stdin is not None:
+                    proc.stdin.close()
             except Exception:
+                pass
+            try:
+                proc.wait(timeout=SUPERVISOR_EXIT_GRACE)
+            except subprocess.TimeoutExpired:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=2)
                 except Exception:
-                    pass
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
 
 
 class ServerSideLocalTransport(Transport):
