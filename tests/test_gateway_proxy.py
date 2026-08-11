@@ -9,10 +9,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest  # noqa: E402
+
 from semagentic.gateway.proxy import GatewayProxy, ProxyDecision  # noqa: E402
-from semagentic.gateway import client as gateway_client_mod  # noqa: E402
+from semagentic.gateway import worker as worker_mod  # noqa: E402
+from semagentic.runtime import gateway_link  # noqa: E402
+from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.providers import requester as requester_mod  # noqa: E402
-from semagentic.runtime.errors import FatalError, GatewayClientError  # noqa: E402
+from semagentic.runtime.errors import (  # noqa: E402
+    FatalError,
+    GatewayClientError,
+    GatewayLinkError,
+    RequesterError,
+)
+from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E402
+from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 
 
 def test_rejects_unallowlisted_host():
@@ -46,35 +57,56 @@ def test_supports_wildcard_entries_for_allowlisted_hosts():
     assert decision.allowed is True
 
 
-def test_provider_proxy_wraps_http_requests_for_gateway_worker(monkeypatch):
-    class FakeProcess:
-        def __init__(self):
-            self.stdin = io.StringIO()
-            self.stdout = io.StringIO('{"ok": true, "headers": {}, "body": "{}"}\n')
-            self.stderr = io.StringIO()
-            self._poll = None
+class FakeProcess:
+    def __init__(self, reply: str):
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO(reply)
+        self.stderr = io.StringIO()
+        self._poll = None
 
-        def poll(self):
-            return self._poll
+    def poll(self):
+        return self._poll
 
-        def terminate(self):
-            self._poll = 0
+    def terminate(self):
+        self._poll = 0
 
-        def wait(self, timeout=None):
-            return None
+    def wait(self, timeout=None):
+        return None
 
-        def kill(self):
-            self._poll = 0
+    def kill(self):
+        self._poll = 0
 
-    proc = FakeProcess()
 
-    def fake_popen(*args, **kwargs):
-        return proc
+def _process_over(proc) -> GatewayProcess:
+    """The supervisor's handle, wrapped around a canned child process."""
+    process = GatewayProcess()
+    process._proc = proc
+    process._session_id = "s1"
+    return process
 
-    monkeypatch.setattr(requester_mod.subprocess, "Popen", fake_popen)
 
-    proxy = requester_mod.HttpRequester()
-    proxy.request(
+class _FakeSocket:
+    def close(self):
+        return None
+
+
+def _link_over(reply: str) -> SocketGatewayLink:
+    """A runtime's link, wrapped around a canned connection.
+
+    Set up past ``_connect`` so the frame can be asserted without a listening
+    gateway: what these tests are about is what goes on the wire.
+    """
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
+    link._sock = _FakeSocket()
+    link._reader = io.StringIO(reply)
+    link._writer = io.StringIO()
+    return link
+
+
+def test_provider_egress_is_wrapped_for_the_gateway_worker():
+    link = _link_over('{"rid": 9, "ok": true, "headers": {}, "body": "{}"}\n')
+
+    link.http_request(
         method="POST",
         url="https://api.openai.com/v1/responses",
         headers={"Accept": "text/event-stream"},
@@ -83,71 +115,142 @@ def test_provider_proxy_wraps_http_requests_for_gateway_worker(monkeypatch):
         rid=9,
     )
 
-    written = json.loads(proc.stdin.getvalue())
+    written = json.loads(link._writer.getvalue())
     assert written["rid"] == 9
     assert written["method"] == "proxy_http"
     assert written["payload"]["method"] == "POST"
     assert written["payload"]["url"].endswith("/responses")
+    # Egress is the runtime spending the user's LLM key, so it is credentialed
+    # as a runtime call rather than riding the supervisor's lifecycle channel.
+    assert written["token"] == "t1"
 
 
-def test_gateway_client_and_provider_proxy_share_worker_process(monkeypatch):
-    class FakeProcess:
-        def __init__(self):
-            self.stdin = io.StringIO()
-            self.stdout = io.StringIO('{"id": 1, "ok": true, "result": "pong"}\n')
-            self.stderr = io.StringIO()
-            self._poll = None
+def test_no_frame_declares_who_sent_it():
+    """The route already answers it, and more reliably.
 
-        def poll(self):
-            return self._poll
+    A name the sender writes into the frame can be wrong and nothing checks it.
+    The pipe has one writer and the socket serves one kind of caller, so the
+    receiving end derives the label instead. What a tool frame *does* carry is
+    the session token, which is the part that proves something.
+    """
+    control = [
+        ("ping", lambda p: p.ping(), '{"rid": null, "ok": true, "result": "pong"}\n'),
+        (
+            "register_session",
+            lambda p: p.register_session("s1", "t1", rid=0),
+            '{"rid": 0, "ok": true}\n',
+        ),
+        ("end_session", lambda p: p.end_session(rid=0), '{"rid": 0, "ok": true}\n'),
+    ]
+    tools = [
+        ("describe", lambda link: link.describe(rid=0), '{"rid": 0, "ok": true, "tools": []}\n'),
+        (
+            "invoke",
+            lambda link: link.invoke(0, "WebSearch", {}),
+            '{"rid": 0, "ok": true, "content": ""}\n',
+        ),
+        (
+            "proxy_http",
+            lambda link: link.http_request(method="GET", url="https://x.test", headers={}, rid=0),
+            '{"rid": 0, "ok": true, "headers": {}, "body": ""}\n',
+        ),
+    ]
 
-        def terminate(self):
-            self._poll = 0
+    for method, drive, reply in control:
+        proc = FakeProcess(reply)
+        drive(_process_over(proc))
+        frame = json.loads(proc.stdin.getvalue())
+        assert "src" not in frame, f"{method} declared a sender"
+        assert "token" not in frame or method == "register_session"
 
-        def wait(self, timeout=None):
-            return None
+    for method, drive, reply in tools:
+        link = _link_over(reply)
+        drive(link)
+        frame = json.loads(link._writer.getvalue())
+        assert "src" not in frame, f"{method} declared a sender"
+        assert frame["token"] == "t1", f"{method} did not present the session token"
 
-        def kill(self):
-            self._poll = 0
 
-    proc = FakeProcess()
-    starts = []
+def test_the_control_channel_serves_no_tool_at_all(monkeypatch):
+    """The other half of the same guarantee.
 
-    def fake_popen(*args, **kwargs):
-        starts.append(args)
-        return proc
+    Even a frame that reaches the supervisor's own pipe cannot spend a
+    credential there, so a bug that let something write that pipe would not
+    also hand it the tools.
+    """
 
-    monkeypatch.setattr(gateway_client_mod.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(requester_mod.subprocess, "Popen", fake_popen)
+    class NeverCalled:
+        name = "WebSearch"
 
-    gateway_client_mod.shared.GATEWAY_WORKER_PROC = None
+        def call_multimodal(self, _input):
+            raise AssertionError("a tool ran on the control channel")
 
+    registry = ToolRegistry()
+    registry.register(NeverCalled())
+
+    fake_in = io.StringIO(
+        json.dumps({"rid": 1, "method": "invoke", "tool": "WebSearch", "input": {}})
+        + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod, "gateway_default", lambda: registry)
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is False
+    assert "not served on the control channel" in reply["error"]
+
+
+def test_the_requester_holds_no_process_and_starts_nothing():
+    # The provider half of the runtime must not be able to spawn a gateway:
+    # inside the sandbox there is nothing there to spawn, and outside it a
+    # private gateway would be a second place the user's keys get loaded.
+    assert not hasattr(requester_mod, "subprocess")
+    assert not hasattr(requester_mod.HttpRequester(), "_proc")
+
+
+def test_the_requester_uses_whichever_link_the_process_is_bound_to():
+    # One runtime process, one gateway: the tool path and the provider path are
+    # the same connection, not two that happen to agree.
+    link = _link_over('{"rid": 4, "ok": true, "headers": {}, "body": "{}"}\n')
+    gateway_link.bind(link)
     try:
-        client = gateway_client_mod.GatewayClient()
-        proxy = requester_mod.HttpRequester()
-        client._ensure_started()
-        proxy._ensure_started()
-
-        assert len(starts) == 1
+        requester_mod.HttpRequester().request(
+            method="GET", url="https://api.openai.com/v1/models", headers={}, rid=4
+        )
     finally:
-        gateway_client_mod.shared.GATEWAY_WORKER_PROC = None
+        gateway_link.unbind()
+
+    assert json.loads(link._writer.getvalue())["method"] == "proxy_http"
 
 
-def test_gateway_client_raises_fatal_error_for_fatal_gateway_response(monkeypatch):
-    client = gateway_client_mod.GatewayClient()
+def test_an_unbound_runtime_cannot_reach_a_gateway_at_all():
+    gateway_link.unbind()
+    with pytest.raises(GatewayLinkError):
+        requester_mod.HttpRequester().request(
+            method="GET", url="https://api.openai.com/v1/models", headers={}, rid=1
+        )
 
-    def fake_request(_payload):
-        return {
+
+def test_gateway_link_raises_fatal_error_for_fatal_gateway_response(monkeypatch):
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
+
+    monkeypatch.setattr(
+        link,
+        "_call",
+        lambda _payload: {
             "rid": 7,
             "ok": False,
             "fatal": True,
             "error": "keychain access failed: unavailable",
-        }
-
-    monkeypatch.setattr(client, "_request", fake_request)
+        },
+    )
 
     try:
-        client.invoke(7, "WebSearch", {"query": "x"})
+        link.invoke(7, "WebSearch", {"query": "x"})
     except FatalError as e:
         # The type does not survive the wire; the message does, and `fatal`
         # being a boolean is what tells this end to stop.
@@ -157,16 +260,30 @@ def test_gateway_client_raises_fatal_error_for_fatal_gateway_response(monkeypatc
         raise AssertionError("expected FatalError")
 
 
-def test_gateway_client_raises_recoverable_error_for_ordinary_failure(monkeypatch):
-    client = gateway_client_mod.GatewayClient()
+def test_gateway_link_raises_recoverable_error_for_ordinary_failure(monkeypatch):
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
 
     monkeypatch.setattr(
-        client, "_request", lambda _p: {"rid": 7, "ok": False, "error": "tavily timed out"}
+        link, "_call", lambda _p: {"rid": 7, "ok": False, "error": "tavily timed out"}
     )
 
     try:
-        client.invoke(7, "WebSearch", {"query": "x"})
+        link.invoke(7, "WebSearch", {"query": "x"})
     except FatalError:
         raise AssertionError("an ordinary tool failure must not be fatal")
     except GatewayClientError as e:
         assert e.recoverable is True
+
+
+def test_a_failed_provider_call_is_a_requester_error_not_a_gateway_error(monkeypatch):
+    # Providers translate RequesterError into ProviderError, which is how a
+    # failed LLM call fails the turn instead of the session.
+    link = SocketGatewayLink("127.0.0.1", 0, "s1", "t1")
+
+    def dead(_payload):
+        raise GatewayClientError("gateway worker stopped unexpectedly (exit=1)")
+
+    monkeypatch.setattr(link, "_call", dead)
+
+    with pytest.raises(RequesterError):
+        link.http_request(method="GET", url="https://api.anthropic.com/v1/models", headers={}, rid=1)

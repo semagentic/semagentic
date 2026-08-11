@@ -7,6 +7,7 @@ runtime events, and renders them. It does not touch long-lived credentials.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from dataclasses import asdict
 import json
 import os
@@ -21,8 +22,9 @@ from ..runtime.errors import EXIT_ERROR, EXIT_FATAL, EXIT_OK, EigenError, FatalE
 from ..runtime.providers import kind_from_model
 from ..runtime.workspace_path import WorkspacePath
 from ..startup_env import load_local_env_file
+from ..supervisor.backends import BACKEND_NAMES, DEFAULT_BACKEND
 from ..supervisor.transport import ClientSideLocalTransport, Transport
-from ..logger import clear_log
+from ..logger import set_sink
 
 
 load_local_env_file()
@@ -94,12 +96,54 @@ def _interactive_approver(name: str, input: dict) -> bool:
     return ans.strip().lower() in ("y", "yes")
 
 
+# How many of the client's own entries to hold before the oldest are lost.
+#
+# The realistic ceiling is one turn's events, so this is a bound on a runaway
+# rather than a working limit. Dropping the oldest is the right end to lose:
+# the entries nearest a failure are the ones worth having.
+_LOG_QUEUE_MAX = 10000
+
+
 class SupervisorClient:
     def __init__(self, backend: Optional[str] = None, transport: Optional[Transport] = None):
-        self.transport = transport or ClientSideLocalTransport(backend or "container")
+        self.transport = transport or ClientSideLocalTransport(backend or DEFAULT_BACKEND)
         self._seq = 0
         self._pending_approval_ids: set[int] = set()
-        clear_log()
+
+        # This process does not write the log; the supervisor does.
+        self._log_queue: deque[dict] = deque(maxlen=_LOG_QUEUE_MAX)
+        self._streaming = False
+        set_sink(self._log_sink)
+
+    def _log_sink(self, entry: dict) -> None:
+        """Take one entry from the logger and get it to the writer.
+
+        An entry recording a frame is made while that frame is being sent, so
+        forwarding it here puts it on the wire ahead of the frame it describes,
+        and the supervisor writes the two in the order they happened.
+
+        The exception is a streaming turn, which is why the queue exists: the
+        supervisor is writing events then and is not reading its stdin, so a
+        client that forwarded an entry per received event would fill the pipe
+        and block — while the supervisor blocked writing the next event to a
+        client that had stopped reading. Two processes wedged, on the path that
+        exists to observe them.
+        """
+        self._log_queue.append(entry)
+        if not self._streaming:
+            self._flush_logs()
+
+    def _flush_logs(self) -> None:
+        """Hand queued entries to the supervisor, at a moment it is reading."""
+        while self._log_queue:
+            entry = self._log_queue.popleft()
+            try:
+                self.transport.send({"method": "log", "params": {"entry": entry}})
+            except Exception:
+                # The supervisor is gone or not yet started. Everything still
+                # queued shares that fate, so stop rather than spin.
+                self._log_queue.appendleft(entry)
+                return
 
     def start(self, cfg: AppConfig) -> dict:
         if self.transport.is_open():
@@ -108,6 +152,10 @@ class SupervisorClient:
         return self.request("start_session", {"config": asdict(cfg)})
 
     def close(self) -> None:
+        # The client's record of *receiving* the shutdown result is the one
+        # entry that cannot reach the log: by the time it is made, the process
+        # that writes the log has already been told to stop. The supervisor's
+        # record of sending that result stands in its place.
         if not self.transport.is_open():
             return
         try:
@@ -133,6 +181,7 @@ class SupervisorClient:
         return msg
 
     def request(self, method: str, params: dict) -> dict:
+        self._flush_logs()
         rid = self._next_id()
         self._send({"rid": rid, "method": method, "params": params})
         while True:
@@ -161,6 +210,16 @@ class SupervisorClient:
     def run_turn(self, prompt: str):
         rid = self._next_id()
         self._send({"rid": rid, "method": "run_turn", "params": {"prompt": prompt}})
+        # The supervisor is writing events from here until its result arrives,
+        # and is not reading. The client's entries wait that out.
+        self._streaming = True
+        try:
+            yield from self._stream_turn(rid)
+        finally:
+            self._streaming = False
+            self._flush_logs()
+
+    def _stream_turn(self, rid: int):
         while True:
             msg = self._read()
             mid = msg.get("rid")
@@ -301,7 +360,7 @@ def _exit_code(e: EigenError) -> int:
 
 
 def repl(cfg: AppConfig) -> int:
-    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
+    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", DEFAULT_BACKEND)
     client = SupervisorClient(runtime_backend)
     try:
         client.start(cfg)
@@ -353,7 +412,7 @@ def repl(cfg: AppConfig) -> int:
 
 
 def one_shot(cfg: AppConfig, prompt: str) -> int:
-    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", "container")
+    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", DEFAULT_BACKEND)
     client = SupervisorClient(runtime_backend)
     try:
         client.start(cfg)
@@ -386,9 +445,9 @@ def main(argv=None) -> int:
     parser.add_argument("--thinking-budget", type=int, help="enable extended thinking budget")
     parser.add_argument(
         "--runtime-backend",
-        choices=["local", "container"],
+        choices=list(BACKEND_NAMES),
         default=None,
-        help="runtime sandbox backend used by supervisor",
+        help="where the agent runtime runs (default: %s)" % DEFAULT_BACKEND,
     )
     parser.add_argument("--version", action="version", version=f"semagentic {__version__}")
     args = parser.parse_args(argv)

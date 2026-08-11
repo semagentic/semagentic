@@ -2,18 +2,47 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import sys
+import threading
 from pathlib import Path
 import importlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest  # noqa: E402
+
 import semagentic.logger as logger_mod  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
+
+
+def assert_hops_read_forwards(entries: list[dict]) -> None:
+    """Sorted by time, every hop reads send then receive.
+
+    Deliberately not asserted of the file's own order. Entries reach the writer
+    over separate pipes — the gateway puts its reply on stdout and its entry
+    about that reply on stderr — so where a line lands is arrival order, and a
+    reply's send routinely lands after the receive it caused. Recovering the
+    sequence is the timestamp's job, and this is the claim that has to hold.
+    """
+    seen = [(e["from"], e["to"], e["status"]) for e in sorted(entries, key=lambda e: e["time"])]
+    for sender, receiver in {(f, t) for f, t, _ in seen}:
+        if (sender, receiver, "receive") not in seen:
+            continue  # one-sided at the edges of a session, and legitimately so
+        assert (sender, receiver, "send") in seen, f"{sender} -> {receiver} was received but never sent"
+        assert seen.index((sender, receiver, "send")) < seen.index(
+            (sender, receiver, "receive")
+        ), f"{sender} -> {receiver} reads backwards once sorted"
 
 
 def _reload_logger():
+    """A fresh logger module, with its process-wide state back at defaults.
+
+    ``_SINK`` and ``_FORCED_OUTPUT`` are per-process settings, so a test that
+    installs one must not leave it for the next.
+    """
     return importlib.reload(logger_mod)
 
 
@@ -36,7 +65,56 @@ def test_process_logging_writes_required_fields(monkeypatch, tmp_path):
     assert entry["to"] == "super"
     assert entry["message"] == payload
     assert entry["status"] == "send"
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", entry["time"]) is not None
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}", entry["time"]) is not None
+
+
+def test_session_tokens_never_reach_the_log(monkeypatch, tmp_path):
+    """A log that records session tokens is a credential store by accident.
+
+    The token is what proves a caller may spend the user's credentials, and the
+    supervisor logs every frame it exchanges with the gateway — so the scrub
+    has to happen in the logger, not at each call site that might forget.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    payload = {
+        "rid": 0,
+        "method": "register_session",
+        "session_id": "abc123",
+        "token": "super-secret-token",
+        "headers": {"Authorization": "Bearer sk-live-key", "Accept": "text/event-stream"},
+    }
+    logger.log_message("super", "gate", payload, "send")
+
+    raw = log_path.read_text(encoding="utf-8")
+    assert "super-secret-token" not in raw
+    assert "sk-live-key" not in raw
+
+    entry = json.loads(raw)
+    assert entry["message"]["token"] == "<redacted>"
+    assert entry["message"]["headers"]["Authorization"] == "<redacted>"
+    # Redaction is targeted: everything that is not a secret survives, or the
+    # log stops being useful for the debugging it exists for.
+    assert entry["message"]["session_id"] == "abc123"
+    assert entry["message"]["method"] == "register_session"
+    assert entry["message"]["headers"]["Accept"] == "text/event-stream"
+
+
+def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
+    # The caller is logging a live frame on its way to another process. A
+    # scrub that mutated it in place would send "<redacted>" over the wire.
+    logger = _reload_logger()
+    monkeypatch.setenv("LOG_PATH", str(tmp_path / "ipc.jsonl"))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    payload = {"token": "still-needed", "nested": [{"password": "hunter2"}]}
+    logger.log_message("super", "gate", payload, "send")
+
+    assert payload["token"] == "still-needed"
+    assert payload["nested"][0]["password"] == "hunter2"
 
 
 def test_process_logging_ignores_invalid_status(monkeypatch, tmp_path):
@@ -50,7 +128,7 @@ def test_process_logging_ignores_invalid_status(monkeypatch, tmp_path):
     assert not log_path.exists()
 
 
-def test_process_logging_defaults_to_print(monkeypatch, tmp_path, capsys):
+def test_process_logging_defaults_to_the_file(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "ipc.jsonl"
     monkeypatch.delenv("LOG_OUTPUT_TYPE", raising=False)
@@ -58,11 +136,50 @@ def test_process_logging_defaults_to_print(monkeypatch, tmp_path, capsys):
 
     logger.log_message("cli", "super", {"id": 1}, "send")
 
-    captured = capsys.readouterr()
-    text = captured.err.strip()
-    assert "SEND cli -> super" in text
-    assert 'body: {"id": 1}' in text
+    assert json.loads(log_path.read_text(encoding="utf-8"))["message"] == {"id": 1}
+
+
+def test_an_unrecognised_output_type_falls_back_to_the_file(monkeypatch, tmp_path):
+    # A typo in one variable must not be the reason a session cannot start.
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "flie")
+
+    logger.log_message("cli", "super", {"id": 1}, "send")
+
+    assert log_path.exists()
+
+
+def test_none_produces_no_output_but_stops_nothing(monkeypatch, tmp_path, capsys):
+    """Entries are still made and still travel; nothing is written down.
+
+    The supervisor produces no artefact, so a child streaming to it and a
+    client sending to it both carry on exactly as before — they are talking to
+    a process that drops what it receives.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "none")
+
+    logger.log_message("cli", "super", {"id": 1}, "send")
+    logger.write_entry(
+        {"time": "2020-01-01T00:00:00.000000", "status": "send", "from": "gate", "to": "super", "message": {}}
+    )
+    logger.log_fatal("super", "boom")
+
     assert not log_path.exists()
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+    # And the sink still runs, so the client's entries still reach the
+    # supervisor — silencing the writer is not silencing the pipeline.
+    seen = []
+    logger.set_sink(seen.append)
+    logger.log_message("cli", "super", {"id": 2}, "send")
+    logger.set_sink(None)
+    assert [e["message"] for e in seen] == [{"id": 2}]
 
 
 def test_clear_log_removes_file_in_file_mode(monkeypatch, tmp_path):
@@ -118,6 +235,298 @@ def test_file_mode_clears_once_then_appends_within_session(monkeypatch, tmp_path
     lines = log_path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 4
     assert json.loads(lines[-1])["message"]["id"] == 3
+
+
+# -- one writer: the modes and seams that get entries to it ----------------
+#
+# Four processes appending to one file only works while they share a
+# filesystem, and relies on an atomic append that Windows does not give. So
+# every process hands its entries to the supervisor instead. These cover the
+# three ways an entry gets there and the one way it must not come back.
+
+
+def test_stream_mode_emits_one_whole_json_line_on_stderr(monkeypatch, tmp_path, capsys):
+    """The format a parent can drain.
+
+    Not the console format: that trims the body to keep a terminal readable,
+    and a trimmed body cannot be reassembled by the process that has to keep it.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    logger.force_stream_output()
+
+    body = "x" * 4000
+    logger.log_message("gate", "agent", {"body": body, "token": "secret-token"}, "send")
+
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1
+    entry = json.loads(err[0])
+    assert entry["from"] == "gate"
+    assert entry["message"]["body"] == body          # whole, not summarised
+    assert entry["message"]["token"] == "<redacted>"  # scrubbed before it left
+    # A forced child never writes the file, whatever the environment says.
+    assert not log_path.exists()
+
+
+def test_write_entry_keeps_the_producing_process_time_and_tags(monkeypatch, tmp_path):
+    """An arriving entry is recorded, not re-observed.
+
+    Restamping here would fold the drain's latency into the number
+    ``tools/log_to_csv.py`` reports as the hop's own.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    logger.write_entry(
+        {
+            "time": "2020-01-01T00:00:00",
+            "status": "send",
+            "from": "agent",
+            "to": "gate",
+            "message": {"rid": 3, "token": "leaked-token"},
+        }
+    )
+
+    entry = json.loads(log_path.read_text(encoding="utf-8"))
+    assert entry["time"] == "2020-01-01T00:00:00"
+    assert entry["from"] == "agent" and entry["to"] == "gate"
+    # Redacted again on arrival: the sender is across a boundary, and the
+    # second scrub costs one line.
+    assert entry["message"]["token"] == "<redacted>"
+
+
+def test_write_entry_ignores_anything_that_is_not_an_entry(monkeypatch, tmp_path):
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    logger.write_entry({"status": "send", "from": "cli", "to": "super"})  # no message
+    logger.write_entry({"message": {}, "status": "chatter"})              # not a status
+    logger.write_entry("not an entry at all")
+
+    assert not log_path.exists()
+
+
+def test_a_sink_takes_entries_instead_of_the_file(monkeypatch, tmp_path):
+    """How the client gets its entries to the writer.
+
+    It is the one process above the supervisor, so it has no parent to drain
+    its stderr and hands entries to the transport it already holds.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    seen = []
+    logger.set_sink(seen.append)
+    logger.log_message("cli", "super", {"rid": 1, "token": "secret-token"}, "send")
+
+    assert not log_path.exists()
+    assert len(seen) == 1
+    # Redacted before it left, not on arrival: a sink is a way out of the
+    # process that holds the secret.
+    assert seen[0]["message"]["token"] == "<redacted>"
+    assert seen[0]["from"] == "cli"
+
+
+def test_log_frames_are_never_themselves_logged(monkeypatch, tmp_path):
+    """Otherwise the client's own log frame produces another, without end."""
+    from semagentic.supervisor.transport import ServerSideLocalTransport
+
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    frames = (
+        json.dumps({"method": "log", "entry": {"message": {}}})
+        + "\n"
+        + json.dumps({"rid": 1, "method": "status"})
+        + "\n"
+    )
+    transport = ServerSideLocalTransport(reader=io.StringIO(frames), writer=io.StringIO())
+    assert transport.receive()["method"] == "log"
+    assert transport.receive()["method"] == "status"
+
+    entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert [e["message"]["method"] for e in entries] == ["status"]
+
+
+def test_timestamps_can_order_hops_that_share_a_second(monkeypatch, tmp_path):
+    """The timestamp is the log's only ordering key, so it has to be usable.
+
+    Entries reach the writer from several processes over separate pipes, so
+    where a line lands in the file is arrival order rather than causal order.
+    A whole-second stamp collapses a session onto one or two values and orders
+    nothing; recovering the sequence means the clock has to be finer than the
+    hops it is timing.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    for i in range(20):
+        logger.log_message("gate", "super", {"rid": i}, "send")
+
+    entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    times = [e["time"] for e in entries]
+
+    assert times == sorted(times)
+    # And they are not all the same value, or sorting by them would be a
+    # no-op that happens to look right.
+    assert len(set(times)) > 1
+    assert logger._parse_utc(times[-1]) > logger._parse_utc(times[0])
+
+
+def test_the_clients_own_entries_reach_the_log(monkeypatch, tmp_path):
+    """Both halves of a hop, from a real client and a real supervisor.
+
+    The supervisor records what it receives whatever the client does, so a
+    client whose entries never arrive still leaves a log that looks populated —
+    with every ``send`` from ``cli`` missing and no gap where they were. Asserting
+    on the status rather than on the pair of tags is what makes that visible.
+    """
+    from semagentic.client.cli import SupervisorClient
+
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    client = SupervisorClient(backend="local")
+    try:
+        client.transport.open()
+        for _ in range(2):
+            # Unknown methods are refused and the supervisor keeps serving, so
+            # this exercises the frame path without needing a live session.
+            with pytest.raises(EigenError):
+                client.request("no_such_method", {})
+        client.close()
+    finally:
+        logger_mod.set_sink(None)
+
+    entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    hops = [(e["from"], e["to"], e["status"]) for e in entries]
+
+    assert ("cli", "super", "send") in hops        # the client's own record
+    assert ("cli", "super", "receive") in hops     # the supervisor's
+    assert ("super", "cli", "send") in hops
+    assert ("super", "cli", "receive") in hops     # the client's own
+
+    # The client makes an entry while sending the frame it describes, so
+    # forwarding it there puts it on the wire ahead of that frame and the
+    # supervisor writes the pair in order. An entry held for a later flush
+    # would land after the receive it precedes, carrying an earlier time than
+    # the line above it — which reads as a corrupt log rather than a late one.
+    assert hops.index(("cli", "super", "send")) < hops.index(("cli", "super", "receive"))
+
+    # Sorted by time, every hop reads send then receive. Not asserted of the
+    # file itself: entries reach the writer over separate pipes, so where a
+    # line lands is arrival order. Recovering the sequence is the timestamp's
+    # job, and this is the claim that has to hold.
+    assert_hops_read_forwards(entries)
+
+
+def test_concurrent_writers_never_lose_or_tear_an_entry(monkeypatch, tmp_path):
+    """The bug this whole design exists to remove, at its last hiding place.
+
+    Making the supervisor the only writing *process* is not enough on its own:
+    it writes from its main loop and from a drain thread per child, and on
+    Windows an append is a seek followed by a write. Without the lock this
+    loses entries outright — two threads pick the same offset and one lands on
+    top of the other.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    writers, per_writer = 8, 60
+
+    def hammer(tag: str) -> None:
+        for i in range(per_writer):
+            # Large enough that a torn write is visible rather than lucky.
+            logger.log_message(tag, "super", {"i": i, "pad": "x" * 3000}, "send")
+
+    threads = [threading.Thread(target=hammer, args=(f"w{n}",)) for n in range(writers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == writers * per_writer
+    for line in lines:
+        json.loads(line)  # every entry whole
+
+
+class _RecordingTransport:
+    """A supervisor that streams events and records what the client sends."""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.sent = []
+
+    def open(self):
+        return None
+
+    def is_open(self):
+        return True
+
+    def send(self, payload):
+        self.sent.append(payload)
+
+    def receive(self):
+        return self.frames.pop(0) if self.frames else None
+
+    def close(self):
+        return None
+
+    def log_frames(self):
+        return [f for f in self.sent if f.get("method") == "log"]
+
+
+def test_the_client_holds_its_entries_until_the_supervisor_is_reading(monkeypatch):
+    """The one piece of timing this design depends on.
+
+    While a turn is streaming, the supervisor is writing events and is not
+    reading its stdin. A client that sent an entry per event would fill that
+    pipe and block — while the supervisor blocked writing the next event to a
+    client that had stopped reading. So entries wait for a moment where the
+    next frame is a request, which is where the supervisor is known to be at
+    its receive loop.
+    """
+    from semagentic.client.cli import SupervisorClient
+
+    logger = _reload_logger()
+    monkeypatch.setattr("semagentic.client.cli.set_sink", logger.set_sink)
+
+    transport = _RecordingTransport(
+        [
+            {"rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "hi"}},
+            {"rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "there"}},
+            {"rid": 1, "type": "result", "ok": True, "result": {"done": True}},
+            {"rid": 2, "type": "result", "ok": True, "result": {}},
+        ]
+    )
+    client = SupervisorClient(transport=transport)
+
+    for _ in client.run_turn("go"):
+        # Stand in for the transport's own logging of each event received.
+        logger.log_message("super", "cli", {"rid": 1, "type": "event"}, "receive")
+        assert transport.log_frames() == [], "sent mid-turn, into a pipe nobody is draining"
+
+    # The next request is the safe moment, and the entries are still there.
+    client.status()
+    assert len(transport.log_frames()) == 2
+
+    logger.set_sink(None)
 
 
 def test_file_mode_clears_again_after_module_reload(monkeypatch, tmp_path):

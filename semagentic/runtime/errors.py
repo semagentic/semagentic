@@ -94,14 +94,35 @@ class FatalError(EigenError):
 class GatewayClientError(EigenError):
     """A request to the tool gateway could not be completed.
 
-    Transport-level: the worker would not start, died mid-request, or answered
+    Transport-level: the gateway would not start, died mid-request, or answered
     with something unparseable. A tool that runs and fails is not this — that
     comes back as an ordinary ``is_error`` tool_result.
 
-    Recoverable: the client restarts the worker on the next request, so one
-    failed call does not condemn the session."""
+    Recoverable: one failed call does not condemn the session. Note that the
+    caller does *not* recover by restarting the gateway — the supervisor owns
+    that process and is the only thing allowed to start or stop it."""
 
     recoverable = True
+
+
+class GatewaySessionError(EigenError):
+    """A call reached the tool gateway without a valid session.
+
+    Raised inside the gateway, not by its callers. Recoverable there: refusing
+    one unauthorized call is the gateway working, and a process that died each
+    time it said no would be trivial to take down. The caller sees an ordinary
+    failed tool call."""
+
+    recoverable = True
+
+
+class GatewayLinkError(EigenError):
+    """The runtime has no link to the tool gateway.
+
+    Distinct from :class:`GatewayClientError`, which is a call that failed:
+    this is a process that was never told where its gateway is, so there is no
+    call to fail. Unrecoverable, because no retry supplies one — only correct
+    startup wiring does."""
 
 
 class RequesterError(EigenError):

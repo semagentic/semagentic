@@ -91,16 +91,16 @@ class GatewayToolCatalog:
         return GatewayToolCatalog(GatewayToolDescriptor.from_wire(row) for row in rows)
 
     @staticmethod
-    def fetch(client: Any) -> "GatewayToolCatalog":
+    def fetch(link: Any, rid: int) -> "GatewayToolCatalog":
         """Ask the gateway which credentialed tools it serves.
 
-        ``client`` is anything exposing ``describe()`` -- the real
-        :class:`~semagentic.gateway.client.GatewayClient` in production, a stub
-        in tests. Every failure path ends in an exception: there is no
+        ``link`` is anything exposing ``describe()`` -- a
+        :class:`~semagentic.runtime.gateway_link.GatewayLink` in production, a
+        stub in tests. Every failure path ends in an exception: there is no
         empty-catalog fallback, by design.
         """
         try:
-            rows = client.describe()
+            rows = link.describe(rid)
         except SecretStoreError:
             # Carries its own fatal wire code and its own actionable message
             # ("your keychain is unreachable"); wrapping it would bury both.

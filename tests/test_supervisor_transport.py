@@ -16,8 +16,42 @@ from semagentic.runtime.errors import (  # noqa: E402
     ProviderError,
     SecretStoreError,
 )
-from semagentic.supervisor import SandboxBackend, SessionStatus, Supervisor  # noqa: E402
+from semagentic.runtime.server import SessionStatus  # noqa: E402
+from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
+
+
+class FakeGateway:
+    """Stands in for the gateway process the supervisor owns.
+
+    These tests are about the client/supervisor protocol, so the gateway is
+    faked — but its lifecycle is recorded, because "the supervisor starts it
+    before serving and stops it on the way out" is part of that protocol's
+    contract now.
+    """
+
+    def __init__(self):
+        self.started = False
+        self.closed = False
+        self.sessions = []
+        self.ended = 0
+
+    def start(self) -> None:
+        self.started = True
+
+    def get_endpoint(self, rid: int):
+        # No socket behind it: these tests never make a tool call, and the
+        # supervisor only needs an address to hand the runtime.
+        return ("127.0.0.1", 0)
+
+    def register_session(self, session_id: str, token: str, rid: int) -> None:
+        self.sessions.append((session_id, token))
+
+    def end_session(self, rid: int) -> None:
+        self.ended += 1
+
+    def close(self, rid: int) -> None:
+        self.closed = True
 
 
 class ScriptedTransport(Transport):
@@ -50,24 +84,26 @@ class FakeBackend(SandboxBackend):
         self.started = False
         self.stopped = False
         self.prompts = []
+        self.gateway = None
 
-    def start_session(self, cfg: AppConfig, approver):
+    def start_session(self, cfg: AppConfig, approver, gateway, rid: int):
         self.started = True
+        self.gateway = gateway
 
     def run_turn(self, rid: int, prompt: str):
         self.prompts.append(prompt)
         yield {"type": "notice", "text": "turn"}
 
-    def stop_session(self) -> None:
+    def stop_session(self, rid) -> None:
         self.stopped = True
 
-    def clear_history(self) -> None:
+    def clear_history(self, rid: int) -> None:
         return None
 
-    def update_config(self, cfg: AppConfig) -> None:
+    def update_config(self, cfg: AppConfig, rid: int) -> None:
         return None
 
-    def status(self) -> SessionStatus:
+    def status(self, rid: int) -> SessionStatus:
         return SessionStatus(
             model="fake",
             permissions="ask",
@@ -144,7 +180,7 @@ def test_supervisor_serve_uses_transport_contract():
     )
     backend = FakeBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == 0
     assert transport.opened is True
@@ -157,6 +193,24 @@ def test_supervisor_serve_uses_transport_contract():
         {"rid": 2, "type": "result", "ok": True, "result": {"done": True}},
         {"rid": 3, "type": "result", "ok": True, "result": {"bye": True}},
     ]
+
+
+def test_a_client_that_says_nothing_still_tears_down_cleanly():
+    """Teardown reads the rid of the last request, and there may not be one.
+
+    A client that dies during startup used to take the supervisor with it —
+    ``NameError`` out of the ``finally``, instead of the orderly shutdown that
+    path exists to guarantee.
+    """
+    transport = ScriptedTransport([])  # EOF on the first receive
+    gateway = FakeGateway()
+    backend = FakeBackend()
+
+    code = Supervisor(backend, transport=transport, gateway=gateway).serve()
+
+    assert code == EXIT_OK
+    assert backend.stopped is True
+    assert gateway.closed is True
 
 
 def test_supervisor_client_raises_on_transport_eof():
@@ -181,7 +235,7 @@ def test_supervisor_tears_down_on_secret_store_error():
     )
     backend = SecretFailBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_FATAL
     assert backend.started is True
@@ -207,7 +261,7 @@ def test_supervisor_keeps_serving_after_a_recoverable_error():
     )
     backend = ProviderFailBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_OK
     # The failed turn is reported without a fatal marker...
@@ -230,7 +284,7 @@ def test_supervisor_treats_an_unknown_error_as_fatal():
     )
     backend = UnknownFailBackend()
 
-    code = Supervisor(backend, transport=transport).serve()
+    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_FATAL
     assert backend.stopped is True

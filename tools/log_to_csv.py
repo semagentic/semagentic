@@ -4,12 +4,12 @@
 Log entries are grouped by ``rid`` (the chat turn id). Within a group, two
 entries carrying the same message are a talking pair -- one message sent and
 received -- and fold into a single CSV row holding both timestamps and the
-latency between them. Entries left unpaired keep a row of their own. Rows are
-ordered by the time the message was sent, so a turn reads top to bottom as a
-story regardless of how many messages it contains.
+latency between them in milliseconds. Entries left unpaired keep a row of their
+own. Rows are ordered by the time the message was sent, so a turn reads top to
+bottom as a story regardless of how many messages it contains.
 
 Output columns:
-    rid, logging time, from, to, message, time sent, time received, latency
+    rid, logging time, from, to, message, time sent, time received, latency (ms)
 
 Messages longer than --max-message characters are trimmed with a trailing
 "..." so that one oversized payload does not swamp the sheet.
@@ -39,7 +39,7 @@ CSV_HEADER = [
     "message",
     "time sent",
     "time received",
-    "latency",
+    "latency (ms)",
 ]
 
 # Long messages make the CSV unreadable, so trim them by default.
@@ -102,14 +102,20 @@ class Row:
         return self.sent or self.received  # type: ignore[return-value]
 
     @property
-    def latency_seconds(self) -> float | None:
+    def latency_ms(self) -> float | None:
+        """How long the message took to arrive, in milliseconds.
+
+        Milliseconds because that is the scale the hops actually run at: a
+        gateway reply is a few hundred microseconds and a process start is a
+        few hundred milliseconds, so seconds would print both as 0.000 and 0.422.
+        """
         if self.sent is None or self.received is None:
             return None
         if self.sent.time is None or self.received.time is None:
             return None
         if (self.sent.time.tzinfo is None) != (self.received.time.tzinfo is None):
             return None
-        return (self.received.time - self.sent.time).total_seconds()
+        return (self.received.time - self.sent.time).total_seconds() * 1000.0
 
 
 def parse_time(value: Any) -> datetime | None:
@@ -218,6 +224,23 @@ def group_key(rid: Any) -> tuple[int, float, str]:
         return (1, 0.0, str(rid))
 
 
+def happened_after(candidate: Entry, entry: Entry) -> bool:
+    """Whether ``candidate`` happened after ``entry``.
+
+    By timestamp whenever both carry a comparable one: entries reach the log
+    from several processes over separate pipes, so the file is in arrival order
+    and a reply's receive can be written ahead of the send that caused it.
+
+    By line number otherwise. An entry whose time is missing, unparsable, or
+    not comparable with the other's still belongs to the exchange it was
+    written beside, and file order is the only evidence left.
+    """
+    if candidate.time is not None and entry.time is not None:
+        if (candidate.time.tzinfo is None) == (entry.time.tzinfo is None):
+            return candidate.order_key > entry.order_key
+    return candidate.index > entry.index
+
+
 def pair_group(members: list[Entry]) -> list[Row]:
     """Fold the talking pairs of one rid group into rows, oldest first.
 
@@ -226,6 +249,12 @@ def pair_group(members: list[Entry]) -> list[Row]:
     the roles swapped is accepted as a fallback. Whatever is left over -- a
     send with no answering receive, a receive with no send, a broadcast --
     keeps a row of its own.
+
+    "Later" is decided by :func:`happened_after`, which asks the clock rather
+    than the file wherever it can: a reply's receive is routinely written ahead
+    of the send that caused it, and pairing on line number would leave those
+    halves unfolded and report no latency for exactly the hops that cross a
+    process boundary.
     """
 
     receives: dict[tuple[str, tuple[str, str]], deque[Entry]] = defaultdict(deque)
@@ -246,7 +275,7 @@ def pair_group(members: list[Entry]) -> list[Row]:
             pool = receives.get((entry.message_key, endpoints))
             if not pool:
                 continue
-            while pool and (pool[0].index in consumed or pool[0].index <= entry.index):
+            while pool and (pool[0].index in consumed or not happened_after(pool[0], entry)):
                 pool.popleft()
             if pool:
                 match = pool.popleft()
@@ -274,10 +303,10 @@ def build_rows(entries: list[Entry]) -> Iterator[Row]:
         yield from pair_group(members)
 
 
-def format_latency(seconds: float | None) -> str:
-    if seconds is None:
+def format_latency(milliseconds: float | None) -> str:
+    if milliseconds is None:
         return ""
-    return f"{seconds:.3f}"
+    return f"{milliseconds:.3f}"
 
 
 def render_message(message: Any, max_chars: int) -> str:
@@ -297,7 +326,7 @@ def to_csv_row(row: Row, max_chars: int) -> list[str]:
         render_message(row.message, max_chars),
         row.sent.raw_time if row.sent else "",
         row.received.raw_time if row.received else "",
-        format_latency(row.latency_seconds),
+        format_latency(row.latency_ms),
     ]
 
 

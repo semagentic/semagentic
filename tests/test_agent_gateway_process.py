@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -9,7 +10,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.secrets as secrets_mod  # noqa: E402
-from semagentic.gateway.client import GatewayClient  # noqa: E402
 from semagentic.runtime.agent import Agent, ToolResultEvent, TurnDone  # noqa: E402
 from semagentic.runtime.gateway_catalog import GatewayToolCatalog  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
@@ -24,6 +24,7 @@ from semagentic.runtime.providers import (  # noqa: E402
 )
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
+from support import RunningGateway  # noqa: E402
 
 
 class FakeKeyring:
@@ -77,16 +78,18 @@ def test_agent_websearch_uses_gateway_process_path():
         ]
 
         # The catalog comes from the worker process over the wire — the runtime
-        # never builds the credentialed registry itself.
-        client = GatewayClient()
-        catalog = GatewayToolCatalog.fetch(client)
+        # never builds the credentialed registry itself. The supervisor starts
+        # and registers; the agent only ever calls.
+        gw = RunningGateway()
+        link = gw.link
+        catalog = GatewayToolCatalog.fetch(link, rid=1)
         assert catalog.names() == ["WebSearch", "WebFetch"]
 
         agent = Agent(
             provider=ScriptedProvider(turns),
             registry=ToolRegistry.default(),
             gateway_catalog=catalog,
-            gateway_client=client,
+            gateway_link=link,
             system="test",
             model="fake",
             permissions="auto",
@@ -98,14 +101,13 @@ def test_agent_websearch_uses_gateway_process_path():
             results = [e for e in events if isinstance(e, ToolResultEvent)]
             done = [e for e in events if isinstance(e, TurnDone)]
             assert results and results[0].name == "WebSearch"
-            assert agent.gateway_client is not None
-            assert agent.gateway_client._proc is not None
-            assert agent.gateway_client._proc.poll() is None
+            assert gw.process.is_running()
+            assert gw.process.pid != os.getpid()
             # Network may fail in CI/dev env, but tool invocation must have been attempted and surfaced.
             assert isinstance(results[0].output, str)
             assert done and done[0].stop_reason == "end_turn"
         finally:
-            agent.close()
+            gw.close(rid=0)
             secrets_mod.keyring = old
 
 

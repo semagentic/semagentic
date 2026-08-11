@@ -97,7 +97,7 @@ def test_header_columns_are_in_the_required_order(tmp_path):
     assert run_tool(str(log_path), "-o", str(out_path)) == 0
 
     header = out_path.read_text(encoding="utf-8-sig").splitlines()[0]
-    assert header == "rid,logging time,from,to,message,time sent,time received,latency"
+    assert header == "rid,logging time,from,to,message,time sent,time received,latency (ms)"
 
 
 def test_talking_pair_folds_into_one_row_with_both_timestamps(tmp_path):
@@ -113,8 +113,55 @@ def test_talking_pair_folds_into_one_row_with_both_timestamps(tmp_path):
     assert row["to"] == "super"
     assert row["time sent"] == "2026-08-05T04:01:18"
     assert row["time received"] == "2026-08-05T04:01:21"
-    assert row["latency"] == "3.000"
+    assert row["latency (ms)"] == "3000.000"
     assert row["logging time"] == "2026-08-05T04:01:18"
+
+
+def test_a_pair_folds_even_when_the_receive_was_written_first(tmp_path):
+    """The shape every cross-process reply arrives in.
+
+    The gateway writes its reply on stdout and its log entry about that reply
+    on stderr, so the supervisor's record of receiving lands in the file ahead
+    of the gateway's record of sending. Pairing on line number leaves both
+    halves standalone and reports no latency for precisely the hops that cross
+    a process boundary; the timestamps say which came first.
+    """
+    rows = convert(
+        tmp_path,
+        [
+            entry("2026-08-05T04:01:18.657461", "receive", "gate", "super", PROXY_REPLY),
+            entry("2026-08-05T04:01:18.657145", "send", "gate", "super", PROXY_REPLY),
+        ],
+    )
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["from"] == "gate"
+    assert row["to"] == "super"
+    assert row["time sent"] == "2026-08-05T04:01:18.657145"
+    assert row["time received"] == "2026-08-05T04:01:18.657461"
+    assert row["latency (ms)"] == "0.316"
+
+
+def test_a_receive_before_its_send_is_not_paired_backwards(tmp_path):
+    """Two separate deliveries, not one folded pair.
+
+    A receive earlier than every send of the same message belongs to an
+    exchange of its own. Accepting it would invent a negative latency and hide
+    a genuinely unanswered send.
+    """
+    rows = convert(
+        tmp_path,
+        [
+            entry("2026-08-05T04:01:10", "receive", "gate", "super", PROXY_REPLY),
+            entry("2026-08-05T04:01:20", "send", "gate", "super", PROXY_REPLY),
+        ],
+    )
+
+    assert len(rows) == 2
+    assert [row["time received"] for row in rows] == ["2026-08-05T04:01:10", ""]
+    assert [row["time sent"] for row in rows] == ["", "2026-08-05T04:01:20"]
+    assert [row["latency (ms)"] for row in rows] == ["", ""]
 
 
 def test_latency_spans_minutes_and_hours(tmp_path):
@@ -124,7 +171,7 @@ def test_latency_spans_minutes_and_hours(tmp_path):
         + exchange("2026-08-05T05:00:20", "2026-08-05T06:00:20", "gate", "agent", PROXY_REPLY),
     )
 
-    assert [row["latency"] for row in rows] == ["30.000", "3600.000"]
+    assert [row["latency (ms)"] for row in rows] == ["30000.000", "3600000.000"]
 
 
 def test_pair_matches_on_message_content_not_group_size(tmp_path):
@@ -160,7 +207,7 @@ def test_receive_logged_with_swapped_roles_still_pairs(tmp_path):
     assert len(rows) == 1
     assert rows[0]["from"] == "agent"
     assert rows[0]["to"] == "gate"
-    assert rows[0]["latency"] == "1.000"
+    assert rows[0]["latency (ms)"] == "1000.000"
 
 
 def test_same_rid_with_different_messages_stays_on_separate_rows(tmp_path):
@@ -175,7 +222,7 @@ def test_same_rid_with_different_messages_stays_on_separate_rows(tmp_path):
     assert len(rows) == 2
     assert [row["time sent"] for row in rows] == ["2026-08-05T04:01:18", ""]
     assert [row["time received"] for row in rows] == ["", "2026-08-05T04:01:19"]
-    assert [row["latency"] for row in rows] == ["", ""]
+    assert [row["latency (ms)"] for row in rows] == ["", ""]
 
 
 def test_repeated_identical_message_pairs_with_the_earliest_later_receive(tmp_path):
@@ -191,7 +238,7 @@ def test_repeated_identical_message_pairs_with_the_earliest_later_receive(tmp_pa
 
     assert len(rows) == 2
     assert [row["time sent"] for row in rows] == ["2026-08-05T04:01:18", "2026-08-05T04:01:30"]
-    assert [row["latency"] for row in rows] == ["1.000", "4.000"]
+    assert [row["latency (ms)"] for row in rows] == ["1000.000", "4000.000"]
 
 
 def test_broadcast_without_receiver_is_a_standalone_row(tmp_path):
@@ -206,7 +253,7 @@ def test_broadcast_without_receiver_is_a_standalone_row(tmp_path):
     assert broadcast["to"] == ""
     assert broadcast["time sent"] == "2026-08-05T04:01:24"
     assert broadcast["time received"] == ""
-    assert broadcast["latency"] == ""
+    assert broadcast["latency (ms)"] == ""
 
 
 def test_unanswered_send_and_orphan_receive_keep_their_own_rows(tmp_path):
@@ -318,7 +365,7 @@ def test_blank_lines_are_ignored_and_malformed_lines_are_reported(tmp_path, caps
 
     rows = read_csv(out_path)
     assert len(rows) == 1
-    assert rows[0]["latency"] == "1.000"
+    assert rows[0]["latency (ms)"] == "1000.000"
 
 
 def test_timezone_suffixed_timestamps_parse_and_yield_latency(tmp_path):
@@ -330,7 +377,7 @@ def test_timezone_suffixed_timestamps_parse_and_yield_latency(tmp_path):
         ],
     )
 
-    assert rows[0]["latency"] == "2.000"
+    assert rows[0]["latency (ms)"] == "2000.000"
 
 
 def test_unparsable_timestamp_leaves_latency_blank_but_keeps_the_row(tmp_path):
@@ -344,7 +391,7 @@ def test_unparsable_timestamp_leaves_latency_blank_but_keeps_the_row(tmp_path):
 
     assert len(rows) == 1
     assert rows[0]["time sent"] == "not a timestamp"
-    assert rows[0]["latency"] == ""
+    assert rows[0]["latency (ms)"] == ""
 
 
 def test_default_output_path_sits_next_to_the_input(tmp_path, capsys):
@@ -379,7 +426,7 @@ def test_realistic_session_converts_to_one_row_per_message(tmp_path, capsys):
     assert len(rows) == len(entries) // 2
     assert [row["rid"] for row in rows] == ["1", "1", "2", "2", "2", "2", "2", "3"]
     assert all(row["time sent"] and row["time received"] for row in rows)
-    assert sum(float(row["latency"]) for row in rows) == 2.0
+    assert sum(float(row["latency (ms)"]) for row in rows) == 2000.0
 
     output = capsys.readouterr().out
     assert "talking pairs: 8, unpaired entries: 0" in output

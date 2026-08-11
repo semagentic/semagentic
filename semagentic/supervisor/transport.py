@@ -13,6 +13,15 @@ from ..runtime.errors import EigenError, TransportError
 from ..runtime.workspace_path import WorkspacePath
 
 
+def _is_log_frame(payload: dict) -> bool:
+    """Whether this frame is itself a log entry on its way to the writer.
+
+    Those are not logged. On the client the rule is load-bearing rather than
+    tidy: logging a log frame would produce another one, without end.
+    """
+    return isinstance(payload, dict) and payload.get("method") == "log"
+
+
 class Transport(ABC):
     @abstractmethod
     def open(self) -> None:
@@ -72,7 +81,8 @@ class ClientSideLocalTransport(Transport):
         if self._proc is None or self._proc.stdin is None:
             raise EigenError("supervisor transport is not connected")
         try:
-            log_message("cli", "super", payload, "send")
+            if not _is_log_frame(payload):
+                log_message("cli", "super", payload, "send")
             self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             self._proc.stdin.flush()
         except OSError as e:
@@ -131,7 +141,8 @@ class ServerSideLocalTransport(Transport):
             return None
         try:
             payload = json.loads(raw)
-            log_message("cli", "super", payload, "receive")
+            if not _is_log_frame(payload):
+                log_message("cli", "super", payload, "receive")
             return payload
         except json.JSONDecodeError as e:
             raise TransportError(f"invalid JSON request: {e}")
