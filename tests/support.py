@@ -24,11 +24,20 @@ class RunningGateway:
     ``process``. Nothing offers both, which is the property under test.
     """
 
-    def __init__(self, session_id: str = SESSION_ID, token: str = TOKEN, *, register: bool = True):
+    def __init__(
+        self,
+        session_id: str = SESSION_ID,
+        token: str = TOKEN,
+        *,
+        register: bool = True,
+        bind_host: str = "127.0.0.1",
+    ):
         self.session_id = session_id
         self.token = token
         self.process = GatewayProcess()
-        self.process.start()
+        # Loopback suits a test whose runtime is on this machine. One in a
+        # container needs an address it can reach, which only its backend knows.
+        self.process.start(bind_host=bind_host)
         if register:
             self.process.register_session(session_id, token, rid=1)
         host, port = self.process.get_endpoint(rid=1)

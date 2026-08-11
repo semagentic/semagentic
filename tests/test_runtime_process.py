@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from semagentic.config import AppConfig  # noqa: E402
-from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.runtime.errors import EigenError, FatalError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.launcher import LocalProcessLauncher  # noqa: E402
 from semagentic.supervisor.server import (  # noqa: E402
@@ -171,6 +171,16 @@ class _FakeProc:
     def poll(self):
         return None
 
+    def wait(self, timeout=None):
+        """Never exits, so teardown reads nothing back.
+
+        The real runtime answers ``shutdown`` and exits, and the supervisor
+        waits for that before reading its reply. A double that pretends to keep
+        running exercises the other branch: the timeout, after which the reply
+        is left unread rather than blocking teardown on a wedged runtime.
+        """
+        raise subprocess.TimeoutExpired(cmd="fake-runtime", timeout=timeout)
+
     def sent(self) -> list[dict]:
         return [json.loads(line) for line in self.stdin.getvalue().splitlines() if line.strip()]
 
@@ -303,6 +313,29 @@ def test_no_verb_sends_a_frame_without_a_turn_id():
     backend._proc = proc
     backend.stop_session(rid=9)
     assert [f["rid"] for f in proc.sent()] == [9]
+
+
+def test_teardown_does_not_ask_a_runtime_that_has_already_left():
+    """A fatal frame is the runtime saying it is on its way out.
+
+    It sends that frame and then returns, so by teardown there is nothing left
+    reading its stdin. ``poll()`` does not show this — the process is often not
+    reaped yet, so the guard passes and ``shutdown`` goes into a pipe with no
+    reader. It reaches nobody, and it reaches the log as a send with no
+    matching receive, which reads as a lost message rather than an unnecessary
+    one.
+    """
+    backend = SubprocessSandboxBackend()
+    proc = _FakeProc(json.dumps({"rid": 1, "ok": False, "fatal": True, "error": "boom"}) + "\n")
+    backend._proc = proc
+
+    with pytest.raises(FatalError):
+        backend.status(rid=1)
+
+    backend.stop_session(rid=2)
+
+    assert proc.poll() is None, "the double must still look alive, or this proves nothing"
+    assert [f.get("method") for f in proc.sent()] == ["status"]
 
 
 def test_teardown_before_any_request_is_the_one_honest_null():

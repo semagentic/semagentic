@@ -209,6 +209,14 @@ def log_fatal(process: str, error: str) -> None:
     ``fatal`` is a boolean, never a category string: a reader needs to know
     *whether* this ended the process, and ``error`` already carries the text
     explaining why.
+
+    ``rid`` is null, and written rather than omitted. Every other message
+    belongs to a turn and carries its id; this one is a process recording its
+    own death, which belongs to no turn — so the null is the answer rather than
+    a missing field, and a reader never has to decide which it is looking at.
+
+    ``from`` and ``to`` are the same process for the same reason: nothing was
+    sent anywhere, so there is no hop and no counterpart to pair this with.
     """
     _write_entry(
         {
@@ -216,7 +224,7 @@ def log_fatal(process: str, error: str) -> None:
             "status": _STATUS_FATAL,
             "from": process,
             "to": process,
-            "message": {"fatal": True, "error": error},
+            "message": {"rid": None, "fatal": True, "error": error},
         }
     )
 

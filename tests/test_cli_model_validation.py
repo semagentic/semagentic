@@ -76,14 +76,10 @@ def test_every_backend_name_the_client_accepts_the_supervisor_can_build():
     from semagentic.supervisor.backends import BACKEND_NAMES, DEFAULT_BACKEND
     from semagentic.supervisor.server import _build_backend
 
+    # Constructing a backend must not require what it will later run on:
+    # ``container`` builds on a machine with no Docker, and says so when a
+    # session actually tries to start.
     for name in BACKEND_NAMES:
-        if name == "container":
-            # Its launcher is the next piece of work; refusing to construct is
-            # the current, deliberate answer rather than an unknown name.
-            with pytest.raises(EigenError) as excinfo:
-                _build_backend(name)
-            assert "launcher" in str(excinfo.value)
-            continue
         assert _build_backend(name) is not None
 
     assert DEFAULT_BACKEND in BACKEND_NAMES

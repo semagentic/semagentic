@@ -36,6 +36,7 @@ from ..runtime.tools import ToolRegistry
 from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderError
 from ..secrets import get_secret, secret_name_from_env
 from . import default as gateway_default
+from .bind import resolve_bind_host
 from .proxy import GatewayProxy
 
 
@@ -354,7 +355,7 @@ class ToolChannel:
 def main() -> int:
     registry = gateway_default()
     sessions = _Sessions()
-    channel = ToolChannel(registry, sessions)
+    channel = ToolChannel(registry, sessions, host=resolve_bind_host())
     channel.start()
 
     for raw in sys.stdin:

@@ -36,8 +36,9 @@ class FakeGateway:
         self.sessions = []
         self.ended = 0
 
-    def start(self) -> None:
+    def start(self, bind_host: str = "127.0.0.1") -> None:
         self.started = True
+        self.bind_host = bind_host
 
     def get_endpoint(self, rid: int):
         # No socket behind it: these tests never make a tool call, and the
