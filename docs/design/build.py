@@ -2,7 +2,7 @@
 """Render semagentic-architecture.md to PDF.
 
     pip install --break-system-packages weasyprint markdown
-    python3 docs/build.py
+    python3 docs/design/build.py
 
 SVG figures are referenced relatively from the markdown and embedded as vectors.
 """

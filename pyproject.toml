@@ -11,10 +11,14 @@ requires-python = ">=3.9"
 license = { text = "MIT" }
 keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
 # Runtime dependency for keychain-backed API-key storage.
-# pywin32-ctypes backs keyring's Windows Credential Manager backend.
+# pywin32-ctypes backs keyring's Windows Credential Manager backend, and
+# keyrings.cryptfile the encrypted keyring file used on Linux. Both are the
+# store `semagentic.secrets` pins on that platform, so neither is optional
+# there: without it the process cannot read an API key at all.
 dependencies = [
 	"keyring>=25",
 	"pywin32-ctypes>=0.2.0; sys_platform == 'win32'",
+	"keyrings.cryptfile>=1.3.9; sys_platform == 'linux'",
 ]
 
 [project.scripts]

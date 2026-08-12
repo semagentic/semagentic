@@ -1,6 +1,6 @@
 # Copilot Instructions for semagentic
 
-Before making any changes, read [docs/semagentic-architecture.md](docs/semagentic-architecture.md) to understand the project structure, design goals, and boundaries.
+Before making any changes, read [docs/design/semagentic-architecture.md](docs/design/semagentic-architecture.md) to understand the project structure, design goals, and boundaries.
 
 Work in small, focused steps and prefer the smallest change that fixes the issue or satisfies the request. Keep edits consistent with the existing style, avoid unrelated refactors, and do not change public behavior unless the user asks for it.
 
@@ -9,6 +9,15 @@ When investigating a problem, focus on identifying and fixing the root cause. Av
 Comments and docstrings describe the code as it is. Do not explain how it used to work, what a change replaced, or why it is different from before — the code is the source of truth for the present, and git history is the record of how it got there. Explaining a constraint the code must satisfy is not history; narrating the edit that satisfied it is.
 
 When modifying code, check nearby tests first and add or update tests when behavior changes. Validate the touched area with the narrowest useful command or test before widening scope.
+
+Documentation is split by audience, and a change that outdates one of these updates it in the same step. Which one is decided by who reads it, not by which file you edited:
+
+- [docs/user/users.md](docs/user/users.md) — the user guide. Anything a user runs, sets, or reads: CLI flags, REPL commands, settings keys, environment variables, install and keychain setup, the error messages they will hit. Its environment-variable and settings tables claim to be complete, so a new variable or setting key that does not appear there makes the document wrong rather than merely thin.
+- [docs/design/designs.md](docs/design/designs.md) — the design guide, describing the mechanisms as built. Update it when you change one: a process boundary, how the secret store is chosen or unlocked, the split of tools across the gateway, the container launcher's invariants, what the logger redacts. It is for someone about to change this code, so record the constraint a mechanism satisfies, not the history of how it got there.
+- [README.md](README.md) — the front page, and deliberately shallow: pitch, requirements, install, usage, REPL commands, links out. Detail added here belongs in one of the guides with a link from here instead.
+- [docs/design/semagentic-architecture.md](docs/design/semagentic-architecture.md) — the design itself and the staged plan. Treat it as the user's document and change it only when asked. Its section numbers are cited from code comments and from the design guide, so renumbering breaks references far from the edit.
+
+A change can outdate more than one. Moving a setting from an environment variable into code, for instance, is a user-guide edit and a design-guide edit, and touches the README only if the README mentioned it.
 
 Honor the repo's line-ending policy at all times when generating or rewriting code. `.gitattributes` sets `* text=auto eol=lf`, so every text file in the working tree is LF, Windows included — the tree is copied into WSL and Linux images, where a CRLF shebang fails with `bad interpreter: /bin/bash^M`. Scripted whole-file rewrites are how this usually breaks: on Windows a text-mode write turns `\n` into `\r\n`. Rewrite files in binary mode, and never leave a file whose endings you changed as a side effect.
 
