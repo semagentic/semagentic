@@ -7,10 +7,12 @@ and stopping belong to the supervisor, whose handle is a different object on
 the other side of the boundary.
 
 It is built from an address and a session token, both of which the supervisor
-provides — as constructor arguments while the runtime is a process on this
-machine, and as ``GATEWAY_URL`` and ``SESSION_TOKEN`` in the environment once it
-is a container (architecture §4.3). Nothing else is needed, which is what lets
-the same class serve both.
+provides — as constructor arguments when the runtime is in its own process, and
+in the ``start_session`` frame when it is elsewhere. §4.3 puts them in the
+container's environment instead; sending them in the protocol is stronger,
+since the token then stays out of ``docker inspect`` and out of anything
+``Bash`` could read from ``env``. Nothing else is needed, which is what lets the
+same class serve both.
 
 The token is the whole of the runtime's claim to be a session. The gateway
 cannot see which process opened the connection and would be no safer if it
@@ -39,8 +41,8 @@ class GatewayEndpoint:
     """Everything a runtime needs to reach its gateway, and nothing more.
 
     Passed to a backend rather than a live link, because a runtime in a
-    container cannot be handed an object — it gets these four values in its
-    environment and builds its own link from them.
+    container cannot be handed an object — it gets these four values over its
+    stdin and builds its own link from them.
     """
 
     host: str

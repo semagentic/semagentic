@@ -51,18 +51,18 @@ Models are routed to a backend by name prefix:
 
 API keys are read from the OS keychain, not from config files or env vars.
 
-Local startup settings such as `PYTHON_KEYRING_BACKEND` are loaded from `.env.local` in the project root before the CLI imports the rest of the application.
+Local startup settings are loaded from `.env.local` in the project root before the CLI imports the rest of the application. See [Environment variables](#environment-variables) for the full list of what the code reads.
 
-To populate the keychain directly from `secrets.local`:
+To populate the keychain directly from `.secrets.local`:
 
 ```bash
-python tools/import_secrets_to_os_keychain.py --file secrets.local
+python tools/import_secrets_to_os_keychain.py --file .secrets.local
 ```
 
 Preview without writing:
 
 ```bash
-python tools/import_secrets_to_os_keychain.py --file secrets.local --dry-run
+python tools/import_secrets_to_os_keychain.py --file .secrets.local --dry-run
 ```
 
 ### Secret backends
@@ -160,7 +160,7 @@ python tools/import_secrets_to_os_keychain.py --dry-run
 python tools/import_secrets_to_os_keychain.py
 ```
 
-If the command is run from SSH or from a shell without access to the active graphical session, the Secret Service prompt may fail or be dismissed. Commands like `seahorse` will also fail with `cannot open display` in that case. If Linux keychain setup is not available on that machine, keep using `secrets.local` directly instead of the keychain import flow.
+If the command is run from SSH or from a shell without access to the active graphical session, the Secret Service prompt may fail or be dismissed. Commands like `seahorse` will also fail with `cannot open display` in that case. If Linux keychain setup is not available on that machine, use the `keyrings.cryptfile` backend described below; no component reads API keys from a file or the environment, so the keychain is the only place they can come from.
 
 ### Headless Linux (keyrings.cryptfile)
 
@@ -185,7 +185,7 @@ Expected output includes `CryptFileKeyring`.
 
 3. Put `PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring` in `.env.local` at the project root so the CLI and import script load it automatically.
 
-4. Import API keys from `secrets.local` into the encrypted keyring file:
+4. Import API keys from `.secrets.local` into the encrypted keyring file:
 
 ```bash
 python tools/import_secrets_to_os_keychain.py
@@ -209,12 +209,60 @@ To use Qwen via vLLM, point the OpenAI-compatible provider at your vLLM server a
 
 ```bash
 export OPENAI_BASE_URL=http://localhost:8000/v1
-python tools/import_secrets_to_os_keychain.py --file secrets.local
-python -m semagentic -m vllm/Qwen2.5-Coder-32B-Instruct
+python tools/import_secrets_to_os_keychain.py --file .secrets.local
+python -m semagentic -m vllm/Qwen2.5-Coder-32B-Instruct --runtime-backend subprocess
 ```
 
-The first command imports any API keys from `secrets.local` into the OS keychain once; after that, remove the source values.
-If `OPENAI_BASE_URL` is unset, `vllm/` models default to `http://localhost:8000/v1`.
+The first command imports any API keys from `.secrets.local` into the OS keychain once; after that, remove the source values.
+If `OPENAI_BASE_URL` is unset, `vllm/` models default to `http://localhost:8000/v1`, which is why a server on that port needs no export at all.
+
+`OPENAI_BASE_URL` is read in the agent runtime process, and the container backend starts that process with a scrubbed environment, so an exported value reaches it only under `--runtime-backend subprocess` or `local`. A vLLM server on the default port works under every backend, because the URL then comes from the built-in default rather than the environment. Either way the request itself is made by the gateway on this machine, so `localhost` means this machine and not the container.
+
+## Environment variables
+
+This is every variable the code reads. Anything not listed here has no effect.
+
+Values come from the process environment, and from `.env.local` in the directory the command is run from — the CLI and the import script load that file before importing the rest of the application, and a value already in the environment wins over the file. Each variable below names the process that reads it: the client CLI starts the supervisor, which starts the gateway and the agent runtime, and all three inherit the environment the CLI was given. The exception is the container backend, which passes none of it on (see the notes).
+
+### Where the runtime runs
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `AGENT_RUNTIME_BACKEND` | `container`, `subprocess`, `local` | `container` | Where the agent runtime runs: its own container, its own process on this machine, or inside the supervisor's process for debugging. `--runtime-backend` overrides it — the CLI writes the flag back into this variable. Any other value is rejected when the supervisor starts. |
+| `AGENT_RUNTIME_IMAGE` | a container image reference | `semagentic/runtime:dev` | The image the `container` backend runs. It must already exist locally: the supervisor inspects it first and reports the `build` command to run, rather than letting `docker` write pull progress into the stream the runtime protocol uses. |
+| `CONTAINER_CLI` | executable name or path of a Docker-compatible CLI | `docker` | The command used for `run`, `stop`, `image inspect` and `network inspect`, e.g. `podman`. |
+| `AGENT_RUNTIME_SOURCE` | a path to a `semagentic` package directory | unset | Development override: bind-mounts that directory read-only over the runtime source baked into the image, so a runtime edit is testable without a rebuild. Ignored by the other backends. |
+
+### Gateway
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `GATEWAY_BIND_HOST` | an IP address this machine holds | `127.0.0.1` | The address the tool gateway listens on. The supervisor sets it for the gateway process it starts — `127.0.0.1` for the `local` and `subprocess` backends, this machine's Docker bridge address for `container`, because a container's own `127.0.0.1` is the container. Setting it yourself therefore only affects a `semagentic.gateway.worker` started by hand. |
+| `GATEWAY_EGRESS_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty, which allows every host | The hosts the gateway will make outbound requests to. Every HTTP request the runtime makes goes through the gateway, provider API calls included, so a non-empty list must also name the provider hosts (`api.anthropic.com`, `api.openai.com`, a vLLM host) or the model becomes unreachable. Blank entries are ignored. |
+
+### Providers
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `OPENAI_BASE_URL` | base URL of an OpenAI-compatible API, including any `/v1` suffix | `https://api.openai.com/v1`, or `http://localhost:8000/v1` for `vllm/…` models | Where `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…` and `vllm/…` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
+| `ANTHROPIC_BASE_URL` | base URL of an Anthropic-compatible API | `https://api.anthropic.com` | Where `claude-*` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
+
+Ollama's address is not an environment variable: it is `ollama_base_url` in settings, defaulting to `http://localhost:11434`.
+
+### Logging and settings
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
+| `LOG_PATH` | path to a JSONL file | `logs/log.jsonl` under the writing process's working directory | Where that log file goes. Missing parent directories are created. |
+| `XDG_CONFIG_HOME` | a directory path | `~/.config` | User settings are read from `<dir>/semagentic/settings.json`, under project `.semagentic/settings.json` files in precedence. |
+| `PYTHON_KEYRING_BACKEND` | dotted class path of a `keyring` backend, e.g. `keyrings.cryptfile.cryptfile.CryptFileKeyring` | unset, so `keyring` auto-selects | Read by the `keyring` library rather than by this code, which is why it must be set before the process starts. It affects `KeyringSecret` only; `WindowsKeyringSecret` pins Credential Manager and ignores it. |
+
+### Notes
+
+The container backend passes none of the host environment to the runtime. The only variables set inside the container are `PYTHONUNBUFFERED=1` and `PYTHONDONTWRITEBYTECODE=1`, and neither is read by this code — they are Python's own, for a process whose stdout the supervisor reads a line at a time and whose root filesystem is read-only. The session token is not there either; it arrives in the `start_session` frame, so it stays out of `docker inspect` and out of anything `Bash` could read from `env`. This is what makes the provider base URLs above a `subprocess`/`local` setting in practice.
+
+API keys are not environment variables. The names in `.secrets.local` — `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `SERPAPI_API_KEY` — are read from that file by `tools/import_secrets_to_os_keychain.py` and stored in the OS keychain under the `semagentic` service. Nothing reads them from the environment at run time, and only the gateway process reads them from the keychain.
 
 ## REPL commands
 
