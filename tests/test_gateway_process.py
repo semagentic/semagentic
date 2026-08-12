@@ -231,6 +231,99 @@ def test_the_gateway_labels_each_hop_by_the_channel_it_arrived_on(monkeypatch, t
     assert all("src" not in (e["message"] or {}) for e in entries)
 
 
+def test_the_gateway_reports_whether_its_store_wants_a_passphrase(monkeypatch):
+    """The client asks rather than working it out, and this is the answer.
+
+    Deciding locally would mean importing the secret store into the client,
+    which is the process the §4.2 table says must never see one.
+    """
+    monkeypatch.setattr(worker_mod, "secret_store_needs_passphrase", lambda: True)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "needs_unlock"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"needed": True}
+
+
+def test_the_gateway_unlocks_its_keychain_from_the_control_channel(monkeypatch):
+    """The passphrase is collected where there is a terminal and spent here.
+
+    The gateway reads the keychain, so it is the process that must hold the
+    key to it — but it runs on a pipe and has nowhere to ask.
+    """
+    seen = []
+    monkeypatch.setattr(worker_mod, "unlock_secret_store", lambda p: seen.append(p))
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(
+        json.dumps({"rid": 1, "method": "unlock", "passphrase": "open sesame"}) + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == "unlocked"
+    assert seen == ["open sesame"]
+
+
+def test_a_rejected_passphrase_is_answered_not_fatal(monkeypatch):
+    """A typo must leave the gateway serving, so the client can ask again."""
+    def refuse(_passphrase):
+        raise SecretStoreError("keychain access failed: Incorrect Password")
+
+    monkeypatch.setattr(worker_mod, "unlock_secret_store", refuse)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(
+        json.dumps({"rid": 1, "method": "unlock", "passphrase": "wrong"}) + "\n"
+        + json.dumps({"rid": 2, "method": "ping"}) + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    first, second = [json.loads(line) for line in fake_out.getvalue().splitlines()]
+    assert first["ok"] is False
+    assert "Incorrect Password" in first["error"]
+    # Still answering on the same process, which is what makes a retry possible.
+    assert second["ok"] is True and second["result"] == "pong"
+
+
+def test_the_tool_channel_will_not_unlock_the_keychain():
+    """A sandbox must not be able to submit passphrases to the gateway.
+
+    Unlocking is the supervisor's route for the same reason registration is:
+    the pipe has one writer, and the socket serves whoever presents a token.
+    """
+    assert "unlock" not in worker_mod._TOOL_METHODS
+
+    sessions = worker_mod._Sessions()
+    sessions.register("s1", "t1")
+    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
+    channel.start()
+
+    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
+        frame = {"rid": 1, "method": "unlock", "session_id": "s1", "token": "t1",
+                 "passphrase": "open sesame"}
+        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+        reply = json.loads(conn.makefile("r", encoding="utf-8").readline())
+
+    assert reply["ok"] is False
+
+
 def test_the_tool_channel_will_not_register_a_session():
     """The boundary that makes the two routes worth having.
 

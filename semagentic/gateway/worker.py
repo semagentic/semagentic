@@ -34,7 +34,12 @@ from typing import IO, Optional
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderError
-from ..secrets import get_secret, secret_name_from_env
+from ..secrets import (
+    get_secret,
+    secret_name_from_env,
+    secret_store_needs_passphrase,
+    unlock_secret_store,
+)
 from . import default as gateway_default
 from .bind import resolve_bind_host
 from .proxy import GatewayProxy
@@ -377,6 +382,31 @@ def main() -> int:
             # Liveness only, so it is the one method that needs no session:
             # the supervisor asks it to decide whether this process came up.
             _emit({"rid": rid, "ok": True, "result": "pong"}, _SUPERVISOR)
+            continue
+
+        if method == "needs_unlock":
+            # Asked before the first session. The client cannot answer it
+            # itself without importing the secret store, and the §4.2 table
+            # says the client never sees one — so it asks the process that
+            # reads the store instead.
+            _emit(
+                {"rid": rid, "ok": True, "result": {"needed": secret_store_needs_passphrase()}},
+                _SUPERVISOR,
+            )
+            continue
+
+        if method == "unlock":
+            # The passphrase for a keychain file that is encrypted with it.
+            # Collected by the CLI, because that is the only process with a
+            # terminal to collect it on, and spent here, because this is the
+            # only process that reads the keychain. It travels on this channel
+            # rather than the socket for the same reason registration does:
+            # the supervisor is the pipe's only writer.
+            try:
+                unlock_secret_store(str(req.get("passphrase") or ""))
+                _emit({"rid": rid, "ok": True, "result": "unlocked"}, _SUPERVISOR)
+            except EigenError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
             continue
 
         if method == "endpoint":

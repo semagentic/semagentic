@@ -103,6 +103,38 @@ def test_session_tokens_never_reach_the_log(monkeypatch, tmp_path):
     assert entry["message"]["headers"]["Accept"] == "text/event-stream"
 
 
+def test_a_keychain_passphrase_never_reaches_the_log(monkeypatch, tmp_path):
+    """It crosses two hops to reach the gateway, and both of them log frames.
+
+    Worse than a leaked API key: the passphrase decrypts the store holding all
+    of them.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "ipc.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(log_path))
+    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+
+    logger.log_message(
+        "cli", "super",
+        {"rid": 1, "method": "unlock", "params": {"passphrase": "correct horse"}},
+        "send",
+    )
+    logger.log_message(
+        "super", "gate",
+        {"rid": 1, "method": "unlock", "passphrase": "correct horse"},
+        "send",
+    )
+
+    raw = log_path.read_text(encoding="utf-8")
+    assert "correct horse" not in raw
+
+    client_hop, gateway_hop = [json.loads(line) for line in raw.splitlines()]
+    assert client_hop["message"]["params"]["passphrase"] == "<redacted>"
+    assert gateway_hop["message"]["passphrase"] == "<redacted>"
+    # The frame is still recognisable as the unlock that happened.
+    assert gateway_hop["message"]["method"] == "unlock"
+
+
 def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
     # The caller is logging a live frame on its way to another process. A
     # scrub that mutated it in place would send "<redacted>" over the wire.

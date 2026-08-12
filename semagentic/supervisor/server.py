@@ -571,6 +571,16 @@ class Supervisor:
                         # reply, and a round trip per log line would put the
                         # log in the hot path of the thing it observes.
                         write_entry(params.get("entry") or {})
+                    elif method == "needs_unlock":
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"needed": self.gateway.needs_unlock(rid)}})
+                    elif method == "unlock":
+                        # Sent before the first session, once the gateway has
+                        # reported a locked keychain. Forwarded, not held: this
+                        # process has no use for the passphrase, and keeping one
+                        # would put a key to every secret in a process that
+                        # reads none.
+                        self.gateway.unlock(str(params.get("passphrase") or ""), rid)
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"unlocked": True}})
                     elif method == "start_session":
                         cfg = self._cfg_from_payload(params.get("config") or {})
                         self._start_session(cfg, rid)

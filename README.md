@@ -197,6 +197,14 @@ python tools/import_secrets_to_os_keychain.py
 python -m semagentic --model vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
 ```
 
+The keyring file is encrypted with the passphrase you set during the import, so something has to supply it. The CLI asks for it once at startup, before the first session, and forwards it to the gateway — the process that reads the keychain. The CLI does the asking because it is the only one of the three with a terminal; the gateway runs on a pipe.
+
+```
+Keychain passphrase:
+```
+
+You get three attempts. With no terminal attached — a piped one-shot, or a run under a service manager — the prompt is skipped rather than failing the run, because a session may never reach a secret at all; one that does reach a locked store fails there with the store's own error.
+
 To use Qwen via vLLM, point the OpenAI-compatible provider at your vLLM server and use a `vllm/` model prefix, for example:
 
 ```bash
