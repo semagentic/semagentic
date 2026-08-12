@@ -1,5 +1,9 @@
 # Semagentic
 
+<p align="center">
+  <img src="images/arch_drawing_exc.jpg" alt="Semagentic architecture" width="80%" />
+</p>
+
 A multi-agent harness where every agent runs inside a secure sandbox with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
 
 Each user runs many agents (a researcher, a code reviewer, a bookkeeper…), each scoped to a declared set of folders, tools, and credentials. The sandbox keeps an agent inside its workspace; a tool gateway controls which capabilities it can invoke; an egress proxy controls what can leave. No agent can reach another agent's files, secrets, or session. Credentials live outside every agent process and are never visible to model-authored code.
