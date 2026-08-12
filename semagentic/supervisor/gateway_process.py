@@ -144,6 +144,22 @@ class GatewayProcess:
             raise GatewayClientError("gateway reported no usable endpoint")
         return host, port
 
+    def needs_unlock(self, rid: int) -> bool:
+        """Whether the gateway's secret store is waiting for a passphrase."""
+        resp = self._call({"rid": rid, "method": "needs_unlock"})
+        self._raise_for_status(resp, "gateway would not report its keychain state")
+        return bool((resp.get("result") or {}).get("needed"))
+
+    def unlock(self, passphrase: str, rid: int) -> None:
+        """Hand the gateway the passphrase for a locked keychain file.
+
+        Passed through rather than used: this process reads no secret, and
+        keeps no copy of what unlocks one. The gateway either opens its store
+        with it or reports why it could not.
+        """
+        resp = self._call({"rid": rid, "method": "unlock", "passphrase": passphrase})
+        self._raise_for_status(resp, "gateway could not unlock the keychain")
+
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         """Tell the gateway a session exists, and what will prove it.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import API keys from a secrets.local file into the OS keychain.
+"""Import API keys from a .secrets.local file into the OS keychain.
 
 This script reads known Semagentic API key env vars and stores them using
 the keychain service/name mapping defined in semagentic.secrets.
@@ -53,12 +53,12 @@ def format_secret_store_error(error: SecretStoreError) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Import Semagentic API keys from secrets.local into OS keychain."
+        description="Import Semagentic API keys from .secrets.local into OS keychain."
     )
     parser.add_argument(
         "--file",
         default=".secrets.local",
-        help="Path to env file (default: secrets.local)",
+        help="Path to env file (default: .secrets.local)",
     )
     parser.add_argument(
         "--dry-run",

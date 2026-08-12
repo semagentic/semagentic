@@ -174,6 +174,7 @@ _SECRET_KEYS = {
     "apikey",
     "authorization",
     "x-api-key",
+    "passphrase",
     "password",
     "secret",
 }

@@ -1,7 +1,10 @@
 """CLI - interactive REPL and one-shot entrypoint.
 
 The CLI is a thin client: it launches the supervisor, receives serialized
-runtime events, and renders them. It does not touch long-lived credentials.
+runtime events, and renders them. It reads no long-lived credential. The one
+it handles is the keychain passphrase, which it collects because it is the
+only process here with a terminal, and forwards to the gateway without
+opening the store itself.
 """
 
 from __future__ import annotations
@@ -9,6 +12,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from dataclasses import asdict
+import getpass
 import json
 import os
 import subprocess
@@ -31,6 +35,11 @@ load_local_env_file()
 
 
 _USE_COLOR = sys.stdout.isatty()
+
+# How many times to re-ask for a keychain passphrase before giving up. A
+# mistyped one is ordinary; an unbounded loop in front of a store that will
+# never open is not.
+_UNLOCK_ATTEMPTS = 3
 
 
 def _c(code: str, s: str) -> str:
@@ -149,7 +158,49 @@ class SupervisorClient:
         if self.transport.is_open():
             return self.status()
         self.transport.open()
+        self._unlock_keychain()
         return self.request("start_session", {"config": asdict(cfg)})
+
+    def _unlock_keychain(self) -> None:
+        """Collect the keychain passphrase when the store is locked by one.
+
+        The gateway is the process that reads the keychain, but it runs on a
+        pipe with no terminal to ask on — and asking there would write the
+        prompt behind this process's own output, or read the answer off the
+        supervisor's control channel. This end has the terminal, so it asks
+        here, before the first session, and forwards the answer.
+
+        The passphrase stays in a local for the length of the call that
+        forwards it. This process keeps no copy and reads no secret with it.
+
+        Whether a passphrase is wanted at all is the gateway's answer, not a
+        guess made here: it is the process that opens the store, and asking it
+        is what keeps this one from importing the secret module to find out.
+        """
+        if not sys.stdin.isatty():
+            # No terminal, so there is nothing to ask on. Not an error: a
+            # session may never reach a secret at all, and refusing to start
+            # would fail every run that does not. One that does need a secret
+            # gets the store's own failure from the gateway that read it.
+            return
+        if not self.request("needs_unlock", {}).get("needed"):
+            return
+
+        for attempts_left in range(_UNLOCK_ATTEMPTS - 1, -1, -1):
+            try:
+                passphrase = getpass.getpass("Keychain passphrase: ")
+            except (EOFError, KeyboardInterrupt):
+                raise EigenError("keychain unlock cancelled")
+            try:
+                self.request("unlock", {"passphrase": passphrase})
+                return
+            except FatalError:
+                # The far end is dying, not disagreeing about the passphrase.
+                raise
+            except EigenError as e:
+                if attempts_left == 0:
+                    raise
+                print(RED(f"  {e}"), file=sys.stderr)
 
     def close(self) -> None:
         # The client's record of *receiving* the shutdown result is the one

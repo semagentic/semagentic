@@ -17,6 +17,7 @@ adding a platform does not change any call site.
 
 from __future__ import annotations
 
+import os
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -228,6 +229,67 @@ class WindowsKeyringSecret(KeyringSecret):
                 f"which exceeds the Windows Credential Manager limit of "
                 f"{WINDOWS_MAX_BLOB_BYTES} bytes"
             )
+
+
+def _encrypted_file_keyring() -> Optional[Any]:
+    """Return the active keyring backend if it is a passphrase-locked file.
+
+    Only the class is inspected. ``keyring_key`` is a property whose getter
+    unlocks the store, prompting for the passphrase on the way — so reading it
+    off the instance would be the very prompt callers use this to avoid.
+    """
+    if keyring is None:
+        return None
+    try:
+        backend = keyring.get_keyring()
+    except Exception:
+        # No usable backend is not an unlockable one either, and the callers
+        # here are asking a yes/no question during startup. Whatever is wrong
+        # surfaces with a better message on the first real read.
+        return None
+    if not hasattr(type(backend), "keyring_key"):
+        return None
+    return backend
+
+
+def secret_store_needs_passphrase() -> bool:
+    """Whether the active store is a keyring file waiting to be unlocked.
+
+    False when the file does not exist yet. Supplying a passphrase then creates
+    a new empty keyring rather than opening one, so that case belongs to
+    ``tools/import_secrets_to_os_keychain.py`` and not to a startup prompt.
+    """
+    backend = _encrypted_file_keyring()
+    if backend is None:
+        return False
+    try:
+        return os.path.exists(backend.file_path)
+    except Exception:
+        return False
+
+
+def unlock_secret_store(passphrase: str) -> None:
+    """Unlock the active keyring file so later reads do not prompt.
+
+    The passphrase is the key the store is encrypted with, so this both opens
+    it and checks it: ``keyring`` decrypts the file's reference entry and
+    raises when the result does not match. A caller that returns without an
+    exception has a store it can read.
+    """
+    backend = _encrypted_file_keyring()
+    if backend is None:
+        raise SecretStoreError("the active secret store does not take a passphrase")
+    try:
+        backend.keyring_key = passphrase
+    except SecretStoreError:
+        raise
+    except Exception as e:  # scoped to the keyring call — see KeyringSecret.get()
+        # Backends report this differently — "Incorrect Password" from the
+        # reference-entry check, "MAC check failed" from the AEAD tag — and a
+        # corrupt file is indistinguishable from a mistyped passphrase, since
+        # both are a decryption that did not verify. Say what is known, and
+        # keep the backend's own words for the case where it was not a typo.
+        raise SecretStoreError(f"the keychain did not open with that passphrase ({e})")
 
 
 def default_secret_backend() -> Secret:

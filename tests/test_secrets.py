@@ -39,6 +39,45 @@ class UnlockedEncryptedKeyring(FakeKeyring):
     keyring_key = b"unlocked"
 
 
+class FakeEncryptedKeyring(FakeKeyring):
+    """Stands in for the cryptfile backend: a file locked by a passphrase.
+
+    The ``keyring_key`` getter raises instead of returning a value, because on
+    the real backend reading it is what unlocks the store — and prompts for the
+    passphrase to do it. Anything that reads it fails this test loudly.
+    """
+
+    PASSPHRASE = "correct horse battery staple"
+
+    def __init__(self, file_path: str):
+        super().__init__()
+        self.file_path = file_path
+        self.unlocked = False
+
+    @property
+    def keyring_key(self):
+        raise AssertionError("reading keyring_key prompts; nothing may read it")
+
+    @keyring_key.setter
+    def keyring_key(self, value):
+        # The messages the real backend raises, which callers match on.
+        if not value.strip():
+            raise ValueError("Invalid blank password")
+        if value != self.PASSPHRASE:
+            raise ValueError("Incorrect Password")
+        self.unlocked = True
+
+
+class FakeKeyringModule:
+    """The one part of the ``keyring`` module that ``secrets`` reaches for."""
+
+    def __init__(self, backend):
+        self._backend = backend
+
+    def get_keyring(self):
+        return self._backend
+
+
 def _swap_keyring():
     """Install a fake keyring module and a backend that reads from it.
 
@@ -226,6 +265,100 @@ def test_windows_backend_resolution_fails_loudly_without_backend():
         secrets_mod.keyring = old_keyring
 
 
+def _swap_keyring_module(backend):
+    """Install a stand-in for the ``keyring`` module and return the old one."""
+    old = secrets_mod.keyring
+    secrets_mod.keyring = FakeKeyringModule(backend)
+    return old
+
+
+def test_a_store_with_no_passphrase_is_not_asked_for_one():
+    old = _swap_keyring_module(FakeKeyring())
+    try:
+        assert secrets_mod.secret_store_needs_passphrase() is False
+    finally:
+        secrets_mod.keyring = old
+
+
+def test_a_locked_keyring_file_needs_a_passphrase():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        with open(path, "wb") as fh:
+            fh.write(b"encrypted")
+        old = _swap_keyring_module(FakeEncryptedKeyring(path))
+        try:
+            assert secrets_mod.secret_store_needs_passphrase() is True
+        finally:
+            secrets_mod.keyring = old
+
+
+def test_a_keyring_file_that_does_not_exist_yet_is_not_unlocked_at_startup():
+    """Supplying a passphrase would create an empty store, not open one.
+
+    Populating the keychain is the import tool's job, and a prompt here would
+    silently make a second, empty keyring out of a first-run typo.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = os.path.join(tmp, "cryptfile_pass.cfg")
+        old = _swap_keyring_module(FakeEncryptedKeyring(missing))
+        try:
+            assert secrets_mod.secret_store_needs_passphrase() is False
+        finally:
+            secrets_mod.keyring = old
+
+
+def test_unlocking_opens_the_store_without_reading_the_locked_property():
+    backend = FakeEncryptedKeyring("/nonexistent")
+    old = _swap_keyring_module(backend)
+    try:
+        secrets_mod.unlock_secret_store(FakeEncryptedKeyring.PASSPHRASE)
+        assert backend.unlocked is True
+    finally:
+        secrets_mod.keyring = old
+
+
+def test_a_wrong_passphrase_raises_secret_store_error():
+    backend = FakeEncryptedKeyring("/nonexistent")
+    old = _swap_keyring_module(backend)
+    try:
+        secrets_mod.unlock_secret_store("wrong")
+    except secrets_mod.SecretStoreError as e:
+        # Plain language first, then the backend's own words for a failure
+        # that was not a typo.
+        assert "did not open with that passphrase" in str(e)
+        assert "Incorrect Password" in str(e)
+        assert backend.unlocked is False
+    else:
+        raise AssertionError("expected SecretStoreError")
+    finally:
+        secrets_mod.keyring = old
+
+
+def test_a_blank_passphrase_is_refused():
+    backend = FakeEncryptedKeyring("/nonexistent")
+    old = _swap_keyring_module(backend)
+    try:
+        secrets_mod.unlock_secret_store("")
+    except secrets_mod.SecretStoreError as e:
+        assert "blank password" in str(e)
+    else:
+        raise AssertionError("expected SecretStoreError")
+    finally:
+        secrets_mod.keyring = old
+
+
+def test_unlocking_a_store_that_takes_no_passphrase_is_an_error():
+    old = _swap_keyring_module(FakeKeyring())
+    try:
+        secrets_mod.unlock_secret_store("anything")
+    except secrets_mod.SecretStoreError as e:
+        assert "does not take a passphrase" in str(e)
+    else:
+        raise AssertionError("expected SecretStoreError")
+    finally:
+        secrets_mod.keyring = old
+
+
 if __name__ == "__main__":
     test_provider_kind_credential_flags()
     test_appconfig_does_not_load_dotenv_secrets()
@@ -237,4 +370,11 @@ if __name__ == "__main__":
     test_windows_backend_rejects_oversized_secret()
     test_windows_backend_errors_carry_setup_hint()
     test_windows_backend_resolution_fails_loudly_without_backend()
+    test_a_store_with_no_passphrase_is_not_asked_for_one()
+    test_a_locked_keyring_file_needs_a_passphrase()
+    test_a_keyring_file_that_does_not_exist_yet_is_not_unlocked_at_startup()
+    test_unlocking_opens_the_store_without_reading_the_locked_property()
+    test_a_wrong_passphrase_raises_secret_store_error()
+    test_a_blank_passphrase_is_refused()
+    test_unlocking_a_store_that_takes_no_passphrase_is_an_error()
     print("all tests passed")
