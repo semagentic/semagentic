@@ -1,0 +1,422 @@
+# Semagentic user guide
+
+Everything needed to install Semagentic, give it credentials, and run it. For how
+the pieces work internally, see [designs.md](../design/designs.md); for the design
+itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
+
+- [Requirements](#requirements)
+- [Install](#install)
+- [API keys](#api-keys)
+- [Where secrets are stored](#where-secrets-are-stored)
+- [Running](#running)
+- [Models and providers](#models-and-providers)
+- [Where the agent runtime runs](#where-the-agent-runtime-runs)
+- [Permissions and the workspace](#permissions-and-the-workspace)
+- [Settings](#settings)
+- [Environment variables](#environment-variables)
+- [Logs](#logs)
+- [Troubleshooting](#troubleshooting)
+
+## Requirements
+
+| | |
+| --- | --- |
+| Python | 3.9 or newer |
+| Packages | `keyring`, plus one platform backend: `pywin32-ctypes` on Windows, `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
+| Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Needed only for the default `container` runtime backend; `--runtime-backend subprocess` needs none. |
+| A model to talk to | An Anthropic or OpenAI API key, an [Ollama](https://ollama.com) install, or an OpenAI-compatible server such as vLLM. |
+
+The agent runtime itself imports nothing outside the standard library, which is
+why its container image has no `pip install` step. The dependencies above are for
+the processes that stay on your machine.
+
+## Install
+
+```bash
+git clone <this repo>
+cd semagentic
+python -m venv .venv && source .venv/bin/activate   # .venv\Scripts\activate on Windows
+pip install -e .        # provides a `semagentic` command
+```
+
+`pip install -r requirements.txt` installs the same runtime dependencies without
+installing the package itself; `python -m semagentic` then runs it from the source
+tree.
+
+The default runtime backend needs the agent runtime image built once:
+
+```bash
+docker build -t semagentic/runtime:dev .
+```
+
+The image is not pulled from a registry. If it is missing, the session fails at
+startup with the `docker build` command to run — the supervisor checks for the
+image before starting the container, so a missing image is a plain error message
+rather than pull progress written into the runtime's protocol stream.
+
+## API keys
+
+Semagentic reads API keys from the OS keychain only. No component reads them from
+a config file, a `.env` file, or the environment, so the keychain is the only
+place a key can come from.
+
+Keys are put there once, with the import script. Copy `.secrets.local.example` to
+`.secrets.local`, fill in the keys you have, then:
+
+```bash
+python tools/import_secrets_to_os_keychain.py --dry-run   # preview
+python tools/import_secrets_to_os_keychain.py             # write
+```
+
+Delete the values from `.secrets.local` afterwards; nothing reads that file again.
+It is in `.gitignore`, but the keychain is the store, not the file.
+
+The recognized names, and the keychain entry each becomes under the `semagentic`
+service:
+
+| In `.secrets.local` | Keychain entry | Used for |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
+| `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…` models |
+| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
+| `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
+| `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
+
+The search keys are optional. WebSearch falls back to keyless DuckDuckGo HTML
+when none is present.
+
+## Where secrets are stored
+
+The store is chosen by platform, in code. There is nothing to configure.
+
+| Platform | Store | Notes |
+| --- | --- | --- |
+| Windows | Credential Manager | Unlocked with your interactive session, so no prompt. There is no headless story: the account must be logged in. |
+| macOS | login Keychain | Whichever backend `keyring` selects, which on macOS is the Keychain. |
+| Linux | encrypted keyring file | `keyrings.cryptfile`, a file encrypted with a passphrase you choose. Works over SSH and on a headless server. |
+
+Linux uses the encrypted file everywhere, desktop included, because Secret Service
+needs a D-Bus session and a running keyring daemon that an SSH login or a
+scheduled job does not have. Pinning one store also means a session cannot write a
+key into one store and read from another.
+
+To use a store not listed here, set `PYTHON_KEYRING_BACKEND` to a `keyring`
+backend's dotted class path before the process starts, and `keyring`'s own
+selection is used instead. Windows is the exception: Credential Manager stays
+pinned there, so a misconfigured environment fails loudly rather than quietly
+writing API keys somewhere else.
+
+### The keychain passphrase (Linux)
+
+The encrypted keyring file is locked with the passphrase you set during the first
+import. Something has to supply it, so the CLI asks once at startup, before the
+first session:
+
+```
+Keychain passphrase:
+```
+
+You get three attempts. The CLI does the asking because it is the only process
+here with a terminal — the gateway, which is the process that actually reads the
+keychain, runs on a pipe. The CLI forwards the answer and keeps no copy.
+
+With no terminal attached — a piped one-shot, or a run under a service manager —
+the prompt is skipped rather than failing the run, because a session may never
+reach a secret at all. A session that does then reach a locked store is on its
+own: `keyrings.cryptfile` asks for the passphrase itself, and in a process with
+no terminal that question has nowhere to go — expect a failed read or a stalled
+one, not a clean error. Unlock from a terminal, or use a model that needs no key
+(a local Ollama one) in runs that cannot be answered.
+
+### Windows setup
+
+Secrets go into Credential Manager under the `semagentic` service. `pywin32-ctypes`
+provides the Win32 bindings and installs with the project dependencies.
+
+Confirm the backend is available:
+
+```powershell
+python -c "from keyring.backends import Windows; print(Windows.WinVaultKeyring.viable)"
+```
+
+`True` means it is ready. `False` means `pip install pywin32-ctypes`.
+
+Then import as above. To inspect or remove entries by hand, open **Control Panel →
+Credential Manager → Windows Credentials** and look for targets named
+`semagentic:<secret_name>`, for example `semagentic:anthropic_api_key`.
+
+Credential Manager caps a credential blob at 2560 bytes. Semagentic checks the
+size before writing and names the secret in the error, rather than surfacing an
+opaque Win32 failure.
+
+## Running
+
+Interactive REPL:
+
+```bash
+python -m semagentic --model qwen3.5
+```
+
+One-shot — run a single turn and exit:
+
+```bash
+python -m semagentic -m qwen3.5 -p "list the python files here and summarize agent.py"
+```
+
+Installed as a package, `semagentic` is the same entry point as `python -m semagentic`.
+
+### Command-line flags
+
+| Flag | Meaning |
+| --- | --- |
+| `-p`, `--prompt TEXT` | Run one turn non-interactively and exit. |
+| `-m`, `--model ID` | Model id; the provider is routed from its prefix. |
+| `--cli` | Force the interactive REPL. It is the default. |
+| `--permissions {ask,auto,plan}` | Permission mode for this run. |
+| `-C`, `--cwd DIR` | Working directory, which is also the sandbox root. |
+| `--max-tokens N` | Max output tokens per turn. |
+| `--thinking-budget N` | Enable extended thinking with this token budget. |
+| `--runtime-backend {container,subprocess,local}` | Where the agent runtime runs. |
+| `--version` | Print the version and exit. |
+
+### REPL commands
+
+```
+/help                 show help
+/model [id]           show or switch model (re-routes the provider)
+/provider             show the active provider and model
+/models               list models the active provider offers
+/tools                list registered tools
+/permissions [mode]   ask (approve mutations) / auto / plan (read-only)
+/history  /clear      inspect or reset conversation
+/quit, /exit          leave the REPL
+! <command>           run a shell command directly (no model round-trip)
+```
+
+### Tools the model can call
+
+Workspace tools run inside the agent runtime and are confined to the working
+directory: `Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`.
+
+Credentialed tools run in the gateway process, which is the only process holding
+your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
+executes them.
+
+`WebSearch` takes `engine=auto` by default and falls back across Tavily, Brave,
+SerpAPI, and keyless DuckDuckGo HTML, using whichever keys are in the keychain.
+Its result names the engine that answered:
+
+```text
+Source: DuckDuckGo (web search)
+
+1. Title (https://example.com)
+  Snippet text...
+
+2. Another Title (https://example.org)
+  Snippet text...
+```
+
+## Models and providers
+
+A model id routes to a provider by prefix:
+
+| Prefix | Provider | Credential |
+| --- | --- | --- |
+| `claude-*` | Anthropic | `anthropic_api_key` |
+| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` | OpenAI-compatible API | `openai_api_key` |
+| `ollama/…`, `qwen*`, `qwq-*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*` | local Ollama | none |
+| anything else | local Ollama | none |
+
+Anything unrecognized is treated as a local Ollama tag, which is what makes
+`codellama:13b` work without a prefix. Ollama's address is a setting rather than
+an environment variable: `ollama_base_url`, defaulting to `http://localhost:11434`.
+
+### Local models on vLLM
+
+Use a `vllm/` prefix and point the OpenAI-compatible provider at your server:
+
+```bash
+export OPENAI_BASE_URL=http://localhost:8000/v1
+python -m semagentic -m vllm/Qwen2.5-Coder-32B-Instruct --runtime-backend subprocess
+```
+
+If `OPENAI_BASE_URL` is unset, `vllm/` models default to `http://localhost:8000/v1`,
+so a server on that port needs no export at all.
+
+`OPENAI_BASE_URL` is read in the agent runtime process, and the container backend
+starts that process with a scrubbed environment, so an exported value reaches it
+only under `--runtime-backend subprocess` or `local`. A vLLM server on the default
+port works under every backend, because the URL then comes from the built-in
+default. Either way the request is made by the gateway on this machine, so
+`localhost` means this machine and not the container.
+
+`sh/serve_qwen3_6_35b.sh` is a worked example of the vLLM side: a `docker run` of
+`vllm/vllm-openai` serving an NVFP4 Qwen on port 8000, with the tool-call and
+reasoning parsers set.
+
+## Where the agent runtime runs
+
+`--runtime-backend`, or `AGENT_RUNTIME_BACKEND`:
+
+| Backend | What it is | Use it when |
+| --- | --- | --- |
+| `container` (default) | The runtime in its own container: read-only root filesystem, all capabilities dropped, one bind mount at `/workspace`, running as your uid. | Normally. This is the isolation the design targets. |
+| `subprocess` | The runtime in its own process on this machine. A real process boundary, no container isolation. | No container runtime installed, or the runtime needs host state such as `OPENAI_BASE_URL`. |
+| `local` | The runtime inside the supervisor's own process. | Debugging and parity tests. |
+
+The container never receives a secret. The session token arrives in the
+`start_session` frame over stdin, so it appears neither in `docker inspect` nor in
+anything `Bash` could read from `env`.
+
+## Permissions and the workspace
+
+File tools are confined to the working directory, set by `-C/--cwd`. Paths that
+resolve outside it are rejected.
+
+| Mode | Behavior |
+| --- | --- |
+| `ask` (default) | Mutating tools — `Write`, `Edit`, `Bash` — pause for approval. Shell commands that look destructive are flagged in the prompt. |
+| `auto` | Approve everything. |
+| `plan` | Read-only; mutations are refused. |
+
+## Settings
+
+Settings are read from JSON files, resolved in this order, highest first:
+
+1. Command-line flags
+2. `.semagentic/settings.json` in the working directory, then each parent directory — nearest wins
+3. `~/.config/semagentic/settings.json` (or `$XDG_CONFIG_HOME/semagentic/settings.json`)
+4. Compiled-in defaults
+
+API keys are never read from these files.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `model` | `claude-sonnet-5` | Model id; routes the provider by prefix. |
+| `max_tokens` | `8192` | Max output tokens per turn. |
+| `permissions` | `ask` | `ask`, `auto`, or `plan`. |
+| `system_prompt` | `""` | Extra text appended to the base system prompt. |
+| `thinking_budget` | unset | Extended thinking budget, in tokens. |
+| `temperature` | unset | Sampling temperature; unset leaves it to the provider. |
+| `max_iterations` | `200` | Tool-call rounds in a single turn before the loop stops. |
+| `context_management` | `auto` | `auto` compacts old history when it grows too large; `off` disables it. |
+| `max_history_messages` | `80` | Messages kept before compaction. |
+| `max_history_chars` | `120000` | Characters kept before compaction. |
+| `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
+| `allowed_tools` | unset | If set, only these tool names are offered to the model. |
+| `disallowed_tools` | unset | Tool names withheld from the model. |
+| `ollama_base_url` | `http://localhost:11434` | Where Ollama models are reached. |
+| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
+
+Example `.semagentic/settings.json`:
+
+```json
+{
+  "context_management": "auto",
+  "max_history_messages": 80,
+  "max_history_chars": 120000,
+  "context_overflow_retries": 2
+}
+```
+
+## Environment variables
+
+This is every variable the code reads. Anything not listed here has no effect.
+
+Values come from the process environment, and from `.env.local` in the directory
+the command is run from — the CLI and the import script load that file before
+importing the rest of the application, and a value already in the environment wins
+over the file. Each variable below names the process that reads it: the client CLI
+starts the supervisor, which starts the gateway and the agent runtime, and all
+three inherit the environment the CLI was given. The exception is the container
+backend, which passes none of it on (see the notes).
+
+### Where the runtime runs
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `AGENT_RUNTIME_BACKEND` | `container`, `subprocess`, `local` | `container` | Where the agent runtime runs. `--runtime-backend` overrides it — the CLI writes the flag back into this variable. Any other value is rejected when the supervisor starts. |
+| `AGENT_RUNTIME_IMAGE` | a container image reference | `semagentic/runtime:dev` | The image the `container` backend runs. It must already exist locally: the supervisor inspects it first and reports the `build` command to run, rather than letting `docker` write pull progress into the stream the runtime protocol uses. |
+| `CONTAINER_CLI` | executable name or path of a Docker-compatible CLI | `docker` | The command used for `run`, `stop`, `image inspect` and `network inspect`, e.g. `podman`. |
+| `AGENT_RUNTIME_SOURCE` | a path to a `semagentic` package directory | unset | Development override: bind-mounts that directory read-only over the runtime source baked into the image, so a runtime edit is testable without a rebuild. Ignored by the other backends. |
+
+### Gateway
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `GATEWAY_BIND_HOST` | an IP address this machine holds | `127.0.0.1` | The address the tool gateway listens on. The supervisor sets it for the gateway process it starts — `127.0.0.1` for the `local` and `subprocess` backends, this machine's Docker bridge address for `container`, because a container's own `127.0.0.1` is the container. Setting it yourself therefore only affects a `semagentic.gateway.worker` started by hand. |
+| `GATEWAY_EGRESS_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty, which allows every host | The hosts the gateway will make outbound requests to. Every HTTP request the runtime makes goes through the gateway, provider API calls included, so a non-empty list must also name the provider hosts (`api.anthropic.com`, `api.openai.com`, a vLLM host) or the model becomes unreachable. Blank entries are ignored. |
+
+### Providers
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `OPENAI_BASE_URL` | base URL of an OpenAI-compatible API, including any `/v1` suffix | `https://api.openai.com/v1`, or `http://localhost:8000/v1` for `vllm/…` models | Where `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…` and `vllm/…` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
+| `ANTHROPIC_BASE_URL` | base URL of an Anthropic-compatible API | `https://api.anthropic.com` | Where `claude-*` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
+
+### Secrets, logging and settings
+
+| Variable | Allowed values | Default | Meaning |
+| --- | --- | --- | --- |
+| `PYTHON_KEYRING_BACKEND` | dotted class path of a `keyring` backend | unset | `keyring`'s own variable, read by that library rather than by this code, which is why it must be set before the process starts. Setting it hands the store choice back to `keyring` instead of the platform default pinned here. Ignored on Windows, where Credential Manager stays pinned. |
+| `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
+| `LOG_PATH` | path to a JSONL file | `logs/log.jsonl` under the writing process's working directory | Where that log file goes. Missing parent directories are created. |
+| `XDG_CONFIG_HOME` | a directory path | `~/.config` | User settings are read from `<dir>/semagentic/settings.json`, under project `.semagentic/settings.json` files in precedence. |
+
+### Notes
+
+The container backend passes none of the host environment to the runtime. The only
+variables set inside the container are `PYTHONUNBUFFERED=1` and
+`PYTHONDONTWRITEBYTECODE=1`, and neither is read by this code — they are Python's
+own, for a process whose stdout the supervisor reads a line at a time and whose
+root filesystem is read-only. The session token is not there either; it arrives in
+the `start_session` frame. This is what makes the provider base URLs above a
+`subprocess`/`local` setting in practice.
+
+API keys are not environment variables. The names in `.secrets.local` are read
+from that file by `tools/import_secrets_to_os_keychain.py` and stored in the OS
+keychain. Nothing reads them from the environment at run time, and only the
+gateway process reads them from the keychain.
+
+`.env.local` is for these startup variables only. Nothing loads a secret from it.
+
+## Logs
+
+One JSONL file per session's processes, written only by the supervisor, at
+`logs/log.jsonl` under the directory the command was run from. `LOG_PATH` moves
+it; `LOG_OUTPUT_TYPE=none` stops it being written.
+
+Every entry passes through a redactor first: fields named `token`, `session_token`,
+`api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are
+replaced with `<redacted>`, so a log handed to someone else carries no credential.
+
+To read a log as a spreadsheet, where each turn's messages are grouped by `rid`
+and request/response pairs fold into one row with their latency:
+
+```bash
+python tools/log_to_csv.py logs/log.jsonl -o session.csv
+```
+
+## Troubleshooting
+
+**`keyring is not installed for /path/to/python`** — the dependencies went into a
+different interpreter than the one running Semagentic. The message names both;
+install into the one it names.
+
+**`keychain access failed: ...` on Linux** — the encrypted keyring file did not
+open. A wrong passphrase and a corrupt file look the same to the decryption, so
+the error keeps the backend's own words. If you have forgotten the passphrase,
+delete `~/.local/share/python_keyring/cryptfile_pass.cfg` and re-import.
+
+**The passphrase prompt never appears** — it is skipped when stdin is not a
+terminal, and when the keyring file does not exist yet. Run the import script
+first; it is what creates the store.
+
+**`the agent runtime image 'semagentic/runtime:dev' is not built`** — run the
+`docker build` command in the error, or use `--runtime-backend subprocess`.
+
+**`'docker' is not installed`** — install a container runtime, name a different
+one with `CONTAINER_CLI`, or run with `--runtime-backend subprocess`.
+
+**The model is unreachable with an allowlist set** — `GATEWAY_EGRESS_ALLOWLIST`
+covers provider traffic too. Add the provider host to it.

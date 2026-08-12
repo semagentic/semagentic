@@ -3,12 +3,14 @@
 API keys live in the OS keychain rather than env vars. This module provides a
 small wrapper around ``keyring``.
 
-Two backends implement the same :class:`Secret` contract:
+Three backends implement the same :class:`Secret` contract:
 
 * :class:`KeyringSecret` - delegates to whichever backend ``keyring`` selects
-  (Secret Service / gnome-keyring on Linux, Keychain on macOS).
+  (Keychain on macOS, Secret Service where one is reachable).
 * :class:`WindowsKeyringSecret` - pins ``keyring``'s Windows Credential Manager
   backend instead of relying on ``keyring``'s auto-selection.
+* :class:`CryptFileKeyringSecret` - pins the passphrase-encrypted keyring file,
+  the store used on Linux.
 
 :func:`default_secret_backend` picks between them by platform. Callers only ever
 use the module-level helpers (:func:`get_secret`, :func:`set_secret`, ...), so
@@ -42,6 +44,11 @@ except ImportError as e:  # pragma: no cover - dependency missing is a setup bug
 
 
 SERVICE_NAME = "semagentic"
+
+# ``keyring``'s own variable, read by the library at import time. This module
+# never sets it; it only checks whether the user did, in which case
+# ``keyring``'s selection stands and no backend is pinned here.
+KEYRING_BACKEND_ENV = "PYTHON_KEYRING_BACKEND"
 
 # Central registry of secret names used by the keychain backend.
 # The keys are the environment variable names used by the app, and the values
@@ -90,6 +97,14 @@ class Secret(ABC):
         except SecretStoreError:
             return False
 
+    def keyring_backend(self) -> Optional[Any]:
+        """The ``keyring`` store this backend reads, when there is one.
+
+        ``None`` for an implementation that is not backed by ``keyring`` at
+        all, which the passphrase helpers below read as "nothing to unlock".
+        """
+        return None
+
 
 def _get_keyring():
     if keyring is None:
@@ -134,6 +149,14 @@ class KeyringSecret(Secret):
             return self._keyring_backend
         # The keyring module itself proxies to its auto-selected backend.
         return _get_keyring()
+
+    def keyring_backend(self) -> Optional[Any]:
+        kr = self._resolve_keyring()
+        # The ``keyring`` module is a proxy in front of the backend it selected,
+        # and reaching the backend itself takes the extra hop. A subclass that
+        # pins one has resolved to the store already.
+        get_keyring = getattr(kr, "get_keyring", None)
+        return get_keyring() if get_keyring is not None else kr
 
     def _check_value(self, secret_name: str, value: str) -> None:
         """Hook for backends with storage limits. Base imposes none."""
@@ -231,21 +254,66 @@ class WindowsKeyringSecret(KeyringSecret):
             )
 
 
+CRYPTFILE_BACKEND_HINT = (
+    "The encrypted keyring file backend is unavailable. Install it with "
+    "`pip install keyrings.cryptfile`, or name another keyring backend in "
+    f"{KEYRING_BACKEND_ENV} before starting the process."
+)
+
+
+def _load_crypt_file_keyring() -> Any:
+    """Return a CryptFileKeyring instance, or raise SecretStoreError."""
+    _get_keyring()  # surface "keyring is not installed" first
+    try:
+        from keyrings.cryptfile.cryptfile import CryptFileKeyring
+    except ImportError as e:
+        raise SecretStoreError(f"{CRYPTFILE_BACKEND_HINT}\n({e})") from e
+    return CryptFileKeyring()
+
+
+class CryptFileKeyringSecret(KeyringSecret):
+    """Secret backend pinned to a passphrase-encrypted keyring file.
+
+    Linux is the platform with no keychain that is reachable everywhere the
+    engine runs: Secret Service needs a D-Bus session and a running daemon,
+    which an SSH login, a container, or a scheduled job on a shared server does
+    not have. An encrypted file has none of those requirements, so the same
+    install works on a desktop and on a headless machine.
+
+    Pinning it also means the store a Linux machine uses is a property of this
+    code rather than of what ``keyring`` happened to find, which is what keeps
+    a session from writing keys into one store and reading from another.
+
+    No ``error_hint``, unlike the Windows backend: once the file is in use, a
+    failed read is a passphrase that did not decrypt it, not a backend that is
+    missing. The missing-backend case raises with the hint at resolution.
+    """
+
+    def _resolve_keyring(self) -> Any:
+        if self._keyring_backend is None:
+            self._keyring_backend = _load_crypt_file_keyring()
+        return self._keyring_backend
+
+
 def _encrypted_file_keyring() -> Optional[Any]:
     """Return the active keyring backend if it is a passphrase-locked file.
+
+    The store is the active backend's, not whichever one ``keyring`` would
+    select: those differ whenever a backend is pinned, and unlocking anything
+    other than the store the session reads leaves it locked.
 
     Only the class is inspected. ``keyring_key`` is a property whose getter
     unlocks the store, prompting for the passphrase on the way — so reading it
     off the instance would be the very prompt callers use this to avoid.
     """
-    if keyring is None:
-        return None
     try:
-        backend = keyring.get_keyring()
+        backend = _secret_backend.keyring_backend()
     except Exception:
         # No usable backend is not an unlockable one either, and the callers
         # here are asking a yes/no question during startup. Whatever is wrong
         # surfaces with a better message on the first real read.
+        return None
+    if backend is None:
         return None
     if not hasattr(type(backend), "keyring_key"):
         return None
@@ -293,9 +361,19 @@ def unlock_secret_store(passphrase: str) -> None:
 
 
 def default_secret_backend() -> Secret:
-    """Return the secret backend appropriate for the current platform."""
+    """Return the secret backend appropriate for the current platform.
+
+    Windows and Linux pin a store; macOS takes ``keyring``'s own choice, which
+    is the login Keychain. Setting ``PYTHON_KEYRING_BACKEND`` hands the choice
+    back to ``keyring`` on every platform but Windows, where writing API keys
+    to some other store is the failure the pin exists to prevent.
+    """
     if sys.platform == "win32":
         return WindowsKeyringSecret()
+    if os.environ.get(KEYRING_BACKEND_ENV, "").strip():
+        return KeyringSecret()
+    if sys.platform.startswith("linux"):
+        return CryptFileKeyringSecret()
     return KeyringSecret()
 
 

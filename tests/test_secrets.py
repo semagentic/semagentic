@@ -183,19 +183,58 @@ def test_unlocked_encrypted_backend_missing_secret_is_not_error():
         secrets_mod.keyring = old_keyring
 
 
-def test_default_backend_is_windows_on_win32():
+def test_each_platform_gets_its_own_store():
     old_platform = sys.platform
+    previous = os.environ.pop(secrets_mod.KEYRING_BACKEND_ENV, None)
     try:
         sys.platform = "win32"
         assert isinstance(
             secrets_mod.default_secret_backend(), secrets_mod.WindowsKeyringSecret
         )
         sys.platform = "linux"
+        assert isinstance(
+            secrets_mod.default_secret_backend(), secrets_mod.CryptFileKeyringSecret
+        )
+        sys.platform = "darwin"
         backend = secrets_mod.default_secret_backend()
-        assert isinstance(backend, secrets_mod.KeyringSecret)
-        assert not isinstance(backend, secrets_mod.WindowsKeyringSecret)
+        assert type(backend) is secrets_mod.KeyringSecret
     finally:
+        if previous is not None:
+            os.environ[secrets_mod.KEYRING_BACKEND_ENV] = previous
         sys.platform = old_platform
+
+
+def test_naming_a_keyring_backend_hands_the_choice_back_to_keyring():
+    """PYTHON_KEYRING_BACKEND is the escape hatch to a store not pinned here."""
+    old_platform = sys.platform
+    previous = os.environ.get(secrets_mod.KEYRING_BACKEND_ENV)
+    try:
+        os.environ[secrets_mod.KEYRING_BACKEND_ENV] = "keyring.backends.null.Keyring"
+        sys.platform = "linux"
+        assert type(secrets_mod.default_secret_backend()) is secrets_mod.KeyringSecret
+        # Windows is the exception: writing API keys to whatever store the
+        # variable names is the failure the pin is there to prevent.
+        sys.platform = "win32"
+        assert isinstance(
+            secrets_mod.default_secret_backend(), secrets_mod.WindowsKeyringSecret
+        )
+    finally:
+        if previous is None:
+            os.environ.pop(secrets_mod.KEYRING_BACKEND_ENV, None)
+        else:
+            os.environ[secrets_mod.KEYRING_BACKEND_ENV] = previous
+        sys.platform = old_platform
+
+
+def test_the_linux_store_is_resolved_lazily():
+    """Constructing the backend must not touch the keyring file.
+
+    ``default_secret_backend()`` runs at import, in every process that imports
+    the module. Resolving there would open — or create — the user's store as a
+    side effect of an import that may never read a secret.
+    """
+    backend = secrets_mod.CryptFileKeyringSecret()
+    assert backend._keyring_backend is None
 
 
 def test_windows_backend_honours_the_same_secret_contract():
@@ -266,9 +305,15 @@ def test_windows_backend_resolution_fails_loudly_without_backend():
 
 
 def _swap_keyring_module(backend):
-    """Install a stand-in for the ``keyring`` module and return the old one."""
-    old = secrets_mod.keyring
+    """Install a stand-in for the ``keyring`` module and a backend reading it.
+
+    The active backend is pinned to the generic KeyringSecret, which is the one
+    that goes through the module. The platform default may pin a store of its
+    own and would ignore the stand-in entirely.
+    """
+    old = (secrets_mod.keyring, secrets_mod.active_secret_backend())
     secrets_mod.keyring = FakeKeyringModule(backend)
+    secrets_mod.configure_secret_backend(secrets_mod.KeyringSecret())
     return old
 
 
@@ -277,7 +322,7 @@ def test_a_store_with_no_passphrase_is_not_asked_for_one():
     try:
         assert secrets_mod.secret_store_needs_passphrase() is False
     finally:
-        secrets_mod.keyring = old
+        _restore_keyring(old)
 
 
 def test_a_locked_keyring_file_needs_a_passphrase():
@@ -289,7 +334,7 @@ def test_a_locked_keyring_file_needs_a_passphrase():
         try:
             assert secrets_mod.secret_store_needs_passphrase() is True
         finally:
-            secrets_mod.keyring = old
+            _restore_keyring(old)
 
 
 def test_a_keyring_file_that_does_not_exist_yet_is_not_unlocked_at_startup():
@@ -304,7 +349,7 @@ def test_a_keyring_file_that_does_not_exist_yet_is_not_unlocked_at_startup():
         try:
             assert secrets_mod.secret_store_needs_passphrase() is False
         finally:
-            secrets_mod.keyring = old
+            _restore_keyring(old)
 
 
 def test_unlocking_opens_the_store_without_reading_the_locked_property():
@@ -314,7 +359,7 @@ def test_unlocking_opens_the_store_without_reading_the_locked_property():
         secrets_mod.unlock_secret_store(FakeEncryptedKeyring.PASSPHRASE)
         assert backend.unlocked is True
     finally:
-        secrets_mod.keyring = old
+        _restore_keyring(old)
 
 
 def test_a_wrong_passphrase_raises_secret_store_error():
@@ -331,7 +376,7 @@ def test_a_wrong_passphrase_raises_secret_store_error():
     else:
         raise AssertionError("expected SecretStoreError")
     finally:
-        secrets_mod.keyring = old
+        _restore_keyring(old)
 
 
 def test_a_blank_passphrase_is_refused():
@@ -344,7 +389,7 @@ def test_a_blank_passphrase_is_refused():
     else:
         raise AssertionError("expected SecretStoreError")
     finally:
-        secrets_mod.keyring = old
+        _restore_keyring(old)
 
 
 def test_unlocking_a_store_that_takes_no_passphrase_is_an_error():
@@ -356,7 +401,7 @@ def test_unlocking_a_store_that_takes_no_passphrase_is_an_error():
     else:
         raise AssertionError("expected SecretStoreError")
     finally:
-        secrets_mod.keyring = old
+        _restore_keyring(old)
 
 
 if __name__ == "__main__":
@@ -365,7 +410,9 @@ if __name__ == "__main__":
     test_secret_backend_can_be_swapped_without_changing_callers()
     test_failing_encrypted_backend_raises_secret_store_error()
     test_unlocked_encrypted_backend_missing_secret_is_not_error()
-    test_default_backend_is_windows_on_win32()
+    test_each_platform_gets_its_own_store()
+    test_naming_a_keyring_backend_hands_the_choice_back_to_keyring()
+    test_the_linux_store_is_resolved_lazily()
     test_windows_backend_honours_the_same_secret_contract()
     test_windows_backend_rejects_oversized_secret()
     test_windows_backend_errors_carry_setup_hint()
