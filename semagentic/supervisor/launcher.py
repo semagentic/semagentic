@@ -18,14 +18,14 @@ from abc import ABC, abstractmethod
 from dataclasses import replace
 from typing import List, Optional, Tuple
 
-from ..config import AppConfig
+from ..config import AgentConfig
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
 # Two paths inside the container. The runtime source is copied into the image
-# at _APP and run from there. The user's folder is bind-mounted at _WORKSPACE,
-# and it is the only host path mounted, which is what limits how much of the
-# user's disk the agent can reach (architecture §1.1).
+# at _APP and run from there. The agent's own workspace folder is bind-mounted
+# at _WORKSPACE, and it is the only host path mounted, which is what limits how
+# much of the user's disk the agent can reach (architecture §1.1).
 _APP = "/app"
 _WORKSPACE = "/workspace"
 
@@ -36,6 +36,11 @@ _WORKSPACE = "/workspace"
 _HOST_ALIAS = "host.docker.internal"
 
 _DEFAULT_IMAGE = "semagentic/runtime:dev"
+
+# The dev override: bind a working tree over the source baked into the image so
+# a runtime edit is testable without a rebuild. Named here so the settings
+# layer can recognize it and clear it when no file asks for it.
+RUNTIME_SOURCE_ENV = "DEBUG_AGENT_RUNTIME_SOURCE"
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -43,13 +48,13 @@ class Launcher(ABC):
     """Starts and stops the process a runtime runs in."""
 
     @abstractmethod
-    def spawn(self, cfg: AppConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
+    def spawn(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
         """Start a runtime and return the process serving it over stdio."""
         raise NotImplementedError
 
     def as_seen_by_runtime(
-        self, cfg: AppConfig, endpoint: GatewayEndpoint
-    ) -> Tuple[AppConfig, GatewayEndpoint]:
+        self, cfg: AgentConfig, endpoint: GatewayEndpoint
+    ) -> Tuple[AgentConfig, GatewayEndpoint]:
         """Adjust the workspace path and gateway address for where the runtime runs.
 
         A runtime on this machine can use both as they are. One in a container
@@ -79,16 +84,17 @@ class Launcher(ABC):
 class LocalProcessLauncher(Launcher):
     """A runtime as a child python process on this machine.
 
-    No isolation: the workspace is the one the user chose and the process runs
-    with their privileges. What it buys is the process boundary — the runtime
-    holds no secret and reaches the gateway only over a socket it must present
-    a token to — and a runtime driven exactly as a containerized one will be.
+    No isolation: the process runs with the user's own privileges, held to the
+    agent's workspace by the path guard inside it and nothing more. What it
+    buys is the process boundary — the runtime holds no secret and reaches the
+    gateway only over a socket it must present a token to — and a runtime
+    driven exactly as a containerized one will be.
     """
 
     def __init__(self, command: Optional[List[str]] = None):
         self.command = command or [sys.executable, "-m", "semagentic.runtime", "--stdio"]
 
-    def spawn(self, cfg: AppConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
+    def spawn(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
         # The working directory is not this process's cwd. The runtime is told
         # its workspace in the config and roots ``WorkspacePath`` there, so cwd
         # is free to stay where the package can be imported from — which in a
@@ -129,7 +135,7 @@ def _no_docker(docker: str) -> EigenError:
 class ContainerLauncher(Launcher):
     """A runtime in its own container, the isolation the architecture targets.
 
-    The container gets one bind mount, the folder the user chose, at
+    The container gets one bind mount, the agent's own workspace folder, at
     ``/workspace``. No other host path is reachable from inside it. No secret is
     passed to it either: the session token arrives in the ``start_session``
     frame over stdin, so it never appears in ``docker inspect`` or in the
@@ -154,17 +160,14 @@ class ContainerLauncher(Launcher):
     ):
         self.image = image or os.environ.get("AGENT_RUNTIME_IMAGE", _DEFAULT_IMAGE)
         self.docker = docker or os.environ.get("CONTAINER_CLI", "docker")
-        # The dev override: bind the working tree over the baked-in source so a
-        # runtime edit is testable without a rebuild. Unset in a real install,
-        # where the image is the artifact.
-        self.source = source if source is not None else os.environ.get("AGENT_RUNTIME_SOURCE")
+        self.source = source if source is not None else os.environ.get(RUNTIME_SOURCE_ENV)
         self._name: Optional[str] = None
 
     # -- what the runtime is told ------------------------------------------
 
     def as_seen_by_runtime(
-        self, cfg: AppConfig, endpoint: GatewayEndpoint
-    ) -> Tuple[AppConfig, GatewayEndpoint]:
+        self, cfg: AgentConfig, endpoint: GatewayEndpoint
+    ) -> Tuple[AgentConfig, GatewayEndpoint]:
         return (
             replace(cfg, working_dir=_WORKSPACE),
             replace(endpoint, host=_HOST_ALIAS),
@@ -172,7 +175,7 @@ class ContainerLauncher(Launcher):
 
     # -- lifecycle ---------------------------------------------------------
 
-    def spawn(self, cfg: AppConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
+    def spawn(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
         self._require_image()
         # stop() needs the container's name, so keep it here. _argv computes
         # the same name from the session id rather than reading this attribute,
@@ -211,7 +214,7 @@ class ContainerLauncher(Launcher):
 
     # -- assembly ----------------------------------------------------------
 
-    def _argv(self, cfg: AppConfig, endpoint: GatewayEndpoint) -> List[str]:
+    def _argv(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> List[str]:
         argv = [
             self.docker, "run",
             "-i",                       # never -t: TTY framing corrupts JSONL

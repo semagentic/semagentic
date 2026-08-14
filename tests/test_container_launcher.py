@@ -31,7 +31,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from support import RunningGateway  # noqa: E402
 
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.launcher import (  # noqa: E402
@@ -69,7 +69,7 @@ def session(tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("not the agent's business", encoding="utf-8")
 
-    cfg = AppConfig(working_dir=str(workspace))
+    cfg = AgentConfig(working_dir=str(workspace))
     # A fresh session id per test: the container is named after it, and a
     # shared name makes two tests collide on the daemon rather than in the
     # code under test.

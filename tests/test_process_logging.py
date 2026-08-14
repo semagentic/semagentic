@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
 
+from support import declare_settings  # noqa: E402
+
 import semagentic.logger as logger_mod  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
 
@@ -447,12 +449,14 @@ def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     log_path = tmp_path / "ipc.jsonl"
     monkeypatch.setenv("LOG_PATH", str(log_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    # The supervisor started below is a separate process, and it takes these
+    # from the files rather than from what it inherited.
+    declare_settings(log_output_type="file", log_path=str(log_path))
 
     from semagentic.client.cli import SupervisorClient
-    from semagentic.config import AppConfig
 
     client = SupervisorClient("subprocess")
-    client.start(AppConfig(working_dir=str(tmp_path)))
+    client.start()
     client.close()
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
@@ -506,6 +510,7 @@ def test_the_clients_own_entries_reach_the_log(monkeypatch, tmp_path):
     log_path = tmp_path / "ipc.jsonl"
     monkeypatch.setenv("LOG_PATH", str(log_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    declare_settings(log_output_type="file", log_path=str(log_path))
 
     client = SupervisorClient(backend="local")
     try:

@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.client.cli import SupervisorClient  # noqa: E402
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
     EXIT_FATAL,
     EXIT_OK,
@@ -19,6 +19,7 @@ from semagentic.runtime.errors import (  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
+from semagentic.supervisor.workspace import workspace_root  # noqa: E402
 
 
 class FakeGateway:
@@ -87,7 +88,7 @@ class FakeBackend(SandboxBackend):
         self.prompts = []
         self.gateway = None
 
-    def start_session(self, cfg: AppConfig, approver, gateway, rid: int):
+    def start_session(self, cfg: AgentConfig, approver, gateway, rid: int):
         self.started = True
         self.gateway = gateway
 
@@ -101,7 +102,7 @@ class FakeBackend(SandboxBackend):
     def clear_history(self, rid: int) -> None:
         return None
 
-    def update_config(self, cfg: AppConfig, rid: int) -> None:
+    def update_config(self, cfg: AgentConfig, rid: int) -> None:
         return None
 
     def status(self, rid: int) -> SessionStatus:
@@ -146,8 +147,8 @@ def test_supervisor_client_uses_transport_contract():
     )
     client = SupervisorClient(transport=transport)
 
-    cfg = AppConfig.load()
-    assert client.start(cfg) == {"model": "fake"}
+    cfg = AgentConfig()
+    assert client.start() == {"model": "fake"}
     events = list(client.run_turn("hi"))
     assert events == [{"type": "notice", "text": "hello"}]
     client.close()
@@ -166,8 +167,8 @@ def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
     )
 
     client = SupervisorClient(transport=transport)
-    cfg = AppConfig.load()
-    client.start(cfg)
+    cfg = AgentConfig()
+    client.start()
     client.close()
 
 
@@ -181,15 +182,24 @@ def test_supervisor_serve_uses_transport_contract():
     )
     backend = FakeBackend()
 
-    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
+    supervisor = Supervisor(backend, transport=transport, gateway=FakeGateway())
+    code = supervisor.serve()
 
     assert code == 0
     assert transport.opened is True
     assert backend.started is True
     assert backend.prompts == ["hello"]
     assert backend.stopped is True
+    # The status reply carries the runtime's answer plus the two facts only the
+    # supervisor holds: which agent this is and where it works.
+    status = {
+        "model": "fake", "permissions": "ask", "provider_kind": "openai",
+        "history_messages": 0, "tool_names": ["Read"],
+        "agent_id": supervisor.agent_id(),
+        "workspace": str(workspace_root() / supervisor.agent_id()),
+    }
     assert transport.sent == [
-        {"rid": 1, "type": "result", "ok": True, "result": {"model": "fake", "permissions": "ask", "provider_kind": "openai", "history_messages": 0, "tool_names": ["Read"]}},
+        {"rid": 1, "type": "result", "ok": True, "result": status},
         {"rid": 2, "type": "event", "event": {"type": "notice", "text": "turn"}},
         {"rid": 2, "type": "result", "ok": True, "result": {"done": True}},
         {"rid": 3, "type": "result", "ok": True, "result": {"bye": True}},

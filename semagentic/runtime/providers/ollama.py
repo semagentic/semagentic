@@ -13,6 +13,7 @@ object (not a string).
 from __future__ import annotations
 
 import json
+import os
 from typing import Iterator, List
 
 from ..types import (
@@ -49,7 +50,9 @@ class OllamaProvider(Provider):
     DEFAULT_BASE_URL = "http://localhost:11434"
 
     def __init__(self, base_url: str | None = None):
-        self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
+        self.base_url = (
+            base_url or os.environ.get("OLLAMA_BASE_URL") or self.DEFAULT_BASE_URL
+        ).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
 

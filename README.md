@@ -67,7 +67,7 @@ Models route to a provider by name prefix:
 - `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
-File tools are confined to the working directory (`--cwd` sets the root). Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `--permissions auto` approves automatically, and `plan` refuses mutations entirely.
+Each agent works in a folder of its own, `~/.semagentic/workspace/<agent_id>`, and file tools are confined to it — not the directory you ran the command in. Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `--permissions auto` approves automatically, and `plan` refuses mutations entirely.
 
 ### REPL commands
 

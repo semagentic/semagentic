@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -10,7 +11,6 @@ from typing import IO, Optional
 
 from ..logger import log_message
 from ..runtime.errors import EigenError, TransportError
-from ..runtime.workspace_path import WorkspacePath
 
 
 # How long to let the supervisor exit on its own after it has answered
@@ -78,7 +78,10 @@ class ClientSideLocalTransport(Transport):
                 stderr=None,
                 text=True,
                 bufsize=1,
-                cwd=self.cwd or str(WorkspacePath.root),
+                # Where the user is, which is where its log file goes. Not
+                # the agent's workspace: that is a folder the supervisor hands
+                # out, and it does not exist yet when this starts.
+                cwd=self.cwd or os.getcwd(),
             )
         except OSError as e:
             raise EigenError(f"failed to start supervisor: {e}")

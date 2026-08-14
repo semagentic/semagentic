@@ -15,9 +15,12 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from semagentic.startup_env import load_local_env_file, parse_env_file
+from semagentic.startup_env import parse_env_file
+from semagentic.supervisor.memory import apply_settings_to_environment
 
-load_local_env_file()
+# Before importing anything that reads a secret: the keychain backend is one of
+# the settings, and ``keyring`` reads it when it is imported.
+apply_settings_to_environment()
 
 from semagentic.secrets import (
     SECRET_NAMES,

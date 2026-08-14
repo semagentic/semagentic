@@ -200,9 +200,140 @@ Because provider calls also travel through the gateway, an allowlist that names
 only tool hosts makes the model itself unreachable. That is a property worth
 knowing rather than a bug: one list governs everything that leaves.
 
+## The supervisor's memory, and the agent's workspace
+
+One folder holds everything this install keeps: `~/.semagentic`, moved by
+`SEMAGENTIC_HOME`. The supervisor's file is `memory/supervisor.json`; each agent's
+workspace is `workspace/<agent_id>`. The file is created on the first run, holding
+the one thing that has to be remembered:
+
+```json
+{
+  "agent_zero": "3f9a1c4e08b7452d9c6f10a2e7b34d85"
+}
+```
+
+**The workspace.** An agent works in its own folder, and that folder is the only
+host path its sandbox is given. The supervisor owns the choice:
+`Supervisor._cfg_from_payload` overwrites `working_dir` on every config it builds,
+so neither the directory the user ran the command in nor a value in a client
+payload can move an agent. A client that could name the folder could name any
+folder, which would make the mount a suggestion.
+`prepare_agent_workspace` creates it before the runtime starts, because Docker
+creates a missing bind-mount source as root and would leave the agent a workspace
+it cannot write in.
+
+**Which agent.** Ids are minted, and none is special, so nothing on disk says
+which agent a new supervisor should attach to — listing the workspaces and taking
+one would be a guess, and one that changed as soon as another agent was created.
+So it is remembered instead: `agent_zero` in `supervisor.json` names it, written
+the first time an agent is minted, and written *before* the agent is used, because
+an id nothing recorded is a folder nothing can find again. `Supervisor.agent_id()`
+is where the two cases meet, and it resolves once per process.
+
+**Memory versus configuration.** The same file carries the settings the supervisor
+and its children read, and the two are resolved differently on purpose.
+`agent_zero` is read from the file only — an environment variable that could
+re-aim a session at another agent's files would be a scope control a shell can
+turn off. Every setting in `memory.SETTINGS` is resolved through the environment
+instead: `apply_to_environment` fills in the variables nothing has already set, at
+the client and supervisor entry points. That is one rule with two consequences —
+an explicit variable still wins over the file, and a setting reaches a reader in
+another process by being inherited, so neither the gateway nor the runtime has to
+know the file exists.
+
+Written, and also unwritten. `apply_to_environment` composes each recognized
+variable from the two files that may declare one — this file, and `.env.local`
+in the directory the command was run from, which fills in what this one leaves
+unset — and **removes** any it finds no declaration for. Removing is the half
+that matters: a variable left standing is one the shell set, and the reader
+cannot tell the difference. Clearing it puts the reader on a compiled default,
+which is a value this project chose. `DEBUG_AGENT_RUNTIME_BACKEND` is the reason
+to care — inherited from a shell, it takes a session off the container tier
+without anything having asked for that.
+
+`.env.local` loses to this file deliberately. It is a file in whatever directory
+the command was run from, and a directory must not be able to overrule the
+machine's own settings; what it is good for is declaring what the install file
+does not mention.
+
+`SEMAGENTIC_HOME` is the one variable outside the scheme, and has to be: it
+locates the files, so clearing it would saw off the branch. It is why
+`RECOGNIZED` lists the settings and the three `DEBUG_` variables and nothing
+else.
+
+The settings, and the variable each one fills in:
+
+| Key | Variable |
+| --- | --- |
+| `workspace_root` | `AGENT_WORKSPACE_ROOT` |
+| `runtime_image` | `AGENT_RUNTIME_IMAGE` |
+| `container_cli` | `CONTAINER_CLI` |
+| `egress_allowlist` | `GATEWAY_EGRESS_ALLOWLIST` |
+| `openai_base_url` | `OPENAI_BASE_URL` |
+| `anthropic_base_url` | `ANTHROPIC_BASE_URL` |
+| `ollama_base_url` | `OLLAMA_BASE_URL` |
+| `keyring_backend` | `PYTHON_KEYRING_BACKEND` |
+| `log_output_type` | `LOG_OUTPUT_TYPE` |
+| `log_path` | `LOG_PATH` |
+
+`~/.semagentic/agents/defaults.json` and `agents/<agent_id>.json` are the agent
+side of the same install, and are read by `AgentConfig`, not by this layer.
+
+An empty value counts as unset, and keys this version does not recognize survive
+being rewritten — a `save()` keeps the whole dict, because an unknown key is one
+a later version wrote.
+
+`load()` treats an unreadable or malformed file as absent rather than fatal. It
+carries defaults and one id, and refusing to start over a stray character would
+make every session depend on a file nobody may have opened — the cost is a
+re-minted agent, and a session that starts.
+
+**The debug variables.** A `DEBUG_` prefix marks a variable outside that
+surface: it takes the system off its normal path while the code is being worked
+on rather than configuring it. None is a setting — a key in the settings file
+for one would say the opposite of what the prefix says — and none appears in the
+user guide, which documents what a user configures. They are here instead, and
+this is the whole list:
+
+| Variable | Read by | What it bypasses |
+| --- | --- | --- |
+| `DEBUG_AGENT_RUNTIME_BACKEND` | `backends.BACKEND_ENV`, in the client and the supervisor | The container tier. `container` is the isolation the design is for; `subprocess` and `local` exist to be debugged against. `--runtime-backend` writes this variable, and the client refuses a name that is not one of the three before starting anything. |
+| `DEBUG_AGENT_RUNTIME_SOURCE` | `ContainerLauncher` | The image as the artifact. Bind-mounts a working tree read-only over `/app/semagentic`, so a runtime edit is testable without a rebuild. |
+| `DEBUG_GATEWAY_BIND_HOST` | `gateway.bind.GATEWAY_BIND_ENV` | The address the supervisor chose. It is the supervisor's channel for telling a gateway what to bind, overwritten on every gateway it starts, so a value set by hand reaches only a worker started by hand. |
+
+`tests/test_supervisor_memory.py` holds the rule rather than leaving it to
+care: no `DEBUG_`-prefixed variable may appear in `memory.SETTINGS`.
+
+**What the client is told.** The host path is never given to the runtime — inside
+the container the agent sees `/workspace` and nothing else — so the runtime cannot
+report where it is working. The supervisor adds `agent_id` and `workspace` to the
+status replies it sends the client, which is where the REPL banner gets them.
+
+**Whose config, resolved where.** An agent's own settings live beside its
+workspace, at `agents/<agent_id>.json` — beside rather than in it, because an
+agent can write in its workspace and a config it can rewrite is one it can
+widen. The chain is CLI flags → that file → `~/.config/semagentic/settings.json`
+→ defaults, and all of it is resolved in the supervisor, in
+`_cfg_from_payload`. That is not tidiness: the middle layer is keyed on the
+agent id, and the supervisor is the process that knows it.
+
+Which is why the client sends only what a run named explicitly — a flag, or a
+`/model` — rather than a resolved `AgentConfig`. A full config from that end
+would overwrite the agent's own file with the client's guess at it, since every
+field would be present in the payload. The supervisor accumulates those explicit
+values across the session in `_overrides`, because a config is rebuilt from the
+files on every `set_config` and a model chosen earlier would otherwise be undone
+by a later change of permissions.
+
+Nothing about the directory the command ran in survives: with the agent working
+in a folder of its own, a settings file walked up from the user's cwd would
+configure an agent that cannot see it — and would be read from every parent of
+wherever they happened to be, including `~/.semagentic` itself.
+
 ## Where the runtime runs
 
-Three `Launcher`s, selected by `AGENT_RUNTIME_BACKEND` or `--runtime-backend`, all
+Three `Launcher`s, selected by `--runtime-backend` or `DEBUG_AGENT_RUNTIME_BACKEND`, all
 returning the same three pipes so the code driving the runtime is identical:
 
 - `ContainerLauncher` — `docker run -i --rm --read-only --cap-drop ALL
@@ -213,6 +344,18 @@ returning the same three pipes so the code driving the runtime is identical:
   process boundary with no container isolation.
 - The `local` backend — in the supervisor's process, for debugging and parity
   tests.
+
+Which one to reach for, and what each costs:
+
+| Backend | What it is | Reach for it when |
+| --- | --- | --- |
+| `container` (default) | The runtime in its own container: read-only root filesystem, all capabilities dropped, one bind mount at `/workspace`, running as the invoking uid. | Always, unless something below applies. It is the isolation the design targets, and the only tier that enforces the workspace scoping rather than relying on the path guard inside the runtime. |
+| `subprocess` | The runtime in its own process on this machine. A real process boundary, no container isolation. | No container runtime installed, or the runtime needs host state — the provider base URLs reach it by inheritance here and not at all under `container`. |
+| `local` | The runtime inside the supervisor's own process. | Debugging, and the parity tests that hold one transcript to both backends. |
+
+The choice is per run and there is nowhere to record it: `--runtime-backend`, or
+the debug variable it writes. A machine with no container runtime passes the flag
+each time, and installing Docker is the way back to the default.
 
 The container invariants worth stating explicitly:
 
@@ -268,6 +411,8 @@ asserted in prose:
 | `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts. |
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. |
+| `tests/test_agent_workspace.py` | That an agent works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, and that a later supervisor runs the agent it remembers rather than one it guessed. |
+| `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that `agent_zero` is not settable from the environment. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -279,12 +424,14 @@ it widens a secret's blast radius by one process.
 semagentic/
   client/           the terminal: REPL, one-shot, approvals, passphrase prompt
   supervisor/       session lifecycle, launchers, gateway process, log writing
+    memory.py       supervisor.json: the agent it remembers, the settings it applies
+    workspace.py    the per-agent folders under ~/.semagentic/workspace
   gateway/          credentialed tools, egress proxy, the only keychain reader
   runtime/          the agent loop, providers, workspace tools — the sandboxed half
     providers/      anthropic, openai, ollama adapters over a common event set
     tools/          read, write, edit, ls, glob, grep, bash, todo
   secrets.py        the Secret contract and the per-platform stores
-  config.py         AppConfig and layered settings resolution
+  config.py         AgentConfig and layered settings resolution
   prompts.py        system prompt assembly + AGENTS.md walk-up
   logger.py         JSONL entries, redaction, per-process output mode
   startup_env.py    .env.local loading, standard library only

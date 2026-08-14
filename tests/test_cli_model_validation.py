@@ -12,8 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest  # noqa: E402
 
 import semagentic.client.cli as cli_mod  # noqa: E402
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.supervisor.backends import BACKEND_ENV  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
     ProviderKind,
     VLLM_DEFAULT_OPENAI_BASE_URL,
@@ -42,24 +43,22 @@ class StubClient:
         return {"history_messages": 0, "tool_names": []}
 
 
-class StubConfig(AppConfig):
+class StubConfig(AgentConfig):
     pass
 
 
-def test_cli_defaults_runtime_backend_to_container(monkeypatch):
-    monkeypatch.delenv("AGENT_RUNTIME_BACKEND", raising=False)
+def test_cli_defaults_runtime_backend_to_container(monkeypatch, tmp_path):
+    monkeypatch.delenv(BACKEND_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)   # no .env.local here to declare one
 
     started = {}
 
-    def fake_load(cwd=None):
-        return AppConfig()
-
-    def fake_repl(cfg):
+    def fake_repl(cfg, overrides=None):
         started["cfg"] = cfg
-        started["backend"] = os.environ.get("AGENT_RUNTIME_BACKEND")
+        started["overrides"] = overrides
+        started["backend"] = os.environ.get(BACKEND_ENV)
         return 0
 
-    monkeypatch.setattr(cli_mod.AppConfig, "load", staticmethod(fake_load))
     monkeypatch.setattr(cli_mod, "repl", fake_repl)
 
     assert cli_mod.main([]) == 0
@@ -88,16 +87,17 @@ def test_every_backend_name_the_client_accepts_the_supervisor_can_build():
         _build_backend("nonesuch")
 
 
-def test_the_cli_offers_exactly_those_names(monkeypatch, capsys):
+def test_the_cli_offers_exactly_those_names(monkeypatch, capsys, tmp_path):
     from semagentic.supervisor.backends import BACKEND_NAMES
 
-    monkeypatch.setattr(cli_mod.AppConfig, "load", staticmethod(lambda cwd=None: AppConfig()))
-    monkeypatch.setattr(cli_mod, "repl", lambda cfg: 0)
+    monkeypatch.chdir(tmp_path)
+
+    monkeypatch.setattr(cli_mod, "repl", lambda cfg, overrides=None: 0)
 
     for name in BACKEND_NAMES:
-        monkeypatch.delenv("AGENT_RUNTIME_BACKEND", raising=False)
+        monkeypatch.delenv(BACKEND_ENV, raising=False)
         assert cli_mod.main(["--runtime-backend", name]) == 0
-        assert os.environ["AGENT_RUNTIME_BACKEND"] == name
+        assert os.environ[BACKEND_ENV] == name
 
     with pytest.raises(SystemExit):
         cli_mod.main(["--runtime-backend", "nonesuch"])
@@ -105,7 +105,7 @@ def test_the_cli_offers_exactly_those_names(monkeypatch, capsys):
 
 def test_models_command_uses_supervisor_request(capsys):
     client = StubClient(models=["gpt-4o", "gpt-4.1"])
-    cfg = AppConfig()
+    cfg = AgentConfig()
     cfg.model = "gpt-4o"
 
     assert cli_mod._handle_slash("/models", client, cfg) is True
@@ -133,7 +133,7 @@ def test_repl_does_not_probe_credentials(monkeypatch, capsys):
     monkeypatch.setattr(ProviderKind, "has_credentials", fail_has_credentials)
     monkeypatch.setattr(builtins, "input", lambda prompt: (_ for _ in ()).throw(EOFError()))
 
-    cfg = AppConfig()
+    cfg = AgentConfig()
     assert cli_mod.repl(cfg) == 0
     capsys.readouterr()
 

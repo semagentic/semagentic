@@ -25,7 +25,7 @@ import os
 import sys
 from typing import IO, Optional
 
-from ..config import AppConfig
+from ..config import AgentConfig
 from ..logger import force_stream_output, log_fatal, log_message
 from .errors import EXIT_FATAL, EXIT_OK, EigenError
 from .server import RuntimeServer
@@ -96,7 +96,7 @@ class _Session:
     def start_session(self, rid: int, params: dict) -> dict:
         endpoint = GatewayEndpoint.from_wire(params.get("gateway") or {})
         self._link = endpoint.link()
-        cfg = AppConfig.from_dict(params.get("config") or {})
+        cfg = AgentConfig.from_dict(params.get("config") or {})
         self.runtime.start_session(cfg, self.approve, self._link, rid)
         return self.status()
 
@@ -117,7 +117,7 @@ class _Session:
         return {"cleared": True}
 
     def set_config(self, rid: int, params: dict) -> dict:
-        self.runtime.update_config(AppConfig.from_dict(params.get("config") or {}))
+        self.runtime.update_config(AgentConfig.from_dict(params.get("config") or {}))
         return self.status()
 
     def status(self, rid: int = 0, params: Optional[dict] = None) -> dict:

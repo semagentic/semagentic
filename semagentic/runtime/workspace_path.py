@@ -1,9 +1,9 @@
-"""Filesystem path guard — scopes file tools to the working directory.
+"""Filesystem path guard — scopes file tools to the agent's workspace.
 
 File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
-``WorkspacePath.check`` so a tool can't read or write outside the working
-directory the agent was launched in. The reserved ``.semagentic`` control
-directory is rejected for writes.
+``WorkspacePath.check`` so a tool can't read or write outside the workspace the
+supervisor gave this agent. The reserved ``.semagentic`` control directory is
+rejected for writes.
 """
 
 from __future__ import annotations
@@ -17,7 +17,8 @@ RESERVED_DIR = ".semagentic"
 
 
 class WorkspacePath:
-    # Process-wide working-directory root. Set once at startup by the CLI.
+    # Process-wide workspace root, set once when the session starts, from the
+    # folder the supervisor assigned this agent.
     root: Path = Path.cwd()
 
     @classmethod

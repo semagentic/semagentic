@@ -19,7 +19,8 @@ The architecture mirrors the original engine:
   * ``agent``      — the loop that assembles streamed events into an
                      assistant message and dispatches tool calls until no
                      more ``tool_use`` blocks appear (``max_iterations`` cap).
-  * ``config``     — ``AppConfig`` with the same settings-precedence chain.
+  * ``config``     — ``AgentConfig``, one session's knobs, with a layered
+                     precedence chain.
   * ``prompts``    — system prompt + ``AGENTS.md`` walk-up.
   * ``cli``        — REPL + one-shot ``-p`` entrypoint.
 """

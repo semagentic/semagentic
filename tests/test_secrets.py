@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.secrets as secrets_mod  # noqa: E402
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.providers import ProviderKind  # noqa: E402
 
 
@@ -122,21 +122,33 @@ def test_provider_kind_credential_flags():
     assert ProviderKind.OLLAMA.has_credentials() is False
 
 
-def test_appconfig_does_not_load_dotenv_secrets():
+def test_no_config_or_settings_path_loads_a_dotenv_secret(monkeypatch):
+    """Neither layer that reads files may carry a key out of one.
+
+    ``.env.local`` is read by the settings layer, so this is the one file on
+    disk a key could plausibly ride in on. It carries declared settings only,
+    and no secret name is one.
+    """
+    from semagentic.supervisor.memory import apply_settings_to_environment
+
     old, fake = _swap_keyring()
-    previous = os.environ.get("ANTHROPIC_API_KEY")
+    monkeypatch.setattr(os, "environ", dict(os.environ))
     try:
         with tempfile.TemporaryDirectory() as d:
-            Path(d, ".env").write_text("ANTHROPIC_API_KEY=from-env-file\n", encoding="utf-8")
+            Path(d, ".env.local").write_text(
+                "ANTHROPIC_API_KEY=from-env-file\n", encoding="utf-8"
+            )
             os.environ.pop("ANTHROPIC_API_KEY", None)
-            AppConfig.load(cwd=d)
+            # From inside the directory holding it, so anything reading the
+            # current one finds this file.
+            monkeypatch.chdir(d)
+
+            apply_settings_to_environment()
+            AgentConfig()
+
             assert os.environ.get("ANTHROPIC_API_KEY") is None
             assert fake.get_password(secrets_mod.SERVICE_NAME, "anthropic_api_key") is None
     finally:
-        if previous is None:
-            os.environ.pop("ANTHROPIC_API_KEY", None)
-        else:
-            os.environ["ANTHROPIC_API_KEY"] = previous
         _restore_keyring(old)
 
 

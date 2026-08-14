@@ -8,12 +8,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.prompts import build_system_prompt  # noqa: E402
 
 
 def test_build_system_prompt_includes_runtime_context_date():
-    cfg = AppConfig()
+    cfg = AgentConfig()
     prompt = build_system_prompt(cfg, ["WebSearch"])
 
     assert "# Runtime context" in prompt
