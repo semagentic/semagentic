@@ -51,7 +51,7 @@ def test_both_backends_report_the_same_session(tmp_path):
     One runtime driven two ways — in this process and over a pipe — has to
     describe itself identically, or every later stage is comparing two systems.
     """
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
 
     statuses = []
     for backend in (LocalSandboxBackend(), SubprocessSandboxBackend()):
@@ -69,7 +69,7 @@ def test_both_backends_report_the_same_session(tmp_path):
 
 
 def test_the_runtime_process_is_a_different_process(tmp_path):
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     try:
@@ -87,7 +87,7 @@ def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
     Proof is that its catalog came back populated: ``describe`` is a gateway
     call, and the gateway refuses one without the registered token.
     """
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     try:
@@ -99,7 +99,7 @@ def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
 
 
 def test_a_runtime_given_a_bad_token_cannot_start_a_session(tmp_path):
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     bad = GatewayEndpoint(gw.link.host, gw.link.port, gw.session_id, "not-the-token")
@@ -121,7 +121,7 @@ def test_shutdown_ends_the_session_before_the_process(tmp_path, capfd):
     thread reading a peer that vanished. That is survivable, and it is also
     noise on every single teardown, which is how real failures get missed.
     """
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     try:
@@ -376,7 +376,7 @@ def test_the_runtime_process_holds_no_secret(tmp_path):
     it does.
     """
     launcher = LocalProcessLauncher()
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
     backend = SubprocessSandboxBackend(launcher)
     gw = RunningGateway()
     try:
@@ -393,7 +393,7 @@ def test_config_crosses_as_data_and_is_not_re_read(tmp_path):
     It may not have them, and if it does they may not be the ones the user's
     session was resolved from.
     """
-    cfg = AgentConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig(working_dir=str(tmp_path))
     cfg.max_iterations = 7
     cfg.permissions = "plan"
 

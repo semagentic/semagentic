@@ -8,10 +8,18 @@ lives in the supervisor's settings (:mod:`semagentic.supervisor.memory`).
 
 Resolved in a layered precedence order (higher wins):
 
-  1. CLI flags (applied by the caller after ``load``)
-  2. ``.semagentic/settings.json`` (project, walked up from cwd)
-  3. ``~/.config/semagentic/settings.json`` (user)
+  1. CLI flags for this run
+  2. ``~/.semagentic/agents/<agent_id>.json`` — the running agent's own file
+  3. ``~/.semagentic/agents/defaults.json`` — what every agent starts from
   4. Compiled-in defaults
+
+Both files are merged by the supervisor, which is the process that knows which
+agent is running and where the install keeps things. This module therefore
+discovers nothing: it holds the fields and merges a path it is handed.
+
+The directory the command was run in decides none of it. An agent works in a
+folder of its own and cannot see that directory, so a settings file sitting
+there would configure an agent with no access to it.
 
 API keys are never read from these files. Secrets live in the OS keychain,
 not in config or ``.env`` files.
@@ -24,9 +32,6 @@ import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import List, Optional
-
-PROJECT_DIR = ".semagentic"
-SETTINGS_FILE = "settings.json"
 
 # Permission modes, mirroring the original ``permissions`` string field.
 PERMISSION_ASK = "ask"          # approve each mutating tool call
@@ -59,7 +64,7 @@ class AgentConfig:
 
     # Non-persisted runtime context: the folder the agent works in, which the
     # supervisor assigns. Before it answers, this holds the directory this
-    # process started in — the directory project settings are read from.
+    # process started in, which nothing else reads.
     working_dir: str = field(default_factory=lambda: os.getcwd())
 
     # -- loading --------------------------------------------------------
@@ -74,42 +79,8 @@ class AgentConfig:
         """
         return frozenset(f.name for f in fields(cls)) - SUPERVISOR_OWNED
 
-    @staticmethod
-    def _user_settings_path() -> Path:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(Path.home(), ".config")
-        return Path(base) / "semagentic" / SETTINGS_FILE
-
-    @staticmethod
-    def _project_settings_paths(start: Path) -> List[Path]:
-        """Walk up from ``start`` collecting ``.semagentic/settings.json`` files,
-        nearest last so nearer settings win when merged in order."""
-        found = []
-        cur = start.resolve()
-        while True:
-            candidate = cur / PROJECT_DIR / SETTINGS_FILE
-            if candidate.is_file():
-                found.append(candidate)
-            if cur.parent == cur:
-                break
-            cur = cur.parent
-        found.reverse()  # farthest first, nearest last
-        return found
-
-    @classmethod
-    def load(cls, cwd: Optional[str] = None) -> "AgentConfig":
-        cfg = cls()
-        cfg.working_dir = cwd or os.getcwd()
-
-        # 3. user settings
-        up = cls._user_settings_path()
-        if up.is_file():
-            cfg._merge_file(up)
-        # 2. project settings (nearest last, so it wins)
-        for p in cls._project_settings_paths(Path(cfg.working_dir)):
-            cfg._merge_file(p)
-        return cfg
-
-    def _merge_file(self, path: Path) -> None:
+    def merge_file(self, path: Path) -> None:
+        """Merge a settings file over this config. A missing one changes nothing."""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -134,8 +105,13 @@ class AgentConfig:
                 setattr(cfg, key, value)
         return cfg
 
-    def apply_cli_overrides(self, **overrides) -> None:
-        """Apply CLI flags last (highest precedence). Ignores ``None`` values."""
-        for k, v in overrides.items():
-            if v is not None and hasattr(self, k):
+    def apply_overrides(self, overrides: dict) -> None:
+        """Apply the highest layer: what this run asked for, explicitly.
+
+        Only settable fields, so this is safe to hand a payload that arrived
+        from another process.
+        """
+        settable = self.settable_fields()
+        for k, v in (overrides or {}).items():
+            if k in settable:
                 setattr(self, k, v)

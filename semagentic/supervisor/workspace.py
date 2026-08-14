@@ -10,6 +10,11 @@ Every id is minted the same way, and no id is special. Which agent a supervisor
 runs is therefore not something it can work out from what is on disk — it is
 remembered, in ``supervisor.json`` (see :mod:`.memory`). The folders are never
 deleted, so an agent's work is where it left it the next time that agent runs.
+
+An agent's *config* — the model it runs, what it may call — lives beside its
+workspace rather than in it, at ``agents/<agent_id>.json``. Beside, because the
+agent can write in its workspace, and a config an agent can rewrite is one it
+can widen.
 """
 
 from __future__ import annotations
@@ -44,6 +49,25 @@ def mint_agent_id() -> str:
 def agent_workspace(agent_id: str) -> Path:
     """The folder agent ``agent_id`` works in. Does not create it."""
     return workspace_root() / agent_id
+
+
+def agent_config_path(agent_id: str) -> Path:
+    """That agent's own settings file. Need not exist; absent means defaults."""
+    return _agents_dir() / f"{agent_id}.json"
+
+
+def agent_defaults_path() -> Path:
+    """What every agent starts from, before its own file.
+
+    Beside the per-agent files rather than in a config directory elsewhere:
+    one install, one place. Agent ids are 32 hex characters, so the name
+    cannot collide with one.
+    """
+    return _agents_dir() / "defaults.json"
+
+
+def _agents_dir() -> Path:
+    return semagentic_home() / "agents"
 
 
 def prepare_agent_workspace(agent_id: str) -> Path:

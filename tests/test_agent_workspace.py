@@ -30,7 +30,10 @@ from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor.memory import config_path  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
-from semagentic.supervisor.workspace import workspace_root  # noqa: E402
+from semagentic.supervisor.workspace import (  # noqa: E402
+    agent_config_path,
+    workspace_root,
+)
 
 
 class CapturingBackend(SandboxBackend):
@@ -157,19 +160,61 @@ def test_a_config_change_cannot_move_the_agent(tmp_path):
     assert backend.updated.working_dir == str(workspace_root() / _remembered_agent())
 
 
-def test_project_settings_still_come_from_where_the_client_is(tmp_path):
-    """The client's directory decides settings, and only settings."""
-    project = tmp_path / "project"
-    (project / ".semagentic").mkdir(parents=True)
-    (project / ".semagentic" / "settings.json").write_text(
-        '{"model": "claude-opus-5", "max_tokens": 1234}', encoding="utf-8"
-    )
+def test_the_agents_own_file_configures_it(tmp_path):
+    """The middle layer, resolved where the agent is known rather than by the client."""
+    # Minted on the first start, so the file can only be written for an agent
+    # that exists — which is the same order a user would work in.
+    _serve(CapturingBackend(), [_start({})])
+    path = agent_config_path(_remembered_agent())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"model": "claude-opus-5", "max_tokens": 1234}', encoding="utf-8")
 
     backend = CapturingBackend()
-    _serve(backend, [_start({"working_dir": str(project)})])
+    _serve(backend, [_start({})])
 
     assert backend.started.model == "claude-opus-5"
     assert backend.started.max_tokens == 1234
+
+
+def test_what_the_run_asked_for_beats_the_agents_file():
+    _serve(CapturingBackend(), [_start({})])
+    path = agent_config_path(_remembered_agent())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"model": "claude-opus-5", "permissions": "plan"}', encoding="utf-8")
+
+    backend = CapturingBackend()
+    _serve(backend, [_start({"model": "qwen3.5"})])
+
+    assert backend.started.model == "qwen3.5"        # the flag
+    assert backend.started.permissions == "plan"     # still the file
+
+
+def test_a_later_change_does_not_undo_an_earlier_one():
+    """Each set_config names only what it changes, so the rest must be held."""
+    backend = CapturingBackend()
+    _serve(
+        backend,
+        [
+            _start({"model": "qwen3.5"}),
+            {"rid": 2, "method": "set_config", "params": {"config": {"permissions": "auto"}}},
+        ],
+    )
+
+    assert backend.updated.model == "qwen3.5"
+    assert backend.updated.permissions == "auto"
+
+
+def test_the_directory_the_command_ran_in_configures_nothing(tmp_path):
+    """A settings file beside the user is not read: the agent cannot see there."""
+    (tmp_path / ".semagentic").mkdir(parents=True)
+    (tmp_path / ".semagentic" / "settings.json").write_text(
+        '{"model": "planted-by-the-directory"}', encoding="utf-8"
+    )
+
+    backend = CapturingBackend()
+    _serve(backend, [_start({"working_dir": str(tmp_path)})])
+
+    assert backend.started.model != "planted-by-the-directory"
     assert backend.started.working_dir == str(workspace_root() / _remembered_agent())
 
 

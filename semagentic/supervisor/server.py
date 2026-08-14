@@ -54,7 +54,13 @@ from .launcher import (
 from .log_drain import LogDrain
 from .memory import SupervisorMemory, apply_settings_to_environment
 from .transport import ServerSideLocalTransport, Transport
-from .workspace import agent_workspace, mint_agent_id, prepare_agent_workspace
+from .workspace import (
+    agent_config_path,
+    agent_defaults_path,
+    agent_workspace,
+    mint_agent_id,
+    prepare_agent_workspace,
+)
 
 _SUPERVISOR = "super"
 _AGENT = "agent"
@@ -388,6 +394,11 @@ class Supervisor:
         # here, because the answer is in a file and constructing a supervisor
         # should not depend on reading one.
         self._agent_id: Optional[str] = None
+        # What this run asked for, on top of the files. Kept across the
+        # session: each ``set_config`` names only what it changes, and a config
+        # is rebuilt from the files every time, so a model chosen earlier would
+        # be lost by a later change of permissions if it were not held here.
+        self._overrides: dict = {}
 
     def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
@@ -473,19 +484,22 @@ class Supervisor:
         return self._agent_id
 
     def _cfg_from_payload(self, payload: dict) -> AgentConfig:
-        """Rebuild the session config, with the workspace decided here.
+        """Resolve the session's config: the files, then what this run asked for.
 
-        The payload's ``working_dir`` is where the *client* is running, and is
-        used for the one thing a client's location still decides: which project
-        ``.semagentic/settings.json`` files apply. It is not where the agent
-        works. That is this process's to hand out, and it is the agent's own
-        folder rather than whatever directory the user typed the command in.
+        The whole chain lives here rather than half here and half in the client,
+        because the middle layer is the running agent's own file and this is the
+        process that knows which agent that is. The client sends only what it
+        was told explicitly — a flag, or a ``/model`` — and this adds the rest.
+
+        Where the agent works is not part of it. That is assigned below, so
+        neither a file nor a payload can move an agent.
         """
-        cfg = AgentConfig.load(cwd=payload.get("working_dir") or os.getcwd())
-        settable = AgentConfig.settable_fields()
-        for key, value in payload.items():
-            if key in settable:
-                setattr(cfg, key, value)
+        self._overrides.update(payload or {})
+
+        cfg = AgentConfig()
+        cfg.merge_file(agent_defaults_path())
+        cfg.merge_file(agent_config_path(self.agent_id()))
+        cfg.apply_overrides(self._overrides)
         cfg.working_dir = str(agent_workspace(self.agent_id()))
         return cfg
 

@@ -147,8 +147,8 @@ def test_supervisor_client_uses_transport_contract():
     )
     client = SupervisorClient(transport=transport)
 
-    cfg = AgentConfig.load()
-    assert client.start(cfg) == {"model": "fake"}
+    cfg = AgentConfig()
+    assert client.start() == {"model": "fake"}
     events = list(client.run_turn("hi"))
     assert events == [{"type": "notice", "text": "hello"}]
     client.close()
@@ -167,8 +167,8 @@ def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
     )
 
     client = SupervisorClient(transport=transport)
-    cfg = AgentConfig.load()
-    client.start(cfg)
+    cfg = AgentConfig()
+    client.start()
     client.close()
 
 

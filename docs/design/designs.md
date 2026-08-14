@@ -242,6 +242,26 @@ an explicit variable still wins over the file, and a setting reaches a reader in
 another process by being inherited, so neither the gateway nor the runtime has to
 know the file exists.
 
+Written, and also unwritten. `apply_to_environment` composes each recognized
+variable from the two files that may declare one — this file, and `.env.local`
+in the directory the command was run from, which fills in what this one leaves
+unset — and **removes** any it finds no declaration for. Removing is the half
+that matters: a variable left standing is one the shell set, and the reader
+cannot tell the difference. Clearing it puts the reader on a compiled default,
+which is a value this project chose. `DEBUG_AGENT_RUNTIME_BACKEND` is the reason
+to care — inherited from a shell, it takes a session off the container tier
+without anything having asked for that.
+
+`.env.local` loses to this file deliberately. It is a file in whatever directory
+the command was run from, and a directory must not be able to overrule the
+machine's own settings; what it is good for is declaring what the install file
+does not mention.
+
+`SEMAGENTIC_HOME` is the one variable outside the scheme, and has to be: it
+locates the files, so clearing it would saw off the branch. It is why
+`RECOGNIZED` lists the settings and the three `DEBUG_` variables and nothing
+else.
+
 The settings, and the variable each one fills in:
 
 | Key | Variable |
@@ -257,11 +277,12 @@ The settings, and the variable each one fills in:
 | `log_output_type` | `LOG_OUTPUT_TYPE` |
 | `log_path` | `LOG_PATH` |
 
+`~/.semagentic/agents/defaults.json` and `agents/<agent_id>.json` are the agent
+side of the same install, and are read by `AgentConfig`, not by this layer.
+
 An empty value counts as unset, and keys this version does not recognize survive
 being rewritten — a `save()` keeps the whole dict, because an unknown key is one
-a later version wrote. Two variables cannot be settings for reasons other than
-the `DEBUG_` rule below: `XDG_CONFIG_HOME` is not this project's variable, and
-`SEMAGENTIC_HOME` locates the file itself.
+a later version wrote.
 
 `load()` treats an unreadable or malformed file as absent rather than fatal. It
 carries defaults and one id, and refusing to start over a stray character would
@@ -289,9 +310,26 @@ the container the agent sees `/workspace` and nothing else — so the runtime ca
 report where it is working. The supervisor adds `agent_id` and `workspace` to the
 status replies it sends the client, which is where the REPL banner gets them.
 
-The client's own directory still decides one thing: which project
-`.semagentic/settings.json` files apply. It is sent in the `start_session` payload
-for that, and used for nothing else.
+**Whose config, resolved where.** An agent's own settings live beside its
+workspace, at `agents/<agent_id>.json` — beside rather than in it, because an
+agent can write in its workspace and a config it can rewrite is one it can
+widen. The chain is CLI flags → that file → `~/.config/semagentic/settings.json`
+→ defaults, and all of it is resolved in the supervisor, in
+`_cfg_from_payload`. That is not tidiness: the middle layer is keyed on the
+agent id, and the supervisor is the process that knows it.
+
+Which is why the client sends only what a run named explicitly — a flag, or a
+`/model` — rather than a resolved `AgentConfig`. A full config from that end
+would overwrite the agent's own file with the client's guess at it, since every
+field would be present in the payload. The supervisor accumulates those explicit
+values across the session in `_overrides`, because a config is rebuilt from the
+files on every `set_config` and a model chosen earlier would otherwise be undone
+by a later change of permissions.
+
+Nothing about the directory the command ran in survives: with the agent working
+in a folder of its own, a settings file walked up from the user's cwd would
+configure an agent that cannot see it — and would be read from every parent of
+wherever they happened to be, including `~/.semagentic` itself.
 
 ## Where the runtime runs
 

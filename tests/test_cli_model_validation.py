@@ -47,20 +47,18 @@ class StubConfig(AgentConfig):
     pass
 
 
-def test_cli_defaults_runtime_backend_to_container(monkeypatch):
+def test_cli_defaults_runtime_backend_to_container(monkeypatch, tmp_path):
     monkeypatch.delenv(BACKEND_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)   # no .env.local here to declare one
 
     started = {}
 
-    def fake_load(cwd=None):
-        return AgentConfig()
-
-    def fake_repl(cfg):
+    def fake_repl(cfg, overrides=None):
         started["cfg"] = cfg
+        started["overrides"] = overrides
         started["backend"] = os.environ.get(BACKEND_ENV)
         return 0
 
-    monkeypatch.setattr(cli_mod.AgentConfig, "load", staticmethod(fake_load))
     monkeypatch.setattr(cli_mod, "repl", fake_repl)
 
     assert cli_mod.main([]) == 0
@@ -89,11 +87,12 @@ def test_every_backend_name_the_client_accepts_the_supervisor_can_build():
         _build_backend("nonesuch")
 
 
-def test_the_cli_offers_exactly_those_names(monkeypatch, capsys):
+def test_the_cli_offers_exactly_those_names(monkeypatch, capsys, tmp_path):
     from semagentic.supervisor.backends import BACKEND_NAMES
 
-    monkeypatch.setattr(cli_mod.AgentConfig, "load", staticmethod(lambda cwd=None: AgentConfig()))
-    monkeypatch.setattr(cli_mod, "repl", lambda cfg: 0)
+    monkeypatch.chdir(tmp_path)
+
+    monkeypatch.setattr(cli_mod, "repl", lambda cfg, overrides=None: 0)
 
     for name in BACKEND_NAMES:
         monkeypatch.delenv(BACKEND_ENV, raising=False)

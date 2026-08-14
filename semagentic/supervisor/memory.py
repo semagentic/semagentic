@@ -14,13 +14,22 @@ than a run of it:
   per-session and goes to the runtime; a setting here is per-install and does
   not.
 
-The two are resolved differently, and deliberately. ``agent_zero`` is read from
-this file directly: it is not a setting, and a stray variable in a shell should
-not be able to point a session at another agent's files. Every setting below is
-resolved through the environment instead — ``apply_to_environment`` fills in the
-variables nothing has already set, so an explicit variable still wins over the
-file, and the processes the supervisor starts inherit the result without any of
-them having to learn where this file lives.
+A setting reaches its reader through the environment: ``apply_to_environment``
+writes the recognized variables at a process's entry point, and the processes
+the supervisor starts inherit them without any of them having to learn where
+this file lives.
+
+Written, and also **unwritten**. A recognized variable the files do not set is
+removed from the environment, so the reader falls back to its compiled default
+rather than to whatever the shell that launched us happened to hold. This is the
+point of the mechanism, not a detail of it: a value inherited from a shell is an
+input nobody declared, and one of these decides whether the agent runs in a
+container at all. Only two files may speak — this one, and ``.env.local`` in the
+directory the command was run from, which fills in what this one leaves unset.
+
+``agent_zero`` is not a setting and never travels this way. It is read from this
+file directly, so no variable anywhere can point a session at another agent's
+files.
 """
 
 from __future__ import annotations
@@ -30,7 +39,11 @@ import os
 from pathlib import Path
 from typing import Dict, Mapping, MutableMapping, Optional
 
+from ..gateway.bind import GATEWAY_BIND_ENV
 from ..runtime.errors import EigenError
+from ..startup_env import parse_env_file
+from .backends import BACKEND_ENV
+from .launcher import RUNTIME_SOURCE_ENV
 
 HOME_ENV = "SEMAGENTIC_HOME"
 _DEFAULT_HOME = ".semagentic"
@@ -39,18 +52,20 @@ _CONFIG_FILE = "supervisor.json"
 
 AGENT_ZERO_KEY = "agent_zero"
 
-# Every setting this file can carry, and the variable that overrides each. The
-# variable is the one the reading code already consults, so a setting reaches
-# its reader by being put in the environment rather than by that reader
-# learning about this file — including readers in other processes, which
-# inherit the environment the supervisor was given.
+# The file a project directory may use to fill in what the install file leaves
+# unset. It loses to the install file: a directory the user happened to run in
+# must not be able to overrule the machine's own settings.
+ENV_FILE = ".env.local"
+
+# Every setting this file can carry, and the variable each one is written to.
+# The variable is the one the reading code already consults, so a setting
+# reaches its reader by being put in the environment — including readers in
+# other processes, which inherit what the supervisor was given.
 #
-# What is deliberately absent, and why. Every ``DEBUG_``-prefixed variable is
-# out by definition: the prefix says the variable is not part of what a user
-# configures, and a key for one here would say the opposite. ``XDG_CONFIG_HOME``
-# is not this project's variable — it names a standard directory other software
-# honors too, and a file of ours must not move it. ``SEMAGENTIC_HOME`` locates
-# this file, so it cannot be configured by it.
+# ``DEBUG_``-prefixed variables have no key here on purpose: the prefix says the
+# variable is not part of what a user configures. They are still *recognized*
+# (see ``RECOGNIZED`` below), so a shell cannot set one either — ``.env.local``
+# is where a debugging session declares it.
 SETTINGS: Dict[str, str] = {
     "workspace_root": "AGENT_WORKSPACE_ROOT",
     "runtime_image": "AGENT_RUNTIME_IMAGE",
@@ -63,6 +78,17 @@ SETTINGS: Dict[str, str] = {
     "log_output_type": "LOG_OUTPUT_TYPE",
     "log_path": "LOG_PATH",
 }
+
+
+# The variables the code reads and this layer therefore owns. Owning one means
+# both halves: writing it when a file sets it, and clearing it when neither
+# does. ``HOME_ENV`` is absent because it locates the files themselves, and
+# clearing it would be sawing the branch off.
+RECOGNIZED = tuple(SETTINGS.values()) + (
+    BACKEND_ENV,
+    RUNTIME_SOURCE_ENV,
+    GATEWAY_BIND_ENV,
+)
 
 
 def semagentic_home() -> Path:
@@ -128,24 +154,51 @@ class SupervisorMemory:
     # -- settings ----------------------------------------------------------
 
     def apply_to_environment(self, env: Optional[MutableMapping[str, str]] = None) -> None:
-        """Put the settings this file carries into the environment.
+        """Make the environment say what the files say, and nothing else.
 
-        Only where nothing has set them already, which is the whole of the
-        precedence rule: an environment variable — including one from
-        ``.env.local`` — beats the file, and the file beats the compiled-in
-        default that each reader falls back to.
+        For each recognized variable: this file's value, else ``.env.local``'s,
+        else *removed*. Removing is the half that matters — a variable left
+        standing is one the shell set, and the reader cannot tell the
+        difference. Clearing it puts the reader on its compiled default, which
+        is a value this project chose.
 
-        Called once at a process's entry point, before anything reads a
-        setting and before any child process is started.
+        Called once at a process's entry point, before anything reads a setting
+        and before any child process is started, so the children inherit the
+        same answer.
         """
         target = os.environ if env is None else env
+        declared = self._declared_values()
+        for variable in RECOGNIZED:
+            value = declared.get(variable)
+            if value:
+                target[variable] = str(value)
+            else:
+                target.pop(variable, None)
+
+    def _declared_values(self) -> Dict[str, str]:
+        """What the two files say, by variable name. This one wins."""
+        values = dict(_env_file_values())
         for key, variable in SETTINGS.items():
-            if variable in target:
-                continue
             value = self.data.get(key)
-            if value is None or value == "":
-                continue
-            target[variable] = str(value)
+            if value is not None and value != "":
+                values[variable] = str(value)
+        return values
+
+
+def _env_file_values() -> Dict[str, str]:
+    """What ``.env.local`` in the current directory declares, if it is there.
+
+    Read rather than merged wholesale: only the recognized variables are used,
+    so a name this project does not know cannot reach a child process through
+    it.
+    """
+    path = Path.cwd() / ENV_FILE
+    if not path.is_file():
+        return {}
+    try:
+        return parse_env_file(path)
+    except OSError:
+        return {}
 
 
 def apply_settings_to_environment() -> None:

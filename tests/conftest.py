@@ -30,4 +30,14 @@ def semagentic_home_under_tmp(monkeypatch, tmp_path_factory):
     this the suite would rewrite the developer's ``supervisor.json`` and work
     in the folder their own agent works in.
     """
-    monkeypatch.setenv("SEMAGENTIC_HOME", str(tmp_path_factory.mktemp("semagentic")))
+    home = tmp_path_factory.mktemp("semagentic")
+    monkeypatch.setenv("SEMAGENTIC_HOME", str(home))
+
+    # And keep the writing out of the developer's log file. The variable above
+    # cannot do it for a supervisor this suite starts: that process composes
+    # its settings from the files and clears what they do not declare, so the
+    # answer has to be in a file it will read. The install file, specifically —
+    # a ``.env.local`` in the repo says ``file`` and loses to this.
+    memory = home / "memory"
+    memory.mkdir(parents=True, exist_ok=True)
+    (memory / "supervisor.json").write_text('{"log_output_type": "none"}', encoding="utf-8")

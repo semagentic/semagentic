@@ -37,7 +37,7 @@ from semagentic.supervisor.workspace import workspace_root  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def environment_restored_afterwards(monkeypatch):
+def environment_restored_afterwards(monkeypatch, tmp_path):
     """Keep a setting applied here from reaching a later test.
 
     Applying to the real environment is the behaviour under test — that is how a
@@ -47,6 +47,9 @@ def environment_restored_afterwards(monkeypatch):
     the image a container test later fails to find.
     """
     monkeypatch.setattr(os, "environ", dict(os.environ))
+    # Somewhere with no ``.env.local``, so these read the file under test and
+    # not the one a developer keeps in the repo.
+    monkeypatch.chdir(tmp_path)
 
 
 def _write(data: dict) -> None:
@@ -81,13 +84,42 @@ def test_a_setting_in_the_file_reaches_the_code_that_reads_the_variable(monkeypa
     assert ContainerLauncher().image == "semagentic/runtime:pinned"
 
 
-def test_the_environment_still_wins_over_the_file(monkeypatch):
+def test_the_file_wins_over_the_shell(monkeypatch):
+    """A value nobody declared is not an input."""
     monkeypatch.setenv("AGENT_RUNTIME_IMAGE", "semagentic/runtime:from-the-shell")
     _write({"runtime_image": "semagentic/runtime:from-the-file"})
 
     apply_settings_to_environment()
 
-    assert os.environ["AGENT_RUNTIME_IMAGE"] == "semagentic/runtime:from-the-shell"
+    assert os.environ["AGENT_RUNTIME_IMAGE"] == "semagentic/runtime:from-the-file"
+
+
+def test_the_env_file_fills_in_what_the_install_file_leaves_unset(tmp_path):
+    _write({"runtime_image": "semagentic/runtime:from-the-file"})
+    (tmp_path / ".env.local").write_text(
+        "AGENT_RUNTIME_IMAGE=ignored\nCONTAINER_CLI=podman\n", encoding="utf-8"
+    )
+
+    apply_settings_to_environment()
+
+    assert os.environ["CONTAINER_CLI"] == "podman"                          # only it says so
+    assert os.environ["AGENT_RUNTIME_IMAGE"] == "semagentic/runtime:from-the-file"
+
+
+def test_a_variable_no_file_declares_is_cleared(monkeypatch):
+    """Left standing, it would reach every child as if it had been configured."""
+    monkeypatch.setenv("AGENT_RUNTIME_IMAGE", "semagentic/runtime:from-the-shell")
+    monkeypatch.setenv("DEBUG_AGENT_RUNTIME_BACKEND", "local")
+    _write({})
+
+    apply_settings_to_environment()
+
+    assert "AGENT_RUNTIME_IMAGE" not in os.environ
+    assert "DEBUG_AGENT_RUNTIME_BACKEND" not in os.environ
+
+    from semagentic.supervisor.launcher import _DEFAULT_IMAGE, ContainerLauncher
+
+    assert ContainerLauncher().image == _DEFAULT_IMAGE
 
 
 def test_an_empty_value_is_not_a_setting(monkeypatch):

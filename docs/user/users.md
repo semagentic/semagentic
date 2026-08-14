@@ -263,9 +263,8 @@ host folder mounted into the sandbox, at `/workspace`; the agent is told nothing
 about where it sits on your disk.
 
 The directory you run `semagentic` from is not the agent's workspace, and there is
-no flag to make it one. It decides which project settings apply, and nothing else.
-Give an agent a file by putting it in that agent's folder — the REPL banner prints
-the path at startup.
+no flag to make it one — nor does it configure anything. Give an agent a file by
+putting it in that agent's folder; the REPL banner prints the path at startup.
 
 Agent ids are minted, and no id is special. Which agent a session runs is
 remembered by the supervisor between runs, so you come back to the same folder
@@ -281,13 +280,22 @@ runs, and clearing it out is yours to do.
 
 ## Settings
 
-These are the session's settings — the model, its limits, the tools it may use.
+These are one agent's settings — the model, its limits, the tools it may use.
 They are read from JSON files, resolved in this order, highest first:
 
-1. Command-line flags
-2. `.semagentic/settings.json` in the directory the command was run from, then each parent directory — nearest wins
-3. `~/.config/semagentic/settings.json` (or `$XDG_CONFIG_HOME/semagentic/settings.json`)
+1. Command-line flags, for that run
+2. `~/.semagentic/agents/<agent_id>.json` — that agent's own settings
+3. `~/.semagentic/agents/defaults.json` — what every agent starts from
 4. Compiled-in defaults
+
+The directory you run the command in decides none of it. An agent works in a
+folder of its own and cannot see where you launched from, so a settings file
+sitting there would configure an agent with no access to it.
+
+The REPL banner prints the agent id at startup, which is the file to create:
+`~/.semagentic/agents/3f9a1c4e08b7452d9c6f10a2e7b34d85.json`. With one agent it
+is a matter of taste whether a setting goes there or in `defaults.json`; with
+several, that is how they differ from each other.
 
 API keys are never read from these files.
 
@@ -308,7 +316,7 @@ API keys are never read from these files.
 | `disallowed_tools` | unset | Tool names withheld from the model. |
 | `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
 
-Example `.semagentic/settings.json`:
+Example agent file:
 
 ```json
 {
@@ -321,20 +329,33 @@ Example `.semagentic/settings.json`:
 
 ## Environment variables
 
-This is every variable you configure. For a value you want on every run, put it in
-`.env.local` in the directory you run from, or in your shell's own environment.
+These are the install's settings. Each one is read from an environment variable,
+but **you do not set them in your shell** — a value there is ignored. They are
+declared in one of two files, highest first:
 
-The code reads a few more, all prefixed `DEBUG_`. They take the system off its
-normal path while it is being worked on rather than configuring it, and they are
-documented for people changing the code in [designs.md](../design/designs.md).
+1. `~/.semagentic/memory/supervisor.json`, under the key that names each one —
+   the table is in [designs.md](../design/designs.md)
+2. `.env.local` in the directory you run from, as `NAME=value`, which fills in
+   what the file above leaves unset
+3. Otherwise the built-in default below
 
-Values come from the process environment, and from `.env.local` in the directory
-the command is run from — the CLI and the import script load that file before
-importing the rest of the application, and a value already in the environment wins
-over the file. Each variable below names the process that reads it: the client CLI
-starts the supervisor, which starts the gateway and the agent runtime, and all
-three inherit the environment the CLI was given. The exception is the container
-backend, which passes none of it on (see the notes).
+A variable neither file declares is *removed* from the environment at startup, so
+the built-in default applies. That is the point: a value inherited from whatever
+shell happened to launch the command is an input nobody declared, and one of
+these decides whether the agent runs in a container at all.
+
+The code reads three more, all prefixed `DEBUG_`. They take the system off its
+normal path while it is being worked on rather than configuring it, they follow
+the same rule — `.env.local` or nothing — and they are documented for people
+changing the code in [designs.md](../design/designs.md).
+
+`SEMAGENTIC_HOME` is the exception, and has to be: it says where the files are,
+so it is read before them and only from the environment.
+
+Each variable below names the process that reads it: the client CLI starts the
+supervisor, which starts the gateway and the agent runtime, and all three inherit
+what the entry point composed. The exception is the container backend, which
+passes none of it on (see the notes).
 
 ### The container and the workspaces
 
@@ -366,7 +387,6 @@ backend, which passes none of it on (see the notes).
 | `PYTHON_KEYRING_BACKEND` | dotted class path of a `keyring` backend | unset | `keyring`'s own variable, read by that library rather than by this code, which is why it must be set before the process starts. Setting it hands the store choice back to `keyring` instead of the platform default pinned here. Ignored on Windows, where Credential Manager stays pinned. |
 | `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
 | `LOG_PATH` | path to a JSONL file | `logs/log.jsonl` under the writing process's working directory | Where that log file goes. Missing parent directories are created. |
-| `XDG_CONFIG_HOME` | a directory path | `~/.config` | User settings are read from `<dir>/semagentic/settings.json`, under project `.semagentic/settings.json` files in precedence. |
 
 ### Notes
 

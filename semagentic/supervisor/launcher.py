@@ -36,6 +36,11 @@ _WORKSPACE = "/workspace"
 _HOST_ALIAS = "host.docker.internal"
 
 _DEFAULT_IMAGE = "semagentic/runtime:dev"
+
+# The dev override: bind a working tree over the source baked into the image so
+# a runtime edit is testable without a rebuild. Named here so the settings
+# layer can recognize it and clear it when no file asks for it.
+RUNTIME_SOURCE_ENV = "DEBUG_AGENT_RUNTIME_SOURCE"
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -155,14 +160,7 @@ class ContainerLauncher(Launcher):
     ):
         self.image = image or os.environ.get("AGENT_RUNTIME_IMAGE", _DEFAULT_IMAGE)
         self.docker = docker or os.environ.get("CONTAINER_CLI", "docker")
-        # The dev override: bind the working tree over the baked-in source so a
-        # runtime edit is testable without a rebuild. ``DEBUG_``-prefixed and
-        # absent from the settings file because it is nothing a real install
-        # sets — there the image is the artifact, and running something else
-        # under its name is a thing done while working on it.
-        self.source = (
-            source if source is not None else os.environ.get("DEBUG_AGENT_RUNTIME_SOURCE")
-        )
+        self.source = source if source is not None else os.environ.get(RUNTIME_SOURCE_ENV)
         self._name: Optional[str] = None
 
     # -- what the runtime is told ------------------------------------------

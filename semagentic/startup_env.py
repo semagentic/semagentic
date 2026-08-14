@@ -1,7 +1,11 @@
-"""Helpers for loading local startup environment files.
+"""Reading a local ``KEY=value`` startup file.
 
-This module intentionally uses only the standard library so it can run before
-the rest of the application imports anything that may depend on secrets.
+Parsing only. Nothing here merges a file into the environment: which variables
+this project recognizes, and what happens to one no file declares, is decided
+in :mod:`semagentic.supervisor.memory`.
+
+Standard library only, so it can run before the rest of the application imports
+anything that may depend on secrets.
 """
 
 from __future__ import annotations
@@ -27,28 +31,3 @@ def parse_env_file(path: Path) -> dict[str, str]:
             value = value[1:-1]
         values[key] = value
     return values
-
-
-def load_env_file(path: Path, *, override: bool = False) -> bool:
-    """Load key/value pairs from ``path`` into ``os.environ``.
-
-    Returns ``True`` when the file exists and was parsed, otherwise ``False``.
-    Existing environment values win unless ``override`` is set.
-    """
-    if not path.is_file():
-        return False
-
-    for key, value in parse_env_file(path).items():
-        if override or key not in os.environ:
-            os.environ[key] = value
-    return True
-
-
-def load_local_env_file(
-    filename: str = ".env.local",
-    *,
-    cwd: str | Path | None = None,
-    override: bool = False,
-) -> bool:
-    base = Path(cwd) if cwd is not None else Path.cwd()
-    return load_env_file(base / filename, override=override)

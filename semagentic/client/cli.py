@@ -24,14 +24,11 @@ from ..config import AgentConfig
 from ..prompts import PRODUCT
 from ..runtime.errors import EXIT_ERROR, EXIT_FATAL, EXIT_OK, EigenError, FatalError
 from ..runtime.providers import kind_from_model
-from ..startup_env import load_local_env_file
 from ..supervisor.backends import BACKEND_ENV, BACKEND_NAMES, DEFAULT_BACKEND
 from ..supervisor.memory import apply_settings_to_environment
 from ..supervisor.transport import ClientSideLocalTransport, Transport
 from ..logger import set_sink
 
-
-load_local_env_file()
 
 
 _USE_COLOR = sys.stdout.isatty()
@@ -154,12 +151,19 @@ class SupervisorClient:
                 self._log_queue.appendleft(entry)
                 return
 
-    def start(self, cfg: AgentConfig) -> dict:
+    def start(self, overrides: Optional[dict] = None) -> dict:
+        """Start a session, asking for the settings this run named explicitly.
+
+        Only those. The rest of the chain — the agent's own file, the user's
+        defaults — is resolved by the supervisor, which is the process that
+        knows which agent is running. Sending a fully resolved config from here
+        would overwrite the agent's own with this end's guess at it.
+        """
         if self.transport.is_open():
             return self.status()
         self.transport.open()
         self._unlock_keychain()
-        return self.request("start_session", {"config": asdict(cfg)})
+        return self.request("start_session", {"config": dict(overrides or {})})
 
     def _unlock_keychain(self) -> None:
         """Collect the keychain passphrase when the store is locked by one.
@@ -377,14 +381,14 @@ def _handle_slash(line: str, client: SupervisorClient, cfg: AgentConfig) -> bool
             print(f"  current model: {BOLD(cfg.model)}")
         else:
             cfg.model = arg
-            client.request("set_config", {"config": asdict(cfg)})
+            client.request("set_config", {"config": {"model": arg}})
             print(DIM(f"model → {arg} (provider: {kind_from_model(arg).value})"))
     elif cmd == "/permissions":
         if not arg:
             print(f"  permissions: {BOLD(cfg.permissions)}")
         elif arg in ("ask", "auto", "plan"):
             cfg.permissions = arg
-            client.request("set_config", {"config": asdict(cfg)})
+            client.request("set_config", {"config": {"permissions": arg}})
             print(DIM(f"permissions → {arg}"))
         else:
             print(RED("mode must be one of: ask, auto, plan"))
@@ -430,18 +434,30 @@ def _runtime_backend() -> str:
     return name
 
 
-def repl(cfg: AgentConfig) -> int:
+def _sync_view(cfg: AgentConfig, status: dict) -> None:
+    """Point this end's view at what the session reports it is running with."""
+    for key in ("model", "permissions"):
+        if status.get(key):
+            setattr(cfg, key, status[key])
+
+
+def repl(cfg: AgentConfig, overrides: Optional[dict] = None) -> int:
     try:
         client = SupervisorClient(_runtime_backend())
     except EigenError as e:
         print(RED(f"error: {e}"))
         return _exit_code(e)
     try:
-        started = client.start(cfg)
+        started = client.start(overrides)
     except EigenError as e:
         print(RED(f"error: {e}"))
         client.close()
         return _exit_code(e)
+
+    # What the session actually runs with, which this end only learns by
+    # asking: the agent's own file is merged where the agent is known, and
+    # ``cfg`` here is this process's view for display.
+    _sync_view(cfg, started)
 
     print(CYAN(BANNER))
     kind = kind_from_model(cfg.model)
@@ -489,14 +505,14 @@ def repl(cfg: AgentConfig) -> int:
         client.close()
 
 
-def one_shot(cfg: AgentConfig, prompt: str) -> int:
+def one_shot(cfg: AgentConfig, prompt: str, overrides: Optional[dict] = None) -> int:
     try:
         client = SupervisorClient(_runtime_backend())
     except EigenError as e:
         print(RED(f"error: {e}"), file=sys.stderr)
         return _exit_code(e)
     try:
-        client.start(cfg)
+        _sync_view(cfg, client.start(overrides))
     except EigenError as e:
         print(RED(f"error: {e}"), file=sys.stderr)
         client.close()
@@ -538,22 +554,29 @@ def main(argv=None) -> int:
     # variable set anywhere still wins over the file.
     apply_settings_to_environment()
 
-    # No cwd flag: where this command was run decides which project settings
-    # apply, and nothing else. The agent works in its own folder, which the
-    # supervisor hands out.
-    cfg = AgentConfig.load()
-    cfg.apply_cli_overrides(
-        model=args.model,
-        permissions=args.permissions,
-        max_tokens=args.max_tokens,
-        thinking_budget=args.thinking_budget,
-    )
+    # No cwd flag, and the directory this ran in configures nothing: the agent
+    # works in a folder the supervisor hands out, and is configured by its own
+    # file there.
+    # What this run asks for, and only that: the rest of the chain is resolved
+    # by the supervisor, which knows which agent is running.
+    overrides = {
+        key: value
+        for key, value in (
+            ("model", args.model),
+            ("permissions", args.permissions),
+            ("max_tokens", args.max_tokens),
+            ("thinking_budget", args.thinking_budget),
+        )
+        if value is not None
+    }
+    cfg = AgentConfig()
+    cfg.apply_overrides(overrides)
     if args.runtime_backend:
         os.environ[BACKEND_ENV] = args.runtime_backend
 
     if args.prompt:
-        return one_shot(cfg, args.prompt)
-    return repl(cfg)
+        return one_shot(cfg, args.prompt, overrides)
+    return repl(cfg, overrides)
 
 
 if __name__ == "__main__":

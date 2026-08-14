@@ -78,10 +78,9 @@ class ClientSideLocalTransport(Transport):
                 stderr=None,
                 text=True,
                 bufsize=1,
-                # Where the user is, which is where its log file goes and
-                # where it reads project settings from. Not the agent's
-                # workspace: that is a folder the supervisor hands out, and it
-                # does not exist yet when this starts.
+                # Where the user is, which is where its log file goes. Not
+                # the agent's workspace: that is a folder the supervisor hands
+                # out, and it does not exist yet when this starts.
                 cwd=self.cwd or os.getcwd(),
             )
         except OSError as e:
