@@ -30,13 +30,20 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict
 from typing import Iterator, Optional
 
-from ..config import AppConfig
+from ..config import AgentConfig
 from ..logger import clear_log, log_fatal, log_message, write_entry
 from ..runtime.agent import Approver
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, FatalError
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
-from .backends import BACKEND_NAMES, CONTAINER, DEFAULT_BACKEND, LOCAL, SUBPROCESS
+from .backends import (
+    BACKEND_ENV,
+    BACKEND_NAMES,
+    CONTAINER,
+    DEFAULT_BACKEND,
+    LOCAL,
+    SUBPROCESS,
+)
 from .gateway_process import SHUTDOWN_REPLY_TIMEOUT, GatewayProcess
 from .launcher import (
     ContainerLauncher,
@@ -45,7 +52,9 @@ from .launcher import (
     docker_host_address,
 )
 from .log_drain import LogDrain
+from .memory import SupervisorMemory, apply_settings_to_environment
 from .transport import ServerSideLocalTransport, Transport
+from .workspace import agent_workspace, mint_agent_id, prepare_agent_workspace
 
 _SUPERVISOR = "super"
 _AGENT = "agent"
@@ -90,7 +99,7 @@ class SandboxBackend(ABC):
 
     @abstractmethod
     def start_session(
-        self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+        self, cfg: AgentConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
     ) -> None:
         raise NotImplementedError
 
@@ -113,7 +122,7 @@ class SandboxBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def update_config(self, cfg: AppConfig, rid: int) -> None:
+    def update_config(self, cfg: AgentConfig, rid: int) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -140,7 +149,7 @@ class LocalSandboxBackend(SandboxBackend):
         self._link: Optional[SocketGatewayLink] = None
 
     def start_session(
-        self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+        self, cfg: AgentConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
     ) -> None:
         self._link = endpoint.link()
         self.runtime.start_session(cfg, approver, self._link, rid)
@@ -157,7 +166,7 @@ class LocalSandboxBackend(SandboxBackend):
     def clear_history(self, rid: int) -> None:
         self.runtime.clear_history()
 
-    def update_config(self, cfg: AppConfig, rid: int) -> None:
+    def update_config(self, cfg: AgentConfig, rid: int) -> None:
         self.runtime.update_config(cfg)
 
     def status(self, rid: int) -> SessionStatus:
@@ -188,7 +197,7 @@ class SubprocessSandboxBackend(SandboxBackend):
     # -- lifecycle ---------------------------------------------------------
 
     def start_session(
-        self, cfg: AppConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+        self, cfg: AgentConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
     ) -> None:
         self._approver = approver
         self._runtime_ended = False
@@ -248,7 +257,7 @@ class SubprocessSandboxBackend(SandboxBackend):
     def clear_history(self, rid: int) -> None:
         self._request(rid, "clear_history", {})
 
-    def update_config(self, cfg: AppConfig, rid: int) -> None:
+    def update_config(self, cfg: AgentConfig, rid: int) -> None:
         self._request(rid, "set_config", {"config": asdict(cfg)})
 
     def status(self, rid: int) -> SessionStatus:
@@ -375,6 +384,10 @@ class Supervisor:
         self.transport = transport or ServerSideLocalTransport()
         self.gateway = gateway or GatewayProcess()
         self.session_id: Optional[str] = None
+        # Which agent this supervisor runs. Resolved on first use rather than
+        # here, because the answer is in a file and constructing a supervisor
+        # should not depend on reading one.
+        self._agent_id: Optional[str] = None
 
     def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
@@ -437,38 +450,55 @@ class Supervisor:
             self.transport.send({"rid": msg.get("rid"), "type": "result", "ok": True, "result": {"accepted": approved}})
             return approved
 
-    def _cfg_from_payload(self, payload: dict) -> AppConfig:
-        cfg = AppConfig.load(cwd=payload.get("working_dir") or os.getcwd())
-        allowed_keys = {
-            "model",
-            "max_tokens",
-            "permissions",
-            "system_prompt",
-            "thinking_budget",
-            "temperature",
-            "max_iterations",
-            "context_management",
-            "max_history_messages",
-            "max_history_chars",
-            "context_overflow_retries",
-            "allowed_tools",
-            "disallowed_tools",
-            "ollama_base_url",
-            "stream_chunk_timeout_secs",
-            "working_dir",
-        }
-        updates = {k: v for k, v in payload.items() if k in allowed_keys}
-        for k, v in updates.items():
-            setattr(cfg, k, v)
+    def agent_id(self) -> str:
+        """The agent this supervisor runs, decided once and then remembered.
+
+        Read from ``supervisor.json`` rather than worked out from what is on
+        disk. Ids are minted, so nothing about a folder says which agent a new
+        supervisor should attach to — listing the workspaces and choosing one
+        would be a guess, and a guess that changed as soon as another agent was
+        created.
+
+        Minting writes the id back before the agent is used, because an id that
+        was never recorded is an orphaned folder: nothing can find it again.
+        """
+        if self._agent_id is None:
+            memory = SupervisorMemory.load()
+            agent_id = memory.agent_zero
+            if agent_id is None:
+                agent_id = mint_agent_id()
+                memory.agent_zero = agent_id
+                memory.save()
+            self._agent_id = agent_id
+        return self._agent_id
+
+    def _cfg_from_payload(self, payload: dict) -> AgentConfig:
+        """Rebuild the session config, with the workspace decided here.
+
+        The payload's ``working_dir`` is where the *client* is running, and is
+        used for the one thing a client's location still decides: which project
+        ``.semagentic/settings.json`` files apply. It is not where the agent
+        works. That is this process's to hand out, and it is the agent's own
+        folder rather than whatever directory the user typed the command in.
+        """
+        cfg = AgentConfig.load(cwd=payload.get("working_dir") or os.getcwd())
+        settable = AgentConfig.settable_fields()
+        for key, value in payload.items():
+            if key in settable:
+                setattr(cfg, key, value)
+        cfg.working_dir = str(agent_workspace(self.agent_id()))
         return cfg
 
-    def _start_session(self, cfg: AppConfig, rid: int) -> None:
+    def _start_session(self, cfg: AgentConfig, rid: int) -> None:
         """Register the session, then start the runtime. In that order.
 
         The gateway must know the session before anything can call it. Reverse
         these two and the runtime's first tool call races a gateway that has
         never heard of it.
         """
+        # Before either, because both the mount and the runtime's file tools
+        # need the folder to be there already.
+        prepare_agent_workspace(self.agent_id())
         session_id = mint_session_id()
         token = mint_session_token()
         self.gateway.register_session(session_id, token, rid)
@@ -499,6 +529,19 @@ class Supervisor:
             # error reaches the same handler it would have reached anyway.
             self._teardown_session(rid)
             raise
+
+    def _status_payload(self, rid: int) -> dict:
+        """The runtime's status, plus the two facts only this process holds.
+
+        The runtime cannot report which agent it is or where that agent's
+        folder is on this machine: in a container it only ever sees
+        ``/workspace``, and the host path behind that mount is deliberately
+        never told to it.
+        """
+        payload = asdict(self.backend.status(rid))
+        payload["agent_id"] = self.agent_id()
+        payload["workspace"] = str(agent_workspace(self.agent_id()))
+        return payload
 
     def _end_session(self, rid: int) -> None:
         if self.session_id is None:
@@ -584,7 +627,7 @@ class Supervisor:
                     elif method == "start_session":
                         cfg = self._cfg_from_payload(params.get("config") or {})
                         self._start_session(cfg, rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status(rid))})
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self._status_payload(rid)})
                     elif method == "run_turn":
                         prompt = str(params.get("prompt", ""))
                         for event in self.backend.run_turn(rid, prompt):
@@ -596,9 +639,9 @@ class Supervisor:
                     elif method == "set_config":
                         cfg = self._cfg_from_payload(params.get("config") or {})
                         self.backend.update_config(cfg, rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status(rid))})
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self._status_payload(rid)})
                     elif method == "status":
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": asdict(self.backend.status(rid))})
+                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self._status_payload(rid)})
                     elif method == "models":
                         self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models(rid)})
                     elif method == "approval_decision":
@@ -676,10 +719,17 @@ def _build_backend(name: str) -> SandboxBackend:
 
 
 def main(argv=None) -> int:
+    # Before the arguments are read, because the default backend below is one
+    # of the settings the file carries, and before any child process is
+    # started, because they are given this environment rather than the file.
+    apply_settings_to_environment()
+
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
     parser.add_argument("--stdio", action="store_true", help="run stdio JSONL supervisor server")
     parser.add_argument(
-        "--backend", choices=list(BACKEND_NAMES), default=DEFAULT_BACKEND
+        "--backend",
+        choices=list(BACKEND_NAMES),
+        default=os.environ.get(BACKEND_ENV) or DEFAULT_BACKEND,
     )
     args = parser.parse_args(argv)
 

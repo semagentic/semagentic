@@ -10,7 +10,6 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 - [Where secrets are stored](#where-secrets-are-stored)
 - [Running](#running)
 - [Models and providers](#models-and-providers)
-- [Where the agent runtime runs](#where-the-agent-runtime-runs)
 - [Permissions and the workspace](#permissions-and-the-workspace)
 - [Settings](#settings)
 - [Environment variables](#environment-variables)
@@ -173,10 +172,9 @@ Installed as a package, `semagentic` is the same entry point as `python -m semag
 | `-m`, `--model ID` | Model id; the provider is routed from its prefix. |
 | `--cli` | Force the interactive REPL. It is the default. |
 | `--permissions {ask,auto,plan}` | Permission mode for this run. |
-| `-C`, `--cwd DIR` | Working directory, which is also the sandbox root. |
 | `--max-tokens N` | Max output tokens per turn. |
 | `--thinking-budget N` | Enable extended thinking with this token budget. |
-| `--runtime-backend {container,subprocess,local}` | Where the agent runtime runs. |
+| `--runtime-backend {container,subprocess,local}` | Where the agent runtime runs, for that run. `container` is the default and the isolation the design targets; the others are for a machine with no container runtime, and for working on the code. |
 | `--version` | Print the version and exit. |
 
 ### REPL commands
@@ -195,8 +193,8 @@ Installed as a package, `semagentic` is the same entry point as `python -m semag
 
 ### Tools the model can call
 
-Workspace tools run inside the agent runtime and are confined to the working
-directory: `Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`.
+Workspace tools run inside the agent runtime and are confined to the agent's
+workspace: `Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`.
 
 Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
@@ -228,8 +226,10 @@ A model id routes to a provider by prefix:
 | anything else | local Ollama | none |
 
 Anything unrecognized is treated as a local Ollama tag, which is what makes
-`codellama:13b` work without a prefix. Ollama's address is a setting rather than
-an environment variable: `ollama_base_url`, defaulting to `http://localhost:11434`.
+`codellama:13b` work without a prefix. Ollama's address comes from
+`OLLAMA_BASE_URL`, defaulting to `http://localhost:11434` — where a model is
+served is a property of the machine rather than of a session, so it sits with
+the other provider addresses.
 
 ### Local models on vLLM
 
@@ -254,24 +254,24 @@ default. Either way the request is made by the gateway on this machine, so
 `vllm/vllm-openai` serving an NVFP4 Qwen on port 8000, with the tool-call and
 reasoning parsers set.
 
-## Where the agent runtime runs
-
-`--runtime-backend`, or `AGENT_RUNTIME_BACKEND`:
-
-| Backend | What it is | Use it when |
-| --- | --- | --- |
-| `container` (default) | The runtime in its own container: read-only root filesystem, all capabilities dropped, one bind mount at `/workspace`, running as your uid. | Normally. This is the isolation the design targets. |
-| `subprocess` | The runtime in its own process on this machine. A real process boundary, no container isolation. | No container runtime installed, or the runtime needs host state such as `OPENAI_BASE_URL`. |
-| `local` | The runtime inside the supervisor's own process. | Debugging and parity tests. |
-
-The container never receives a secret. The session token arrives in the
-`start_session` frame over stdin, so it appears neither in `docker inspect` nor in
-anything `Bash` could read from `env`.
-
 ## Permissions and the workspace
 
-File tools are confined to the working directory, set by `-C/--cwd`. Paths that
-resolve outside it are rejected.
+Each agent works in a folder of its own, `~/.semagentic/workspace/<agent_id>`,
+created the first time that agent runs. File tools are confined to it, and paths
+that resolve outside it are rejected. Under the `container` backend it is the one
+host folder mounted into the sandbox, at `/workspace`; the agent is told nothing
+about where it sits on your disk.
+
+The directory you run `semagentic` from is not the agent's workspace, and there is
+no flag to make it one. It decides which project settings apply, and nothing else.
+Give an agent a file by putting it in that agent's folder — the REPL banner prints
+the path at startup.
+
+Agent ids are minted, and no id is special. Which agent a session runs is
+remembered by the supervisor between runs, so you come back to the same folder
+every time; the REPL banner prints the id and the path at startup. Nothing is
+deleted when a session ends — an agent's work is still there the next time it
+runs, and clearing it out is yours to do.
 
 | Mode | Behavior |
 | --- | --- |
@@ -281,10 +281,11 @@ resolve outside it are rejected.
 
 ## Settings
 
-Settings are read from JSON files, resolved in this order, highest first:
+These are the session's settings — the model, its limits, the tools it may use.
+They are read from JSON files, resolved in this order, highest first:
 
 1. Command-line flags
-2. `.semagentic/settings.json` in the working directory, then each parent directory — nearest wins
+2. `.semagentic/settings.json` in the directory the command was run from, then each parent directory — nearest wins
 3. `~/.config/semagentic/settings.json` (or `$XDG_CONFIG_HOME/semagentic/settings.json`)
 4. Compiled-in defaults
 
@@ -305,7 +306,6 @@ API keys are never read from these files.
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
-| `ollama_base_url` | `http://localhost:11434` | Where Ollama models are reached. |
 | `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
 
 Example `.semagentic/settings.json`:
@@ -321,7 +321,12 @@ Example `.semagentic/settings.json`:
 
 ## Environment variables
 
-This is every variable the code reads. Anything not listed here has no effect.
+This is every variable you configure. For a value you want on every run, put it in
+`.env.local` in the directory you run from, or in your shell's own environment.
+
+The code reads a few more, all prefixed `DEBUG_`. They take the system off its
+normal path while it is being worked on rather than configuring it, and they are
+documented for people changing the code in [designs.md](../design/designs.md).
 
 Values come from the process environment, and from `.env.local` in the directory
 the command is run from — the CLI and the import script load that file before
@@ -331,20 +336,19 @@ starts the supervisor, which starts the gateway and the agent runtime, and all
 three inherit the environment the CLI was given. The exception is the container
 backend, which passes none of it on (see the notes).
 
-### Where the runtime runs
+### The container and the workspaces
 
 | Variable | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `AGENT_RUNTIME_BACKEND` | `container`, `subprocess`, `local` | `container` | Where the agent runtime runs. `--runtime-backend` overrides it — the CLI writes the flag back into this variable. Any other value is rejected when the supervisor starts. |
 | `AGENT_RUNTIME_IMAGE` | a container image reference | `semagentic/runtime:dev` | The image the `container` backend runs. It must already exist locally: the supervisor inspects it first and reports the `build` command to run, rather than letting `docker` write pull progress into the stream the runtime protocol uses. |
 | `CONTAINER_CLI` | executable name or path of a Docker-compatible CLI | `docker` | The command used for `run`, `stop`, `image inspect` and `network inspect`, e.g. `podman`. |
-| `AGENT_RUNTIME_SOURCE` | a path to a `semagentic` package directory | unset | Development override: bind-mounts that directory read-only over the runtime source baked into the image, so a runtime edit is testable without a rebuild. Ignored by the other backends. |
+| `AGENT_WORKSPACE_ROOT` | a directory path | `<SEMAGENTIC_HOME>/workspace` | The folder the per-agent workspaces are created under. Each agent gets `<root>/<agent_id>`, and the `container` backend mounts that at `/workspace`. Read in the supervisor process, which is what makes it a per-install setting rather than something a session can move. |
+| `SEMAGENTIC_HOME` | a directory path | `~/.semagentic` | Where this install keeps everything: the agents' workspaces in `workspace/`, and what the supervisor remembers between runs in `memory/`. Moving it moves both. |
 
 ### Gateway
 
 | Variable | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `GATEWAY_BIND_HOST` | an IP address this machine holds | `127.0.0.1` | The address the tool gateway listens on. The supervisor sets it for the gateway process it starts — `127.0.0.1` for the `local` and `subprocess` backends, this machine's Docker bridge address for `container`, because a container's own `127.0.0.1` is the container. Setting it yourself therefore only affects a `semagentic.gateway.worker` started by hand. |
 | `GATEWAY_EGRESS_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty, which allows every host | The hosts the gateway will make outbound requests to. Every HTTP request the runtime makes goes through the gateway, provider API calls included, so a non-empty list must also name the provider hosts (`api.anthropic.com`, `api.openai.com`, a vLLM host) or the model becomes unreachable. Blank entries are ignored. |
 
 ### Providers
@@ -353,6 +357,7 @@ backend, which passes none of it on (see the notes).
 | --- | --- | --- | --- |
 | `OPENAI_BASE_URL` | base URL of an OpenAI-compatible API, including any `/v1` suffix | `https://api.openai.com/v1`, or `http://localhost:8000/v1` for `vllm/…` models | Where `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…` and `vllm/…` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
 | `ANTHROPIC_BASE_URL` | base URL of an Anthropic-compatible API | `https://api.anthropic.com` | Where `claude-*` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
+| `OLLAMA_BASE_URL` | base URL of an Ollama server | `http://localhost:11434` | Where Ollama models are reached. `localhost` is resolved by the gateway, which is the process that makes the request, so it means this machine and not the container. A trailing slash is stripped. Read in the agent runtime process. |
 
 ### Secrets, logging and settings
 

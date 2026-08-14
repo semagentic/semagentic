@@ -1,7 +1,12 @@
-"""Configuration.
+"""The agent's configuration.
 
-``AppConfig`` collects the knobs the engine needs. Settings are resolved in
-a layered precedence order (higher wins):
+``AgentConfig`` collects the knobs one agent session runs with — the model, its
+limits, the tools it may call. It is per-session and changeable mid-session, and
+it is the one config object handed to the runtime, so nothing belongs in it that
+the sandboxed half must not see. What the *install* runs with is separate and
+lives in the supervisor's settings (:mod:`semagentic.supervisor.memory`).
+
+Resolved in a layered precedence order (higher wins):
 
   1. CLI flags (applied by the caller after ``load``)
   2. ``.semagentic/settings.json`` (project, walked up from cwd)
@@ -16,7 +21,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import List, Optional
 
@@ -28,9 +33,15 @@ PERMISSION_ASK = "ask"          # approve each mutating tool call
 PERMISSION_AUTO = "auto"        # auto-approve everything
 PERMISSION_PLAN = "plan"        # read-only; refuse mutations (simplified)
 
+# The fields nobody outside the supervisor may set. Everything else in
+# ``AgentConfig`` is what a user chooses, so the exception is the thing worth
+# naming — and naming it once, next to the field, is what keeps a settings file
+# and a client payload from disagreeing about it.
+SUPERVISOR_OWNED = frozenset({"working_dir"})
+
 
 @dataclass
-class AppConfig:
+class AgentConfig:
     model: str = "claude-sonnet-5"
     max_tokens: int = 8192
     permissions: str = PERMISSION_ASK
@@ -44,13 +55,24 @@ class AppConfig:
     context_overflow_retries: int = 2
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
-    ollama_base_url: str = "http://localhost:11434"
     stream_chunk_timeout_secs: int = 120
 
-    # Non-persisted runtime context.
+    # Non-persisted runtime context: the folder the agent works in, which the
+    # supervisor assigns. Before it answers, this holds the directory this
+    # process started in — the directory project settings are read from.
     working_dir: str = field(default_factory=lambda: os.getcwd())
 
     # -- loading --------------------------------------------------------
+
+    @classmethod
+    def settable_fields(cls) -> frozenset:
+        """The fields a settings file or a client payload may set.
+
+        Derived from the dataclass rather than listed, so a field added above
+        needs no second edit somewhere else to take effect — and cannot be
+        half-added, honored from one source and dropped by the other.
+        """
+        return frozenset(f.name for f in fields(cls)) - SUPERVISOR_OWNED
 
     @staticmethod
     def _user_settings_path() -> Path:
@@ -74,7 +96,7 @@ class AppConfig:
         return found
 
     @classmethod
-    def load(cls, cwd: Optional[str] = None) -> "AppConfig":
+    def load(cls, cwd: Optional[str] = None) -> "AgentConfig":
         cfg = cls()
         cfg.working_dir = cwd or os.getcwd()
 
@@ -92,12 +114,13 @@ class AppConfig:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
+        settable = self.settable_fields()
         for k, v in data.items():
-            if hasattr(self, k) and k not in ("working_dir",):
+            if k in settable:
                 setattr(self, k, v)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "AppConfig":
+    def from_dict(cls, data: dict) -> "AgentConfig":
         """Rebuild a config another process already resolved.
 
         Values are taken as given. Settings files were read where the session

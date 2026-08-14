@@ -449,10 +449,10 @@ def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
     from semagentic.client.cli import SupervisorClient
-    from semagentic.config import AppConfig
+    from semagentic.config import AgentConfig
 
     client = SupervisorClient("subprocess")
-    client.start(AppConfig(working_dir=str(tmp_path)))
+    client.start(AgentConfig(working_dir=str(tmp_path)))
     client.close()
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]

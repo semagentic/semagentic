@@ -28,7 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterator, List, Optional
 
-from ..config import AppConfig
+from ..config import AgentConfig
 from ..prompts import build_system_prompt
 from . import gateway_link
 from .agent import (
@@ -106,13 +106,13 @@ class RuntimeServer:
     """One agent session and the verbs that drive it."""
 
     def __init__(self):
-        self.cfg: Optional[AppConfig] = None
+        self.cfg: Optional[AgentConfig] = None
         self.agent: Optional[Agent] = None
         self.registry: Optional[ToolRegistry] = None
         self.gateway_catalog: Optional[GatewayToolCatalog] = None
         self._gateway: Optional[GatewayLink] = None
 
-    def start_session(self, cfg: AppConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
+    def start_session(self, cfg: AgentConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
         self.cfg = cfg
         self._gateway = gateway
         WorkspacePath.set_root(cfg.working_dir)
@@ -165,7 +165,7 @@ class RuntimeServer:
             raise EigenError("session not started")
         self.agent.history.clear()
 
-    def update_config(self, cfg: AppConfig) -> None:
+    def update_config(self, cfg: AgentConfig) -> None:
         if self.agent is None:
             raise EigenError("session not started")
 

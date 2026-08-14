@@ -24,7 +24,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError, FatalError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.launcher import LocalProcessLauncher  # noqa: E402
@@ -51,7 +51,7 @@ def test_both_backends_report_the_same_session(tmp_path):
     One runtime driven two ways — in this process and over a pipe — has to
     describe itself identically, or every later stage is comparing two systems.
     """
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
 
     statuses = []
     for backend in (LocalSandboxBackend(), SubprocessSandboxBackend()):
@@ -69,7 +69,7 @@ def test_both_backends_report_the_same_session(tmp_path):
 
 
 def test_the_runtime_process_is_a_different_process(tmp_path):
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     try:
@@ -87,7 +87,7 @@ def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
     Proof is that its catalog came back populated: ``describe`` is a gateway
     call, and the gateway refuses one without the registered token.
     """
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     try:
@@ -99,7 +99,7 @@ def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
 
 
 def test_a_runtime_given_a_bad_token_cannot_start_a_session(tmp_path):
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     bad = GatewayEndpoint(gw.link.host, gw.link.port, gw.session_id, "not-the-token")
@@ -121,7 +121,7 @@ def test_shutdown_ends_the_session_before_the_process(tmp_path, capfd):
     thread reading a peer that vanished. That is survivable, and it is also
     noise on every single teardown, which is how real failures get missed.
     """
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
     backend = SubprocessSandboxBackend()
     gw = RunningGateway()
     try:
@@ -288,7 +288,7 @@ def test_no_verb_sends_a_frame_without_a_turn_id():
     the entry files itself under the log's no-rid group, detached from the work
     that produced it.
     """
-    cfg = AppConfig()
+    cfg = AgentConfig()
     backend = SubprocessSandboxBackend()
 
     ok = json.dumps({"rid": 4, "ok": True, "result": {}}) + "\n"
@@ -376,7 +376,7 @@ def test_the_runtime_process_holds_no_secret(tmp_path):
     it does.
     """
     launcher = LocalProcessLauncher()
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
     backend = SubprocessSandboxBackend(launcher)
     gw = RunningGateway()
     try:
@@ -393,11 +393,11 @@ def test_config_crosses_as_data_and_is_not_re_read(tmp_path):
     It may not have them, and if it does they may not be the ones the user's
     session was resolved from.
     """
-    cfg = AppConfig.load(cwd=str(tmp_path))
+    cfg = AgentConfig.load(cwd=str(tmp_path))
     cfg.max_iterations = 7
     cfg.permissions = "plan"
 
-    rebuilt = AppConfig.from_dict(asdict(cfg))
+    rebuilt = AgentConfig.from_dict(asdict(cfg))
 
     assert rebuilt.max_iterations == 7
     assert rebuilt.permissions == "plan"

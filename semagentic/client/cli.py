@@ -20,13 +20,13 @@ import sys
 from typing import Optional
 
 from .. import __version__
-from ..config import AppConfig
+from ..config import AgentConfig
 from ..prompts import PRODUCT
 from ..runtime.errors import EXIT_ERROR, EXIT_FATAL, EXIT_OK, EigenError, FatalError
 from ..runtime.providers import kind_from_model
-from ..runtime.workspace_path import WorkspacePath
 from ..startup_env import load_local_env_file
-from ..supervisor.backends import BACKEND_NAMES, DEFAULT_BACKEND
+from ..supervisor.backends import BACKEND_ENV, BACKEND_NAMES, DEFAULT_BACKEND
+from ..supervisor.memory import apply_settings_to_environment
 from ..supervisor.transport import ClientSideLocalTransport, Transport
 from ..logger import set_sink
 
@@ -154,7 +154,7 @@ class SupervisorClient:
                 self._log_queue.appendleft(entry)
                 return
 
-    def start(self, cfg: AppConfig) -> dict:
+    def start(self, cfg: AgentConfig) -> dict:
         if self.transport.is_open():
             return self.status()
         self.transport.open()
@@ -347,7 +347,7 @@ Commands:
 """
 
 
-def _handle_slash(line: str, client: SupervisorClient, cfg: AppConfig) -> bool:
+def _handle_slash(line: str, client: SupervisorClient, cfg: AgentConfig) -> bool:
     parts = line.strip().split(maxsplit=1)
     cmd = parts[0]
     arg = parts[1].strip() if len(parts) > 1 else ""
@@ -397,7 +397,10 @@ def _shell_escape(command: str) -> None:
     if not command:
         return
     try:
-        proc = subprocess.run(command, shell=True, cwd=str(WorkspacePath.root))
+        # The user's own shell, in the directory they started this one from.
+        # Not the agent's workspace: this runs on the host with the user's
+        # privileges, and is theirs rather than anything the agent reaches.
+        proc = subprocess.run(command, shell=True)
         if proc.returncode != 0:
             print(DIM(f"[exit {proc.returncode}]"))
     except OSError as e:
@@ -410,11 +413,31 @@ def _exit_code(e: EigenError) -> int:
     return EXIT_ERROR if e.recoverable else EXIT_FATAL
 
 
-def repl(cfg: AppConfig) -> int:
-    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", DEFAULT_BACKEND)
-    client = SupervisorClient(runtime_backend)
+def _runtime_backend() -> str:
+    """Where the runtime should run, and a readable error when that is a typo.
+
+    Checked here rather than left to the supervisor's argument parser. The name
+    can come from the supervisor's settings file, and the parser's answer to a
+    bad one is a usage message about a flag the user never typed.
+    """
+    name = os.environ.get(BACKEND_ENV) or DEFAULT_BACKEND
+    if name not in BACKEND_NAMES:
+        raise EigenError(
+            f"unknown runtime backend '{name}'. Set {BACKEND_ENV}, runtime_backend "
+            f"in the supervisor's settings, or --runtime-backend to one of: "
+            f"{', '.join(BACKEND_NAMES)}."
+        )
+    return name
+
+
+def repl(cfg: AgentConfig) -> int:
     try:
-        client.start(cfg)
+        client = SupervisorClient(_runtime_backend())
+    except EigenError as e:
+        print(RED(f"error: {e}"))
+        return _exit_code(e)
+    try:
+        started = client.start(cfg)
     except EigenError as e:
         print(RED(f"error: {e}"))
         client.close()
@@ -423,7 +446,11 @@ def repl(cfg: AppConfig) -> int:
     print(CYAN(BANNER))
     kind = kind_from_model(cfg.model)
     print(f"  {PRODUCT} v{__version__}  ·  model {BOLD(cfg.model)}  ·  provider {kind.value}")
-    print(DIM(f"  cwd: {WorkspacePath.root}  ·  permissions: {cfg.permissions}"))
+    # The workspace comes from the answer rather than from this end: the
+    # supervisor decides which agent this is and where its folder lives, and
+    # this process would only be guessing.
+    print(DIM(f"  agent {started.get('agent_id', '?')}  ·  workspace: {started.get('workspace', '?')}"))
+    print(DIM(f"  permissions: {cfg.permissions}"))
     print(DIM("  type /help for commands, /quit to exit\n"))
 
     try:
@@ -462,9 +489,12 @@ def repl(cfg: AppConfig) -> int:
         client.close()
 
 
-def one_shot(cfg: AppConfig, prompt: str) -> int:
-    runtime_backend = os.environ.get("AGENT_RUNTIME_BACKEND", DEFAULT_BACKEND)
-    client = SupervisorClient(runtime_backend)
+def one_shot(cfg: AgentConfig, prompt: str) -> int:
+    try:
+        client = SupervisorClient(_runtime_backend())
+    except EigenError as e:
+        print(RED(f"error: {e}"), file=sys.stderr)
+        return _exit_code(e)
     try:
         client.start(cfg)
     except EigenError as e:
@@ -491,7 +521,6 @@ def main(argv=None) -> int:
     parser.add_argument("-m", "--model", help="model id (routes provider by prefix)")
     parser.add_argument("--cli", action="store_true", help="force interactive REPL (default)")
     parser.add_argument("--permissions", choices=["ask", "auto", "plan"], help="permission mode")
-    parser.add_argument("-C", "--cwd", help="working directory (sandbox root)")
     parser.add_argument("--max-tokens", type=int, help="max output tokens")
     parser.add_argument("--thinking-budget", type=int, help="enable extended thinking budget")
     parser.add_argument(
@@ -503,16 +532,24 @@ def main(argv=None) -> int:
     parser.add_argument("--version", action="version", version=f"semagentic {__version__}")
     args = parser.parse_args(argv)
 
-    cfg = AppConfig.load(cwd=args.cwd or None)
+    # The install's own settings, applied to this environment before anything
+    # reads one and before the supervisor is started with it. After
+    # ``.env.local``, which is loaded when this module is imported, so a
+    # variable set anywhere still wins over the file.
+    apply_settings_to_environment()
+
+    # No cwd flag: where this command was run decides which project settings
+    # apply, and nothing else. The agent works in its own folder, which the
+    # supervisor hands out.
+    cfg = AgentConfig.load()
     cfg.apply_cli_overrides(
         model=args.model,
         permissions=args.permissions,
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
     )
-    WorkspacePath.set_root(cfg.working_dir)
     if args.runtime_backend:
-        os.environ["AGENT_RUNTIME_BACKEND"] = args.runtime_backend
+        os.environ[BACKEND_ENV] = args.runtime_backend
 
     if args.prompt:
         return one_shot(cfg, args.prompt)

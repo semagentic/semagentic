@@ -13,13 +13,17 @@ its own gateway command still gets it.
 
 This is a separate module so the supervisor and the gateway worker can agree on
 the variable name without importing each other.
+
+The variable is ``DEBUG_``-prefixed because it is not a setting. The supervisor
+overwrites it on every gateway it starts, so a value put in the environment by
+hand reaches only a worker started the same way — while debugging one.
 """
 
 from __future__ import annotations
 
 import os
 
-GATEWAY_BIND_ENV = "GATEWAY_BIND_HOST"
+GATEWAY_BIND_ENV = "DEBUG_GATEWAY_BIND_HOST"
 
 # Only processes on this machine can connect to a socket bound to 127.0.0.1,
 # which is what the local and subprocess backends need. The container backend

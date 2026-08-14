@@ -1,0 +1,157 @@
+"""The supervisor's own file: what it remembers, and what it configures.
+
+``~/.semagentic/memory/supervisor.json`` outlives every session and every agent.
+Two things live in it and they are resolved differently, which is what these
+tests hold down.
+
+``agent_zero`` is memory. It is read from the file and nowhere else: a variable
+in a shell must not be able to point a session at another agent's files.
+
+Everything else is configuration, and reaches its reader through the
+environment. That is what lets a setting cross a process boundary without the
+gateway or the runtime knowing this file exists, and it is why an explicit
+variable still wins: the file only fills in what nothing has set.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from semagentic.supervisor.memory import (  # noqa: E402
+    SETTINGS,
+    SupervisorMemory,
+    apply_settings_to_environment,
+    config_path,
+    memory_dir,
+    semagentic_home,
+)
+from semagentic.supervisor.workspace import workspace_root  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def environment_restored_afterwards(monkeypatch):
+    """Keep a setting applied here from reaching a later test.
+
+    Applying to the real environment is the behaviour under test — that is how a
+    setting reaches its reader — so it cannot be faked out. Swapping in a copy
+    for the length of the test gives the applying somewhere real to happen and
+    still leaves the process as it was: without it, an image name set here is
+    the image a container test later fails to find.
+    """
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+
+
+def _write(data: dict) -> None:
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_path().write_text(json.dumps(data), encoding="utf-8")
+
+
+# -- where it lives --------------------------------------------------------
+
+def test_everything_this_install_keeps_is_under_one_folder(monkeypatch):
+    monkeypatch.delenv("SEMAGENTIC_HOME", raising=False)
+    monkeypatch.delenv("AGENT_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/someone")))
+
+    home = Path("/home/someone/.semagentic")
+    assert semagentic_home() == home
+    assert memory_dir() == home / "memory"
+    assert config_path() == home / "memory" / "supervisor.json"
+    assert workspace_root() == home / "workspace"
+
+
+# -- configuration ---------------------------------------------------------
+
+def test_a_setting_in_the_file_reaches_the_code_that_reads_the_variable(monkeypatch):
+    monkeypatch.delenv("AGENT_RUNTIME_IMAGE", raising=False)
+    _write({"runtime_image": "semagentic/runtime:pinned"})
+
+    apply_settings_to_environment()
+
+    from semagentic.supervisor.launcher import ContainerLauncher
+
+    assert ContainerLauncher().image == "semagentic/runtime:pinned"
+
+
+def test_the_environment_still_wins_over_the_file(monkeypatch):
+    monkeypatch.setenv("AGENT_RUNTIME_IMAGE", "semagentic/runtime:from-the-shell")
+    _write({"runtime_image": "semagentic/runtime:from-the-file"})
+
+    apply_settings_to_environment()
+
+    assert os.environ["AGENT_RUNTIME_IMAGE"] == "semagentic/runtime:from-the-shell"
+
+
+def test_an_empty_value_is_not_a_setting(monkeypatch):
+    """Absent and blank mean the same thing: fall through to the default."""
+    monkeypatch.delenv("CONTAINER_CLI", raising=False)
+    _write({"container_cli": ""})
+
+    apply_settings_to_environment()
+
+    assert "CONTAINER_CLI" not in os.environ
+
+
+def test_settings_name_variables_the_code_actually_reads():
+    """A key that names no real variable is a setting that silently does nothing."""
+    sources = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (REPO_ROOT / "semagentic").rglob("*.py")
+    )
+    missing = [v for v in SETTINGS.values() if v not in sources]
+
+    assert missing == []
+
+
+def test_no_debug_variable_is_a_setting():
+    """The prefix says a variable is not what a user configures.
+
+    A key here for one would say the opposite — and each is unusable as a
+    setting anyway: the supervisor overwrites the gateway's bind address on
+    every gateway it starts, and where the runtime runs is the tier the design
+    is about rather than a preference.
+    """
+    assert [v for v in SETTINGS.values() if v.startswith("DEBUG_")] == []
+
+
+# -- memory ----------------------------------------------------------------
+
+def test_a_malformed_file_does_not_stop_a_session(monkeypatch):
+    """It holds defaults and one id; a stray character must not be fatal."""
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_path().write_text("{not json", encoding="utf-8")
+    monkeypatch.delenv("AGENT_RUNTIME_IMAGE", raising=False)
+
+    memory = SupervisorMemory.load()
+
+    assert memory.agent_zero is None
+    memory.apply_to_environment()  # does not raise
+
+
+def test_saving_keeps_keys_this_version_does_not_know():
+    """A newer version's key, or a user's note, must survive being rewritten."""
+    _write({"agent_zero": "a" * 32, "written_by_a_later_version": {"keep": True}})
+
+    memory = SupervisorMemory.load()
+    memory.agent_zero = "b" * 32
+    memory.save()
+
+    on_disk = json.loads(config_path().read_text(encoding="utf-8"))
+    assert on_disk["agent_zero"] == "b" * 32
+    assert on_disk["written_by_a_later_version"] == {"keep": True}
+
+
+def test_the_remembered_agent_is_not_read_from_the_environment(monkeypatch):
+    """Memory, not configuration: no variable points a session at another agent."""
+    monkeypatch.setenv("AGENT_ZERO", "c" * 32)
+    _write({"agent_zero": "d" * 32})
+
+    assert SupervisorMemory.load().agent_zero == "d" * 32

@@ -21,3 +21,12 @@ LOCAL = "local"
 BACKEND_NAMES = (CONTAINER, SUBPROCESS, LOCAL)
 
 DEFAULT_BACKEND = CONTAINER
+
+# The variable both ends read when no flag was given, named here for the same
+# reason the names above are: two processes refer to it.
+#
+# ``DEBUG_`` marks it as outside the configuration surface. Where the runtime
+# runs is not a preference — ``container`` is the isolation the design is for,
+# and the other two exist to be debugged against, so a variable that moves a
+# session off the container tier should read as one.
+BACKEND_ENV = "DEBUG_AGENT_RUNTIME_BACKEND"

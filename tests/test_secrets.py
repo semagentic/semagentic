@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import semagentic.secrets as secrets_mod  # noqa: E402
-from semagentic.config import AppConfig  # noqa: E402
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.providers import ProviderKind  # noqa: E402
 
 
@@ -129,7 +129,7 @@ def test_appconfig_does_not_load_dotenv_secrets():
         with tempfile.TemporaryDirectory() as d:
             Path(d, ".env").write_text("ANTHROPIC_API_KEY=from-env-file\n", encoding="utf-8")
             os.environ.pop("ANTHROPIC_API_KEY", None)
-            AppConfig.load(cwd=d)
+            AgentConfig.load(cwd=d)
             assert os.environ.get("ANTHROPIC_API_KEY") is None
             assert fake.get_password(secrets_mod.SERVICE_NAME, "anthropic_api_key") is None
     finally:

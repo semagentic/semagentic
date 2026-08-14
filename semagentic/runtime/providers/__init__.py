@@ -251,7 +251,6 @@ def build_provider(model: str, cfg=None) -> Provider:
         return AnthropicProvider()
     if kind is ProviderKind.OPENAI:
         return OpenAIProvider(base_url=openai_base_url_for_model(model))
-    base = None
-    if cfg is not None:
-        base = getattr(cfg, "ollama_base_url", None)
-    return OllamaProvider(base_url=base or OllamaProvider.DEFAULT_BASE_URL)
+    # Its base URL is an install setting, read by the provider from the
+    # environment like the other two, so there is nothing to pass from here.
+    return OllamaProvider()
