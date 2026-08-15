@@ -5,8 +5,10 @@
 - The supervisor owns the tool gateway, which outlives every session.
 - Runtime events are serialized and streamed back to the client.
 
-This module keeps the protocol separate from the transport so local stdio and
-future remote transports can share the same session contract.
+This module keeps the protocol separate from the transport, so the same session
+contract serves a client that started this process and speaks to it over pipes
+(``--stdio``) and one that connected to it over a socket (``--listen``, and
+``serve_clients`` below). Nothing here can tell which it is answering.
 
 Two lifetimes meet here, and keeping them apart is the design (architecture
 §3.4). The **gateway** is install-lifetime: started once when this process
@@ -23,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import uuid
@@ -33,7 +36,14 @@ from typing import Iterator, Optional
 from ..config import AgentConfig
 from ..logger import clear_log, log_fatal, log_message, write_entry
 from ..runtime.agent import Approver
-from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, FatalError
+from ..runtime.errors import (
+    EXIT_ERROR,
+    EXIT_FATAL,
+    EXIT_OK,
+    EigenError,
+    FatalError,
+    PeerGoneError,
+)
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
 from .backends import (
@@ -53,7 +63,12 @@ from .launcher import (
 )
 from .log_drain import LogDrain
 from .memory import SupervisorMemory, apply_settings_to_environment
-from .transport import ServerSideLocalTransport, Transport
+from .transport import (
+    DEFAULT_SUPERVISOR_PORT,
+    ServerSideLocalTransport,
+    SupervisorListener,
+    Transport,
+)
 from .workspace import (
     agent_config_path,
     agent_defaults_path,
@@ -399,6 +414,42 @@ class Supervisor:
         # is rebuilt from the files every time, so a model chosen earlier would
         # be lost by a later change of permissions if it were not held here.
         self._overrides: dict = {}
+        # Whether something has asked this supervisor to stop, and whether it
+        # is idle between requests when the asking happens. See
+        # :meth:`request_stop`.
+        self._stopping = False
+        self._awaiting_request = False
+
+    def request_stop(self) -> None:
+        """Ask this supervisor to stop once the work in hand is done.
+
+        The one way to end a session from outside it. What it does *not* do is
+        any part of the ending: no child is signalled here, no session is torn
+        down, no gateway is stopped. It arranges for :meth:`serve` to return,
+        and returning is what runs the teardown that has always run.
+
+        Two states to end from, and they differ:
+
+        * **Waiting for the next request.** There is nothing to finish, so the
+          wait is ended — the transport is asked to interrupt it and the read
+          comes back as end-of-input.
+        * **In the middle of a turn.** The turn is left alone to finish, and
+          its events and result reach the client as they would have. This flag
+          is read at the top of the loop, so the next thing after that result
+          is the stop rather than another request.
+
+        The read is deliberately not ended in that second case. A turn may
+        still need it: an approval round-trip asks the client and waits for
+        the answer on this same connection, and a read cut short there is not
+        a stop but a silent refusal of whatever the model asked to do.
+
+        Safe to call from a signal handler, which is where it is called from:
+        it sets a flag and makes at most one syscall, and touches no buffered
+        object the interrupted thread might hold.
+        """
+        self._stopping = True
+        if self._awaiting_request:
+            self.transport.interrupt()
 
     def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
         approval_id = int.from_bytes(os.urandom(4), "big")
@@ -578,6 +629,22 @@ class Supervisor:
         # a backend that failed to stop must not keep a usable grant.
         self._end_session(rid)
 
+    def _notify_stopping(self, rid) -> None:
+        """Tell the client this end is going, while the connection still works.
+
+        Sent before the teardown rather than after, so a dashboard can say the
+        server is shutting down instead of showing a connection that stopped
+        answering for no stated reason. It is why :meth:`Transport.interrupt`
+        ends only the read: a session asked to stop can still speak.
+
+        Best effort. A client that has already gone is the ordinary case here,
+        not a failure worth ending a shutdown over.
+        """
+        try:
+            self.transport.send({"rid": rid, "type": "shutdown", "reason": "supervisor is stopping"})
+        except EigenError:
+            pass
+
     def _fatal(self, rid, error: str) -> None:
         """End this process's life in the right order.
 
@@ -608,11 +675,22 @@ class Supervisor:
         rid = None
         try:
             while True:
+                if self._stopping:
+                    # Asked to stop, and whatever was in hand when the asking
+                    # happened is now done — a turn ran to its end and its
+                    # result has gone. Leaving the loop runs the teardown in
+                    # the ``finally`` below, which is the only teardown there
+                    # is.
+                    break
+
+                self._awaiting_request = True
                 try:
                     req = self.transport.receive()
                 except EigenError as e:
                     self.transport.send({"rid": None, "type": "result", "ok": False, "error": str(e)})
                     continue
+                finally:
+                    self._awaiting_request = False
                 if req is None:
                     break
                 if not req:
@@ -680,6 +758,18 @@ class Supervisor:
                     self._fatal(rid, f"unknown: {e!r}")
                     return EXIT_FATAL
 
+            if self._stopping:
+                # Both ways out of the loop above reach here when this end is
+                # the one leaving: the read was interrupted while idle, or a
+                # turn finished and the flag was seen at the top. Either way
+                # the client is owed a reason, and gets it while the
+                # connection can still carry one.
+                self._notify_stopping(rid)
+                # And then the read side goes. The drain below reads the
+                # client's last entries until it sees the end of the input,
+                # and on a connection this end is closing there is no end
+                # coming — the client has not left, it is being left.
+                self.transport.interrupt()
             return EXIT_OK
         finally:
             self._teardown_session(rid)
@@ -732,6 +822,137 @@ def _build_backend(name: str) -> SandboxBackend:
     return backend()
 
 
+_STOPPING_NOTICE = b"\nstopping: finishing the session in hand, then shutting down.\n"
+_FORCE_NOTICE = b"interrupt again to stop without an orderly shutdown.\n"
+
+
+class _StopSignals:
+    """Turn SIGINT and SIGTERM into the two endings this process already has.
+
+    A server is stopped by a signal — Ctrl-C at a shell, SIGTERM from a service
+    manager — and Python's default for SIGTERM ends the process where it
+    stands, leaving the gateway and the runtime with no parent.
+
+    This handler performs no teardown. It converts a signal into the exit
+    conditions the two layers already own, and each layer then ends the way it
+    ends every other time:
+
+    * the **listener** is closed, which is how the accept loop learns there
+      are no more clients;
+    * the **supervisor** is asked to stop through ``request_stop``, which is
+      how a session learns it is the last one. What that costs, and when it
+      takes effect, is the supervisor's business — this end does not know
+      whether a turn is running and does not need to.
+
+    Nothing here touches a transport, a child process or a session. That is
+    the point: the teardown sequence in ``Supervisor.serve`` predates the
+    accept loop, is the only teardown, and stays the only teardown.
+
+    A second signal restores the default disposition, so a third ends the
+    process the way an unhandled interrupt always would. Notices go out with
+    ``os.write``, which is a syscall — ``print`` would touch a buffered writer
+    the interrupted thread may be holding.
+    """
+
+    def __init__(self, listener: SupervisorListener):
+        self._listener = listener
+        self._supervisor: Optional["Supervisor"] = None
+        self._signalled = False
+        self._previous: dict = {}
+
+    def serving(self, supervisor: Optional["Supervisor"]) -> None:
+        """Note the supervisor to ask, if a signal arrives while it is serving."""
+        self._supervisor = supervisor
+
+    def _stop(self, signum, frame) -> None:
+        if self._signalled:
+            self._restore()
+            os.write(2, _FORCE_NOTICE)
+            return
+        self._signalled = True
+        os.write(2, _STOPPING_NOTICE)
+
+        self._listener.close()
+        supervisor = self._supervisor
+        if supervisor is not None:
+            supervisor.request_stop()
+
+    def _restore(self) -> None:
+        previous, self._previous = self._previous, {}
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+    def __enter__(self) -> "_StopSignals":
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                self._previous[sig] = signal.signal(sig, self._stop)
+            except ValueError:
+                # Not the main thread, so this process's signals are not ours
+                # to take. A caller there is driving the loop itself.
+                pass
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._restore()
+
+
+def serve_clients(address: str, backend: str) -> int:
+    """Serve clients arriving on a listening socket, one at a time.
+
+    This is the supervisor as a server: it is started by whoever runs the host
+    — a service manager, or a shell in a WSL distribution — and clients come
+    and go against it. Each gets a supervisor of its own, because a session's
+    identity, its agent and the overrides it accumulated belong to the client
+    that asked for them and must not be inherited by the next one.
+
+    Sequential on purpose. The gateway registers one session at a time
+    (architecture §1.5 defers concurrent per-agent grants), so a second client
+    served in parallel would be a second session it would correctly refuse —
+    better to wait in the backlog than to be told no.
+
+    A **client** that goes is the end of its session and nothing more: the loop
+    reports it and accepts the next one. Any other unrecoverable failure stops
+    the server, because it says this process is in a state nobody reasoned
+    about and the next client would be attaching to exactly that.
+
+    Stopping is a signal, handled by ``_StopSignals``. This loop ends when its
+    listener says there are no more clients, which is the same ending whether
+    the listener was closed by a signal or by the caller.
+    """
+    listener = SupervisorListener(address)
+    print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
+    try:
+        with _StopSignals(listener) as signals:
+            while True:
+                transport = listener.accept()
+                if transport is None:
+                    return EXIT_OK
+                supervisor = Supervisor(_build_backend(backend), transport=transport)
+                signals.serving(supervisor)
+                try:
+                    code = supervisor.serve()
+                except PeerGoneError as e:
+                    # This client left — mid-turn, most likely — and the
+                    # supervisor serving it has already torn its session down
+                    # and stopped its gateway on the way out. One client
+                    # crashing must not take the next one's server with it.
+                    print(f"session ended: {e}", file=sys.stderr)
+                    code = EXIT_ERROR
+                finally:
+                    signals.serving(None)
+                if code == EXIT_FATAL:
+                    return code
+    except KeyboardInterrupt:
+        return EXIT_OK
+    finally:
+        listener.close()
+
+
+# Where the supervisor listens when nothing says otherwise. Loopback, and only
+# loopback, for the reason ``SupervisorListener`` refuses anything else.
+DEFAULT_LISTEN_ADDRESS = f"127.0.0.1:{DEFAULT_SUPERVISOR_PORT}"
+
+
 def main(argv=None) -> int:
     # Before the arguments are read, because the default backend below is one
     # of the settings the file carries, and before any child process is
@@ -739,7 +960,33 @@ def main(argv=None) -> int:
     apply_settings_to_environment()
 
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
-    parser.add_argument("--stdio", action="store_true", help="run stdio JSONL supervisor server")
+
+    # The two ways to serve, and a process does one or the other. Serving is
+    # the whole of what this process is for, so one of them is what happens
+    # when neither is asked for — and it is the server, because a client that
+    # wants the other kind starts this process itself and says so.
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--stdio",
+        action="store_true",
+        help="serve one client over stdin/stdout, the way a client that started this process does",
+    )
+    mode.add_argument(
+        "--listen",
+        metavar="ADDRESS",
+        nargs="?",
+        const=DEFAULT_LISTEN_ADDRESS,
+        # Absent rather than defaulted, and the address is filled in below.
+        # ``argparse`` skips the mutual-exclusion check for a value that *is*
+        # the action's default, so a bare ``--listen`` defaulted to the same
+        # object would not count as given — and ``--stdio --listen`` would be
+        # quietly accepted while ``--stdio --listen HOST`` was refused.
+        default=None,
+        help=(
+            f"serve clients on a socket (default: {DEFAULT_LISTEN_ADDRESS}). "
+            "Loopback only: clients elsewhere reach it through an SSH tunnel."
+        ),
+    )
     parser.add_argument(
         "--backend",
         choices=list(BACKEND_NAMES),
@@ -747,12 +994,14 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not args.stdio:
-        print("Use --stdio to start supervisor server", file=sys.stderr)
-        return 2
+    if args.stdio:
+        return Supervisor(_build_backend(args.backend)).serve()
 
-    sup = Supervisor(_build_backend(args.backend))
-    return sup.serve()
+    try:
+        return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS, args.backend)
+    except EigenError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":

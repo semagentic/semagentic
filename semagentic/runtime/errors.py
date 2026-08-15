@@ -83,6 +83,20 @@ class TransportError(EigenError):
     recoverable = True
 
 
+class PeerGoneError(EigenError):
+    """The process on the other end of a connection is no longer reachable.
+
+    Raised when a frame cannot be written: the peer closed, crashed, or its
+    connection was reset. Distinct from :class:`TransportError`, which is a
+    frame that arrived and could not be parsed — here nothing arrived and
+    nothing more will.
+
+    Unrecoverable, because the conversation it belonged to is over. What a
+    reader does about that depends on which end it is: a client has lost its
+    supervisor, while a supervisor serving many clients in turn has lost only
+    this one and can go on to the next."""
+
+
 class FatalError(EigenError):
     """A process we created reported an unrecoverable failure.
 

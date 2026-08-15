@@ -34,6 +34,21 @@
       "justMyCode": true
     },
     {
+      "name": "Supervisor (remote server)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic.supervisor",
+      "subProcess": true,
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
       "name": "Python: Debug Current File",
       "type": "debugpy",
       "request": "launch",
@@ -77,6 +92,26 @@
         "${file}",
         "-k",
         "${selectedText}",
+        "-q",
+        "-s"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Pytest: Remote server session",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "pytest",
+      "subProcess": true,
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "tests/test_supervisor_transport.py",
         "-q",
         "-s"
       ],

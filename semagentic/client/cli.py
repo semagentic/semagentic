@@ -115,6 +115,11 @@ class SupervisorClient:
         self.transport = transport or ClientSideLocalTransport(backend or DEFAULT_BACKEND)
         self._seq = 0
         self._pending_approval_ids: set[int] = set()
+        # Whether a session has been started on this connection. Not the same
+        # question as whether the transport is open: a supervisor this process
+        # started has no session until it is asked for one, and one it merely
+        # connected to was serving before this client existed.
+        self._started = False
 
         # This process does not write the log; the supervisor does.
         self._log_queue: deque[dict] = deque(maxlen=_LOG_QUEUE_MAX)
@@ -159,11 +164,13 @@ class SupervisorClient:
         knows which agent is running. Sending a fully resolved config from here
         would overwrite the agent's own with this end's guess at it.
         """
-        if self.transport.is_open():
+        if self._started:
             return self.status()
         self.transport.open()
         self._unlock_keychain()
-        return self.request("start_session", {"config": dict(overrides or {})})
+        status = self.request("start_session", {"config": dict(overrides or {})})
+        self._started = True
+        return status
 
     def _unlock_keychain(self) -> None:
         """Collect the keychain passphrase when the store is locked by one.
@@ -213,6 +220,7 @@ class SupervisorClient:
         # record of sending that result stands in its place.
         if not self.transport.is_open():
             return
+        self._started = False
         try:
             self.request("shutdown", {})
         except Exception:
@@ -230,9 +238,10 @@ class SupervisorClient:
     def _read(self) -> dict:
         msg = self.transport.receive()
         if msg is None:
-            proc = getattr(self.transport, "process", None)
-            code = proc.poll() if proc is not None else None
-            raise EigenError(f"supervisor exited unexpectedly (exit={code})")
+            # What the end of the input means is the transport's to say: a
+            # supervisor this process started has an exit code, and one it
+            # connected to has an address that stopped answering.
+            raise EigenError(self.transport.disconnect_reason())
         return msg
 
     def request(self, method: str, params: dict) -> dict:

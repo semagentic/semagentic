@@ -111,6 +111,9 @@ class GatewayProcess:
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                # setsid, so a terminal's Ctrl-C reaches the supervisor and not
+                # this process. When it stops is the supervisor's to sequence.
+                start_new_session=True,
             )
         except OSError as e:
             raise GatewayClientError(f"failed to start gateway worker: {e}")

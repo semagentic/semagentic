@@ -9,6 +9,7 @@ document refers to. This one is the shorter map of what exists in the tree today
 Anything a user configures belongs in [the user guide](../user/users.md) instead.
 
 - [Four processes](#four-processes)
+- [The client seam](#the-client-seam)
 - [Secrets](#secrets)
 - [Tools, split across the boundary](#tools-split-across-the-boundary)
 - [Providers](#providers)
@@ -47,6 +48,127 @@ methods (`describe`, `invoke`, `proxy_http`) only from the socket. A sandbox has
 no frame it could send that would register itself a session, and no frame carries
 a sender name that could be forged — the route already answers it.
 
+## The client seam
+
+The client and the supervisor speak one JSON-lines protocol, and
+`supervisor/transport.py` holds the two ways that conversation is carried. They
+differ in where the supervisor is, and in nothing else:
+
+| | Client side | Supervisor side | The supervisor is |
+| --- | --- | --- | --- |
+| Local | `ClientSideLocalTransport` starts `semagentic.supervisor --stdio` and writes that child's pipes | `ServerSideLocalTransport`, over stdin/stdout | a child of the client, living exactly as long |
+| Remote | `ClientSideRemoteTransport` connects to an address | `ServerSideRemoteTransport`, over one accepted connection | already running, and outliving the client |
+
+`Supervisor.serve()` cannot tell which it is holding, and neither can
+`SupervisorClient`. That is what the seam is for: a session behaves the same
+whether the two ends share a machine or a tunnel.
+
+**The listening socket outlives the sessions on it.** `SupervisorListener` binds
+once and is install-lifetime like the gateway (§3.4); each connection it accepts
+becomes one `ServerSideRemoteTransport`, one `Supervisor` and one session, in
+`server.serve_clients`. A fresh `Supervisor` per client is deliberate — the agent
+it resolved, the session identity it minted and the overrides it accumulated
+belong to the client that asked for them, and inheriting them would hand the next
+client the previous one's session.
+
+**One client at a time.** The gateway registers a single session (§1.5 defers
+concurrent per-agent grants), so a second client served in parallel would be a
+second session it would correctly refuse. Waiting in the listener's backlog is
+the better failure.
+
+**One client's failure is not the server's.** A client that vanishes mid-turn
+leaves the supervisor writing to a socket nobody holds, which surfaces as a
+`PeerGoneError` out of `serve()` — after that method's `finally` has stopped the
+runtime, revoked the grant and stopped the gateway. `serve_clients` reports it
+and goes back to accepting, because the next client is a different session and
+this one said nothing about the process's own health. Every *other* error stops
+the server, and that distinction is the reason `PeerGoneError` is its own type:
+a gateway that will not start is a broken install, and serving the next client
+would turn one loud failure into one failure per client.
+
+### Stopping the loop
+
+The teardown sequence in `Supervisor.serve`'s `finally` predates the accept
+loop, and it stays the only teardown. Nothing about stopping duplicates it,
+shortcuts it, or reaches around it — a stop is expressed entirely as the exit
+conditions the two layers already have.
+
+SIGINT and SIGTERM are handled (`_StopSignals`) because Python's default for
+SIGTERM ends the process where it stands. The handler performs no teardown. It
+raises nothing either, since a raise surfaces at whatever line the signal
+interrupted. It does exactly two things:
+
+- closes the **listener**, which is how the accept loop learns there are no
+  more clients — the same ending as a caller closing it;
+- calls **`Supervisor.request_stop()`**, which is how a session learns it is
+  the last one. The loop does not know whether a turn is running and does not
+  need to; what a stop costs is the supervisor's business.
+
+`request_stop` sets a flag and, *only if the supervisor is idle between
+requests*, asks its transport to interrupt the waiting read. Then:
+
+| When the stop arrives | What happens |
+|---|---|
+| Waiting for a request | The read ends as end-of-input, the loop leaves, and the teardown runs. |
+| Inside a turn | The turn finishes. Its events and result reach the client unchanged; the flag is read at the top of the loop, so the stop is the next thing after that result. |
+
+The read is deliberately left alone during a turn: an approval round-trip asks
+the client and waits for the answer on that same connection, and a read cut
+short there is not a stop but a silent refusal of whatever the model asked to
+do. The interrupt happens after the loop instead, where it also tells
+`_drain_client_logs` that no more entries are coming — on a connection this end
+is closing, there is no end-of-input arriving on its own.
+
+Before that, the client is sent `{"type": "shutdown"}`. This is why
+`Transport.interrupt` shuts down the **read** side only: a session that has been
+asked to stop can still say why, and the alternative is a dashboard whose socket
+went quiet for no stated reason.
+
+`interrupt` being a syscall rather than a close is also load-bearing. It is
+reached from a signal handler running on the thread already blocked in that
+connection's `readline`, and closing the reader from inside its own read raises
+`RuntimeError: reentrant call inside <_io.BufferedReader>`, which then unwinds
+from wherever the signal landed.
+
+A second signal restores the default disposition, so a third ends the process
+the way an unhandled interrupt always would. What a stop cannot do yet is
+shorten a turn: nothing in the runtime is listening while it works, so
+cancellation is its own feature rather than a shutdown detail.
+
+**The children are not in the terminal's process group.** A terminal delivers
+Ctrl-C to every process in its foreground group, so the gateway and the runtime
+would take that SIGINT themselves and die of it before their parent reached
+them — the shutdown above would then be writing into pipes whose readers had
+already gone, and the log would record the session ending as two
+`KeyboardInterrupt` tracebacks rather than a handshake. Both are spawned with
+`start_new_session=True`, which is `setsid` and gives them a session of their
+own, so the signal is the supervisor's to act on and they are stopped by the
+process that started them. This holds for the CLI's supervisor too, which starts
+the same two children. Windows ignores the keyword, which is the right no-op —
+it has no such job control, and the supervisor runs under WSL2 there anyway.
+
+Nothing about killing them changes: the stop path still escalates to SIGTERM and
+SIGKILL, and both still exit when the pipe from their parent reaches
+end-of-file. What does change is that a `SIGKILL`ed supervisor no longer takes
+them down with it — they exit on that end-of-file, but a container then depends
+on `docker stop` never having run, which is what the session label and
+reconcile-on-start in §3.6 are for.
+
+**Loopback only, and refused otherwise.** The protocol carries no authentication.
+`SupervisorListener` raises rather than binding a routable address, because doing
+so would offer a session with the user's agents and credentials to anything that
+can route to the host. The machine boundary is crossed by an SSH tunnel, which
+supplies the authentication and the encryption that §5.1 will eventually get from
+TLS and a configured token. This is also how a Windows install is reached: the
+server side runs inside a WSL2 distribution, since the container backend needs a
+Linux container runtime.
+
+**What the end of the input means is the transport's to say.** A client learns
+its supervisor is gone by reading end-of-file, and `disconnect_reason()` is what
+turns that into words: a child process has an exit code, and a server has an
+address that stopped answering. Without it the client would be inspecting the
+transport for a process handle that a socket does not have.
+
 ## Secrets
 
 `semagentic/secrets.py` is the whole of it. Everything else calls the module-level
@@ -76,6 +198,15 @@ rather than in the user's environment:
 | Windows | `WindowsKeyringSecret` | Credential Manager (`WinVaultKeyring`) | Yes, unconditionally |
 | Linux | `CryptFileKeyringSecret` | `keyrings.cryptfile` encrypted file | Yes, unless `PYTHON_KEYRING_BACKEND` is set |
 | macOS, other | `KeyringSecret` | whatever `keyring` selects, which is the login Keychain | No |
+
+The Windows row is reached only by a process running on Windows itself, which a
+deployed install is not: the default backend starts a container, and that needs a
+Linux container runtime, so a Windows install lives inside a WSL2 distribution
+and lands on the Linux row. What keeps `WindowsKeyringSecret` in the tree is the
+debugging arrangement — a native-Windows run under
+`DEBUG_AGENT_RUNTIME_BACKEND=subprocess` or `local`, which has no containerized
+agent in it. The user guide documents the WSL2 path only, because that is the one
+a user deploys.
 
 Pinning matters for a reason that is not obvious from a working machine: `keyring`
 auto-selects by scanning backend priorities, so the store a process ends up using
@@ -298,7 +429,7 @@ this is the whole list:
 
 | Variable | Read by | What it bypasses |
 | --- | --- | --- |
-| `DEBUG_AGENT_RUNTIME_BACKEND` | `backends.BACKEND_ENV`, in the client and the supervisor | The container tier. `container` is the isolation the design is for; `subprocess` and `local` exist to be debugged against. `--runtime-backend` writes this variable, and the client refuses a name that is not one of the three before starting anything. |
+| `DEBUG_AGENT_RUNTIME_BACKEND` | `backends.BACKEND_ENV`, in the client and the supervisor | The container tier. `container` is the isolation the design is for; `subprocess` and `local` exist to be debugged against. `--runtime-backend` writes this variable, and the client refuses a name that is not one of the three before starting anything. Setting it to `subprocess` or `local` is also the only way a session runs on Windows itself rather than inside WSL2, which is what keeps the Credential Manager backend reachable. |
 | `DEBUG_AGENT_RUNTIME_SOURCE` | `ContainerLauncher` | The image as the artifact. Bind-mounts a working tree read-only over `/app/semagentic`, so a runtime edit is testable without a rebuild. |
 | `DEBUG_GATEWAY_BIND_HOST` | `gateway.bind.GATEWAY_BIND_ENV` | The address the supervisor chose. It is the supervisor's channel for telling a gateway what to bind, overwritten on every gateway it starts, so a value set by hand reaches only a worker started by hand. |
 
@@ -408,12 +539,13 @@ asserted in prose:
 | Test file | What it holds down |
 | --- | --- |
 | `tests/test_secret_process_boundary.py` | Only `gateway/search.py` and `gateway/worker.py` may reach the secret store — checked statically, by import graph in live client/supervisor/runtime processes, and behaviourally by driving a real credentialed tool call and proving the keychain was untouched in the runtime. A positive control asserts the gateway *does* load it, so the suite cannot pass by the capability having disappeared. |
-| `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts. |
+| `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts; and a terminal's interrupt is the supervisor's to act on — three real processes and one real group signal, asserting the shutdown handshake completed and nothing died of the signal itself. |
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. |
 | `tests/test_agent_workspace.py` | That an agent works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, and that a later supervisor runs the agent it remembers rather than one it guessed. |
 | `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that `agent_zero` is not settable from the environment. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
+| `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same client and supervisor, on a socket instead of a pipe — that a listening supervisor serves clients one after another with a fresh supervisor each, and that it refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn ends its session and not the server, and that a failure which is *not* the client's does stop the server. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
 it widens a secret's blast radius by one process.
@@ -426,6 +558,7 @@ semagentic/
   supervisor/       session lifecycle, launchers, gateway process, log writing
     memory.py       supervisor.json: the agent it remembers, the settings it applies
     workspace.py    the per-agent folders under ~/.semagentic/workspace
+    transport.py    the client seam: a child's pipes, or a socket to a server
   gateway/          credentialed tools, egress proxy, the only keychain reader
   runtime/          the agent loop, providers, workspace tools — the sandboxed half
     providers/      anthropic, openai, ollama adapters over a common event set

@@ -97,6 +97,92 @@ def test_candidates_pinned_ddg_has_no_extra_fallback():
         _restore(old)
 
 
+class RecordingSecret(secrets_mod.Secret):
+    """A store that records every name asked of it, and holds nothing.
+
+    Standing in for the keychain rather than faking one: what these tests are
+    about is *which* secrets a call reaches for, so the interesting output is
+    the list of reads, not their values.
+    """
+
+    def __init__(self):
+        self.reads: list[str] = []
+
+    def get(self, secret_name: str):
+        self.reads.append(secret_name)
+        return None
+
+    def set(self, secret_name: str, value: str) -> None:  # pragma: no cover - unused
+        raise AssertionError("a search must never write a secret")
+
+    def delete(self, secret_name: str) -> None:  # pragma: no cover - unused
+        raise AssertionError("a search must never delete a secret")
+
+
+class LockedSecret(RecordingSecret):
+    """A store that will not open, the way a locked keychain will not."""
+
+    def get(self, secret_name: str):
+        self.reads.append(secret_name)
+        raise secrets_mod.SecretStoreError("keychain access failed: locked")
+
+
+def _use_secret_backend(backend):
+    old = secrets_mod.active_secret_backend()
+    secrets_mod.configure_secret_backend(backend)
+    return old
+
+
+def test_an_explicit_ddg_search_reads_no_secret_at_all():
+    """The keyless engine must not touch the keychain to be chosen.
+
+    Reading one is not merely wasted work. A key comes from the OS keychain,
+    and a passphrase-locked store with no terminal to prompt on *blocks* the
+    read rather than failing it — so a credential the call has no use for is
+    enough to hang the call.
+    """
+    recorder = RecordingSecret()
+    old = _use_secret_backend(recorder)
+    try:
+        tool = WebSearchTool()
+        assert [b.name for b in tool._resolve_candidates("ddg")] == ["duckduckgo"]
+        assert recorder.reads == []
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_a_pinned_engine_reads_only_its_own_key():
+    recorder = RecordingSecret()
+    old = _use_secret_backend(recorder)
+    try:
+        tool = WebSearchTool()
+        tool._resolve_candidates("brave")
+        assert recorder.reads == ["brave_search_api_key"]
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_auto_reads_every_keyed_engine_because_it_may_use_any():
+    recorder = RecordingSecret()
+    old = _use_secret_backend(recorder)
+    try:
+        tool = WebSearchTool()
+        tool._resolve_candidates("auto")
+        assert recorder.reads == ["tavily_api_key", "brave_search_api_key", "serpapi_api_key"]
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_a_store_that_will_not_open_still_leaves_duckduckgo():
+    """A keychain failure costs the keyed engines, not the search."""
+    old = _use_secret_backend(LockedSecret())
+    try:
+        tool = WebSearchTool()
+        assert [b.name for b in tool._resolve_candidates("auto")] == ["duckduckgo"]
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
 def test_source_header_includes_backend_name():
     old, _ = _use_fake_keyring()
     tool = WebSearchTool()

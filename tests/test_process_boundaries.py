@@ -25,6 +25,10 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
+import os
+import signal
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -319,6 +323,91 @@ def test_the_gateway_is_closed_even_when_the_session_dies_fatally():
 
     assert code == EXIT_FATAL
     assert gateway.events[-1] == "close"
+
+
+def _supervisor_log(path: Path) -> list[tuple]:
+    """Every hop in a session's log as ``(from, to, what)``.
+
+    ``what`` is the frame's method on the way out and its result on the way
+    back, which is what makes a handshake legible as a pair.
+    """
+    hops = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        body = entry.get("message")
+        if not isinstance(body, dict):
+            continue
+        hops.append((entry.get("from"), entry.get("to"), body.get("method") or body.get("result")))
+    return hops
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are a POSIX thing")
+def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
+    """Ctrl-C must reach the supervisor, and its children must hear it from it.
+
+    A terminal delivers SIGINT to its whole foreground process group. The
+    gateway and the runtime are the supervisor's children, and while they were
+    in that group they died of their own SIGINT first — the supervisor's
+    shutdown then wrote into pipes nobody was reading, and the record of how
+    the session ended was two ``KeyboardInterrupt`` tracebacks instead of the
+    handshake below.
+
+    Fakes cannot hold this down: it is about which processes a signal reaches,
+    so it is the real three, one real group signal, and the log as evidence.
+    """
+    home = Path(os.environ["SEMAGENTIC_HOME"])
+    log = tmp_path / "interrupt.jsonl"
+    (home / "memory").mkdir(parents=True, exist_ok=True)
+    (home / "memory" / "supervisor.json").write_text(
+        json.dumps({"log_output_type": "file", "log_path": str(log)}), encoding="utf-8"
+    )
+
+    supervisor = subprocess.Popen(
+        [sys.executable, "-m", "semagentic.supervisor", "--listen", "127.0.0.1:0",
+         "--backend", "subprocess"],
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(REPO_ROOT),
+        # A group of its own, so signalling it does not signal the test runner.
+        # It is what a shell gives a foreground job.
+        start_new_session=True,
+    )
+    try:
+        announced = supervisor.stderr.readline()
+        port = int(announced.rsplit(":", 1)[1])
+
+        sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+        with sock, sock.makefile("rw", encoding="utf-8") as stream:
+            stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+            stream.flush()
+            assert '"ok": true' in stream.readline()
+
+            os.killpg(os.getpgid(supervisor.pid), signal.SIGINT)
+            assert supervisor.wait(timeout=30) == EXIT_OK
+    finally:
+        if supervisor.poll() is None:  # pragma: no cover - only if the wait above failed
+            supervisor.kill()
+        remains = supervisor.stderr.read()
+        supervisor.stderr.close()
+
+    # Nothing died of the signal itself. A child that took the terminal's SIGINT
+    # would leave its traceback here, on the log channel its parent drains.
+    assert "KeyboardInterrupt" not in remains
+
+    hops = _supervisor_log(log)
+    # Each verb, and the answer that says it was heard by something still there.
+    assert ("super", "agent", "shutdown") in hops
+    assert ("agent", "super", {"bye": True}) in hops
+    assert ("super", "gate", "end_session") in hops
+    assert ("gate", "super", "ended") in hops
+    assert ("super", "gate", "shutdown") in hops
+    assert ("gate", "super", "bye") in hops
+    # And in that order: the runtime stops before the grant it was using is
+    # revoked, and the gateway is stopped only after both.
+    assert hops.index(("agent", "super", {"bye": True})) < hops.index(("super", "gate", "end_session"))
+    assert hops.index(("gate", "super", "ended")) < hops.index(("super", "gate", "shutdown"))
 
 
 class _DrainTransport(ScriptedTransport):
