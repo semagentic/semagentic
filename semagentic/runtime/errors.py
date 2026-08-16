@@ -83,6 +83,21 @@ class TransportError(EigenError):
     recoverable = True
 
 
+class WebSocketError(EigenError):
+    """A frame off the WebSocket wire could not be read.
+
+    Malformed, unmasked, or larger than the reader will assemble. Declared
+    here with everything else the package raises on purpose, even though the
+    wire it comes from is below the protocol: an error that lived in its own
+    module would escape ``except EigenError`` and reach a caller as a
+    traceback.
+
+    Unrecoverable for the connection it arrived on rather than for the
+    process. Unlike a JSON line there is no next frame to resynchronise to —
+    the length that says where a frame ends is part of what was not understood
+    — so the connection ends and the next client is served."""
+
+
 class PeerGoneError(EigenError):
     """The process on the other end of a connection is no longer reachable.
 

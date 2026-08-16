@@ -408,7 +408,7 @@ def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
         listeners.append(real_listener(address, **kwargs))
         return listeners[-1]
 
-    monkeypatch.setattr(server, "_build_backend", build_backend)
+    monkeypatch.setattr(server, "build_backend", build_backend)
     monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
 
@@ -610,7 +610,7 @@ def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
         listeners.append(real_listener(address, **kwargs))
         return listeners[-1]
 
-    monkeypatch.setattr(server, "_build_backend", build_backend)
+    monkeypatch.setattr(server, "build_backend", build_backend)
     monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
 
@@ -683,7 +683,7 @@ def test_a_failure_that_is_not_the_client_stops_the_server(monkeypatch):
         listeners.append(real_listener(address, **kwargs))
         return listeners[-1]
 
-    monkeypatch.setattr(server, "_build_backend", lambda name: FakeBackend())
+    monkeypatch.setattr(server, "build_backend", lambda name: FakeBackend())
     monkeypatch.setattr(server, "GatewayProcess", UnstartableGateway)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
 
@@ -705,6 +705,10 @@ def test_a_failure_that_is_not_the_client_stops_the_server(monkeypatch):
         assert listeners, "the listener was never bound"
 
         sock, stream = _raw_client(listeners[0].port)
+        # Enough for the listener to know what this connection is; the
+        # supervisor fails on its gateway before it ever reads the request.
+        stream.write('{"rid": 1, "method": "status", "params": {}}\n')
+        stream.flush()
         loop.join(timeout=30)
         _drop(sock, stream)
     finally:
@@ -722,11 +726,15 @@ def test_a_client_hears_where_the_supervisor_went():
     transport = ClientSideRemoteTransport(f"127.0.0.1:{listener.port}")
     transport.open()
     client = SupervisorClient(transport=transport)
-    # The supervisor is gone before it answered anything.
+
+    # Said before the accept, because the listener waits to hear what a
+    # connection is before it hands one out — every client here speaks first.
+    transport.send({"rid": 1, "method": "status", "params": {}})
     accepted = listener.accept()
-    listener.close()
     assert accepted is not None
+    # And then the supervisor end goes, without answering.
     accepted.close()
+    listener.close()
 
     with pytest.raises(EigenError) as caught:
         client.request("status", {})

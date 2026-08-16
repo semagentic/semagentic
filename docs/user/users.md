@@ -227,6 +227,21 @@ nothing else. `--stdio` is the other way to serve — one client, over this
 process's own stdin and stdout — and it is what `python -m semagentic` passes
 when it starts a supervisor of its own. The two are mutually exclusive.
 
+It prints an address with a token in it:
+
+```
+supervisor listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=3e1bc62718c0d746...
+```
+
+That URL is what a client connects with. The token is minted per run and is not
+optional: the supervisor serves browsers over a WebSocket, and any page you have
+open can try to connect to a loopback port, so a connection that cannot produce
+the token — or that comes from a site other than this address — is refused. The
+loopback bind and the tunnel below still do their own job, which is keeping
+other *machines* out; the token decides which program on your own machine may
+drive your agents.
+
 It serves one client at a time, and the next waits until the current session
 ends. A client that crashes ends its own session and nothing else — the server
 goes back to waiting. `--backend` is the same choice as the CLI's
@@ -254,9 +269,12 @@ client on the same Windows box as a WSL2 server needs no tunnel: a socket
 listening on loopback inside the distribution is reachable at `localhost` from
 Windows.
 
-The client that connects this way is the web dashboard, which is not built yet.
-The CLI in this tree always starts a supervisor of its own, so until then
-`--listen` has nothing to serve.
+The client that connects this way is the web dashboard, which is not built yet —
+opening that URL in a browser today gets a sentence saying so, because the port
+serves the client protocol rather than a page. What is built is the way a page
+will reach it: the supervisor answers a WebSocket handshake on the same port and
+carries the session over it. The CLI in this tree always starts a supervisor of
+its own, so until the dashboard exists nothing connects this way on its own.
 
 ## Models and providers
 

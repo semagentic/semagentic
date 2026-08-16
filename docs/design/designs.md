@@ -58,10 +58,47 @@ differ in where the supervisor is, and in nothing else:
 | --- | --- | --- | --- |
 | Local | `ClientSideLocalTransport` starts `semagentic.supervisor --stdio` and writes that child's pipes | `ServerSideLocalTransport`, over stdin/stdout | a child of the client, living exactly as long |
 | Remote | `ClientSideRemoteTransport` connects to an address | `ServerSideRemoteTransport`, over one accepted connection | already running, and outliving the client |
+| Browser | page JavaScript opening a WebSocket | `ServerSideWebSocketTransport`, over the same connection after an upgrade | the same server, reached the only way a page can reach anything |
 
 `Supervisor.serve()` cannot tell which it is holding, and neither can
 `SupervisorClient`. That is what the seam is for: a session behaves the same
 whether the two ends share a machine or a tunnel.
+
+**Why a third one exists at all.** A browser cannot open a socket — page
+JavaScript reaches a server over HTTP or WebSocket and nothing else — so the
+line protocol that serves a terminal client is unreachable from the client the
+project is heading towards. `supervisor/websocket.py` is that wire and only
+that: the handshake, and a text-frame codec with the control frames a browser
+actually sends. It is written against the standard library because the
+supervisor has no third-party dependency, and the whole protocol is a SHA-1 of
+one header plus a length-prefixed frame with a four-byte mask.
+
+**One port, and the first byte decides.** `SupervisorListener` peeks at a new
+connection: `G` begins the `GET` of an HTTP request and the connection is
+upgraded, anything else is taken as the line protocol. The peek is bounded by
+`SNIFF_TIMEOUT` because it happens on the accept loop — every client here
+speaks first, so a connection that says nothing is either broken or not a
+client, and waiting on it would hold up everyone behind it in the backlog.
+
+**A browser needs a token, and that is not the tunnel's fault.** Loopback and an
+SSH tunnel answer *which machines* can reach the supervisor, and they still do.
+They say nothing about *which programs on this machine* may connect — and a
+browser runs code from every page the user has open, any of which can call
+`new WebSocket("ws://127.0.0.1:8080")`. WebSocket has no preflight, so the
+connection is made and the server is the only thing that can refuse it. Hence
+two checks at the handshake: the **token** the listener minted and printed in
+its URL, which a page that was not opened from there cannot know, and the
+**origin**, which browsers send and do not let a page forge. This is §5.1's
+token, arriving earlier than planned because a browser client is what makes it
+load-bearing.
+
+**A malformed frame ends the connection**, where a malformed JSON line does not.
+A line is delimited from outside itself, so a reader can skip one and carry on —
+`TransportError` is recoverable for exactly that reason. A frame is delimited by
+a length *inside* the part that was not understood, so there is nothing to skip
+to; `receive` reports the end of the input and keeps the reason for
+`disconnect_reason`, rather than raising into a loop that would answer the error
+and read forever.
 
 **The listening socket outlives the sessions on it.** `SupervisorListener` binds
 once and is install-lifetime like the gateway (§3.4); each connection it accepts
@@ -87,6 +124,15 @@ a gateway that will not start is a broken install, and serving the next client
 would turn one loud failure into one failure per client.
 
 ### Stopping the loop
+
+A client that has been told goodbye is not waited on: after answering
+`shutdown`, the supervisor ends its own read before returning. The teardown's
+log drain reads to the end of the input, and a browser tab is under no
+obligation to close its socket — without this, a page that asked to stop and
+then sat there would hold the session open in the one place a signal cannot
+reach, since the supervisor is past its request loop by then. For the local
+pipe this changes nothing: `interrupt` is a no-op there, and the client closes
+its own end as it always did.
 
 The teardown sequence in `Supervisor.serve`'s `finally` predates the accept
 loop, and it stays the only teardown. Nothing about stopping duplicates it,
@@ -545,6 +591,7 @@ asserted in prose:
 | `tests/test_agent_workspace.py` | That an agent works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, and that a later supervisor runs the agent it remembers rather than one it guessed. |
 | `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that `agent_zero` is not settable from the environment. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
+| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. |
 | `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same client and supervisor, on a socket instead of a pipe — that a listening supervisor serves clients one after another with a fresh supervisor each, and that it refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn ends its session and not the server, and that a failure which is *not* the client's does stop the server. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -556,9 +603,12 @@ it widens a secret's blast radius by one process.
 semagentic/
   client/           the terminal: REPL, one-shot, approvals, passphrase prompt
   supervisor/       session lifecycle, launchers, gateway process, log writing
+    server.py       the session protocol, the accept loop, and stopping it
+    backends.py     where a runtime runs: the three names, and the classes they build
     memory.py       supervisor.json: the agent it remembers, the settings it applies
     workspace.py    the per-agent folders under ~/.semagentic/workspace
-    transport.py    the client seam: a child's pipes, or a socket to a server
+    transport.py    the client seam: a child's pipes, a socket, or a WebSocket
+    websocket.py    the handshake and frame codec a browser client needs
   gateway/          credentialed tools, egress proxy, the only keychain reader
   runtime/          the agent loop, providers, workspace tools — the sandboxed half
     providers/      anthropic, openai, ollama adapters over a common event set

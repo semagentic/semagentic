@@ -73,18 +73,18 @@ def test_every_backend_name_the_client_accepts_the_supervisor_can_build():
     came to be accepted by one end and not the other.
     """
     from semagentic.supervisor.backends import BACKEND_NAMES, DEFAULT_BACKEND
-    from semagentic.supervisor.server import _build_backend
+    from semagentic.supervisor.backends import build_backend
 
     # Constructing a backend must not require what it will later run on:
     # ``container`` builds on a machine with no Docker, and says so when a
     # session actually tries to start.
     for name in BACKEND_NAMES:
-        assert _build_backend(name) is not None
+        assert build_backend(name) is not None
 
     assert DEFAULT_BACKEND in BACKEND_NAMES
 
     with pytest.raises(EigenError):
-        _build_backend("nonesuch")
+        build_backend("nonesuch")
 
 
 def test_the_cli_offers_exactly_those_names(monkeypatch, capsys, tmp_path):

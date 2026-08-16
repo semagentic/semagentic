@@ -47,7 +47,7 @@ from semagentic.runtime.errors import (  # noqa: E402
 from semagentic.runtime.gateway_link import GatewayLink  # noqa: E402
 from semagentic.runtime.server import RuntimeServer, SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
-from semagentic.supervisor.server import ContainerSandboxBackend, LocalSandboxBackend  # noqa: E402
+from semagentic.supervisor.backends import ContainerSandboxBackend, LocalSandboxBackend  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 
 RUNTIME_PACKAGE = REPO_ROOT / "semagentic" / "runtime"

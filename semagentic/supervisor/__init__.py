@@ -1,10 +1,14 @@
 """Supervisor package: session lifecycle, the gateway it owns, and transport."""
 
 from .gateway_process import GatewayProcess
-from .server import (
+from .backends import (
     ContainerSandboxBackend,
     LocalSandboxBackend,
     SandboxBackend,
+    SubprocessSandboxBackend,
+    build_backend,
+)
+from .server import (
     Supervisor,
     main,
     mint_session_id,
@@ -17,6 +21,7 @@ from .transport import (
     ClientSideRemoteTransport,
     ServerSideLocalTransport,
     ServerSideRemoteTransport,
+    ServerSideWebSocketTransport,
     SupervisorListener,
     Transport,
 )
@@ -30,6 +35,7 @@ __all__ = [
     "SandboxBackend",
     "ServerSideLocalTransport",
     "ServerSideRemoteTransport",
+    "ServerSideWebSocketTransport",
     "SupervisorListener",
     "GatewayProcess",
     "Supervisor",

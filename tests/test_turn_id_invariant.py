@@ -38,7 +38,7 @@ BELONGS_TO_NO_TURN = {
     ("semagentic/logger.py", "log_fatal"),
     # Teardown that runs before any request arrived, because the client died
     # during startup. There is no turn to attribute it to.
-    ("semagentic/supervisor/server.py", "stop_session"),
+    ("semagentic/supervisor/backends.py", "stop_session"),
 }
 
 # The id existed, and cannot be recovered.
