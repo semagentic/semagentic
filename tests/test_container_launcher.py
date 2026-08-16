@@ -38,7 +38,7 @@ from semagentic.supervisor.launcher import (  # noqa: E402
     ContainerLauncher,
     docker_host_address,
 )
-from semagentic.supervisor.server import ContainerSandboxBackend  # noqa: E402
+from semagentic.supervisor.backends import ContainerSandboxBackend  # noqa: E402
 
 IMAGE = os.environ.get("AGENT_RUNTIME_IMAGE", "semagentic/runtime:dev")
 TOKEN = "token-the-sandbox-must-not-expose"

@@ -47,7 +47,7 @@ SUPERVISOR_OWNED = frozenset({"working_dir"})
 
 @dataclass
 class AgentConfig:
-    model: str = "claude-sonnet-5"
+    model: str = "gpt-5.6-luna"
     max_tokens: int = 8192
     permissions: str = PERMISSION_ASK
     system_prompt: str = ""            # extra text appended to the base prompt

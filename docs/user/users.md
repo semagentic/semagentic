@@ -21,8 +21,9 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 | | |
 | --- | --- |
 | Python | 3.9 or newer |
-| Packages | `keyring`, plus one platform backend: `pywin32-ctypes` on Windows, `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
+| Packages | `keyring`, plus `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
 | Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Needed only for the default `container` runtime backend; `--runtime-backend subprocess` needs none. |
+| Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution — see [Windows](#windows). |
 | A model to talk to | An Anthropic or OpenAI API key, an [Ollama](https://ollama.com) install, or an OpenAI-compatible server such as vLLM. |
 
 The agent runtime itself imports nothing outside the standard library, which is
@@ -34,7 +35,7 @@ the processes that stay on your machine.
 ```bash
 git clone <this repo>
 cd semagentic
-python -m venv .venv && source .venv/bin/activate   # .venv\Scripts\activate on Windows
+python -m venv .venv && source .venv/bin/activate
 pip install -e .        # provides a `semagentic` command
 ```
 
@@ -52,6 +53,20 @@ The image is not pulled from a registry. If it is missing, the session fails at
 startup with the `docker build` command to run — the supervisor checks for the
 image before starting the container, so a missing image is a plain error message
 rather than pull progress written into the runtime's protocol stream.
+
+### Windows
+
+Everything above runs inside a WSL2 distribution rather than on Windows itself.
+The supervisor, the gateway and the agent containers are the server side of this
+install, and that side needs a Linux container runtime — so open your
+distribution, clone there, and follow the steps above unchanged. Docker inside
+the distribution is the container runtime, and the keychain is the Linux one
+below, not Credential Manager.
+
+Keep the clone on the distribution's own filesystem (`~/…`, not `/mnt/c/…`).
+A workspace on the Windows drive goes through a translation layer that makes
+every file operation slower and the ownership of a bind mount harder to reason
+about.
 
 ## API keys
 
@@ -90,20 +105,20 @@ The store is chosen by platform, in code. There is nothing to configure.
 
 | Platform | Store | Notes |
 | --- | --- | --- |
-| Windows | Credential Manager | Unlocked with your interactive session, so no prompt. There is no headless story: the account must be logged in. |
+| Linux, and Windows under WSL2 | encrypted keyring file | `keyrings.cryptfile`, a file encrypted with a passphrase you choose. Works over SSH and on a headless server. |
 | macOS | login Keychain | Whichever backend `keyring` selects, which on macOS is the Keychain. |
-| Linux | encrypted keyring file | `keyrings.cryptfile`, a file encrypted with a passphrase you choose. Works over SSH and on a headless server. |
 
 Linux uses the encrypted file everywhere, desktop included, because Secret Service
 needs a D-Bus session and a running keyring daemon that an SSH login or a
 scheduled job does not have. Pinning one store also means a session cannot write a
 key into one store and read from another.
 
+A WSL2 distribution is Linux, so it is that row: the keys live in a keyring file
+inside the distribution, and Windows Credential Manager holds nothing.
+
 To use a store not listed here, set `PYTHON_KEYRING_BACKEND` to a `keyring`
 backend's dotted class path before the process starts, and `keyring`'s own
-selection is used instead. Windows is the exception: Credential Manager stays
-pinned there, so a misconfigured environment fails loudly rather than quietly
-writing API keys somewhere else.
+selection is used instead.
 
 ### The keychain passphrase (Linux)
 
@@ -126,27 +141,6 @@ own: `keyrings.cryptfile` asks for the passphrase itself, and in a process with
 no terminal that question has nowhere to go — expect a failed read or a stalled
 one, not a clean error. Unlock from a terminal, or use a model that needs no key
 (a local Ollama one) in runs that cannot be answered.
-
-### Windows setup
-
-Secrets go into Credential Manager under the `semagentic` service. `pywin32-ctypes`
-provides the Win32 bindings and installs with the project dependencies.
-
-Confirm the backend is available:
-
-```powershell
-python -c "from keyring.backends import Windows; print(Windows.WinVaultKeyring.viable)"
-```
-
-`True` means it is ready. `False` means `pip install pywin32-ctypes`.
-
-Then import as above. To inspect or remove entries by hand, open **Control Panel →
-Credential Manager → Windows Credentials** and look for targets named
-`semagentic:<secret_name>`, for example `semagentic:anthropic_api_key`.
-
-Credential Manager caps a credential blob at 2560 bytes. Semagentic checks the
-size before writing and names the secret in the error, rather than surfacing an
-opaque Win32 failure.
 
 ## Running
 
@@ -213,6 +207,74 @@ Source: DuckDuckGo (web search)
 2. Another Title (https://example.org)
   Snippet text...
 ```
+
+### Running the supervisor as a server
+
+`python -m semagentic` starts a supervisor of its own and speaks to it over that
+child's pipes: one command, and everything on one machine.
+
+The supervisor also runs as a server, with a socket in front of it instead of a
+pipe. Same process, same session protocol — the client is simply somewhere else:
+
+```bash
+python -m semagentic.supervisor                          # 127.0.0.1:8080
+python -m semagentic.supervisor --listen 127.0.0.1:9000
+python -m semagentic.supervisor --backend subprocess
+```
+
+Serving is all this process does, so listening is what it does when asked for
+nothing else. `--stdio` is the other way to serve — one client, over this
+process's own stdin and stdout — and it is what `python -m semagentic` passes
+when it starts a supervisor of its own. The two are mutually exclusive.
+
+It prints an address with a token in it:
+
+```
+supervisor listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=3e1bc62718c0d746...
+```
+
+That URL is what a client connects with. The token is minted per run and is not
+optional: the supervisor serves browsers over a WebSocket, and any page you have
+open can try to connect to a loopback port, so a connection that cannot produce
+the token — or that comes from a site other than this address — is refused. The
+loopback bind and the tunnel below still do their own job, which is keeping
+other *machines* out; the token decides which program on your own machine may
+drive your agents.
+
+It serves one client at a time, and the next waits until the current session
+ends. A client that crashes ends its own session and nothing else — the server
+goes back to waiting. `--backend` is the same choice as the CLI's
+`--runtime-backend`, made once for every client it serves.
+
+Ctrl-C stops it, as does the SIGTERM a service manager sends. A turn already
+running is allowed to finish first — the client sees the rest of it, and is then
+told the server is shutting down. After that the supervisor stops what it
+started, in order: the agent, then its access to your keys, then the gateway.
+Interrupt a second time and the next one ends the process outright, without any
+of that.
+
+The address has to be loopback, and the command refuses anything else: the
+protocol carries no authentication of its own, so a routable address would offer
+a session with your agents and your credentials to whoever can reach the host.
+Reaching it from another machine is an SSH tunnel, which is what authenticates
+you and encrypts the traffic:
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 you@server
+```
+
+The supervisor then answers at `tcp://127.0.0.1:8080` on your own machine. A
+client on the same Windows box as a WSL2 server needs no tunnel: a socket
+listening on loopback inside the distribution is reachable at `localhost` from
+Windows.
+
+The client that connects this way is the web dashboard, which is not built yet —
+opening that URL in a browser today gets a sentence saying so, because the port
+serves the client protocol rather than a page. What is built is the way a page
+will reach it: the supervisor answers a WebSocket handshake on the same port and
+carries the session over it. The CLI in this tree always starts a supervisor of
+its own, so until the dashboard exists nothing connects this way on its own.
 
 ## Models and providers
 
@@ -384,7 +446,7 @@ passes none of it on (see the notes).
 
 | Variable | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `PYTHON_KEYRING_BACKEND` | dotted class path of a `keyring` backend | unset | `keyring`'s own variable, read by that library rather than by this code, which is why it must be set before the process starts. Setting it hands the store choice back to `keyring` instead of the platform default pinned here. Ignored on Windows, where Credential Manager stays pinned. |
+| `PYTHON_KEYRING_BACKEND` | dotted class path of a `keyring` backend | unset | `keyring`'s own variable, read by that library rather than by this code, which is why it must be set before the process starts. Setting it hands the store choice back to `keyring` instead of the platform default pinned here. |
 | `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
 | `LOG_PATH` | path to a JSONL file | `logs/log.jsonl` under the writing process's working directory | Where that log file goes. Missing parent directories are created. |
 

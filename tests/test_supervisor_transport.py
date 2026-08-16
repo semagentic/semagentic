@@ -2,23 +2,38 @@
 
 from __future__ import annotations
 
+import json
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.client.cli import SupervisorClient  # noqa: E402
 from semagentic.config import AgentConfig  # noqa: E402
+from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
     EXIT_FATAL,
     EXIT_OK,
     EigenError,
+    GatewayClientError,
     ProviderError,
     SecretStoreError,
 )
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
-from semagentic.supervisor.transport import Transport  # noqa: E402
+from semagentic.supervisor import server  # noqa: E402
+from semagentic.supervisor.transport import (  # noqa: E402
+    DEFAULT_SUPERVISOR_PORT,
+    ClientSideRemoteTransport,
+    SupervisorListener,
+    Transport,
+    parse_address,
+)
 from semagentic.supervisor.workspace import workspace_root  # noqa: E402
 
 
@@ -45,6 +60,11 @@ class FakeGateway:
         # No socket behind it: these tests never make a tool call, and the
         # supervisor only needs an address to hand the runtime.
         return ("127.0.0.1", 0)
+
+    def needs_unlock(self, rid: int) -> bool:
+        # Asked only by a client with a terminal to prompt on. Answered anyway,
+        # so a suite run with one attached takes the same path as one without.
+        return False
 
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         self.sessions.append((session_id, token))
@@ -284,6 +304,454 @@ def test_supervisor_keeps_serving_after_a_recoverable_error():
     }
     # ...and the session survives to serve the next request.
     assert transport.sent[2]["result"] == {"bye": True}
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("127.0.0.1:9001", ("127.0.0.1", 9001)),
+        ("127.0.0.1", ("127.0.0.1", DEFAULT_SUPERVISOR_PORT)),
+        ("tcp://localhost:8080", ("localhost", 8080)),
+        ("tcp://localhost:8080/", ("localhost", 8080)),
+        ("[::1]:8080", ("::1", 8080)),
+        ("[::1]", ("::1", DEFAULT_SUPERVISOR_PORT)),
+    ],
+)
+def test_a_supervisor_address_is_read_the_same_at_both_ends(text, expected):
+    assert parse_address(text) == expected
+
+
+@pytest.mark.parametrize("text", ["", "http://localhost:8080", "127.0.0.1:http", ":8080"])
+def test_an_address_that_names_no_supervisor_is_refused(text):
+    with pytest.raises(EigenError):
+        parse_address(text)
+
+
+def test_the_supervisor_refuses_to_listen_off_loopback():
+    """The client protocol has no authentication; SSH is what supplies it.
+
+    Binding a routable address would publish full control of the user's agents
+    to anything that can reach the host, so it is refused rather than warned
+    about — and the message names the tunnel that is the way in.
+    """
+    with pytest.raises(EigenError) as caught:
+        SupervisorListener("0.0.0.0:0")
+
+    assert "ssh -N -L" in str(caught.value)
+
+
+def test_a_client_and_a_supervisor_hold_a_session_over_a_socket():
+    """The same session contract, with the two ends in different processes.
+
+    Nothing below is transport-aware: the client is the one the REPL uses and
+    the supervisor is the one ``--stdio`` serves. Only the pipes have been
+    replaced by a socket a client connected to, which is what the seam claims.
+    """
+    listener = SupervisorListener("127.0.0.1:0")
+    backend = FakeBackend()
+    gateway = FakeGateway()
+    served = {}
+
+    def serve() -> None:
+        transport = listener.accept()
+        assert transport is not None
+        served["code"] = Supervisor(backend, transport=transport, gateway=gateway).serve()
+
+    server = threading.Thread(target=serve, name="supervisor", daemon=True)
+    server.start()
+    try:
+        client = SupervisorClient(
+            transport=ClientSideRemoteTransport(f"127.0.0.1:{listener.port}")
+        )
+        # Both ends share a process here, which they never do in a real run.
+        # The client installs itself as this process's log sink, so without
+        # this the supervisor thread's own entries would be written to the
+        # socket by whichever thread produced them, from both directions at
+        # once. The protocol is what this test is about; the logging is not.
+        set_sink(None)
+        started = client.start()
+        assert started["model"] == "fake"
+        assert started["agent_id"]
+        assert list(client.run_turn("hello")) == [{"type": "notice", "text": "turn"}]
+        client.close()
+        server.join(timeout=30)
+    finally:
+        set_sink(None)
+        listener.close()
+
+    assert not server.is_alive()
+    assert served["code"] == EXIT_OK
+    assert backend.prompts == ["hello"]
+    # The client leaving ends its session and the gateway that served it, the
+    # same way the end of a pipe does.
+    assert backend.stopped is True
+    assert gateway.closed is True
+
+
+def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
+    """The server half: one listener, and a supervisor per client on it.
+
+    A fresh supervisor each time is the property under test. The agent it
+    resolves, the identity it mints and the overrides it accumulates belong to
+    the client that asked for them, so the next client must not inherit them.
+    """
+    backends = []
+
+    def build_backend(name: str) -> FakeBackend:
+        backends.append(FakeBackend())
+        return backends[-1]
+
+    listeners = []
+    real_listener = server.SupervisorListener
+
+    def spy_listener(address, **kwargs):
+        listeners.append(real_listener(address, **kwargs))
+        return listeners[-1]
+
+    monkeypatch.setattr(server, "build_backend", build_backend)
+    monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
+    monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+
+    served = {}
+
+    def run() -> None:
+        served["code"] = server.serve_clients("127.0.0.1:0", "local")
+
+    loop = threading.Thread(target=run, name="serve_clients", daemon=True)
+    loop.start()
+    try:
+        for _ in range(200):
+            if listeners:
+                break
+            time.sleep(0.01)
+        assert listeners, "the listener was never bound"
+        port = listeners[0].port
+
+        for prompt in ("first", "second"):
+            client = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
+            set_sink(None)
+            client.start()
+            assert list(client.run_turn(prompt)) == [{"type": "notice", "text": "turn"}]
+            client.close()
+
+        # Closing the socket clients arrive on is what ends the loop, which is
+        # what a signal does to a supervisor being stopped.
+        listeners[0].close()
+        loop.join(timeout=30)
+    finally:
+        set_sink(None)
+        for listener in listeners:
+            listener.close()
+
+    assert not loop.is_alive()
+    assert served["code"] == EXIT_OK
+    assert [backend.prompts for backend in backends] == [["first"], ["second"]]
+    # Each client's session was stopped when that client left, rather than at
+    # the end of the process.
+    assert all(backend.stopped for backend in backends)
+
+
+class BlockingTurnBackend(FakeBackend):
+    """A turn that holds until the test lets it finish."""
+
+    def __init__(self):
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def run_turn(self, rid: int, prompt: str):
+        self.prompts.append(prompt)
+        self.entered.set()
+        self.release.wait(20)
+        # Several, because the first write to a departed client lands in a
+        # kernel buffer and it is the next one that fails.
+        for index in range(10):
+            yield {"type": "notice", "text": f"event {index}"}
+
+
+def _raw_client(port: int):
+    """A client socket that can be dropped without ceremony."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=20)
+    return sock, sock.makefile("rw", encoding="utf-8")
+
+
+def _drop(sock, stream) -> None:
+    """Close a raw client, descriptor and all.
+
+    Both halves, in this order. ``makefile`` holds a reference of its own, so a
+    socket closed while its file object is still open stays open — and a client
+    that never actually left is not the thing these tests are about.
+    """
+    try:
+        stream.close()
+    except OSError:
+        pass
+    sock.close()
+
+
+def _serve_one(listener, backend, gateway, served: dict):
+    """Serve a single client on ``listener`` in a thread, as the loop would."""
+
+    def serve() -> None:
+        transport = listener.accept()
+        served["supervisor"] = supervisor = Supervisor(
+            backend, transport=transport, gateway=gateway
+        )
+        served["code"] = supervisor.serve()
+
+    thread = threading.Thread(target=serve, name="supervisor", daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_stop_asked_for_while_idle_ends_the_session_through_its_own_teardown():
+    """``request_stop`` is the whole of what a signal does to a session.
+
+    It performs no teardown itself. It ends the wait, ``serve`` returns, and
+    the teardown that has always run on the way out runs — runtime stopped,
+    grant revoked, gateway closed, in that order.
+    """
+    listener = SupervisorListener("127.0.0.1:0")
+    backend = FakeBackend()
+    gateway = FakeGateway()
+    served: dict = {}
+
+    server = _serve_one(listener, backend, gateway, served)
+    sock, stream = _raw_client(listener.port)
+    try:
+        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.flush()
+        assert '"ok": true' in stream.readline()
+
+        # The supervisor is now waiting for the next request, which is where a
+        # signal usually finds it.
+        served["supervisor"].request_stop()
+        # The connection still carries a reason before it goes: interrupt ends
+        # the read side only.
+        assert json.loads(stream.readline())["type"] == "shutdown"
+        server.join(timeout=30)
+    finally:
+        listener.close()
+        _drop(sock, stream)
+
+    assert not server.is_alive()
+    assert served["code"] == EXIT_OK
+    assert backend.stopped is True
+    assert gateway.ended == 1
+    assert gateway.closed is True
+
+
+def test_a_stop_asked_for_mid_turn_waits_for_the_turn():
+    """A turn in flight finishes, and its client gets all of it.
+
+    This is the ordering the design asks for: the stop is noticed between
+    requests, never inside one, so no event and no result is lost to it. Only
+    then does the session end, by the same teardown as every other session.
+    """
+    listener = SupervisorListener("127.0.0.1:0")
+    backend = BlockingTurnBackend()
+    gateway = FakeGateway()
+    served: dict = {}
+
+    server = _serve_one(listener, backend, gateway, served)
+    sock, stream = _raw_client(listener.port)
+    try:
+        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.flush()
+        assert '"ok": true' in stream.readline()
+        stream.write('{"rid": 2, "method": "run_turn", "params": {"prompt": "hi"}}\n')
+        stream.flush()
+        assert backend.entered.wait(20)
+
+        # Asked to stop with the turn still running.
+        served["supervisor"].request_stop()
+        backend.release.set()
+
+        # Every event the turn produced, then its result, then the notice.
+        frames = []
+        while True:
+            frame = json.loads(stream.readline())
+            frames.append(frame)
+            if frame.get("type") == "shutdown":
+                break
+        server.join(timeout=30)
+    finally:
+        listener.close()
+        _drop(sock, stream)
+
+    assert not server.is_alive()
+    assert served["code"] == EXIT_OK
+    events = [f["event"]["text"] for f in frames if f.get("type") == "event"]
+    assert events == [f"event {i}" for i in range(10)], "the turn was cut short"
+    assert [f["type"] for f in frames[-2:]] == ["result", "shutdown"]
+    # And the session ended the ordinary way.
+    assert backend.stopped is True
+    assert gateway.ended == 1
+    assert gateway.closed is True
+
+
+def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
+    """One client's failure ends one session. The server keeps serving.
+
+    A supervisor on a pipe has exactly one client and dies with it. A listening
+    one must not: the next client is a different session, and a first client
+    that vanished mid-turn has told it nothing about its own health.
+    """
+    backends = []
+
+    def build_backend(name: str) -> FakeBackend:
+        backends.append(BlockingTurnBackend() if not backends else FakeBackend())
+        return backends[-1]
+
+    listeners = []
+    real_listener = server.SupervisorListener
+
+    def spy_listener(address, **kwargs):
+        listeners.append(real_listener(address, **kwargs))
+        return listeners[-1]
+
+    monkeypatch.setattr(server, "build_backend", build_backend)
+    monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
+    monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+
+    served = {}
+
+    def run() -> None:
+        served["code"] = server.serve_clients("127.0.0.1:0", "local")
+
+    loop = threading.Thread(target=run, name="serve_clients", daemon=True)
+    loop.start()
+    try:
+        for _ in range(200):
+            if listeners:
+                break
+            time.sleep(0.01)
+        assert listeners, "the listener was never bound"
+        port = listeners[0].port
+
+        sock, stream = _raw_client(port)
+        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.flush()
+        assert '"ok": true' in stream.readline()
+        stream.write('{"rid": 2, "method": "run_turn", "params": {"prompt": "doomed"}}\n')
+        stream.flush()
+        assert backends[0].entered.wait(20)
+
+        # The client vanishes with a turn in flight.
+        _drop(sock, stream)
+        backends[0].release.set()
+
+        # The server is still there, and the next client gets a session of its
+        # own rather than the wreckage of the last one.
+        client = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
+        set_sink(None)
+        client.start()
+        assert list(client.run_turn("after")) == [{"type": "notice", "text": "turn"}]
+        client.close()
+
+        listeners[0].close()
+        loop.join(timeout=30)
+    finally:
+        set_sink(None)
+        for listener in listeners:
+            listener.close()
+
+    assert not loop.is_alive()
+    assert served["code"] == EXIT_OK
+    assert len(backends) == 2
+    assert backends[0].stopped is True
+    assert backends[1].prompts == ["after"]
+
+
+def test_a_failure_that_is_not_the_client_stops_the_server(monkeypatch):
+    """Only a departed client lets the loop go on to the next one.
+
+    Anything else is this process saying it cannot serve — here a gateway that
+    will not start, which is a broken install rather than a broken session.
+    Carrying on would turn one loud failure into one failure per client, each
+    looking like that client's problem.
+    """
+
+    class UnstartableGateway(FakeGateway):
+        def start(self, bind_host: str = "127.0.0.1") -> None:
+            raise GatewayClientError("failed to start gateway worker: no such file")
+
+    listeners = []
+    real_listener = server.SupervisorListener
+
+    def spy_listener(address, **kwargs):
+        listeners.append(real_listener(address, **kwargs))
+        return listeners[-1]
+
+    monkeypatch.setattr(server, "build_backend", lambda name: FakeBackend())
+    monkeypatch.setattr(server, "GatewayProcess", UnstartableGateway)
+    monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["code"] = server.serve_clients("127.0.0.1:0", "local")
+        except EigenError as e:
+            outcome["raised"] = str(e)
+
+    loop = threading.Thread(target=run, name="serve_clients", daemon=True)
+    loop.start()
+    try:
+        for _ in range(200):
+            if listeners:
+                break
+            time.sleep(0.01)
+        assert listeners, "the listener was never bound"
+
+        sock, stream = _raw_client(listeners[0].port)
+        # Enough for the listener to know what this connection is; the
+        # supervisor fails on its gateway before it ever reads the request.
+        stream.write('{"rid": 1, "method": "status", "params": {}}\n')
+        stream.flush()
+        loop.join(timeout=30)
+        _drop(sock, stream)
+    finally:
+        for listener in listeners:
+            listener.close()
+
+    assert not loop.is_alive()
+    assert "code" not in outcome, "the loop swallowed a failure that was not the client's"
+    assert "failed to start gateway worker" in outcome.get("raised", "")
+
+
+def test_a_client_hears_where_the_supervisor_went():
+    """A dropped connection is not an exit code, and must not read as one."""
+    listener = SupervisorListener("127.0.0.1:0")
+    transport = ClientSideRemoteTransport(f"127.0.0.1:{listener.port}")
+    transport.open()
+    client = SupervisorClient(transport=transport)
+
+    # Said before the accept, because the listener waits to hear what a
+    # connection is before it hands one out — every client here speaks first.
+    transport.send({"rid": 1, "method": "status", "params": {}})
+    accepted = listener.accept()
+    assert accepted is not None
+    # And then the supervisor end goes, without answering.
+    accepted.close()
+    listener.close()
+
+    with pytest.raises(EigenError) as caught:
+        client.request("status", {})
+
+    assert f"127.0.0.1:{listener.port}" in str(caught.value)
+    transport.close()
+
+
+def test_a_supervisor_that_cannot_be_reached_says_so():
+    listener = SupervisorListener("127.0.0.1:0")
+    port = listener.port
+    listener.close()
+
+    with pytest.raises(EigenError) as caught:
+        ClientSideRemoteTransport(f"127.0.0.1:{port}", connect_timeout=2.0).open()
+
+    assert "cannot reach the supervisor" in str(caught.value)
 
 
 def test_supervisor_treats_an_unknown_error_as_fatal():

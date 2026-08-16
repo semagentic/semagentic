@@ -109,6 +109,9 @@ class LocalProcessLauncher(Launcher):
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                # setsid, so a terminal's Ctrl-C reaches the supervisor and not
+                # this process. When it stops is the supervisor's to sequence.
+                start_new_session=True,
             )
         except OSError as e:
             raise EigenError(f"failed to start the agent runtime: {e}")
@@ -189,6 +192,11 @@ class ContainerLauncher(Launcher):
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                # setsid, which here also keeps a terminal's Ctrl-C off
+                # ``docker run`` — it proxies signals to the container. The
+                # container is stopped by ``stop()`` below instead, so the
+                # supervisor decides when it goes.
+                start_new_session=True,
             )
         except OSError as e:
             raise EigenError(f"failed to start the agent runtime container: {e}")

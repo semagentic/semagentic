@@ -28,7 +28,7 @@ from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError, FatalError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.launcher import LocalProcessLauncher  # noqa: E402
-from semagentic.supervisor.server import (  # noqa: E402
+from semagentic.supervisor.backends import (  # noqa: E402
     LocalSandboxBackend,
     SubprocessSandboxBackend,
 )

@@ -22,9 +22,19 @@ import urllib.request
 from dataclasses import dataclass
 from typing import List
 
-from ..runtime.errors import ToolError
+from ..runtime.errors import SecretStoreError, ToolError
 from ..secrets import get_secret, secret_name_from_env
 from ..runtime.tools import Tool, opt_int, req_str
+
+# The engines that spend a credential, in the order ``auto`` tries them, with
+# the secret each one needs. DuckDuckGo is not here: it is the floor of every
+# chain and needs no key, which is what makes it reachable on a machine whose
+# keychain cannot be opened.
+_KEYED_ENGINES = (
+    ("tavily", "Tavily", "TAVILY_API_KEY"),
+    ("brave", "Brave Search", "BRAVE_SEARCH_API_KEY"),
+    ("serpapi", "SerpAPI", "SERPAPI_API_KEY"),
+)
 
 DEFAULT_MAX_RESULTS = 5
 MAX_RESULTS_CAP = 10
@@ -104,49 +114,47 @@ class WebSearchTool(Tool):
 
         raise ToolError(f"all web search backends failed: {'; '.join(errors)}")
 
-    def _resolve_candidates(self, engine: str) -> List[_Backend]:
-        def read_secret(env_name: str) -> str:
-            return (get_secret(secret_name_from_env(env_name)) or "").strip()
+    @staticmethod
+    def _read_key(env_name: str) -> str:
+        """One search key, or empty when the store will not give it up.
 
-        tavily = read_secret("TAVILY_API_KEY")
-        brave = read_secret("BRAVE_SEARCH_API_KEY")
-        serpapi = read_secret("SERPAPI_API_KEY")
+        A store that cannot be read is a credential this call does not have,
+        and that is survivable: every chain below ends in DuckDuckGo, which
+        needs no key at all. Failing the search instead would take the keyless
+        engine away over a credential it was never going to use.
+        """
+        try:
+            return (get_secret(secret_name_from_env(env_name)) or "").strip()
+        except SecretStoreError:
+            return ""
+
+    def _resolve_candidates(self, engine: str) -> List[_Backend]:
+        """The engines to try, in order, and only the keys they need.
+
+        Which keys are read is decided by the engine asked for rather than by
+        reading all three and choosing afterwards. That is not tidiness: a key
+        is read from the OS keychain, and on a passphrase-locked store with no
+        terminal to ask on, the read *blocks* rather than fails — so reading a
+        credential a call has no use for can hang the call.
+        """
+        ddg = _Backend("duckduckgo", "DuckDuckGo")
+
+        # Before any key is read, because this is the one engine that spends
+        # none.
+        if engine in ("duckduckgo", "ddg"):
+            return [ddg]
+
+        # An unrecognized engine behaves like ``auto``, which is every keyed
+        # engine in order.
+        wanted = [row for row in _KEYED_ENGINES if row[0] == engine] or list(_KEYED_ENGINES)
 
         out: List[_Backend] = []
-        if engine in ("", "auto"):
-            if tavily:
-                out.append(_Backend("tavily", "Tavily", tavily))
-            if brave:
-                out.append(_Backend("brave", "Brave Search", brave))
-            if serpapi:
-                out.append(_Backend("serpapi", "SerpAPI", serpapi))
-            out.append(_Backend("duckduckgo", "DuckDuckGo"))
-            return out
-
-        if engine == "tavily":
-            if tavily:
-                out.append(_Backend("tavily", "Tavily", tavily))
-            out.append(_Backend("duckduckgo", "DuckDuckGo"))
-            return out
-
-        if engine == "brave":
-            if brave:
-                out.append(_Backend("brave", "Brave Search", brave))
-            out.append(_Backend("duckduckgo", "DuckDuckGo"))
-            return out
-
-        if engine == "serpapi":
-            if serpapi:
-                out.append(_Backend("serpapi", "SerpAPI", serpapi))
-            out.append(_Backend("duckduckgo", "DuckDuckGo"))
-            return out
-
-        # Explicit DDG choice means no further fallback chain.
-        if engine in ("duckduckgo", "ddg"):
-            return [_Backend("duckduckgo", "DuckDuckGo")]
-
-        # Unknown engine -> behave like auto.
-        return self._resolve_candidates("auto")
+        for name, display_name, env_name in wanted:
+            key = self._read_key(env_name)
+            if key:
+                out.append(_Backend(name, display_name, key))
+        out.append(ddg)
+        return out
 
     def _search_backend(self, backend: _Backend, query: str, max_results: int) -> str:
         if backend.name == "tavily":
