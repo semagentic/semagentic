@@ -23,7 +23,7 @@ import hashlib
 import os
 import struct
 from dataclasses import dataclass, field
-from typing import IO, Dict, Optional
+from typing import IO, Dict, Optional, Union
 
 from ..runtime.errors import WebSocketError
 
@@ -153,13 +153,21 @@ def handshake_response(key: str) -> bytes:
     ).encode("ascii")
 
 
-def http_response(status: str, body: str, content_type: str = "text/plain; charset=utf-8") -> bytes:
+def http_response(
+    status: str,
+    body: Union[str, bytes],
+    content_type: str = "text/plain; charset=utf-8",
+) -> bytes:
     """A complete, closing HTTP response.
 
     Closing because this server has no use for keep-alive: a connection either
     becomes a WebSocket or is answered once and dropped.
+
+    The body may be bytes, because not everything this server hands out is
+    text: an icon is a file of bytes, and encoding one as UTF-8 is not a
+    smaller version of it but a failure.
     """
-    payload = body.encode("utf-8")
+    payload = body.encode("utf-8") if isinstance(body, str) else body
     head = (
         f"HTTP/1.1 {status}\r\n"
         f"Content-Type: {content_type}\r\n"

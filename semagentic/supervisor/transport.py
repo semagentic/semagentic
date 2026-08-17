@@ -890,11 +890,21 @@ class SupervisorListener:
             self._abandon()
 
     def _read_one(self, conn: socket.socket) -> None:
-        """Read what this connection is: answer it, queue it, or drop it."""
+        """Read what this connection is: answer it, queue it, or drop it.
+
+        Nothing one connection does may end this thread. It is the only one
+        answering the door, so an exception escaping here stops the page being
+        served, stops refusals being sent, and stops any further client being
+        taken — for every client, because of one. That is why the catch is
+        broad: the alternative is not a narrower failure but a closed door.
+        The connection is dropped and the loop goes on to the next.
+        """
         try:
             waiting = self._admit(conn)
         except (OSError, WebSocketError):
             waiting = None  # gone, or never spoke a protocol this serves
+        except Exception:
+            waiting = None
         if waiting is None:
             _close(conn)
             return

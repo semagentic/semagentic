@@ -18,6 +18,11 @@ import struct
 import sys
 import threading
 import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # How long to wait before calling silence silence. Everything this suite
 # expects a reply from answers with a local write and nothing to wait on, so a
@@ -25,15 +30,11 @@ import time
 # assert nothing arrives would otherwise pay a full timeout each, which is
 # where this file's running time went.
 SILENCE_WAIT = 0.4
-from pathlib import Path
-
-import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import EXIT_OK, WebSocketError  # noqa: E402
 from semagentic.supervisor import Supervisor  # noqa: E402
+from semagentic.web import dashboard  # noqa: E402
 from semagentic.supervisor.transport import (  # noqa: E402
     PENDING_SESSIONS,
     ServerSideWebSocketTransport,
@@ -538,6 +539,87 @@ def test_more_clients_than_the_server_holds_are_told_no():
         assert pending, "every client was answered, so nothing was actually queued"
     finally:
         listener.close()
+
+
+def _http_get_bytes(port: int, target: str) -> tuple:
+    """One request, returning the head as text and the body as bytes."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=20)
+    try:
+        sock.sendall(f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode("ascii"))
+        buf = b""
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        head, _, body = buf.partition(b"\r\n\r\n")
+        return head.decode("latin-1"), body
+    finally:
+        sock.close()
+
+
+def test_the_icon_is_served_as_the_bytes_it_is():
+    """Not every file the page needs is text, and one of them must not be read as text.
+
+    An icon read with a text decoder does not come out worse, it raises — and
+    the raise is on the thread that answers every request, which would take
+    the whole listener down with it. So the asset path carries bytes, and this
+    holds the icon to arriving byte for byte.
+    """
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        on_disk = (Path(__file__).resolve().parent.parent
+                   / "semagentic" / "web" / "favicon-v3_1.ico").read_bytes()
+
+        for target in ("/favicon-v3_1.ico", "/favicon.ico"):
+            head, body = _http_get_bytes(listener.port, target)
+            assert head.startswith("HTTP/1.1 200"), target
+            assert "image/x-icon" in head, target
+            assert body == on_disk, f"{target} did not arrive intact"
+
+        # The page names it, so the route and the markup cannot drift apart.
+        assert 'href="/favicon-v3_1.ico"' in _http_get(listener.port, "/")
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_an_unreadable_asset_does_not_take_the_listener_with_it(monkeypatch):
+    """One bad file is a 404, not the end of the server.
+
+    Reading a file can fail in ways that are the platform's to enumerate, and
+    this runs on the one thread that answers every request — so anything that
+    goes wrong reading one is reported as "no such asset" and the door stays
+    open. The failure modelled here is the one that actually happened: a
+    binary file read as text, which raises something that is not an ``OSError``
+    and so slipped through a narrower guard and killed the thread.
+    """
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        # A file that is not there, which is what reading one usually fails as.
+        def missing(self):
+            raise FileNotFoundError(self)
+
+        monkeypatch.setattr(Path, "read_bytes", missing)
+        assert dashboard.asset_for("/app.css") is None
+        assert _http_get(listener.port, "/app.css").startswith("HTTP/1.1 404")
+        monkeypatch.undo()
+
+        # And anything else at all, which is the one that killed the thread:
+        # the request is dropped, and the door stays open for the next.
+        def explode(self):
+            raise UnicodeDecodeError("utf-8", b"", 0, 1, "as reading bytes as text did")
+
+        monkeypatch.setattr(Path, "read_bytes", explode)
+        _http_get(listener.port, "/app.css")
+        monkeypatch.undo()
+
+        assert _http_get(listener.port, "/app.css").startswith("HTTP/1.1 200"), (
+            "one unreadable file closed the door for everybody"
+        )
+    finally:
+        listener.close()
+        thread.join(timeout=30)
 
 
 def test_a_path_the_dashboard_does_not_have_says_so():
