@@ -22,17 +22,27 @@ _ASSETS = Path(__file__).resolve().parent
 # The routes this server has, and what each is. Anything not named here is not
 # served — including this module, which sits in the same folder as the files it
 # hands out and is reachable by no path.
+_ICON = "favicon-v3_1.ico"
+
 _ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
+    f"/{_ICON}": (_ICON, "image/x-icon"),
+    # Browsers ask for this one whether or not the page names an icon, so it
+    # is answered rather than left as a 404 in everybody's console.
+    "/favicon.ico": (_ICON, "image/x-icon"),
 }
 
 
-def asset_for(path: str) -> Optional[Tuple[str, str]]:
-    """The text and content type of the asset at ``path``, or ``None``.
+def asset_for(path: str) -> Optional[Tuple[bytes, str]]:
+    """The bytes and content type of the asset at ``path``, or ``None``.
+
+    Bytes rather than text, because not every file here is text: an icon is a
+    file of bytes, and reading one as UTF-8 does not produce a worse version
+    of it — it raises, and the raise is on the thread answering the door.
 
     Read on each request rather than at import: this is a handful of files
     fetched once per page load, and reading them fresh means a change to the
@@ -43,9 +53,13 @@ def asset_for(path: str) -> Optional[Tuple[str, str]]:
         return None
     name, content_type = route
     try:
-        return (_ASSETS / name).read_text(encoding="utf-8"), content_type
+        return (_ASSETS / name).read_bytes(), content_type
     except OSError:
-        # An install missing its own page. Reported as no page rather than
-        # raised, because this runs on the accept loop and one bad request
-        # must not be the end of a server.
+        # An install missing one of its own files, or holding one it cannot
+        # read. Reported as no asset rather than raised, because this runs on
+        # the thread that answers every request.
+        #
+        # ``OSError`` covers it because the read is bytes: decoding is what
+        # used to raise something else here, and reading an icon as text is
+        # the bug that taught this file the difference.
         return None
