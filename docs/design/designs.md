@@ -100,6 +100,28 @@ to; `receive` reports the end of the input and keeps the reason for
 `disconnect_reason`, rather than raising into a loop that would answer the error
 and read forever.
 
+**The gateway outlives the sessions too, and is the server's.** `serve_clients`
+starts one `GatewayProcess` before it accepts anything and stops it when the
+loop is done; each `Supervisor` it builds is handed that gateway with
+`owns_gateway=False` and therefore does not stop it on the way out. A supervisor
+that *is* the whole of its process — the `--stdio` one a CLI starts — keeps the
+default and owns its own, because there the install and the session end
+together. The flag decides who clears the log for the same reason: the log
+covers the run of the process that writes it, which on a server is the server's
+run rather than one client's session.
+
+This is what the gateway was always documented to be (§3.4, and
+`GatewayProcess`'s own docstring), and it buys three things a per-client gateway
+cannot. **The keychain is unlocked once per server run**, because the passphrase
+opens the store inside the gateway process and that process now outlives the
+client who supplied it. **A broken install reports itself at startup**, before
+the server says it is listening, rather than once per client at their first tool
+call. And **ending a session costs only the session**, not the egress proxy and
+the secret store with it. A gateway that dies under a client is restarted by the
+next `accept`, since `start` is idempotent — that client is then asked for the
+passphrase again, which is the truthful answer for a store that really is locked
+once more.
+
 **The listening socket outlives the sessions on it.** `SupervisorListener` binds
 once and is install-lifetime like the gateway (§3.4); each connection it accepts
 becomes one `ServerSideRemoteTransport`, one `Supervisor` and one session, in
@@ -110,8 +132,9 @@ client the previous one's session.
 
 **One client at a time.** The gateway registers a single session (§1.5 defers
 concurrent per-agent grants), so a second client served in parallel would be a
-second session it would correctly refuse. Waiting in the listener's backlog is
-the better failure.
+second session it would correctly refuse. Waiting its turn is the better
+failure — and the dashboard says so, rather than leaving a connect that has not
+opened after a couple of seconds looking like a hang.
 
 **One client's failure is not the server's.** A client that vanishes mid-turn
 leaves the supervisor writing to a socket nobody holds, which surfaces as a
@@ -122,6 +145,122 @@ this one said nothing about the process's own health. Every *other* error stops
 the server, and that distinction is the reason `PeerGoneError` is its own type:
 a gateway that will not start is a broken install, and serving the next client
 would turn one loud failure into one failure per client.
+
+### The dashboard, and why this port serves it
+
+`web/` is the whole of the dashboard: the page the listener serves at `/`, and
+`web/dashboard.py`, the route table deciding which of its files a request
+names. They sit in one folder because that table is a list of exactly those
+files. Serving the page *here* rather than from any other web server is what
+makes the two handshake checks above work at all: the page is opened from the
+URL the listener printed, so it has the token, and it is served by the
+listener, so its origin is the one origin the listener recognises. A dashboard
+hosted anywhere else would fail both checks, and could not be made to pass
+either without giving up what they buy.
+
+The files are static and are served from a **table of routes**, not by joining
+a request path onto a directory. That is the whole of the traversal defence: a
+request names a route or it names nothing, and there is no path arithmetic for
+`..` to take part in. No token is checked for the files themselves — they carry
+no authority, and the token is what admits a *session*.
+
+**A session's life is the connection's life.** The supervisor answers
+`shutdown` and stops serving that client, so the page's Stop is `shutdown`
+followed by closing the socket, and starting the next session opens a new one —
+which is exactly what the listener is waiting to accept. The page holds no
+session state across that, because there is none to hold: the agent, the
+workspace and the model all come back from `start_session`.
+
+**The page has no shell escape**, and that is a boundary rather than an
+omission. The CLI's `!` runs a command on the machine the *client* is on; for a
+page that machine is the browser, and the same key here could only mean running
+commands on the supervisor's host, outside the sandbox that exists to contain
+exactly that. Everything else the REPL offers — `/model`, `/models`,
+`/provider`, `/tools`, `/permissions`, `/history`, `/clear` — is the same verb
+over the same seam and is offered.
+
+**The page reports its own half of the log.** The supervisor is the only
+process that writes the log, so every other process has to say what it saw:
+the runtime and the gateway stream their entries over their pipes, and both
+clients forward theirs as `log` frames. Without it the `cli -> super` hop is
+the one hop in the system recorded from a single side, and
+`tools/log_to_csv.py` — which folds a send and its receive into one row — has
+nothing to fold, so every streamed event reads as a message nobody received.
+`Connection._record` therefore files an entry for each frame in either
+direction, before sending the frame it describes, so the writer sees the two
+in the order they happened. A `log` frame is never itself recorded: recording
+one would produce another, without end.
+
+The timestamp has to be `logger._now_utc`'s format exactly — UTC, microsecond
+places, no suffix. The CSV tool declines to subtract a timezone-aware
+timestamp from a naive one, so a trailing `Z` would pair the rows and then
+report no latency for any of them. It also has to be *as fine* as that format,
+not merely shaped like it: `Date.now()` is whole milliseconds and rounds down,
+which is enough to stamp a sub-millisecond hop as having arrived before it was
+sent, and the tool then reads the two halves as two exchanges that never met.
+`performance.timeOrigin + performance.now()` is the same instant at the
+precision the log is written in. Browsers coarsen these deliberately, so the
+tool tolerates a small backwards skew as well — the two ends of this one hop
+are the only two in the system that never share a clock. One entry still cannot pair, for both
+clients and by design: this end's record of *receiving* the `shutdown` result
+is made after the supervisor has ended its own read, so there is nobody left
+to file it with.
+
+**An answer is rendered as Markdown, and never as HTML.** `web/markdown.js`
+returns DOM nodes and has no serializer: every piece of author text arrives
+through `textContent`, and the only attribute taken from the document is a
+link's `href`, checked against a scheme allowlist first. That is the whole
+defence, and it is structural rather than a matter of escaping — model output
+is untrusted, since it can carry whatever was on a page the agent fetched, and
+a renderer that never builds markup from a string cannot be injected by one.
+The subset is what answers are written in; anything unrecognised stays the
+literal text it was, because an answer is readable prose before it is Markdown.
+
+Rendering re-runs over the whole answer on each chunk rather than appending to
+it, because Markdown is not decidable a chunk at a time — whether a line is a
+list item, a table row, or still inside a fence depends on text that has not
+arrived. The re-render is coalesced to one an animation frame, so the cost is
+per frame rather than per token. Thinking output is not rendered: it is a
+stream of reasoning rather than a document, and it is the one place where
+appending is right.
+
+**Model and provider are the supervisor's answer, never the page's guess.** The
+front page chooses between a hosted OpenAI model and a local one, but that
+choice is only a default model id: routing is by prefix in the supervisor, and
+the page displays the `provider_kind` that came back from `start_session` or
+`set_config` rather than deciding for itself what an id meant.
+
+**Answering the door is not serving a session.** A session lasts as long as
+somebody is chatting; the page's files are four small requests that must be
+answered whenever they are asked for. Both were once done by the same loop, and
+`serve_clients` only returns to `accept` *between* sessions — so a reload
+during a session left the browser waiting on its own stylesheet, tab spinning,
+while the chat on its already-open socket carried on working.
+
+So a **doorman thread** runs for the listener's life and answers everything
+that is not a session: the dashboard's files, a path that is not one of them, a
+handshake with no token or a foreign origin. A connection that *is* a session
+it puts on a bounded queue, unanswered, and `accept` takes one at a time. The
+queue is where "one session at a time" now lives; it used to be the kernel's
+backlog.
+
+**The handshake stays with `accept`.** Completing it in the doorman would tell
+a second browser it was connected and then leave it in silence; withholding it
+keeps that tab reporting *connecting* until the supervisor is genuinely ready.
+Refusals go the other way and are answered in the doorman, because a tab whose
+token is stale is never going to be given a session and queueing it says
+nothing true. Past the queue's bound a waiting client is told `503` rather than
+held on a socket nobody will answer, so a page reloading in a loop cannot pile
+them up. `accept` drops a queued connection whose browser has since gone, which
+would otherwise become a session that starts and ends in the same breath.
+
+**One page load is several connections.** A browser fetches the document, the
+stylesheet and the script separately, and may open a connection it never writes
+to. So the doorman waits on the accepted connections *together* with the
+listening socket rather than reading each in turn: a connection is read once it
+has something to say, and `SNIFF_TIMEOUT` is a deadline for silence rather than
+a blocking read. The difference is between dropping one silent connection and
+stalling every request behind it for as long as that one lasts.
 
 ### Stopping the loop
 
@@ -591,7 +730,7 @@ asserted in prose:
 | `tests/test_agent_workspace.py` | That an agent works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, and that a later supervisor runs the agent it remembers rather than one it guessed. |
 | `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that `agent_zero` is not settable from the environment. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
-| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. |
+| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the dashboard: that the page and its assets are served from this port with the right content types, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same client and supervisor, on a socket instead of a pipe — that a listening supervisor serves clients one after another with a fresh supervisor each, and that it refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn ends its session and not the server, and that a failure which is *not* the client's does stop the server. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -609,6 +748,10 @@ semagentic/
     workspace.py    the per-agent folders under ~/.semagentic/workspace
     transport.py    the client seam: a child's pipes, a socket, or a WebSocket
     websocket.py    the handshake and frame codec a browser client needs
+  web/              the browser dashboard, served on the supervisor's client port
+    dashboard.py    the route table: which file a request path names
+    markdown.js     answers rendered to DOM nodes, never to HTML text
+    index.html      the page, its stylesheet and its script — no build step
   gateway/          credentialed tools, egress proxy, the only keychain reader
   runtime/          the agent loop, providers, workspace tools — the sandboxed half
     providers/      anthropic, openai, ollama adapters over a common event set

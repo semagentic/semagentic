@@ -2,17 +2,16 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "CLI (OpenAI)",
+      "name": "Supervisor (remote server)",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
-      "module": "semagentic",
+      "module": "semagentic.supervisor",
       "subProcess": true,
       "cwd": "${workspaceFolder}",
-      "args": [
-        "--model",
-        "gpt-5.6-luna"
-      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
       "console": "integratedTerminal",
       "redirectOutput": false,
       "justMyCode": true
@@ -34,16 +33,17 @@
       "justMyCode": true
     },
     {
-      "name": "Supervisor (remote server)",
+      "name": "CLI (OpenAI)",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
-      "module": "semagentic.supervisor",
+      "module": "semagentic",
       "subProcess": true,
       "cwd": "${workspaceFolder}",
-      "env": {
-        "PYTHONUNBUFFERED": "1"
-      },
+      "args": [
+        "--model",
+        "gpt-5.6-luna"
+      ],
       "console": "integratedTerminal",
       "redirectOutput": false,
       "justMyCode": true

@@ -33,7 +33,12 @@ packages = [
 	"semagentic.runtime.providers",
 	"semagentic.runtime.tools",
 	"semagentic.supervisor",
+	"semagentic.web",
 ]
 
 [tool.setuptools.package-data]
 semagentic = ["default_prompts/*.md"]
+# The dashboard's own files, which are the whole of what it serves. Not
+# optional: without them the supervisor's client port answers a browser with a
+# 404 instead of a page.
+"semagentic.web" = ["*.html", "*.css", "*.js"]

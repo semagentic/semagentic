@@ -53,6 +53,10 @@ class FakeEncryptedKeyring(FakeKeyring):
         super().__init__()
         self.file_path = file_path
         self.unlocked = False
+        # Where the real backend caches an accepted passphrase, and the only
+        # readable sign that the store is already open — the property above
+        # cannot be asked without prompting.
+        self._keyring_key = None
 
     @property
     def keyring_key(self):
@@ -65,6 +69,7 @@ class FakeEncryptedKeyring(FakeKeyring):
             raise ValueError("Invalid blank password")
         if value != self.PASSPHRASE:
             raise ValueError("Incorrect Password")
+        self._keyring_key = value
         self.unlocked = True
 
 
@@ -349,6 +354,50 @@ def test_a_locked_keyring_file_needs_a_passphrase():
             _restore_keyring(old)
 
 
+def test_a_store_already_unlocked_in_this_process_is_not_asked_again():
+    """The question is whether it is *still* locked, not whether a file exists.
+
+    The backend is resolved once and kept for the life of the process, and the
+    passphrase is cached on it — so a store opened for one session is open for
+    the next. Answering from the file's existence alone asks every session for
+    a passphrase that was already given, which is what a long-lived gateway
+    makes visible.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        with open(path, "wb") as fh:
+            fh.write(b"encrypted")
+        backend = FakeEncryptedKeyring(path)
+        old = _swap_keyring_module(backend)
+        try:
+            assert secrets_mod.secret_store_needs_passphrase() is True
+            secrets_mod.unlock_secret_store(FakeEncryptedKeyring.PASSPHRASE)
+            # Same file, same process, and now open.
+            assert os.path.exists(path)
+            assert secrets_mod.secret_store_needs_passphrase() is False
+        finally:
+            _restore_keyring(old)
+
+
+def test_a_wrong_passphrase_leaves_the_store_asking():
+    """Only an accepted passphrase counts as open, so a typo asks again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        with open(path, "wb") as fh:
+            fh.write(b"encrypted")
+        old = _swap_keyring_module(FakeEncryptedKeyring(path))
+        try:
+            try:
+                secrets_mod.unlock_secret_store("wrong")
+            except secrets_mod.SecretStoreError:
+                pass
+            else:
+                raise AssertionError("expected SecretStoreError")
+            assert secrets_mod.secret_store_needs_passphrase() is True
+        finally:
+            _restore_keyring(old)
+
+
 def test_a_keyring_file_that_does_not_exist_yet_is_not_unlocked_at_startup():
     """Supplying a passphrase would create an empty store, not open one.
 
@@ -433,6 +482,8 @@ if __name__ == "__main__":
     test_a_locked_keyring_file_needs_a_passphrase()
     test_a_keyring_file_that_does_not_exist_yet_is_not_unlocked_at_startup()
     test_unlocking_opens_the_store_without_reading_the_locked_property()
+    test_a_store_already_unlocked_in_this_process_is_not_asked_again()
+    test_a_wrong_passphrase_leaves_the_store_asking()
     test_a_wrong_passphrase_raises_secret_store_error()
     test_a_blank_passphrase_is_refused()
     test_unlocking_a_store_that_takes_no_passphrase_is_an_error()

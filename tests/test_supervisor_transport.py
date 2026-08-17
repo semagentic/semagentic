@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -10,6 +11,12 @@ import time
 from pathlib import Path
 
 import pytest
+
+try:
+    import pty
+    import termios
+except ImportError:  # pragma: no cover - not a POSIX terminal
+    pty = termios = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -451,6 +458,145 @@ def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
     assert all(backend.stopped for backend in backends)
 
 
+def _serving_loop(monkeypatch, gateway_factory):
+    """A ``serve_clients`` loop on an ephemeral port, and the parts to watch.
+
+    Returns the thread, the list of listeners it bound and the list of
+    gateways it built, so a test can assert how many of each there were.
+    """
+    gateways = []
+
+    def build_gateway():
+        gateways.append(gateway_factory())
+        return gateways[-1]
+
+    listeners = []
+    real_listener = server.SupervisorListener
+
+    def spy_listener(address, **kwargs):
+        listeners.append(real_listener(address, **kwargs))
+        return listeners[-1]
+
+    monkeypatch.setattr(server, "build_backend", lambda name: FakeBackend())
+    monkeypatch.setattr(server, "GatewayProcess", build_gateway)
+    monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+
+    served: dict = {}
+
+    def run() -> None:
+        served["code"] = server.serve_clients("127.0.0.1:0", "local")
+
+    loop = threading.Thread(target=run, name="serve_clients", daemon=True)
+    loop.start()
+    for _ in range(200):
+        if listeners:
+            break
+        time.sleep(0.01)
+    assert listeners, "the listener was never bound"
+    return loop, listeners, gateways, served
+
+
+def test_the_gateway_is_the_servers_and_outlives_every_client_on_it(monkeypatch):
+    """One gateway behind every session, started before the first client.
+
+    The architecture makes the gateway install-lifetime (§3.4): a session is
+    transient and the gateway is not. On a server that means one process for
+    the run, so ending a session does not take the egress proxy and the secret
+    store down with it, and a broken install is reported before anyone
+    connects rather than once per client.
+    """
+    loop, listeners, gateways, served = _serving_loop(monkeypatch, FakeGateway)
+    try:
+        # Started before a single client existed.
+        assert len(gateways) == 1, "a gateway per client, not one for the server"
+        assert gateways[0].started is True
+        assert gateways[0].closed is False
+
+        port = listeners[0].port
+        for prompt in ("first", "second"):
+            client = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
+            set_sink(None)
+            client.start()
+            assert list(client.run_turn(prompt)) == [{"type": "notice", "text": "turn"}]
+            client.close()
+            # It served that client and is still there for the next one.
+            assert gateways[0].closed is False, "a client leaving took the gateway with it"
+
+        listeners[0].close()
+        loop.join(timeout=30)
+    finally:
+        set_sink(None)
+        for listener in listeners:
+            listener.close()
+
+    assert not loop.is_alive()
+    assert served["code"] == EXIT_OK
+    assert len(gateways) == 1
+    # Both sessions registered on that one gateway, and both were revoked.
+    assert len(gateways[0].sessions) == 2
+    assert gateways[0].ended == 2
+    # And it went when the server did.
+    assert gateways[0].closed is True
+
+
+def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
+    """The passphrase opens the store in the gateway, which outlives the client.
+
+    So the second client is not asked again. This is the user-visible half of
+    the gateway's lifetime: a per-client gateway would mean a per-client
+    passphrase prompt, for a store that is already open.
+    """
+
+    class LockedGateway(FakeGateway):
+        def __init__(self):
+            super().__init__()
+            self.unlocked = False
+            self.asked = 0
+
+        def needs_unlock(self, rid: int) -> bool:
+            self.asked += 1
+            return not self.unlocked
+
+        def unlock(self, passphrase: str, rid: int) -> None:
+            if passphrase != "right":
+                raise EigenError("the keychain did not open with that passphrase")
+            self.unlocked = True
+
+    loop, listeners, gateways, served = _serving_loop(monkeypatch, LockedGateway)
+    gateway = gateways[0]
+    try:
+        port = listeners[0].port
+
+        # The first client finds it locked and unlocks it.
+        first = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
+        set_sink(None)
+        first.transport.open()
+        assert first.request("needs_unlock", {})["needed"] is True
+        first.request("unlock", {"passphrase": "right"})
+        first.request("start_session", {"config": {}})
+        first.close()
+
+        # The second finds it already open, and is asked for nothing.
+        second = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
+        set_sink(None)
+        second.transport.open()
+        assert second.request("needs_unlock", {})["needed"] is False
+        second.request("start_session", {"config": {}})
+        second.close()
+
+        listeners[0].close()
+        loop.join(timeout=30)
+    finally:
+        set_sink(None)
+        for listener in listeners:
+            listener.close()
+
+    assert not loop.is_alive()
+    assert served["code"] == EXIT_OK
+    assert gateway.asked == 2, "both clients asked; only the first was told yes"
+    assert gateway.unlocked is True
+
+
 class BlockingTurnBackend(FakeBackend):
     """A turn that holds until the test lets it finish."""
 
@@ -663,13 +809,74 @@ def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
     assert backends[1].prompts == ["after"]
 
 
-def test_a_failure_that_is_not_the_client_stops_the_server(monkeypatch):
+@pytest.mark.skipif(pty is None, reason="no POSIX terminal to type into")
+def test_the_quit_key_stops_the_server_the_way_a_signal_does():
+    """``q`` is a second way to ask, not a second way to stop.
+
+    It reaches the same ``request_stop`` a signal reaches, so the teardown is
+    the one that has always run. Typed into a real terminal, because whether
+    a keystroke arrives at all is a property of the terminal's mode rather
+    than of the code reading it.
+    """
+    primary, secondary = pty.openpty()
+    asked = threading.Event()
+    real_stdin = sys.stdin
+    try:
+        sys.stdin = os.fdopen(secondary, "r")
+        before = termios.tcgetattr(sys.stdin.fileno())
+        with server._QuitKey(asked.set) as key:
+            assert key.armed is True, "a terminal was there and the key was not armed"
+            # Echo and line buffering are off, or a single key would wait for
+            # Enter and be printed into the middle of the server's output.
+            during = termios.tcgetattr(sys.stdin.fileno())
+            assert not during[3] & termios.ECHO
+            assert not during[3] & termios.ICANON
+            # And Ctrl-C still becomes a signal rather than arriving here as a
+            # byte: cbreak leaves ISIG on, which is what keeps the two ways to
+            # stop from taking each other away.
+            assert during[3] & termios.ISIG
+
+            os.write(primary, b"q")
+            assert asked.wait(10), "the quit key was never read"
+
+        # The terminal is handed back as it was found.
+        assert termios.tcgetattr(sys.stdin.fileno()) == before
+    finally:
+        sys.stdin.close()
+        sys.stdin = real_stdin
+        os.close(primary)
+
+
+@pytest.mark.skipif(pty is None, reason="no POSIX terminal to type into")
+def test_the_quit_key_is_not_armed_without_a_terminal():
+    """A server under a service manager has nobody to type, and SIGTERM to stop it.
+
+    Arming anyway would read the process's input — which for a supervisor
+    started with its stdin from a file is somebody else's data.
+    """
+    asked = threading.Event()
+    real_stdin = sys.stdin
+    try:
+        sys.stdin = open(os.devnull, "r")
+        with server._QuitKey(asked.set) as key:
+            assert key.armed is False
+        assert not asked.is_set()
+    finally:
+        sys.stdin.close()
+        sys.stdin = real_stdin
+
+
+def test_a_gateway_that_will_not_start_stops_the_server_before_it_serves(monkeypatch):
     """Only a departed client lets the loop go on to the next one.
 
     Anything else is this process saying it cannot serve — here a gateway that
     will not start, which is a broken install rather than a broken session.
     Carrying on would turn one loud failure into one failure per client, each
     looking like that client's problem.
+
+    And it is said *before* the first client, because the gateway is the
+    server's rather than the session's: no client has to connect for a broken
+    install to report itself, which is the point of starting it up front.
     """
 
     class UnstartableGateway(FakeGateway):
@@ -698,19 +905,9 @@ def test_a_failure_that_is_not_the_client_stops_the_server(monkeypatch):
     loop = threading.Thread(target=run, name="serve_clients", daemon=True)
     loop.start()
     try:
-        for _ in range(200):
-            if listeners:
-                break
-            time.sleep(0.01)
-        assert listeners, "the listener was never bound"
-
-        sock, stream = _raw_client(listeners[0].port)
-        # Enough for the listener to know what this connection is; the
-        # supervisor fails on its gateway before it ever reads the request.
-        stream.write('{"rid": 1, "method": "status", "params": {}}\n')
-        stream.flush()
+        # No client is connected, and none needs to be: the loop is expected to
+        # give up on its own, on the gateway it could not start.
         loop.join(timeout=30)
-        _drop(sock, stream)
     finally:
         for listener in listeners:
             listener.close()

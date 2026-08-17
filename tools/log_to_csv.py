@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
 """Convert a Semagentic JSONL log into a readable CSV.
 
-Log entries are grouped by ``rid`` (the chat turn id). Within a group, two
-entries carrying the same message are a talking pair -- one message sent and
-received -- and fold into a single CSV row holding both timestamps and the
-latency between them in milliseconds. Entries left unpaired keep a row of their
-own. Rows are ordered by the time the message was sent, so a turn reads top to
-bottom as a story regardless of how many messages it contains.
+Log entries are grouped by session and then by ``rid`` (the chat turn id).
+Within a group, two entries carrying the same message are a talking pair -- one
+message sent and received -- and fold into a single CSV row holding both
+timestamps and the latency between them in milliseconds. Entries left unpaired
+keep a row of their own. Rows are ordered by the time the message was sent, so
+a turn reads top to bottom as a story regardless of how many messages it
+contains.
+
+**A rid is unique within a session, not within a log.** Every client mints its
+own sequence from 1, and a supervisor running as a server writes one log across
+every client it serves -- so a log can hold several rid 1s, one per session.
+Grouping on the rid alone would put them in one group, which costs two things:
+the file stops reading in time order once two sessions interleave, and a send
+whose own receive is missing pairs with the *next session's* identical frame
+and reports the gap between the two sessions as that hop's latency. So the
+entries are cut into sessions first (see :func:`assign_sessions`).
 
 Output columns:
-    rid, logging time, from, to, message, time sent, time received, latency (ms)
+    session, rid, logging time, from, to, message, time sent, time received,
+    latency (ms)
 
 Messages longer than --max-message characters are trimmed with a trailing
 "..." so that one oversized payload does not swamp the sheet.
@@ -21,7 +32,7 @@ import argparse
 import csv
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import sys
@@ -32,6 +43,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = PROJECT_ROOT / "logs" / "log.jsonl"
 
 CSV_HEADER = [
+    "session",
     "rid",
     "logging time",
     "from",
@@ -43,7 +55,14 @@ CSV_HEADER = [
 ]
 
 # Long messages make the CSV unreadable, so trim them by default.
-DEFAULT_MAX_MESSAGE = 200
+DEFAULT_MAX_MESSAGE = 512
+
+# How far a receive may be stamped *before* its send and still be that send's
+# receive. Two processes, two clocks, and on the client seam one of them is a
+# browser: the disagreement is milliseconds, while two different exchanges of
+# the same message under the same rid are a session apart. Generous enough to
+# absorb the first, far short of the second.
+SKEW_TOLERANCE = timedelta(seconds=1)
 
 SEND_STATUSES = {"send", "sent", "sending", "request"}
 RECEIVE_STATUSES = {"receive", "received", "recv", "response"}
@@ -65,6 +84,8 @@ class Entry:
     rid: Any
     message: Any
     message_key: str
+    #: Which session this entry belongs to, filled in by ``assign_sessions``.
+    session: int = 0
 
     @property
     def endpoints(self) -> tuple[str, str]:
@@ -108,6 +129,12 @@ class Row:
         Milliseconds because that is the scale the hops actually run at: a
         gateway reply is a few hundred microseconds and a process start is a
         few hundred milliseconds, so seconds would print both as 0.000 and 0.422.
+
+        ``None`` when the receive is stamped before the send. The two halves
+        are still one hop -- they are paired above -- but the two clocks
+        disagree by more than the hop took, so how long it took is not
+        something this log knows. Blank says that; a negative number would
+        claim to know it and be wrong.
         """
         if self.sent is None or self.received is None:
             return None
@@ -115,7 +142,8 @@ class Row:
             return None
         if (self.sent.time.tzinfo is None) != (self.received.time.tzinfo is None):
             return None
-        return (self.received.time - self.sent.time).total_seconds() * 1000.0
+        milliseconds = (self.received.time - self.sent.time).total_seconds() * 1000.0
+        return None if milliseconds < 0 else milliseconds
 
 
 def parse_time(value: Any) -> datetime | None:
@@ -213,6 +241,51 @@ def make_standalone(entry: Entry) -> Row:
     )
 
 
+#: The hop a client's own rid sequence travels on. Both entries of it are
+#: labelled this way -- the client logs the send, the supervisor the receive.
+CLIENT_HOP = ("cli", "super")
+
+
+def assign_sessions(entries: list[Entry]) -> None:
+    """Number each entry with the session it belongs to, in place.
+
+    A session is one client's conversation with the supervisor, and the signal
+    that a new one has begun is the client's **first request**: every client
+    mints its rids from 1 and only ever increments, so ``rid`` 1 on the
+    ``cli -> super`` hop happens exactly once per session -- once as the
+    client's record of sending it, once as the supervisor's record of
+    receiving it. A second entry with the same status and that rid is
+    therefore a second client.
+
+    Counted per status rather than per entry because both halves of that one
+    frame are logged, and because either half may be missing: a client that
+    reports nothing leaves only the supervisor's receive, and the rule has to
+    hold for one entry per session as well as two.
+
+    Deliberately not keyed on the rid merely *decreasing*. It legitimately
+    does inside a session: an approval decision takes a fresh, higher rid
+    while the turn it answers goes on streaming events under its own lower
+    one, so "the rid went backwards" would cut a session in half at every
+    approval.
+    """
+    session = 0
+    seen: set[str] = set()
+    for entry in sorted(entries, key=lambda e: e.order_key):
+        if entry.endpoints == CLIENT_HOP and numeric_rid(entry.rid) == 1:
+            if entry.status in seen:
+                session += 1
+                seen = set()
+            seen.add(entry.status)
+        entry.session = session
+
+
+def numeric_rid(rid: Any) -> float | None:
+    try:
+        return float(rid)
+    except (TypeError, ValueError):
+        return None
+
+
 def group_key(rid: Any) -> tuple[int, float, str]:
     """Order groups by numeric rid; unparsable and missing rids come last."""
 
@@ -225,7 +298,7 @@ def group_key(rid: Any) -> tuple[int, float, str]:
 
 
 def happened_after(candidate: Entry, entry: Entry) -> bool:
-    """Whether ``candidate`` happened after ``entry``.
+    """Whether ``candidate`` could be the receive belonging to ``entry``.
 
     By timestamp whenever both carry a comparable one: entries reach the log
     from several processes over separate pipes, so the file is in arrival order
@@ -234,10 +307,21 @@ def happened_after(candidate: Entry, entry: Entry) -> bool:
     By line number otherwise. An entry whose time is missing, unparsable, or
     not comparable with the other's still belongs to the exchange it was
     written beside, and file order is the only evidence left.
+
+    **A little earlier still counts.** The two halves of a hop are stamped by
+    two different processes reading two different clocks, and on the client
+    seam one of them may be a browser -- whose clock is deliberately coarse,
+    and which may be on the other end of a tunnel. A receive stamped slightly
+    before its send is that disagreement, not a different exchange: refusing it
+    leaves a hop that plainly happened reported as two halves that never met.
+    Beyond :data:`SKEW_TOLERANCE` the earlier entry really is something else,
+    which is what keeps a genuinely unanswered send unanswered.
     """
     if candidate.time is not None and entry.time is not None:
         if (candidate.time.tzinfo is None) == (entry.time.tzinfo is None):
-            return candidate.order_key > entry.order_key
+            if candidate.order_key > entry.order_key:
+                return True
+            return entry.time - candidate.time <= SKEW_TOLERANCE
     return candidate.index > entry.index
 
 
@@ -292,14 +376,21 @@ def pair_group(members: list[Entry]) -> list[Row]:
 
 
 def build_rows(entries: list[Entry]) -> Iterator[Row]:
-    """Group entries by rid and emit each group's rows, oldest first."""
+    """Group entries by session, then by rid, and emit each group's rows.
 
-    groups: dict[Any, list[Entry]] = defaultdict(list)
+    Sessions come out in the order they ran and rids ascend within one, so a
+    log holding several sessions reads down the page in the order it happened
+    rather than interleaving them at every repeated rid.
+    """
+
+    assign_sessions(entries)
+
+    groups: dict[tuple[int, Any], list[Entry]] = defaultdict(list)
     for entry in entries:
-        groups[entry.rid].append(entry)
+        groups[(entry.session, entry.rid)].append(entry)
 
-    for rid in sorted(groups, key=group_key):
-        members = sorted(groups[rid], key=lambda entry: entry.order_key)
+    for session, rid in sorted(groups, key=lambda k: (k[0], group_key(k[1]))):
+        members = sorted(groups[(session, rid)], key=lambda entry: entry.order_key)
         yield from pair_group(members)
 
 
@@ -319,6 +410,8 @@ def render_message(message: Any, max_chars: int) -> str:
 def to_csv_row(row: Row, max_chars: int) -> list[str]:
     rid = row.rid
     return [
+        # One-based, because it is a thing a reader counts rather than indexes.
+        str(row.anchor.session + 1),
         "" if rid is None else str(rid),
         row.anchor.raw_time,
         row.sender,

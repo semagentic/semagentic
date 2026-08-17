@@ -12,11 +12,19 @@ from __future__ import annotations
 import base64
 import json
 import os
+import select
 import socket
 import struct
 import sys
 import threading
 import time
+
+# How long to wait before calling silence silence. Everything this suite
+# expects a reply from answers with a local write and nothing to wait on, so a
+# reply that has not arrived in this long is not coming — and the tests that
+# assert nothing arrives would otherwise pay a full timeout each, which is
+# where this file's running time went.
+SILENCE_WAIT = 0.4
 from pathlib import Path
 
 import pytest
@@ -27,6 +35,7 @@ from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import EXIT_OK, WebSocketError  # noqa: E402
 from semagentic.supervisor import Supervisor  # noqa: E402
 from semagentic.supervisor.transport import (  # noqa: E402
+    PENDING_SESSIONS,
     ServerSideWebSocketTransport,
     SupervisorListener,
 )
@@ -304,20 +313,265 @@ def test_a_handshake_from_another_origin_is_refused():
         listener.close()
 
 
-def test_the_page_this_port_does_not_serve_says_so():
-    """A browser pointed here gets a sentence, not a stream of error frames."""
+def _http_get(port: int, target: str, method: str = "GET") -> str:
+    """One plain HTTP request on the client port, and the whole reply."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=20)
+    try:
+        sock.sendall(f"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode("ascii"))
+        chunks = []
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+        return b"".join(chunks).decode("utf-8", "replace")
+    finally:
+        sock.close()
+
+
+def test_the_dashboard_is_served_on_the_client_port():
+    """The page has to come from here, or the origin it connects with is wrong.
+
+    The listener refuses a handshake from any origin but its own, so a page
+    served from anywhere else could not open the socket it exists to open.
+    """
     listener, thread, _backend, _gateway, _served = _serving_listener()
     try:
-        sock = socket.create_connection(("127.0.0.1", listener.port), timeout=20)
-        sock.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        reply = sock.recv(4096).decode("utf-8", "replace")
-        assert reply.startswith("HTTP/1.1 404")
-        assert "WebSocket" in reply
-        sock.close()
-        listener.close()
-        thread.join(timeout=30)
+        reply = _http_get(listener.port, "/?token=" + listener.token)
+        assert reply.startswith("HTTP/1.1 200")
+        assert "text/html" in reply
+        assert "/app.js" in reply
+
+        script = _http_get(listener.port, "/app.js")
+        assert script.startswith("HTTP/1.1 200")
+        assert "javascript" in script
+        assert "run_turn" in script
+
+        renderer = _http_get(listener.port, "/markdown.js")
+        assert renderer.startswith("HTTP/1.1 200")
+        assert "renderMarkdown" in renderer
     finally:
         listener.close()
+        thread.join(timeout=30)
+
+
+def test_the_dashboard_stylesheet_cannot_reopen_what_the_page_hid():
+    """``hidden`` must mean gone, whatever the stylesheet says about display.
+
+    The page shows and hides its panels by setting the ``hidden`` attribute,
+    and the browser's own ``display: none`` for that attribute is weaker than
+    any class selector with a display of its own — ``.chat`` is a flex column,
+    the provider list is a grid. Without a rule that outranks them, an element
+    the page had hidden stays on screen, and the layout is one the code does
+    not think it is showing. Checked here because nothing else can see it: the
+    attribute is set correctly either way, so only the stylesheet decides.
+    """
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        css = _http_get(listener.port, "/app.css")
+        assert css.startswith("HTTP/1.1 200")
+
+        rules = [line.strip() for line in css.splitlines()]
+        guard = [line for line in rules if line.startswith("[hidden]")]
+        assert guard, "the stylesheet does not neutralize the hidden attribute"
+        # !important, because the guard has to beat class selectors rather than
+        # merely tie with them.
+        assert "display: none !important" in guard[0], guard[0]
+
+        # And the page really does rely on it.
+        page = _http_get(listener.port, "/")
+        assert 'id="chat"' in page and "hidden" in page
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_the_page_is_served_while_a_session_is_running():
+    """A reload must not wait for the chat it is reloading.
+
+    Answering the door and serving a session are different jobs: a session
+    lasts as long as somebody is talking, and the page's files are four small
+    requests. Serving both from one loop meant a stylesheet queued behind an
+    hour-long chat, so a browser refreshing mid-session sat with its tab
+    spinning while its own socket went on working.
+    """
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        # A client takes the session and holds it, as a chatting tab does.
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        assert client.read_json()["ok"] is True
+
+        for target in ("/", "/app.css", "/app.js", "/markdown.js"):
+            began = time.time()
+            reply = _http_get(listener.port, target)
+            assert reply.startswith("HTTP/1.1 200"), target
+            assert time.time() - began < 5, f"{target} waited on the session"
+
+        client.send_json({"rid": 2, "method": "shutdown", "params": {}})
+        assert client.read_json()["ok"] is True
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_a_refusal_does_not_wait_for_a_session_either():
+    """A tab with a stale token hears so at once.
+
+    Queueing it would trade one hang for another: it is never going to be
+    given a session, so making it wait for one says nothing true.
+    """
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        assert client.read_json()["ok"] is True
+
+        began = time.time()
+        stale = BrowserLikeClient(listener.port, "not-the-token")
+        assert stale.status.startswith("HTTP/1.1 403")
+        assert time.time() - began < 5, "a refusal queued behind the session"
+        stale.close()
+
+        client.send_json({"rid": 2, "method": "shutdown", "params": {}})
+        assert client.read_json()["ok"] is True
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_a_second_client_waits_unanswered_and_is_served_when_its_turn_comes():
+    """The queue replaces the backlog, and says the same thing to a browser.
+
+    The handshake is what tells a page it is connected, so it is withheld
+    until the session actually begins. A tab whose turn has not come reports
+    "connecting" — not "connected", followed by silence.
+    """
+    listener = SupervisorListener("127.0.0.1:0")
+    backend, gateway = FakeBackend(), FakeGateway()
+    served: list = []
+
+    def serve_two() -> None:
+        for _ in range(2):
+            transport = listener.accept()
+            if transport is None:
+                return
+            served.append(Supervisor(backend, transport=transport, gateway=gateway).serve())
+
+    thread = threading.Thread(target=serve_two, name="supervisor", daemon=True)
+    thread.start()
+    try:
+        first = BrowserLikeClient(listener.port, listener.token)
+        first.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        assert first.read_json()["ok"] is True
+
+        # The second one's handshake is read but deliberately not answered.
+        second = socket.create_connection(("127.0.0.1", listener.port), timeout=30)
+        second.sendall(
+            (
+                f"GET /?token={listener.token} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{listener.port}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"Origin: http://127.0.0.1:{listener.port}\r\n\r\n"
+            ).encode("ascii")
+        )
+        # Nothing should come back. Waited on briefly rather than for seconds:
+        # answering is a local write with nothing to wait on, so a doorman that
+        # was going to answer would have done it before this returns.
+        assert not select.select([second], [], [], SILENCE_WAIT)[0], "it was answered"
+
+        # The first leaves, and the one that waited is taken up.
+        first.send_json({"rid": 2, "method": "shutdown", "params": {}})
+        assert first.read_json()["ok"] is True
+        first.close()
+
+        second.settimeout(30)
+        assert second.recv(64).decode("latin-1").startswith("HTTP/1.1 101")
+        second.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_more_clients_than_the_server_holds_are_told_no():
+    """A page reloading in a loop must not pile up sockets without limit."""
+    listener = SupervisorListener("127.0.0.1:0")
+    try:
+        # Nobody is calling accept, so every one of these waits its turn.
+        extras = []
+        for _ in range(PENDING_SESSIONS + 4):
+            sock = socket.create_connection(("127.0.0.1", listener.port), timeout=10)
+            sock.sendall(
+                (
+                    f"GET /?token={listener.token} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{listener.port}\r\n"
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    "Sec-WebSocket-Version: 13\r\n"
+                    f"Origin: http://127.0.0.1:{listener.port}\r\n\r\n"
+                ).encode("ascii")
+            )
+            extras.append(sock)
+
+        # The refused ones answer at once and the queued ones never do, so this
+        # waits once for whoever is going to speak rather than once per socket.
+        refused = 0
+        deadline = time.time() + SILENCE_WAIT
+        pending = list(extras)
+        while pending and time.time() < deadline:
+            ready, _, _ = select.select(pending, [], [], deadline - time.time())
+            for sock in ready:
+                pending.remove(sock)
+                try:
+                    if "503" in sock.recv(256).decode("latin-1"):
+                        refused += 1
+                except OSError:
+                    pass
+        for sock in extras:
+            sock.close()
+
+        assert refused, "past the bound, a client should be told rather than held"
+        assert pending, "every client was answered, so nothing was actually queued"
+    finally:
+        listener.close()
+
+
+def test_a_path_the_dashboard_does_not_have_says_so():
+    """A browser asking for something else gets a sentence, not error frames."""
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        reply = _http_get(listener.port, "/nothing-here")
+        assert reply.startswith("HTTP/1.1 404")
+        assert "WebSocket" in reply
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_the_dashboard_serves_a_table_of_routes_rather_than_a_directory():
+    """There is no path arithmetic here for a traversal to take part in."""
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        for target in (
+            "/../transport.py",
+            "/%2e%2e/transport.py",
+            "/web/../../config.py",
+            "/app.js/../../../etc/passwd",
+        ):
+            reply = _http_get(listener.port, target)
+            assert reply.startswith("HTTP/1.1 404"), target
+        # Nor is a method that is not a read. Spelt with a leading ``G``
+        # because that first byte is what routes a connection to the HTTP side
+        # at all — a ``POST`` is taken as the line protocol and never arrives
+        # here.
+        assert _http_get(listener.port, "/", method="GETX").startswith("HTTP/1.1 405")
+    finally:
+        listener.close()
+        thread.join(timeout=30)
 
 
 # -- the framing ------------------------------------------------------------
