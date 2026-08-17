@@ -26,9 +26,18 @@ import argparse
 import os
 import signal
 import sys
+import threading
 import uuid
 from dataclasses import asdict
-from typing import Optional
+from typing import Callable, Optional
+
+try:
+    import termios
+    import tty
+except ImportError:  # pragma: no cover - not a POSIX terminal
+    # Windows, where this runs inside a WSL2 distribution and therefore has
+    # these anyway. Absent means the quit key is simply not offered.
+    termios = tty = None
 
 from ..config import AgentConfig
 from ..logger import clear_log, log_fatal, write_entry
@@ -46,6 +55,7 @@ from .backends import (
     DEFAULT_BACKEND,
     SandboxBackend,
     build_backend,
+    gateway_bind_host_for,
 )
 from .gateway_process import GatewayProcess
 from .memory import SupervisorMemory, apply_settings_to_environment
@@ -83,10 +93,24 @@ class Supervisor:
         backend: SandboxBackend,
         transport: Optional[Transport] = None,
         gateway: Optional[GatewayProcess] = None,
+        owns_gateway: bool = True,
     ):
         self.backend = backend
         self.transport = transport or ServerSideLocalTransport()
         self.gateway = gateway or GatewayProcess()
+        # Whether starting and stopping the gateway is this supervisor's to do.
+        #
+        # True for a supervisor that is the whole of its process's serving: the
+        # gateway is install-lifetime, and for that process the install and the
+        # session end together. False for one session among many on a server,
+        # where the gateway was started before any client arrived and outlives
+        # this one — stopping it there would take the keychain, the egress
+        # proxy and the unlocked store away from the next client.
+        #
+        # It also decides who clears the log, for the same reason: the log
+        # covers the run of the process that writes it, and on a server that
+        # run is the server's rather than one session's.
+        self.owns_gateway = owns_gateway
         self.session_id: Optional[str] = None
         # Which agent this supervisor runs. Resolved on first use rather than
         # here, because the answer is in a file and constructing a supervisor
@@ -342,14 +366,20 @@ class Supervisor:
         )
 
     def serve(self) -> int:
-        # This process writes the log, so this process starts it. Before the
-        # transport, because opening one is the first thing worth recording.
-        clear_log()
+        if self.owns_gateway:
+            # This process writes the log, so this process starts it. Before
+            # the transport, because opening one is the first thing worth
+            # recording. A session on a server does not do this: the log there
+            # was started with the server, and truncating it per client would
+            # throw away the record of the gateway they all share.
+            clear_log()
         self.transport.open()
-        # Install-lifetime, and started before a single session exists: a
-        # gateway that cannot start is a supervisor that cannot serve, said
-        # once here rather than as a puzzling tool failure later.
-        self.gateway.start(bind_host=self.backend.gateway_bind_host())
+        if self.owns_gateway:
+            # Install-lifetime, and started before a single session exists: a
+            # gateway that cannot start is a supervisor that cannot serve, said
+            # once here rather than as a puzzling tool failure later. A server
+            # started its own before it began accepting.
+            self.gateway.start(bind_host=self.backend.gateway_bind_host())
 
         # Bound before the loop, because teardown reads it. A client that dies
         # during startup means no request ever arrived, and the ``None`` that
@@ -467,7 +497,10 @@ class Supervisor:
             self._teardown_session(rid)
             # Strict reverse of startup: the session goes before the gateway it
             # was calling, and the gateway before this process's own transport.
-            self.gateway.close(rid)
+            # A gateway this supervisor did not start is left running — it
+            # belongs to the server, and the next client is about to need it.
+            if self.owns_gateway:
+                self.gateway.close(rid)
             self._drain_client_logs()
             self.transport.close()
 
@@ -542,18 +575,34 @@ class _StopSignals:
         """Note the supervisor to ask, if a signal arrives while it is serving."""
         self._supervisor = supervisor
 
+    def request_stop(self) -> None:
+        """Ask the server to stop, whatever asked. Safe to call more than once.
+
+        The two conditions the loops above already own, and nothing else: the
+        listener is closed so the accept loop learns there are no more clients,
+        and the supervisor is asked to stop so a session learns it is the last.
+        No teardown happens here.
+
+        Called from a signal handler and from the quit-key thread, so it takes
+        no lock: both callers may pass the flag at once, and the cost of that
+        is closing an already-closed listener and setting a flag twice. A lock
+        held by a signal handler would be a worse trade.
+        """
+        if self._signalled:
+            return
+        self._signalled = True
+        self._listener.close()
+        supervisor = self._supervisor
+        if supervisor is not None:
+            supervisor.request_stop()
+
     def _stop(self, signum, frame) -> None:
         if self._signalled:
             self._restore()
             os.write(2, _FORCE_NOTICE)
             return
-        self._signalled = True
         os.write(2, _STOPPING_NOTICE)
-
-        self._listener.close()
-        supervisor = self._supervisor
-        if supervisor is not None:
-            supervisor.request_stop()
+        self.request_stop()
 
     def _restore(self) -> None:
         previous, self._previous = self._previous, {}
@@ -572,6 +621,77 @@ class _StopSignals:
 
     def __exit__(self, *exc) -> None:
         self._restore()
+
+
+class _QuitKey:
+    """Stop the server when the terminal it was started in says ``q``.
+
+    A convenience for the case where somebody is looking at the process they
+    started, and nothing more: it converts a keystroke into the same
+    ``request_stop`` a signal converts to, so there is still one way to stop
+    and one teardown. A server with no terminal — under a service manager, or
+    with its input piped — arms nothing and is stopped by SIGTERM as before.
+
+    **cbreak, not raw.** cbreak leaves ``ISIG`` set, so Ctrl-C still raises
+    SIGINT rather than arriving here as the byte ``0x03``. That is what keeps
+    the two ways to stop independent: adding this one must not quietly take
+    the other one away.
+
+    The terminal's settings are restored on the way out. The reader thread is
+    a daemon and may still be blocked in its read when that happens, which is
+    why it never touches them itself — the thread that changed them is the one
+    that puts them back.
+    """
+
+    def __init__(self, stop: Callable[[], None]):
+        self._stop = stop
+        self._fd: Optional[int] = None
+        self._saved = None
+
+    @property
+    def armed(self) -> bool:
+        """Whether a key will actually be read, and so worth telling a user about."""
+        return self._saved is not None
+
+    def __enter__(self) -> "_QuitKey":
+        if termios is None or tty is None:
+            return self
+        try:
+            if not sys.stdin.isatty():
+                return self
+            fd = sys.stdin.fileno()
+            saved = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+        except Exception:
+            # No terminal to put in cbreak, or one that will not have it. Not
+            # a reason to fail a server whose other way to stop is unaffected.
+            return self
+        self._fd, self._saved = fd, saved
+        threading.Thread(target=self._watch, name="quit-key", daemon=True).start()
+        return self
+
+    def _watch(self) -> None:
+        while True:
+            try:
+                key = os.read(self._fd, 1)
+            except (OSError, ValueError):
+                return  # the terminal went, or its settings were put back
+            if not key:
+                return  # end of input: nothing more will be typed
+            if key in (b"q", b"Q"):
+                os.write(2, _STOPPING_NOTICE)
+                self._stop()
+                return
+
+    def __exit__(self, *exc) -> None:
+        fd, saved = self._fd, self._saved
+        self._fd, self._saved = None, None
+        if fd is None or saved is None:
+            return
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        except Exception:
+            pass
 
 
 def serve_clients(address: str, backend: str) -> int:
@@ -593,31 +713,79 @@ def serve_clients(address: str, backend: str) -> int:
     the server, because it says this process is in a state nobody reasoned
     about and the next client would be attaching to exactly that.
 
-    Stopping is a signal, handled by ``_StopSignals``. This loop ends when its
-    listener says there are no more clients, which is the same ending whether
-    the listener was closed by a signal or by the caller.
+    **The gateway is the server's, not the session's** (architecture §3.4). It
+    is started here, before the first client can connect, and stopped when this
+    loop is done — so it is one process behind every session rather than one
+    per client. That is what the gateway was always documented to be, and it
+    buys three things a per-client gateway cannot:
+
+    * **The keychain is unlocked once per server run.** The passphrase opens
+      the store inside the gateway process, so a gateway that outlives the
+      client outlives the unlock, and the second client is not asked again.
+    * **Starting it is a startup failure.** A broken install says so before it
+      says it is listening, rather than once per client at their first tool
+      call.
+    * **A session costs a session.** Ending one no longer takes the egress
+      proxy and the secret store down with it.
+
+    Stopping is a signal, handled by ``_StopSignals``, or the ``q`` key when
+    there is a terminal to type it on (``_QuitKey``). Both reach the same
+    ``request_stop``, so there is one way to stop however it was asked for.
+    This loop ends when its listener says there are no more clients, which is
+    the same ending whether the listener was closed by a signal, a keystroke,
+    or the caller.
     """
     listener = SupervisorListener(address)
-    print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
-    # The token is in the URL because that is how it reaches a browser: the
-    # user opens this, and the page hands it back on the socket it opens. A
-    # client that was never given this address cannot have it.
-    print(f"  open {listener.url}", file=sys.stderr)
+    # Once, here, because the log covers the run of the process that writes it
+    # and this process's run is the whole server's. Clearing it per session
+    # instead would throw away the record of every earlier client each time a
+    # new one connected, on the one deployment where there are earlier clients
+    # to lose. It grows for as long as the server runs; ``LOG_OUTPUT_TYPE=none``
+    # is how a long-lived one turns it off.
+    clear_log()
+    gateway = GatewayProcess()
+    # Asked once, from the backend name, because the gateway binds its socket
+    # at startup and every session here runs on the same kind of backend.
+    bind_host = gateway_bind_host_for(backend)
     try:
-        with _StopSignals(listener) as signals:
+        # Before the first client, so a gateway that cannot start is reported
+        # by the process that failed to start it rather than by whoever
+        # happened to connect first.
+        gateway.start(bind_host=bind_host)
+        with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
+            # Printed from inside the contexts, so what it says about stopping
+            # is what is actually armed rather than what was hoped for.
+            print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
+            # The token is in the URL because that is how it reaches a browser:
+            # the user opens this, and the page hands it back on the socket it
+            # opens. A client that was never given this address cannot have it.
+            print(f"  open {listener.url}", file=sys.stderr)
+            stop_key = "press q to stop, or Ctrl-C" if quit_key.armed else "press Ctrl-C to stop"
+            print(f"  {stop_key}", file=sys.stderr)
             while True:
                 transport = listener.accept()
                 if transport is None:
                     return EXIT_OK
-                supervisor = Supervisor(build_backend(backend), transport=transport)
+                # Idempotent while it is running, and a restart for one that
+                # died under the previous client — which is the only thing that
+                # makes a shared gateway safe to depend on. A restarted gateway
+                # has a locked store again, and the next client is asked for
+                # the passphrase, which is the truthful answer.
+                gateway.start(bind_host=bind_host)
+                supervisor = Supervisor(
+                    build_backend(backend),
+                    transport=transport,
+                    gateway=gateway,
+                    owns_gateway=False,
+                )
                 signals.serving(supervisor)
                 try:
                     code = supervisor.serve()
                 except PeerGoneError as e:
                     # This client left — mid-turn, most likely — and the
                     # supervisor serving it has already torn its session down
-                    # and stopped its gateway on the way out. One client
-                    # crashing must not take the next one's server with it.
+                    # on the way out. One client crashing must not take the
+                    # next one's server with it.
                     print(f"session ended: {e}", file=sys.stderr)
                     code = EXIT_ERROR
                 finally:
@@ -627,6 +795,9 @@ def serve_clients(address: str, backend: str) -> int:
     except KeyboardInterrupt:
         return EXIT_OK
     finally:
+        # The gateway goes with the server that started it, after the last
+        # session it served has ended.
+        gateway.close(None)
         listener.close()
 
 

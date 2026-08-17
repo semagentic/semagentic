@@ -147,13 +147,13 @@ one, not a clean error. Unlock from a terminal, or use a model that needs no key
 Interactive REPL:
 
 ```bash
-python -m semagentic --model qwen3.5
+python -m semagentic --model vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
 ```
 
 One-shot — run a single turn and exit:
 
 ```bash
-python -m semagentic -m qwen3.5 -p "list the python files here and summarize agent.py"
+python -m semagentic -m vllm/nvidia/Qwen3.6-35B-A3B-NVFP4 -p "list the python files here and summarize agent.py"
 ```
 
 Installed as a package, `semagentic` is the same entry point as `python -m semagentic`.
@@ -232,6 +232,7 @@ It prints an address with a token in it:
 ```
 supervisor listening on 127.0.0.1:8080
   open http://127.0.0.1:8080/?token=3e1bc62718c0d746...
+  press q to stop, or Ctrl-C
 ```
 
 That URL is what a client connects with. The token is minted per run and is not
@@ -243,11 +244,17 @@ other *machines* out; the token decides which program on your own machine may
 drive your agents.
 
 It serves one client at a time, and the next waits until the current session
-ends. A client that crashes ends its own session and nothing else — the server
+ends — the dashboard says so while it waits rather than sitting silently on
+"connecting". Reloading a page, or opening it in another tab, is answered
+straight away whether or not a session is running. A client that crashes ends its own session and nothing else — the server
 goes back to waiting. `--backend` is the same choice as the CLI's
 `--runtime-backend`, made once for every client it serves.
 
-Ctrl-C stops it, as does the SIGTERM a service manager sends. A turn already
+**q** stops it, as does Ctrl-C and the SIGTERM a service manager sends. The key
+is offered only when the supervisor was started in a terminal — with its input
+piped or under a service manager the line says `press Ctrl-C to stop`, and the
+signals are the way. All three ask for the same thing, so the shutdown below is
+the same shutdown whichever you use. A turn already
 running is allowed to finish first — the client sees the rest of it, and is then
 told the server is shutting down. After that the supervisor stops what it
 started, in order: the agent, then its access to your keys, then the gateway.
@@ -269,12 +276,87 @@ client on the same Windows box as a WSL2 server needs no tunnel: a socket
 listening on loopback inside the distribution is reachable at `localhost` from
 Windows.
 
-The client that connects this way is the web dashboard, which is not built yet —
-opening that URL in a browser today gets a sentence saying so, because the port
-serves the client protocol rather than a page. What is built is the way a page
-will reach it: the supervisor answers a WebSocket handshake on the same port and
-carries the session over it. The CLI in this tree always starts a supervisor of
-its own, so until the dashboard exists nothing connects this way on its own.
+The CLI in this tree always starts a supervisor of its own, so the client that
+connects to a server is the browser dashboard below.
+
+### The dashboard
+
+Open the URL the supervisor printed. That is the whole of the setup — the page
+is served by the supervisor itself, on the same port that carries the session,
+and the token on the end of the URL is what admits it. Opening `127.0.0.1:8080`
+without the token loads the page and then says what is missing, because a
+connection without it is refused.
+
+The front page starts a session:
+
+| | |
+| --- | --- |
+| **OpenAI** | A hosted model, through the API key in your keychain. Defaults to `gpt-5.6-luna`. |
+| **Local** | A model on this machine. Defaults to `vllm/nvidia/Qwen3.6-35B-A3B-NVFP4` — a `vllm/…` id reaches an OpenAI-compatible server on `http://localhost:8000/v1`, so the header then reads `provider openai` for a model that never leaves the host. A bare tag such as `qwen3.5` goes to Ollama instead. |
+| **Model id** | Free text, and it is the id that decides the provider — the two choices above only fill in a default. Any id from the routing table below works, `claude-*` included. |
+| **Permissions** | `ask`, `auto` or `plan`, the same three modes as `--permissions`. |
+
+If this host's keychain is locked, the page asks for the passphrase before it
+starts the session, for the same reason the CLI does: the gateway is the process
+that opens the store and has no terminal to ask on. It is forwarded and kept
+nowhere, and a mistyped one is asked again — three tries, on the connection
+already open, so a locked keychain never costs you the session.
+
+**Once per server, not once per session.** The gateway holds the unlocked store
+and is started with the server rather than with each client, so a second session
+against a running supervisor is not asked again. Restarting the supervisor locks
+it again, because that is a new gateway with a store it has not opened.
+
+The log follows the same lifetime: `logs/log.jsonl` is emptied when the server
+starts and then holds every session it serves, rather than being emptied by each
+client in turn. It has no rotation, so a server left running for a long time
+keeps growing — `LOG_OUTPUT_TYPE=none` turns the writing off. A CLI run, which
+is one session in one process, still starts a fresh log each time.
+
+The session pane stays on screen while a session runs, and the model and
+permissions in it stay live: changing either applies to the running session, the
+same as `/model` and `/provider`. **Hide chat** in the header collapses the
+transcript without ending anything.
+
+If the page cannot connect at all, the usual cause is that the supervisor is no
+longer running: it stops on Ctrl-C or when its terminal closes, and the next one
+mints a **new token**, which makes the URL in an open tab stale. Restart it and
+open the URL it prints.
+
+The agent's answers are rendered as Markdown — headings, lists, tables, links,
+and fenced code in a block you can scroll — because that is what models tend to
+write in. Thinking output stays plain text. Nothing in an answer becomes markup
+beyond that: the renderer builds elements rather than HTML, so a page the agent
+read cannot put anything of its own into this one, and a link that is not
+`http`, `https` or `mailto` is shown as text rather than made clickable.
+
+What follows is a chat, and it takes the REPL's commands:
+
+```
+/help                 show this help
+/model [id]           show or switch the active model
+/provider             show the active provider and model
+/models               list models available from the active provider
+/tools                list registered tools
+/permissions [mode]   show or set permission mode (ask/auto/plan)
+/history              show conversation length
+/clear                clear conversation history
+/quit, /exit          end the session
+```
+
+Enter sends and Shift+Enter starts a newline. Under `ask` permissions, a tool
+call that mutates something stops the turn and asks in place, with Approve and
+Deny — the same decision the REPL prompts for.
+
+There is no `!` shell escape. In the REPL that runs a command on the machine you
+are typing on; the equivalent here would run it on the supervisor's host outside
+the sandbox, which is the thing the sandbox exists to prevent.
+
+**Stop session** ends the session and disconnects, as does `/exit`. The
+supervisor goes back to waiting, and starting another session reconnects — so
+one browser tab can run one session after another against a server that keeps
+running. Closing the tab is the same as any client leaving: that session ends
+and the server accepts the next client.
 
 ## Models and providers
 
@@ -469,20 +551,54 @@ gateway process reads them from the keychain.
 
 ## Logs
 
-One JSONL file per session's processes, written only by the supervisor, at
-`logs/log.jsonl` under the directory the command was run from. `LOG_PATH` moves
-it; `LOG_OUTPUT_TYPE=none` stops it being written.
+One JSONL file, written only by the supervisor, at `logs/log.jsonl` under the
+directory the command was run from. `LOG_PATH` moves it; `LOG_OUTPUT_TYPE=none`
+stops it being written.
+
+It is emptied when the process that writes it starts, so what it covers depends
+on which process that is. A CLI run is one session in one process, so the file
+is that session. A supervisor running as a server serves many sessions in one
+process, so the file is the whole server run — every client it served, in order,
+rather than only the last one. That file has no rotation and grows for as long
+as the server runs.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are
 replaced with `<redacted>`, so a log handed to someone else carries no credential.
 
-To read a log as a spreadsheet, where each turn's messages are grouped by `rid`
-and request/response pairs fold into one row with their latency:
+To read a log as a spreadsheet, where messages are grouped by session and then
+by `rid`, and request/response pairs fold into one row with their latency:
 
 ```bash
 python tools/log_to_csv.py logs/log.jsonl -o session.csv
 ```
+
+The `session` column matters when the log is a server's: a `rid` is only unique
+within one client's conversation, and every client starts counting from 1, so a
+log holding several sessions holds several rid 1s. The tool cuts the log into
+sessions before grouping, which is what keeps them in the order they ran and
+keeps one session's message from being folded together with the next one's
+identical frame.
+
+Each hop is recorded twice — once by the process that sent the message and once
+by the one that received it — and the two fold into a single row with the
+latency between them. Every client reports its own half, the CLI and the
+dashboard alike, so a row with one timestamp and no latency means one end of
+that hop never filed its record.
+
+Exactly one such row is expected per session, and it is the same one every
+time: the client's record of receiving the answer to `shutdown`. By the moment
+it is made, the process that writes the log has already been told to stop, so
+there is nobody left to file it with. The supervisor's record of *sending* that
+result stands in its place.
+
+A row with **both** timestamps and a blank latency is a different thing: the
+hop is paired, but its two halves were stamped by two clocks that disagree by
+more than the hop itself took. That happens on the `cli↔super` seam when the
+client is a browser, whose clock is deliberately coarse — and over an SSH
+tunnel, where it is a different machine's clock entirely. The row is real; only
+its duration is unknown, and blank says so rather than a negative number
+pretending otherwise.
 
 ## Troubleshooting
 

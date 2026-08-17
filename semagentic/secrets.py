@@ -321,14 +321,31 @@ def _encrypted_file_keyring() -> Optional[Any]:
 
 
 def secret_store_needs_passphrase() -> bool:
-    """Whether the active store is a keyring file waiting to be unlocked.
+    """Whether the active store is a keyring file *still* waiting to be unlocked.
 
-    False when the file does not exist yet. Supplying a passphrase then creates
-    a new empty keyring rather than opening one, so that case belongs to
+    Two ways for the answer to be no, and both matter to a caller deciding
+    whether to ask a user for one.
+
+    **There is no file yet.** Supplying a passphrase then creates a new empty
+    keyring rather than opening one, so that case belongs to
     ``tools/import_secrets_to_os_keychain.py`` and not to a startup prompt.
+
+    **It is already open in this process.** ``unlock_secret_store`` caches the
+    passphrase on the backend, and the backend is resolved once and kept for
+    the life of the process — so a store unlocked for one session is still
+    unlocked for the next one, and asking again would be asking for something
+    already given. This is what makes the prompt once per gateway rather than
+    once per session: the gateway outlives the client that unlocked it.
+
+    The cached key is read off the private attribute rather than through
+    ``keyring_key``, whose getter unlocks the store and prompts on the way —
+    the very prompt this exists to avoid. A key that is set is never blank:
+    the setter refuses one.
     """
     backend = _encrypted_file_keyring()
     if backend is None:
+        return False
+    if getattr(backend, "_keyring_key", None):
         return False
     try:
         return os.path.exists(backend.file_path)

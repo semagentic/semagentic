@@ -97,7 +97,9 @@ def test_header_columns_are_in_the_required_order(tmp_path):
     assert run_tool(str(log_path), "-o", str(out_path)) == 0
 
     header = out_path.read_text(encoding="utf-8-sig").splitlines()[0]
-    assert header == "rid,logging time,from,to,message,time sent,time received,latency (ms)"
+    assert header == (
+        "session,rid,logging time,from,to,message,time sent,time received,latency (ms)"
+    )
 
 
 def test_talking_pair_folds_into_one_row_with_both_timestamps(tmp_path):
@@ -304,15 +306,17 @@ def test_entries_without_rid_are_grouped_last(tmp_path):
     assert [row["rid"] for row in rows] == ["3", "", ""]
 
 
-def test_message_is_trimmed_to_200_characters_by_default(tmp_path):
-    long_message = {"rid": 2, "type": "event", "event": {"text": "x" * 500}}
+def test_message_is_trimmed_to_the_default_width(tmp_path):
+    long_message = {"rid": 2, "type": "event", "event": {"text": "x" * 900}}
     rows = convert(
         tmp_path,
         exchange("2026-08-05T04:01:18", "2026-08-05T04:01:18", "super", "cli", long_message),
     )
 
     message = rows[0]["message"]
-    assert len(message) == 203
+    # Read from the tool rather than repeated here, so changing the default is
+    # one edit and not two.
+    assert len(message) == log_to_csv.DEFAULT_MAX_MESSAGE + len("...")
     assert message.endswith("...")
     assert message.startswith('{"rid": 2, "type": "event"')
 
@@ -430,3 +434,134 @@ def test_realistic_session_converts_to_one_row_per_message(tmp_path, capsys):
 
     output = capsys.readouterr().out
     assert "talking pairs: 8, unpaired entries: 0" in output
+
+
+# -- several sessions in one log -------------------------------------------
+#
+# A supervisor running as a server writes one log across every client it
+# serves, and each client mints its rids from 1. So the same rid means
+# different things in different sessions, and the tool has to cut the log into
+# sessions before it groups anything.
+
+NEEDS_UNLOCK = {"rid": 1, "method": "needs_unlock", "params": {}}
+UNLOCK_RESULT = {"rid": 1, "type": "result", "ok": True, "result": {"needed": False}}
+
+
+def one_session(minute: str, model: str) -> list[dict]:
+    """A client's whole conversation: rid 1, then 2, then goodbye."""
+    start = {"rid": 2, "method": "start_session", "params": {"config": {"model": model}}}
+    bye = {"rid": 3, "method": "shutdown", "params": {}}
+    return (
+        exchange(f"{minute}:01", f"{minute}:01", "cli", "super", NEEDS_UNLOCK)
+        + exchange(f"{minute}:02", f"{minute}:02", "super", "cli", UNLOCK_RESULT)
+        + exchange(f"{minute}:03", f"{minute}:03", "cli", "super", start)
+        + exchange(f"{minute}:09", f"{minute}:09", "cli", "super", bye)
+    )
+
+
+def test_two_sessions_are_kept_apart_rather_than_merged_by_rid(tmp_path):
+    """Each client's rid 1 is its own, and the file reads in the order it ran."""
+    entries = (
+        one_session("2026-08-05T04:01", "gpt-5.6-luna")
+        + one_session("2026-08-05T04:02", "qwen3.5")
+    )
+
+    rows = convert(tmp_path, entries)
+
+    assert [row["session"] for row in rows] == ["1", "1", "1", "1", "2", "2", "2", "2"]
+    # Within a session the rids ascend, and the second session starts over.
+    assert [row["rid"] for row in rows] == ["1", "1", "2", "3", "1", "1", "2", "3"]
+    # And every row is a pair: nothing reached across the boundary to find one.
+    assert all(row["time sent"] and row["time received"] for row in rows)
+    # Read top to bottom, the file is in the order things happened.
+    stamps = [row["time sent"] for row in rows]
+    assert stamps == sorted(stamps)
+
+
+def test_a_send_never_pairs_with_the_next_sessions_identical_frame(tmp_path):
+    """The failure this segmentation exists to prevent.
+
+    Two clients send a byte-identical first request under the same rid. If the
+    first one's receive is missing — a client that reports nothing, a dropped
+    entry — pairing on the rid alone hands it the *next* session's receive and
+    reports the gap between two sessions as that hop's latency, while leaving
+    the second session's own send unpaired. One missing entry becomes two
+    wrong rows.
+    """
+    entries = [
+        entry("2026-08-05T04:01:01", "send", "cli", "super", NEEDS_UNLOCK),
+        # (the receive of that one never reached the log)
+        entry("2026-08-05T04:02:01", "send", "cli", "super", NEEDS_UNLOCK),
+        entry("2026-08-05T04:02:01", "receive", "cli", "super", NEEDS_UNLOCK),
+    ]
+
+    rows = convert(tmp_path, entries)
+
+    assert [row["session"] for row in rows] == ["1", "2"]
+    # The first session's send stayed unpaired, which is the truth about it.
+    assert rows[0]["time sent"] and not rows[0]["time received"]
+    assert rows[0]["latency (ms)"] == ""
+    # The second session kept its own halves.
+    assert rows[1]["time sent"] and rows[1]["time received"]
+
+
+def test_a_rid_that_dips_inside_a_session_is_not_a_new_session(tmp_path):
+    """An approval takes a fresh rid while its turn streams under an older one.
+
+    So "the rid went backwards" cannot be the signal for a new session, or a
+    session would be cut in half at every approval.
+    """
+    turn = {"rid": 4, "method": "run_turn", "params": {"prompt": "hi"}}
+    approval = {"rid": 5, "method": "approval_decision", "params": {"approved": True}}
+    event = {"rid": 4, "type": "event", "event": {"type": "text_chunk", "text": "ok"}}
+
+    entries = (
+        exchange("2026-08-05T04:01:01", "2026-08-05T04:01:01", "cli", "super", NEEDS_UNLOCK)
+        + exchange("2026-08-05T04:01:05", "2026-08-05T04:01:05", "cli", "super", turn)
+        + exchange("2026-08-05T04:01:06", "2026-08-05T04:01:06", "cli", "super", approval)
+        + exchange("2026-08-05T04:01:07", "2026-08-05T04:01:07", "super", "cli", event)
+    )
+
+    rows = convert(tmp_path, entries)
+
+    assert {row["session"] for row in rows} == {"1"}
+
+
+def test_a_receive_stamped_a_little_before_its_send_still_pairs(tmp_path):
+    """Two clocks, one hop.
+
+    The halves of a hop are stamped by two processes, and on the client seam
+    one of them is a browser — whose clock is deliberately coarse and rounds
+    down. A frame that crosses in well under a millisecond is then recorded as
+    arriving before it left. It is still one hop, and reporting it as two
+    halves that never met is what made a plain two-session log look as though
+    it had lost entries.
+    """
+    rows = convert(
+        tmp_path,
+        [
+            entry("2026-08-05T04:01:18.747230", "send", "super", "cli", START_RESULT),
+            entry("2026-08-05T04:01:18.746000", "receive", "super", "cli", START_RESULT),
+        ],
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["time sent"] == "2026-08-05T04:01:18.747230"
+    assert rows[0]["time received"] == "2026-08-05T04:01:18.746000"
+    # Paired, but how long it took is not something this log knows: the clocks
+    # disagree by more than the hop. Blank says so; a negative number would not.
+    assert rows[0]["latency (ms)"] == ""
+
+
+def test_a_receive_long_before_its_send_is_still_a_separate_exchange(tmp_path):
+    """The tolerance absorbs clock skew, not a different message."""
+    rows = convert(
+        tmp_path,
+        [
+            entry("2026-08-05T04:01:10", "receive", "gate", "super", PROXY_REPLY),
+            entry("2026-08-05T04:01:20", "send", "gate", "super", PROXY_REPLY),
+        ],
+    )
+
+    assert len(rows) == 2
+    assert [row["latency (ms)"] for row in rows] == ["", ""]

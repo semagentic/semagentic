@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>semagentic</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M8 11l5 5-5 5' fill='none' stroke='%2358d3a0' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M17 21h7' stroke='%2358d3a0' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">semagentic</div>
+  <div class="facts" id="facts"></div>
+  <div class="state">
+    <button id="chatToggle" class="btn ghost" hidden aria-pressed="true">Hide chat</button>
+    <span class="dot" id="dot" data-state="idle"></span>
+    <span id="stateText">not connected</span>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- The session pane. Stays put once a session is running: what it holds is
+       what the session is running with, and both are still worth reaching. -->
+  <section id="session" class="pane">
+    <h1 id="paneTitle">Start a session</h1>
+    <p class="lede" id="paneLede">
+      This page is the supervisor's client. It connects back to the address it
+      was served from, over the WebSocket on that same port.
+    </p>
+
+    <h2>Model</h2>
+    <div class="providers" id="providers">
+      <label class="provider">
+        <input type="radio" name="provider" value="openai" checked>
+        <span class="pname">OpenAI</span>
+        <span class="pnote">A hosted model, through the API key in your keychain.</span>
+      </label>
+      <label class="provider">
+        <input type="radio" name="provider" value="local">
+        <span class="pname">Local</span>
+        <span class="pnote">A model served on this machine, by vLLM or Ollama. The request stays on the host and carries no key.</span>
+      </label>
+    </div>
+
+    <div class="field">
+      <label for="model">Model id</label>
+      <input type="text" id="model" spellcheck="false" autocomplete="off">
+      <p class="hint" id="modelHint"></p>
+    </div>
+
+    <div class="field">
+      <label for="permissions">Permissions</label>
+      <select id="permissions">
+        <option value="ask" selected>ask &mdash; approve each mutating tool call</option>
+        <option value="auto">auto &mdash; approve everything</option>
+        <option value="plan">plan &mdash; read-only, refuse mutations</option>
+      </select>
+    </div>
+
+    <!-- Only when the gateway reports the keychain is locked. -->
+    <div class="field" id="unlockField" hidden>
+      <label for="passphrase">Keychain passphrase</label>
+      <input type="password" id="passphrase" autocomplete="off">
+      <p class="hint">The store on this host is locked. This is forwarded to the
+        gateway and kept nowhere.</p>
+    </div>
+
+    <div class="actions">
+      <button id="startBtn" class="btn primary">Start session</button>
+      <button id="stopBtn" class="btn" hidden>Stop session</button>
+    </div>
+    <p class="note" id="liveNote" hidden>Changing the model or permissions applies to the running session.</p>
+    <p class="error" id="setupError" hidden></p>
+  </section>
+
+  <!-- The chat, alongside rather than instead of the pane. -->
+  <section id="chat" class="chat" hidden>
+    <div id="transcript" class="transcript"></div>
+    <form id="composer" class="composer">
+      <textarea id="input" rows="1" placeholder="Send a message, or a command starting with /"
+                spellcheck="false" autocomplete="off"></textarea>
+      <button type="submit" id="sendBtn" class="btn primary">Send</button>
+    </form>
+    <p class="hint composer-hint">Enter sends &middot; Shift+Enter for a newline &middot; /help for commands</p>
+  </section>
+
+</main>
+
+<script src="/markdown.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

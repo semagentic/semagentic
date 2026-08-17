@@ -382,3 +382,14 @@ def build_backend(name: str) -> SandboxBackend:
     if backend is None:
         raise EigenError(f"unknown supervisor backend: {name}")
     return backend()
+
+
+def gateway_bind_host_for(name: str) -> str:
+    """Where the gateway should listen for a runtime this backend will run.
+
+    A property of the backend *kind* rather than of any one session's backend,
+    which is why it can be asked before a session exists. A server starting its
+    gateway up front needs exactly that: the gateway binds its socket once at
+    startup, so the address has to be chosen before the first client arrives.
+    """
+    return build_backend(name).gateway_bind_host()

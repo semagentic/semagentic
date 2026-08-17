@@ -53,13 +53,13 @@ Then clear the values out of `.secrets.local`; nothing reads that file again. Se
 Interactive REPL:
 
 ```bash
-python -m semagentic --model qwen3.5
+python -m semagentic --model vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
 ```
 
 One-shot — run a single turn and exit:
 
 ```bash
-python -m semagentic -m qwen3.5 -p "list the python files here and summarize agent.py"
+python -m semagentic -m vllm/nvidia/Qwen3.6-35B-A3B-NVFP4 -p "list the python files here and summarize agent.py"
 ```
 
 Models route to a provider by name prefix:
@@ -69,6 +69,8 @@ Models route to a provider by name prefix:
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
 Both commands start a supervisor of their own. It also runs as a server on a loopback socket — `python -m semagentic.supervisor` — for a client on another machine to reach through an SSH tunnel; see [Running the supervisor as a server](docs/user/users.md#running-the-supervisor-as-a-server).
+
+That server serves a browser dashboard on the same port: open the tokenized URL it prints, pick a hosted or local model, and chat to the agent with the same slash commands as the REPL. See [The dashboard](docs/user/users.md#the-dashboard).
 
 Each agent works in a folder of its own, `~/.semagentic/workspace/<agent_id>`, and file tools are confined to it — not the directory you ran the command in. Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `--permissions auto` approves automatically, and `plan` refuses mutations entirely.
 

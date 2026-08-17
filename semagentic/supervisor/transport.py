@@ -18,15 +18,19 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import queue
 import select
 import socket
 import subprocess
 import sys
+import threading
+import time
 from abc import ABC, abstractmethod
-from typing import IO, Optional, Tuple
+from typing import IO, Dict, List, Optional, Tuple
 
 from ..logger import log_message
 from ..runtime.errors import EigenError, PeerGoneError, TransportError
+from ..web.dashboard import asset_for
 from .websocket import (
     HttpRequest,
     WebSocketConnection,
@@ -56,20 +60,87 @@ DEFAULT_SUPERVISOR_PORT = 8080
 # as the model does.
 CONNECT_TIMEOUT = 10.0
 
+# How many session connections may wait for their turn at once. A handful,
+# because each one is a client that has been read and not yet answered: past
+# this the honest reply is "not now" rather than a socket held open forever.
+PENDING_SESSIONS = 4
+
+# How long :meth:`SupervisorListener.accept` waits before looking at the closed
+# flag again. It is idle time between sessions, so the cost of the poll is
+# nothing; the alternative is a lock or a condition variable that ``close``
+# would have to take from inside a signal handler.
+ACCEPT_POLL = 0.25
+
 # How long a new connection has to say what it is before the listener drops it.
 # Every client here speaks first — a JSON line, or an HTTP request — so this
-# bounds nothing legitimate, and it keeps a connection that says nothing from
-# holding the accept loop against the clients waiting behind it.
+# bounds nothing legitimate, and it keeps connections that will never say
+# anything from accumulating on a server that is waiting for a real one.
 SNIFF_TIMEOUT = 10.0
 
-# What a browser is told when it asks this port for a page. There is no page
-# yet: this listener serves the client protocol, and the dashboard that would
-# be served here is not built. Said plainly, because the alternative is a
-# browser rendering whatever a line protocol makes of an HTTP request.
-_NO_PAGE_YET = (
+# What a browser is told when it asks this port for something that is not one
+# of the dashboard's files. Said plainly, because the alternative is a browser
+# rendering whatever a line protocol makes of an HTTP request.
+_NOT_SERVED = (
     "This is the semagentic supervisor's client port.\n"
-    "It serves the client protocol over a WebSocket, not a page.\n"
+    "It serves the dashboard at / and the client protocol over a WebSocket.\n"
 )
+
+# What a client is told when more are already waiting than this server holds.
+_TOO_MANY = (
+    "This supervisor already has as many clients waiting as it will hold.\n"
+    "It serves one session at a time; try again when one has finished.\n"
+)
+
+
+def _close(sock: socket.socket) -> None:
+    """Close a socket that is being dropped, whatever state it is in."""
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _has_gone(conn: socket.socket) -> bool:
+    """Whether the peer has closed a connection that is waiting its turn.
+
+    Readable with nothing to read is end-of-input, which on a connection that
+    has said everything it was going to say means the peer left. A connection
+    with bytes still on it has not: a line client's first frame is sitting
+    there unread, by design.
+    """
+    try:
+        ready, _, _ = select.select([conn], [], [], 0)
+        if not ready:
+            return False
+        return not conn.recv(1, socket.MSG_PEEK)
+    except OSError:
+        return True
+
+
+class _Waiting:
+    """A session connection the doorman has read but not answered.
+
+    Held whole rather than as a socket, because what has already been read off
+    it cannot be read again: a browser's handshake request is consumed to
+    decide it *is* a handshake, and the reader that consumed it is the one the
+    transport must go on using — a fresh ``makefile`` would start after bytes
+    the browser has already sent.
+    """
+
+    __slots__ = ("conn", "reader", "writer", "request")
+
+    def __init__(self, conn, reader=None, writer=None, request=None):
+        self.conn = conn
+        self.reader = reader
+        self.writer = writer
+        #: The upgrade request for a browser; ``None`` for a line client, which
+        #: has no handshake to complete.
+        self.request = request
+
+
+#: Put on the queue by the doorman as it leaves, to end a wait that has already
+#: begun. Not a connection, and never answered as one.
+_NO_MORE_CLIENTS = _Waiting(None)
 
 
 def _is_log_frame(payload: dict) -> bool:
@@ -629,14 +700,33 @@ class SupervisorListener:
     Install-lifetime, like the gateway (architecture §3.4): it is bound before
     any client exists and stays bound as clients come and go. Each accepted
     connection becomes one transport for one supervisor session, and the next
-    client waits in the backlog until that session ends — the gateway
-    registers one session at a time, so serving two clients at once would be a
-    second session it would correctly refuse.
+    client waits its turn until that session ends — the gateway registers one
+    session at a time, so serving two clients at once would be a second session
+    it would correctly refuse.
 
     **Two kinds of client arrive here**, and the first bytes say which. A
     browser opens with an HTTP request line and is upgraded to a WebSocket; a
     terminal client sends a JSON line and is taken as-is. Nothing above this
     can tell the difference afterwards.
+
+    **Answering the door is not serving a session, and the two are separated
+    here.** A session lasts as long as somebody is chatting; the page's files
+    are four small requests that must be answered whenever they are asked for.
+    Doing both on one thread meant a stylesheet waiting behind an hour-long
+    chat — the caller only returns to :meth:`accept` between sessions — so a
+    reload during a session hung until that session ended.
+
+    So a **doorman thread** runs for the life of this listener and answers
+    everything that is not a session: the dashboard's files, a request for a
+    path that is not one, a handshake with no token or a foreign origin. What
+    it does *not* do is answer a connection that will become a session. Those
+    it puts on a queue, unanswered, for :meth:`accept` to take one at a time.
+
+    The handshake stays with :meth:`accept` deliberately. Completing it in the
+    doorman would tell a second browser it was connected and then leave it in
+    silence; leaving it undone keeps that tab reporting "connecting" until the
+    supervisor is genuinely ready, which is what waiting for a turn should look
+    like.
 
     The bind address must be loopback, and a browser is the reason that is no
     longer the whole story. Loopback keeps other *machines* out, which an SSH
@@ -676,6 +766,23 @@ class SupervisorListener:
         # is what makes this usable from the signal handler that stops the
         # server.
         self._wake_out, self._wake_in = socket.socketpair()
+        # Connections accepted but not yet read, each with the moment it stops
+        # being waited for, and the ones that have spoken and are waiting to be
+        # read. Both belong to the doorman thread alone.
+        self._unspoken: Dict[socket.socket, float] = {}
+        self._spoken: List[socket.socket] = []
+        # Session connections read but not yet answered, oldest first. Bounded:
+        # these are clients waiting for a turn, and a page reloading in a loop
+        # must pile up sockets no faster than it is told to stop.
+        self._waiting: "queue.Queue[_Waiting]" = queue.Queue(maxsize=PENDING_SESSIONS)
+        # Set by :meth:`close`, read by both threads. A plain assignment,
+        # because close is reached from a signal handler and taking a lock
+        # there is how a process stops answering anything at all.
+        self._closed = False
+        self._doorman = threading.Thread(
+            target=self._answer_the_door, name="listener-door", daemon=True
+        )
+        self._doorman.start()
 
     @property
     def url(self) -> str:
@@ -684,50 +791,178 @@ class SupervisorListener:
         return f"http://{host}:{self.port}/?token={self.token}"
 
     def accept(self) -> Optional[Transport]:
-        """Wait for a client this listener will serve.
+        """Take the next client whose turn it is, and answer it.
 
-        ``None`` once the listener is closed. A connection that arrives and is
-        refused — a browser with no token, something that is not a client at
-        all — is answered and dropped here, and this keeps waiting: one
-        rejected connection is not the end of a server.
+        ``None`` once the listener is closed. Everything that is not a session
+        was answered by the doorman before this was ever called, so what
+        arrives here is only ever a client waiting to be served — and the wait
+        is this queue rather than the kernel's backlog.
+
+        The handshake happens here, at the moment the session actually begins.
+        A connection whose browser gave up while it waited is dropped instead:
+        it would otherwise become a session that starts and ends in the same
+        breath, with a whole supervisor built to discover it.
         """
-        while True:
+        while not self._closed:
             try:
-                ready, _, _ = select.select([self._sock, self._wake_in], [], [])
-            except (OSError, ValueError):
-                # Closed, from here or from the signal handler. A closed socket
-                # has no descriptor to wait on, which ``select`` reports as a
-                # value error rather than an OS one.
+                waiting = self._waiting.get(timeout=ACCEPT_POLL)
+            except queue.Empty:
+                continue
+            if waiting is _NO_MORE_CLIENTS:
                 return None
-            if self._wake_in in ready:
-                return None  # closed, and the byte is still there for the next call
-            try:
-                conn, _ = self._sock.accept()
-            except OSError:
-                return None
-            try:
-                transport = self._admit(conn)
-            except (OSError, WebSocketError):
-                transport = None  # gone, or never spoke a protocol this serves
+            transport = self._answer(waiting)
             if transport is not None:
                 return transport
-            try:
-                conn.close()
-            except OSError:
-                pass
+        return None
 
-    def _admit(self, conn: socket.socket) -> Optional[Transport]:
-        """Decide what this connection is, and whether it may have a session.
+    def _answer(self, waiting: _Waiting) -> Optional[Transport]:
+        """Turn a waiting connection into a transport, or drop it."""
+        if _has_gone(waiting.conn):
+            _close(waiting.conn)
+            return None
+        if waiting.request is None:
+            return ServerSideRemoteTransport(waiting.conn)  # a line client, unchanged
+        try:
+            self._respond(
+                waiting.writer,
+                handshake_response(waiting.request.header("sec-websocket-key")),
+            )
+        except OSError:
+            _close(waiting.conn)
+            return None
+        return ServerSideWebSocketTransport(waiting.conn, waiting.reader, waiting.writer)
+
+    # -- the door ----------------------------------------------------------
+
+    def _answer_the_door(self) -> None:
+        """Accept and read every connection, for the life of this listener.
+
+        Runs on its own thread so that answering a request never waits on a
+        session. What it reads it either answers itself — a page, a 404, a
+        refusal — or hands to :meth:`accept` through the queue.
+
+        **A connection is waited on with the others, not instead of them.** One
+        page load is several requests on several connections, and a browser may
+        open one it never writes to. Reading each accepted connection in turn
+        would put the wait for that one in front of everything behind it, so an
+        accepted connection joins the set this waits on and is read only once
+        it has said something. ``SNIFF_TIMEOUT`` still bounds how long a
+        connection may say nothing — it is the deadline below rather than a
+        blocking read, which is the difference between dropping one silent
+        connection and stalling every other request for as long as it lasts.
+        """
+        try:
+            while not self._closed:
+                while self._spoken:
+                    self._read_one(self._spoken.pop(0))
+
+                try:
+                    ready, _, _ = select.select(
+                        [self._sock, self._wake_in, *self._unspoken],
+                        [], [], self._next_deadline(),
+                    )
+                except (OSError, ValueError):
+                    # Closed, from here or from the signal handler. A closed
+                    # socket has no descriptor to wait on, which ``select``
+                    # reports as a value error rather than an OS one.
+                    return
+                if self._wake_in in ready:
+                    return
+
+                for conn in ready:
+                    if conn is self._sock:
+                        continue
+                    # It has spoken, so the silence deadline is no longer its
+                    # measure: it is now waiting to be read, and waits as long
+                    # as the connection in front of it takes.
+                    self._unspoken.pop(conn, None)
+                    self._spoken.append(conn)
+
+                if self._sock in ready:
+                    try:
+                        conn, _ = self._sock.accept()
+                    except OSError:
+                        return
+                    self._unspoken[conn] = time.monotonic() + SNIFF_TIMEOUT
+
+                self._drop_silent()
+        finally:
+            self._abandon()
+
+    def _read_one(self, conn: socket.socket) -> None:
+        """Read what this connection is: answer it, queue it, or drop it."""
+        try:
+            waiting = self._admit(conn)
+        except (OSError, WebSocketError):
+            waiting = None  # gone, or never spoke a protocol this serves
+        if waiting is None:
+            _close(conn)
+            return
+        try:
+            self._waiting.put_nowait(waiting)
+        except queue.Full:
+            # More clients are already waiting than this server will hold. Said
+            # plainly to a browser, which would otherwise sit on a socket that
+            # is never going to be answered.
+            if waiting.writer is not None:
+                try:
+                    self._respond(waiting.writer, http_response("503 Service Unavailable", _TOO_MANY))
+                except OSError:
+                    pass
+            _close(conn)
+
+    def _abandon(self) -> None:
+        """Drop every connection still held, on the way out."""
+        for conn in list(self._unspoken) + self._spoken:
+            _close(conn)
+        self._unspoken, self._spoken = {}, []
+        while True:
+            try:
+                _close(self._waiting.get_nowait().conn)
+            except queue.Empty:
+                break
+        # And a marker, so an ``accept`` already waiting on the queue hears
+        # that there will be no more clients now rather than at its next poll.
+        # Put here rather than by ``close``, which is reached from a signal
+        # handler and must take no lock — this thread has just been told to
+        # stop by that same close, and may.
+        try:
+            self._waiting.put_nowait(_NO_MORE_CLIENTS)
+        except queue.Full:
+            pass  # the queue was refilled; the poll below still ends the wait
+
+    def _next_deadline(self) -> Optional[float]:
+        """How long the wait may last: until the first silent connection is due."""
+        if not self._unspoken:
+            return None
+        return max(0.0, min(self._unspoken.values()) - time.monotonic())
+
+    def _drop_silent(self) -> None:
+        """Close the connections that have had their chance to speak."""
+        now = time.monotonic()
+        for conn, deadline in list(self._unspoken.items()):
+            if deadline <= now:
+                del self._unspoken[conn]
+                _close(conn)
+
+    def _admit(self, conn: socket.socket) -> Optional[_Waiting]:
+        """Decide what this connection is, and answer it unless it is a session.
 
         The first byte decides the kind: ``G`` begins the ``GET`` of an HTTP
         request, and anything else is the line protocol. Peeked rather than
         read, so a line client's first frame is still there for the transport
         that will read it.
 
-        Bounded, because this runs on the accept loop: every client in the
-        protocol speaks first, so one that connects and then says nothing is
-        either broken or not a client — and waiting on it indefinitely would
-        hold up everyone behind it in the backlog.
+        Everything answerable is answered here, on the doorman's thread: the
+        page, a path that is not one of its files, a handshake this listener
+        will not serve. Only a connection that is going to become a session is
+        returned, and it is returned *unanswered* — the reply to a handshake is
+        the session beginning, and the session has not begun yet.
+
+        Reached only once the connection has something to read, so the peek
+        waits on nothing. The timeout still stands: a peer that sends half a
+        request line and stops holds this thread from here until it finishes or
+        that timeout ends it.
         """
         conn.settimeout(SNIFF_TIMEOUT)
         try:
@@ -737,7 +972,7 @@ class SupervisorListener:
         if not first:
             return None
         if first != b"G":
-            return ServerSideRemoteTransport(conn)
+            return _Waiting(conn)
 
         reader = conn.makefile("rb")
         writer = conn.makefile("wb")
@@ -745,18 +980,41 @@ class SupervisorListener:
         if request is None:
             return None
         if not request.wants_upgrade():
-            # A browser asking for the page rather than the socket. There is
-            # nothing to serve it yet, and saying so plainly beats the JSON
-            # error frames a line protocol would answer an HTTP request with.
-            self._respond(writer, http_response("404 Not Found", _NO_PAGE_YET))
+            # A browser asking for the page rather than the socket, which is
+            # how every session here begins: the page is served from this port
+            # so that the socket it then opens carries an origin this listener
+            # recognises. Answered now rather than queued — a stylesheet is not
+            # a client waiting for a turn.
+            self._respond(writer, self._page_for(request))
             return None
         refusal = self._refuse_upgrade(request)
         if refusal is not None:
+            # Refused here too, and for the same reason: a tab whose token is
+            # stale should hear so at once rather than queue behind a session
+            # it was never going to be given.
             self._respond(writer, http_response("403 Forbidden", refusal))
             return None
 
-        self._respond(writer, handshake_response(request.header("sec-websocket-key")))
-        return ServerSideWebSocketTransport(conn, reader, writer)
+        return _Waiting(conn, reader, writer, request)
+
+    @staticmethod
+    def _page_for(request: HttpRequest) -> bytes:
+        """The dashboard file this request names, or a sentence saying there is none.
+
+        No token is checked here, and that is not an omission. These files are
+        static and carry no authority: the token is what admits a *session*,
+        and it travels in the URL the user opened, which a page served to
+        somebody else does not have. Refusing the page without one would only
+        replace a readable "this link is missing its token" in the page with a
+        bare 403 that says nothing about what to do next.
+        """
+        if request.method != "GET":
+            return http_response("405 Method Not Allowed", _NOT_SERVED)
+        asset = asset_for(request.path)
+        if asset is None:
+            return http_response("404 Not Found", _NOT_SERVED)
+        body, content_type = asset
+        return http_response("200 OK", body, content_type)
 
     def _refuse_upgrade(self, request: HttpRequest) -> Optional[str]:
         """Why this handshake may not become a session, or ``None`` to admit it.
@@ -796,12 +1054,18 @@ class SupervisorListener:
     def close(self) -> None:
         # The wake first, so an ``accept`` already waiting learns of this even
         # though the descriptor it is waiting on is about to go.
+        # The flag first, so a doorman that wakes for any other reason sees it,
+        # and an ``accept`` between polls returns rather than taking another
+        # client. A plain assignment and one syscall, which is what makes this
+        # usable from the signal handler that stops the server.
+        self._closed = True
         try:
             self._wake_out.send(b"\0")
         except OSError:
             pass
+        # Only this listener's own sockets here. The connections it is holding
+        # belong to the doorman, and it closes them on its way out — reaching
+        # into them from a signal handler is how two threads come to close the
+        # same descriptor.
         for closeable in (self._sock, self._wake_out):
-            try:
-                closeable.close()
-            except OSError:
-                pass
+            _close(closeable)
