@@ -45,7 +45,6 @@ from semagentic.runtime.errors import (  # noqa: E402
 # that has an owner elsewhere.
 NO_THROW_PATHS = {
     "semagentic/logger.py",
-    "semagentic/client/client.py",
     "semagentic/supervisor/gateway_process.py",
     "semagentic/supervisor/launcher.py",
     "semagentic/supervisor/log_drain.py",

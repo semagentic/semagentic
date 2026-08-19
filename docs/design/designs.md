@@ -23,7 +23,7 @@ Anything a user configures belongs in [the user guide](../user/users.md) instead
 
 | Process | Package | Holds |
 | --- | --- | --- |
-| Client | `semagentic.client` + `semagentic.web` | The protocol, and the browser page that speaks it. Renders events, collects approvals and the keychain passphrase. Reads no long-lived credential. |
+| Client | `semagentic.web` | The browser page that speaks the protocol. Renders events, collects approvals and the keychain passphrase. Reads no long-lived credential. |
 | Supervisor | `semagentic.supervisor` | Session lifecycle. Starts the gateway and the agent runtime, mints session identities, writes the log. |
 | Gateway | `semagentic.gateway` | The user's secrets and the credentialed tools. The only process that reads the keychain, and the only one that makes an outbound request. |
 | Agent runtime | `semagentic.runtime` | The agent loop, the provider adapters, and the workspace tools. The process the model's output gets to act inside. |
@@ -51,18 +51,23 @@ a sender name that could be forged — the route already answers it.
 ## The client seam
 
 The client and the supervisor speak one JSON-lines protocol, and
-`supervisor/transport.py` holds the two ways that conversation is carried. They
-differ in where the supervisor is, and in nothing else:
+`supervisor/transport.py` holds the two ways that conversation is carried. The
+supervisor is a server either way; they differ in what the client is:
 
-| | Client side | Supervisor side | The supervisor is |
-| --- | --- | --- | --- |
-| Local | `ClientSideLocalTransport` starts `semagentic.supervisor --stdio` and writes that child's pipes | `ServerSideLocalTransport`, over stdin/stdout | a child of the client, living exactly as long |
-| Remote | `ClientSideRemoteTransport` connects to an address | `ServerSideRemoteTransport`, over one accepted connection | already running, and outliving the client |
-| Browser | page JavaScript opening a WebSocket | `ServerSideWebSocketTransport`, over the same connection after an upgrade | the same server, reached the only way a page can reach anything |
+| | Client side | Supervisor side |
+| --- | --- | --- |
+| Line | `ClientSideRemoteTransport` connects to an address | `ServerSideRemoteTransport`, over one accepted connection |
+| Browser | page JavaScript opening a WebSocket | `ServerSideWebSocketTransport`, over the same connection after an upgrade |
 
-`Supervisor.serve()` cannot tell which it is holding, and neither can
-`SupervisorClient`. That is what the seam is for: a session behaves the same
-whether the two ends share a machine or a tunnel.
+`Supervisor.serve()` cannot tell which it is holding. That is what the seam is
+for: a session behaves the same whether the two ends share a machine or a
+tunnel.
+
+The line half has no client in the package. The one this project serves is the
+page, which speaks the protocol in JavaScript, so the Python end of the seam
+lives in `tests/supervisor_client.py` — where it drives a real supervisor for
+the tests that are easiest to write over a socket, and where a server-side CLI
+would start if one is wanted again.
 
 **Why a third one exists at all.** A browser cannot open a socket — page
 JavaScript reaches a server over HTTP or WebSocket and nothing else — so the
@@ -104,9 +109,10 @@ and read forever.
 starts one `GatewayProcess` before it accepts anything and stops it when the
 loop is done; each `Supervisor` it builds is handed that gateway with
 `owns_gateway=False` and therefore does not stop it on the way out. A supervisor
-that *is* the whole of its process — the `--stdio` one a CLI starts — keeps the
-default and owns its own, because there the install and the session end
-together. The flag decides who clears the log for the same reason: the log
+that *is* the whole of its process keeps the default and owns its own, because
+there the install and the session end together — `Supervisor.serve` is that
+shape, and `tests/serve_one_client.py` is what still starts one. The flag
+decides who clears the log for the same reason: the log
 covers the run of the process that writes it, which on a server is the server's
 run rather than one client's session.
 
@@ -382,8 +388,7 @@ already gone, and the log would record the session ending as two
 `KeyboardInterrupt` tracebacks rather than a handshake. Both are spawned with
 `start_new_session=True`, which is `setsid` and gives them a session of their
 own, so the signal is the supervisor's to act on and they are stopped by the
-process that started them. This holds for a supervisor started over `--stdio`
-too, which starts the same two children. Windows ignores the keyword, which is the right no-op —
+process that started them. Windows ignores the keyword, which is the right no-op —
 it has no such job control, and the supervisor runs under WSL2 there anyway.
 
 Nothing about killing them changes: the stop path still escalates to SIGTERM and
@@ -1019,7 +1024,7 @@ asserted in prose:
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the dashboard: that the page and its assets are served from this port with the right content types, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
-| `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same client and supervisor, on a socket instead of a pipe — and that a listening supervisor refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn leaves its session running for the next client to attach to, and that a failure which is *not* the client's stops the server. |
+| `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same `Supervisor.serve` a browser is served by, driven by the line client in `tests/supervisor_client.py` — and that a listening supervisor refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn leaves its session running for the next client to attach to, and that a failure which is *not* the client's stops the server. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -1029,8 +1034,6 @@ it widens a secret's blast radius by one process.
 
 ```
 semagentic/
-  client/           talking to a supervisor
-    client.py       SupervisorClient: the protocol, over whichever transport
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     session.py      one node's session: its runtime, transcript, and attachment

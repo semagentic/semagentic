@@ -17,16 +17,13 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import queue
 import select
 import socket
-import subprocess
-import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import IO, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..logger import log_message
 from ..runtime.errors import EigenError, PeerGoneError, TransportError
@@ -311,141 +308,6 @@ class Transport(ABC):
         return "supervisor exited unexpectedly"
 
 
-class ClientSideLocalTransport(Transport):
-    """Client-side transport that launches a local supervisor subprocess."""
-
-    def __init__(self, backend: str, cwd: Optional[str] = None):
-        self.backend = backend
-        self.cwd = cwd
-        self._proc: Optional[subprocess.Popen] = None
-
-    @property
-    def process(self) -> Optional[subprocess.Popen]:
-        return self._proc
-
-    def open(self) -> None:
-        if self.is_open():
-            return
-
-        cmd = [sys.executable, "-m", "semagentic.supervisor", "--stdio", "--backend", self.backend]
-        try:
-            self._proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=None,
-                text=True,
-                bufsize=1,
-                # Where the user is, which is where its log file goes. Not
-                # the agent's workspace: that is a folder the supervisor hands
-                # out, and it does not exist yet when this starts.
-                cwd=self.cwd or os.getcwd(),
-            )
-        except OSError as e:
-            raise EigenError(f"failed to start supervisor: {e}")
-
-    def is_open(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
-
-    def send(self, payload: dict) -> None:
-        if self._proc is None or self._proc.stdin is None:
-            raise EigenError("supervisor transport is not connected")
-        try:
-            if not is_unlogged(payload):
-                log_message("cli", "super", payload, "send")
-            self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
-            self._proc.stdin.flush()
-        except OSError as e:
-            raise EigenError(f"failed to write supervisor request: {e}")
-
-    def receive(self) -> Optional[dict]:
-        if self._proc is None or self._proc.stdout is None:
-            raise EigenError("supervisor transport is not connected")
-        line = self._proc.stdout.readline()
-        if not line:
-            return None
-        try:
-            payload = json.loads(line)
-            log_message("super", "cli", payload, "receive")
-            return payload
-        except json.JSONDecodeError as e:
-            raise TransportError(f"invalid supervisor response: {e}")
-
-    def disconnect_reason(self) -> str:
-        code = self._proc.poll() if self._proc is not None else None
-        return f"supervisor exited unexpectedly (exit={code})"
-
-    def close(self) -> None:
-        """Let the supervisor finish before signalling it.
-
-        By the time this runs the supervisor has already answered ``shutdown``
-        and is working through its own teardown — stopping the runtime, telling
-        the gateway to stop and reading its reply, draining both children's
-        logs. Terminating on the strength of that answer arrives in the middle
-        of all of it, and the work it interrupts is exactly the part that
-        records how the session ended.
-
-        So wait for the exit first. Signalling stays as the backstop for a
-        supervisor that is wedged rather than busy.
-        """
-        if self._proc is None:
-            return
-        proc = self._proc
-        self._proc = None
-        if proc.poll() is None:
-            # Closed before the wait, not after: the supervisor reads on to
-            # end-of-file to collect the entries queued above, and this is the
-            # end. Waiting first would leave both sides waiting on each other.
-            try:
-                if proc.stdin is not None:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=SUPERVISOR_EXIT_GRACE)
-            except subprocess.TimeoutExpired:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=2)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-
-
-class ServerSideLocalTransport(Transport):
-    """Supervisor-side JSONL transport over stdin/stdout."""
-
-    def __init__(self, reader: Optional[IO[str]] = None, writer: Optional[IO[str]] = None):
-        self.reader = reader or sys.stdin
-        self.writer = writer or sys.stdout
-
-    def open(self) -> None:
-        return None
-
-    def is_open(self) -> bool:
-        return True
-
-    def send(self, payload: dict) -> None:
-        log_message("super", "cli", payload, "send")
-        self.writer.write(json.dumps(payload, ensure_ascii=True) + "\n")
-        self.writer.flush()
-
-    def receive(self) -> Optional[dict]:
-        raw = self.reader.readline()
-        if not raw:
-            return None
-        try:
-            payload = json.loads(raw)
-            if not is_unlogged(payload):
-                log_message("cli", "super", payload, "receive")
-            return payload
-        except json.JSONDecodeError as e:
-            raise TransportError(f"invalid JSON request: {e}")
-
-    def close(self) -> None:
-        return None
 
 
 class _SocketTransport(Transport):

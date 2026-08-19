@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -400,22 +402,29 @@ def test_a_sink_takes_entries_instead_of_the_file(monkeypatch, tmp_path):
 
 def test_log_frames_are_never_themselves_logged(monkeypatch, tmp_path):
     """Otherwise the client's own log frame produces another, without end."""
-    from semagentic.supervisor.transport import ServerSideLocalTransport
+    from semagentic.supervisor.transport import ServerSideRemoteTransport
 
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
     monkeypatch.setenv("LOG_PATH", str(tmp_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
-    frames = (
-        json.dumps({"method": "log", "entry": {"message": {}}})
-        + "\n"
-        + json.dumps({"rid": 1, "method": "status"})
-        + "\n"
-    )
-    transport = ServerSideLocalTransport(reader=io.StringIO(frames), writer=io.StringIO())
-    assert transport.receive()["method"] == "log"
-    assert transport.receive()["method"] == "status"
+    server_sock, client_sock = socket.socketpair()
+    transport = ServerSideRemoteTransport(server_sock)
+    try:
+        client_sock.sendall(
+            (
+                json.dumps({"method": "log", "entry": {"message": {}}})
+                + "\n"
+                + json.dumps({"rid": 1, "method": "status"})
+                + "\n"
+            ).encode()
+        )
+        assert transport.receive()["method"] == "log"
+        assert transport.receive()["method"] == "status"
+    finally:
+        client_sock.close()
+        transport.close()
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert [e["message"]["method"] for e in entries] == ["status"]
@@ -465,6 +474,37 @@ def test_an_approval_decision_is_logged_when_the_runtime_reads_it(monkeypatch, t
     assert answered[0]["message"]["params"]["approval_id"] == asked[0]["message"]["approval_id"]
 
 
+def _one_client_supervisor(backend: str = "subprocess"):
+    """Start :mod:`serve_one_client` and connect a real client to it.
+
+    Yields the client. The supervisor is a process of its own because the sink
+    that carries a client's entries is process-global: in one process the
+    client's would collect the supervisor's, and the hop would never cross a
+    boundary at all.
+    """
+    proc = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve().parent / "serve_one_client.py"), backend],
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        port = int(proc.stdout.readline().strip())
+        from supervisor_client import SupervisorClient
+        from semagentic.supervisor.transport import ClientSideRemoteTransport
+
+        client = SupervisorClient(
+            transport=ClientSideRemoteTransport(f"127.0.0.1:{port}", connect_timeout=30)
+        )
+        client.transport.open()
+        yield client, proc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=30)
+        logger_mod.set_sink(None)
+
+
 def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     """Every hop of a shutdown is a pair, including the last one.
 
@@ -482,11 +522,14 @@ def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     # from the files rather than from what it inherited.
     declare_settings(log_output_type="file", log_path=str(tmp_path))
 
-    from semagentic.client import SupervisorClient
-
-    client = SupervisorClient("subprocess")
+    served = _one_client_supervisor()
+    client, proc = next(served)
     client.start(node="solo")
     client.close()
+    # Its own process, so the drain has run by the time it is gone.
+    assert proc.wait(timeout=30) is not None
+    for _ in served:
+        pass
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     final = [
@@ -494,6 +537,12 @@ def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
         if isinstance(e["message"], dict) and e["message"].get("result") == {"bye": True}
         and (e["from"], e["to"]) == ("super", "cli")
     ]
+    # A session really ran, so the shutdown below is the end of one rather
+    # than of a connection nothing happened on.
+    assert any(
+        isinstance(e["message"], dict) and e["message"].get("method") == "start_session"
+        for e in entries
+    )
     statuses = sorted(e["status"] for e in final)
     assert statuses == ["receive", "send"], f"the final result was logged as {statuses}"
     assert_hops_read_forwards(entries)
@@ -534,24 +583,22 @@ def test_the_clients_own_entries_reach_the_log(monkeypatch, tmp_path):
     with every ``send`` from ``cli`` missing and no gap where they were. Asserting
     on the status rather than on the pair of tags is what makes that visible.
     """
-    from semagentic.client import SupervisorClient
-
     log_path = tmp_path / "log.jsonl"
     monkeypatch.setenv("LOG_PATH", str(tmp_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
     declare_settings(log_output_type="file", log_path=str(tmp_path))
 
-    client = SupervisorClient(backend="local")
-    try:
-        client.transport.open()
-        for _ in range(2):
-            # Unknown methods are refused and the supervisor keeps serving, so
-            # this exercises the frame path without needing a live session.
-            with pytest.raises(EigenError):
-                client.request("no_such_method", {})
-        client.close()
-    finally:
-        logger_mod.set_sink(None)
+    served = _one_client_supervisor("local")
+    client, proc = next(served)
+    for _ in range(2):
+        # Unknown methods are refused and the supervisor keeps serving, so
+        # this exercises the frame path without needing a live session.
+        with pytest.raises(EigenError):
+            client.request("no_such_method", {})
+    client.close()
+    assert proc.wait(timeout=30) is not None
+    for _ in served:
+        pass
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     hops = [(e["from"], e["to"], e["status"]) for e in entries]
@@ -644,10 +691,10 @@ def test_the_client_holds_its_entries_until_the_supervisor_is_reading(monkeypatc
     next frame is a request, which is where the supervisor is known to be at
     its receive loop.
     """
-    from semagentic.client import SupervisorClient
+    from supervisor_client import SupervisorClient
 
     logger = _reload_logger()
-    monkeypatch.setattr("semagentic.client.client.set_sink", logger.set_sink)
+    monkeypatch.setattr("supervisor_client.set_sink", logger.set_sink)
 
     transport = _RecordingTransport(
         [

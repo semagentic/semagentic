@@ -56,10 +56,9 @@ RUNTIME_PACKAGE = REPO_ROOT / "semagentic" / "runtime"
 START_SESSION = '{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n'
 
 # What must not exist inside the sandbox image. The gateway holds the user's
-# secrets, the supervisor holds the power to create sandboxes, and the client
-# is the user's own trusted surface. The runtime is the half the model steers,
-# so none of the three may be reachable from it.
-FORBIDDEN_IN_THE_SANDBOX = ("semagentic.gateway", "semagentic.secrets", "semagentic.supervisor", "semagentic.client")
+# secrets and the supervisor holds the power to create sandboxes. The runtime
+# is the half the model steers, so neither may be reachable from it.
+FORBIDDEN_IN_THE_SANDBOX = ("semagentic.gateway", "semagentic.secrets", "semagentic.supervisor")
 
 
 # -- 1. the runtime cannot reach the other side ----------------------------

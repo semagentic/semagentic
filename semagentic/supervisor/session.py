@@ -42,7 +42,7 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
 from .runner import GraphRunner, mint_session_id, mint_session_token
-from .transport import ServerSideLocalTransport, Transport
+from .transport import Transport
 from .workspace import (
     defaults_path,
     node_workspace,
@@ -118,7 +118,10 @@ class Session:
         # path is one the client named, so a graph can live with the project it
         # is for.
         self._graph_path = graph_path
-        self.transport = transport or ServerSideLocalTransport()
+        # The one connection this session was built around, when it was built
+        # around one. ``None`` on a server, where a session outlives every
+        # connection and is given each one by :meth:`attach` instead.
+        self.transport = transport
         self.gateway = gateway or GatewayProcess()
         self.session_id: Optional[str] = None
         # Which node the session on this connection is for, when there is one.
@@ -521,13 +524,19 @@ class Session:
         answering for no stated reason. It is why :meth:`Transport.interrupt`
         ends only the read: a session asked to stop can still speak.
 
-        Best effort. A client that has already gone is the ordinary case here,
-        not a failure worth ending a shutdown over.
+        Best effort, and to whichever connection is attached rather than to
+        the one this session was built around: on a server there is no such
+        connection, and the client being told is the one that arrived later. A
+        client that has already gone is the ordinary case here, not a failure
+        worth ending a shutdown over.
+
+        Not recorded. The transcript is what a later client is caught up from,
+        and there is no later client for a process that is stopping.
         """
-        try:
-            self.transport.send({"rid": rid, "type": "shutdown", "reason": "supervisor is stopping"})
-        except EigenError:
-            pass
+        self._send(
+            {"rid": rid, "type": "shutdown", "reason": "supervisor is stopping"},
+            record=False,
+        )
 
     def _fatal(self, rid, error: str) -> None:
         """End this process's life in the right order.
@@ -535,12 +544,14 @@ class Session:
         Log it, tear down the session we created, then tell the client. The
         gateway is not torn down here — it belongs to ``serve``, which stops it
         once, on the way out, however this process ends.
+
+        To whichever connection is attached, like every other frame this
+        session sends: on a server there is no connection this session was
+        built around, and the client owed the error is the one attached now.
         """
         log_fatal("super", error)
         self._teardown_session(rid)
-        self.transport.send(
-            {"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error}
-        )
+        self._send({"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error})
 
     def start(self) -> None:
         """Bring the session up, before any connection is watching it.

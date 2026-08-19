@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.client import SupervisorClient  # noqa: E402
+from supervisor_client import SupervisorClient  # noqa: E402
 from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
@@ -231,45 +231,6 @@ def test_a_replay_is_not_logged_at_either_end():
     assert [e["message"]["rid"] for e in sent] == [2]
 
 
-def test_supervisor_client_uses_transport_contract():
-    transport = ScriptedTransport(
-        [
-            {"rid": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
-            {"rid": 2, "type": "event", "event": {"type": "notice", "text": "hello"}},
-            {"rid": 2, "type": "result", "ok": True, "result": {"done": True}},
-            {"rid": 3, "type": "result", "ok": True, "result": {"bye": True}},
-        ]
-    )
-    client = SupervisorClient(transport=transport)
-
-    cfg = AgentConfig()
-    assert client.start(node="solo") == {"model": "fake"}
-    events = list(client.run_turn("hi"))
-    assert events == [{"type": "notice", "text": "hello"}]
-    client.close()
-
-    assert transport.opened is True
-    assert transport.closed is True
-    assert [msg["method"] for msg in transport.sent] == ["start_session", "run_turn", "shutdown"]
-
-
-
-
-
-def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
-    transport = ScriptedTransport(
-        [
-            {"rid": 1, "type": "result", "ok": True, "result": {"model": "fake"}},
-            {"rid": 2, "type": "result", "ok": True, "result": {"bye": True}},
-        ]
-    )
-
-    client = SupervisorClient(transport=transport)
-    cfg = AgentConfig()
-    client.start(node="solo")
-    client.close()
-
-
 def test_supervisor_serve_uses_transport_contract():
     transport = ScriptedTransport(
         [
@@ -319,19 +280,6 @@ def test_a_client_that_says_nothing_still_tears_down_cleanly():
     assert code == EXIT_OK
     assert backend.stopped is True
     assert gateway.closed is True
-
-
-def test_supervisor_client_raises_on_transport_eof():
-    transport = ScriptedTransport([])
-    client = SupervisorClient(transport=transport)
-    transport.open()
-
-    try:
-        client.request("status", {})
-    except EigenError as e:
-        assert "supervisor exited unexpectedly" in str(e)
-    else:
-        raise AssertionError("expected request failure on EOF")
 
 
 def test_supervisor_tears_down_on_secret_store_error():
@@ -459,9 +407,9 @@ def test_the_supervisor_refuses_to_listen_off_loopback():
 def test_a_client_and_a_supervisor_hold_a_session_over_a_socket():
     """The same session contract, with the two ends in different processes.
 
-    Nothing below is transport-aware: the client is the one the REPL uses and
-    the supervisor is the one ``--stdio`` serves. Only the pipes have been
-    replaced by a socket a client connected to, which is what the seam claims.
+    Nothing below is transport-aware: the same client and the same
+    ``Supervisor.serve`` as anywhere else, with a socket a client connected to
+    carrying the frames — which is what the seam claims.
     """
     listener = SupervisorListener("127.0.0.1:0")
     backend = FakeBackend()

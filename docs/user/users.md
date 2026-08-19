@@ -162,7 +162,6 @@ tokenized URL — open that, and the page is the client; see
 | Flag | Meaning |
 | --- | --- |
 | `--listen [ADDRESS]` | Serve clients on a socket. Default `127.0.0.1:8080`, and loopback only: a client elsewhere reaches it through an SSH tunnel. |
-| `--stdio` | Serve one client over stdin and stdout, the way a program that started this process speaks to it. |
 | `--backend {container,subprocess,local}` | Where each node's runtime runs. `container` is the default and the isolation the design targets; the others are for a machine with no container runtime, and for working on the code. |
 
 There is no terminal client and no interactive command loop. A session belongs
@@ -349,10 +348,7 @@ Source: DuckDuckGo (web search)
 ### The server, and the address it prints
 
 Serving is all this process does, so listening is what it does when asked for
-nothing else. `--stdio` is the other way to serve — one client, over this
-process's own stdin and stdout — which is how a program that started the
-supervisor itself speaks to it, rather than over a socket. The two are mutually
-exclusive.
+nothing else: `--listen` says where, not whether.
 
 It prints an address with a token in it:
 

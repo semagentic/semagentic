@@ -27,7 +27,6 @@ semagentic = "semagentic.supervisor.server:main"
 [tool.setuptools]
 packages = [
 	"semagentic",
-	"semagentic.client",
 	"semagentic.gateway",
 	"semagentic.graph",
 	"semagentic.runtime",

@@ -2,9 +2,16 @@
 
 This is the whole of what talking to a supervisor involves — open a connection,
 send a request and read its result, stream a run's events until it ends, and say
-goodbye. It renders nothing and prompts for nothing, so it serves a terminal, a
-test, and anything else that needs to drive a supervisor without either of them
-having to reimplement the protocol.
+goodbye. It renders nothing and prompts for nothing, so a test can drive a
+supervisor without reimplementing the protocol.
+
+It lives here rather than in the package because nothing a user runs speaks
+this side of the seam: the client this project serves is the browser dashboard,
+which speaks it in JavaScript. What this end covers is the *line* client the
+doorman still accepts — a socket carrying JSON lines rather than a WebSocket —
+and the server behaviour that is easiest to drive over one: a session outliving
+the client watching it, a gateway outliving every client on the server, a
+keychain unlocked once for all of them.
 
 It reads no long-lived credential. The one secret that passes through it is the
 keychain passphrase, forwarded to the gateway on behalf of whoever collected it
@@ -16,10 +23,9 @@ from __future__ import annotations
 from collections import deque
 from typing import Callable, Optional
 
-from ..logger import set_sink
-from ..runtime.errors import EigenError, FatalError
-from ..supervisor.backends import DEFAULT_BACKEND
-from ..supervisor.transport import ClientSideLocalTransport, Transport
+from semagentic.logger import set_sink
+from semagentic.runtime.errors import EigenError, FatalError
+from semagentic.supervisor.transport import Transport
 
 # How many of the client's own entries to hold before the oldest are lost.
 #
@@ -30,14 +36,16 @@ _LOG_QUEUE_MAX = 10000
 
 
 class SupervisorClient:
-    def __init__(self, backend: Optional[str] = None, transport: Optional[Transport] = None):
-        self.transport = transport or ClientSideLocalTransport(backend or DEFAULT_BACKEND)
+    def __init__(self, transport: Transport):
+        # Named rather than chosen. A supervisor is a server and was serving
+        # before this client existed, so where it is answering is the caller's
+        # to say; this end only speaks the protocol over what it is handed.
+        self.transport = transport
         self._seq = 0
         self._pending_approval_ids: set[int] = set()
         # Whether this connection has been opened. Not the same question as
-        # whether the transport is: a supervisor this process started has been
-        # asked nothing yet, and one it merely connected to was serving before
-        # this client existed.
+        # whether the transport is: the supervisor was serving before this
+        # client existed, and opening is this end deciding to speak to it.
         self._connected = False
 
         # This process does not write the log; the supervisor does.

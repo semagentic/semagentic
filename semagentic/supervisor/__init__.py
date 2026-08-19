@@ -17,9 +17,7 @@ from .server import (
 from .session import Session
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
-    ClientSideLocalTransport,
     ClientSideRemoteTransport,
-    ServerSideLocalTransport,
     ServerSideRemoteTransport,
     ServerSideWebSocketTransport,
     SupervisorListener,
@@ -28,12 +26,10 @@ from .transport import (
 
 __all__ = [
     "DEFAULT_SUPERVISOR_PORT",
-    "ClientSideLocalTransport",
     "ClientSideRemoteTransport",
     "ContainerSandboxBackend",
     "LocalSandboxBackend",
     "SandboxBackend",
-    "ServerSideLocalTransport",
     "ServerSideRemoteTransport",
     "ServerSideWebSocketTransport",
     "SupervisorListener",

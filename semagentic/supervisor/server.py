@@ -6,9 +6,8 @@
   the connections watching it.
 
 This module keeps the protocol separate from the transport, so the same session
-contract serves a client that started this process and speaks to it over pipes
-(``--stdio``) and one that connected to it over a socket (``--listen``, and
-``serve_clients`` below). Nothing here can tell which it is answering.
+contract serves whatever connected — a browser over a WebSocket, a line client
+over a socket. Nothing here can tell which it is answering.
 
 Three lifetimes meet here, and keeping them apart is the design (architecture
 §3.4). The **gateway** is install-lifetime: started once when this process
@@ -558,26 +557,13 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
 
-    # The two ways to serve, and a process does one or the other. Serving is
-    # the whole of what this process is for, so one of them is what happens
-    # when neither is asked for — and it is the server, because a client that
-    # wants the other kind starts this process itself and says so.
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--stdio",
-        action="store_true",
-        help="serve one client over stdin/stdout, the way a client that started this process does",
-    )
-    mode.add_argument(
+    # Serving is the whole of what this process is for, so it serves whether
+    # or not an address was named — the flag says *where*, not *whether*.
+    parser.add_argument(
         "--listen",
         metavar="ADDRESS",
         nargs="?",
         const=DEFAULT_LISTEN_ADDRESS,
-        # Absent rather than defaulted, and the address is filled in below.
-        # ``argparse`` skips the mutual-exclusion check for a value that *is*
-        # the action's default, so a bare ``--listen`` defaulted to the same
-        # object would not count as given — and ``--stdio --listen`` would be
-        # quietly accepted while ``--stdio --listen HOST`` was refused.
         default=None,
         help=(
             f"serve clients on a socket (default: {DEFAULT_LISTEN_ADDRESS}). "
@@ -590,12 +576,6 @@ def main(argv=None) -> int:
         default=os.environ.get(BACKEND_ENV) or DEFAULT_BACKEND,
     )
     args = parser.parse_args(argv)
-
-    if args.stdio:
-        return Supervisor(
-            build_backend(args.backend),
-            backend_factory=lambda: build_backend(args.backend),
-        ).serve()
 
     try:
         return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS, args.backend)
