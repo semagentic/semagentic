@@ -57,6 +57,48 @@ const HELP = [
   "/quit, /exit          end the session",
 ].join("\n");
 
+/** How far this page's clock sits behind the supervisor's, in milliseconds.
+ *
+ * Zero until the first reply carries the supervisor's reading of its own
+ * clock, and zero for good against a supervisor that sends none — an
+ * unadjusted stamp is what the log held before, and a page that cannot say
+ * what time it is must still be able to say what happened.
+ */
+let clockOffsetMs = 0;
+
+/** This machine's clock, in epoch milliseconds, as finely as it reads.
+ *
+ * `Date.now()` is whole milliseconds, and rounding a hop's arrival *down* by
+ * up to 999µs is enough to record it as having arrived before it was sent —
+ * the frames that cross this seam in well under a millisecond are exactly the
+ * ones it mislabels. `performance.now()` is sub-millisecond and measured from
+ * `timeOrigin`, so the two together are the same instant with the precision
+ * the log is written in. How fine it really is depends on the browser, which
+ * coarsens these deliberately; what matters is that it is no longer coarser
+ * than the hop being measured.
+ */
+function nowMs() {
+  return (typeof performance !== "undefined" && performance.timeOrigin)
+    ? performance.timeOrigin + performance.now()
+    : Date.now();
+}
+
+/** One `logStamp`-shaped timestamp back into epoch milliseconds.
+ *
+ * `Date.parse` is not asked to read the fraction: the format has microsecond
+ * places and the standard one has three, so what an engine does with the extra
+ * digits is its own business. Splitting at the point keeps the reading as fine
+ * as the stamp is.
+ */
+function parseLogStamp(text) {
+  if (typeof text !== "string") return NaN;
+  const dot = text.lastIndexOf(".");
+  if (dot < 0) return Date.parse(`${text}Z`);
+  const seconds = Date.parse(`${text.slice(0, dot)}Z`);
+  const micros = Number(text.slice(dot + 1).padEnd(6, "0").slice(0, 6));
+  return seconds + micros / 1000;
+}
+
 /** The moment an entry was observed, in the shape the log is written in.
  *
  * UTC with microsecond places and no suffix, which is what
@@ -66,22 +108,13 @@ const HELP = [
  * subtract a timezone-aware timestamp from a naive one — a trailing `Z` here
  * would pair the rows and then report no latency for any of them.
  *
- * A browser reached through an SSH tunnel is a different machine, so these
- * numbers are only as good as the two clocks agreeing. The terminal client
- * has the same property when it is not on the host.
+ * Dated in the supervisor's time rather than this machine's. A browser is its
+ * own machine whenever the supervisor is not on this one, and two machines
+ * agree only as well as whatever disciplines their clocks — so `_observeClock`
+ * measures the difference off each reply and every stamp carries it.
  */
 function logStamp() {
-  // `Date.now()` is whole milliseconds, and rounding a hop's arrival *down* by
-  // up to 999µs is enough to record it as having arrived before it was sent —
-  // the frames that cross this seam in well under a millisecond are exactly
-  // the ones it mislabels. `performance.now()` is sub-millisecond and measured
-  // from `timeOrigin`, so the two together are the same instant with the
-  // precision the log is written in. How fine it really is depends on the
-  // browser, which coarsens these deliberately; what matters is that it is no
-  // longer coarser than the hop being measured.
-  const epochMs = (typeof performance !== "undefined" && performance.timeOrigin)
-    ? performance.timeOrigin + performance.now()
-    : Date.now();
+  const epochMs = nowMs() + clockOffsetMs;
   const whole = Math.floor(epochMs);
   const micros = Math.min(999, Math.round((epochMs - whole) * 1000));
   // ...T02:10:08.796Z -> ...T02:10:08.796123
@@ -133,6 +166,7 @@ class Connection {
     this.onClose = () => {};
     this.onDetached = () => {};  // another page took this session over
     this.onWaiting = () => {};  // still opening after CONNECT_HINT_MS
+    this.bestTrip = null;       // narrowest round trip seen, for the clock offset
   }
 
   open() {
@@ -243,7 +277,8 @@ class Connection {
   request(method, params) {
     return new Promise((resolve, reject) => {
       const rid = ++this.nextRid;
-      this.pending.set(rid, { resolve, reject });
+      // When it went out, for the reply's reading of the supervisor's clock.
+      this.pending.set(rid, { resolve, reject, sentAt: nowMs() });
       try {
         this._send({ rid, method, params: params || {} });
       } catch (e) {
@@ -253,11 +288,50 @@ class Connection {
     });
   }
 
+  /** Take one reply's `now` as a reading of the supervisor's clock.
+   *
+   * The supervisor writes the log, so its clock is the one every entry has to
+   * be dated in. This page reports its own half of each hop from whatever its
+   * machine believes the time to be, which is only as close to the
+   * supervisor's as whatever disciplines the two clocks. A second of
+   * disagreement is ordinary between a desktop and a server, and it is enough
+   * to have every streamed event recorded as arriving before it was sent.
+   *
+   * The offset is the usual round-trip estimate: the supervisor's reading,
+   * less the midpoint of the two this page took either side of it. That
+   * assumes the trip took the same time in both directions, so it is wrong by
+   * at most half the round trip — milliseconds, against the seconds it exists
+   * to remove, and within what `log_to_csv`'s skew tolerance already absorbs.
+   *
+   * Every reply is a reading, and the narrowest round trip wins: one that
+   * lands on a garbage collection, or answers a turn that ran for a minute,
+   * reports that delay as a difference between clocks. Kept per connection, so
+   * reopening the page measures again rather than trusting a reading whose
+   * machine may have been asleep since.
+   */
+  _observeClock(sentAt, stamp) {
+    const theirs = parseLogStamp(stamp);
+    if (!Number.isFinite(theirs)) return;
+    // One reading of this clock for both halves of the estimate, so the round
+    // trip and the midpoint describe the same trip.
+    const arrived = nowMs();
+    const roundTrip = arrived - sentAt;
+    if (this.bestTrip !== null && roundTrip >= this.bestTrip) return;
+    this.bestTrip = roundTrip;
+    // Adjusted only by more than the measurement can resolve. The estimate is
+    // wrong by up to half the round trip, so an offset smaller than that is
+    // two clocks that already agree as closely as this can tell — and shifting
+    // them by the noise would put a page served from the supervisor's own host
+    // *further* out than leaving it alone.
+    const offset = theirs - (sentAt + arrived) / 2;
+    clockOffsetMs = Math.abs(offset) > roundTrip / 2 ? offset : 0;
+  }
+
   /** A turn: events until the result frame that ends it. */
   runTurn(prompt, onEvent) {
     return new Promise((resolve, reject) => {
       const rid = ++this.nextRid;
-      this.turn = { rid, onEvent, resolve, reject };
+      this.turn = { rid, onEvent, resolve, reject, sentAt: nowMs() };
       try {
         this._send({ rid, method: "run_turn", params: { prompt } });
       } catch (e) {
@@ -305,6 +379,14 @@ class Connection {
       return;
     }
 
+    if (msg.type === "result" && typeof msg.now === "string") {
+      const waiting = this.pending.get(msg.rid)
+        || (this.turn && this.turn.rid === msg.rid ? this.turn : null);
+      if (waiting) this._observeClock(waiting.sentAt, msg.now);
+    }
+
+    // After the reading above, so this end's record of the frame that carried
+    // it is already dated in the supervisor's time.
     this._record("receive", msg);
 
     if (msg.type === "shutdown") {

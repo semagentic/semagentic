@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -91,6 +92,7 @@ class ScriptedTransport(Transport):
         self.sent = []
         self.opened = False
         self.closed = False
+        self.stamped = []
 
     def open(self) -> None:
         self.opened = True
@@ -99,7 +101,11 @@ class ScriptedTransport(Transport):
         return self.opened and not self.closed
 
     def send(self, payload: dict) -> None:
-        self.sent.append(payload)
+        # The supervisor's reading of its own clock rides every reply
+        # (``Session._dated``). Kept apart from the frame so that the tests
+        # about verbs stay about verbs, and asserted on its own below.
+        self.stamped.append(payload.get("now"))
+        self.sent.append({k: v for k, v in payload.items() if k != "now"})
 
     def receive(self):
         if not self.responses:
@@ -116,6 +122,7 @@ class FakeBackend(SandboxBackend):
         self.stopped = False
         self.prompts = []
         self.gateway = None
+        self.hold: threading.Event | None = None
 
     def start_session(self, cfg: AgentConfig, approver, gateway, rid: int):
         self.started = True
@@ -124,6 +131,10 @@ class FakeBackend(SandboxBackend):
     def run_turn(self, rid: int, prompt: str):
         self.prompts.append(prompt)
         yield {"type": "notice", "text": "turn"}
+        # Held open, for a test that needs something else to reach the session
+        # while a turn is running. Nothing waits when nothing is set.
+        if self.hold is not None:
+            self.hold.wait(10)
 
     def stop_session(self, rid) -> None:
         self.stopped = True
@@ -242,6 +253,9 @@ def test_supervisor_client_uses_transport_contract():
     assert [msg["method"] for msg in transport.sent] == ["start_session", "run_turn", "shutdown"]
 
 
+
+
+
 def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
     transport = ScriptedTransport(
         [
@@ -343,6 +357,45 @@ def test_supervisor_tears_down_on_secret_store_error():
         "fatal": True,
         "error": "keychain access failed: unavailable",
     }
+
+
+def test_every_reply_carries_the_supervisors_clock():
+    """A browser is on a machine of its own, and the log has one timeline.
+
+    The supervisor writes the log, so its clock is the one every entry has to
+    be dated in — and a page reports its own half of each hop from a clock
+    nobody disciplined against this one. Each reply hands it a reading beside a
+    moment it already has, which is the round trip the offset is drawn from.
+    Every reply rather than one, because a page that arrives mid-turn, or sits
+    open for hours, is measuring against a machine that has drifted since.
+    """
+    transport = ScriptedTransport(
+        [
+            {"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}},
+            {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
+            {"rid": 3, "method": "shutdown", "params": {}},
+        ]
+    )
+    Supervisor(FakeBackend(), transport=transport, gateway=FakeGateway()).serve()
+
+    replies = [
+        stamp for stamp, frame in zip(transport.stamped, transport.sent)
+        if frame.get("type") == "result"
+    ]
+    assert replies and all(isinstance(s, str) for s in replies)
+    # In the format the log is written in — UTC, microsecond places, no
+    # suffix. The page parses this in JavaScript to subtract its own reading
+    # from it, so the shape is the contract rather than an implementation
+    # detail of whatever produced it.
+    assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}", s) for s in replies)
+
+    # Events carry none: they arrive unprompted, so there is no moment of this
+    # page's own to pair a reading with.
+    events = [
+        stamp for stamp, frame in zip(transport.stamped, transport.sent)
+        if frame.get("type") == "event"
+    ]
+    assert events and all(s is None for s in events)
 
 
 def test_supervisor_keeps_serving_after_a_recoverable_error():

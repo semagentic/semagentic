@@ -207,12 +207,57 @@ not merely shaped like it: `Date.now()` is whole milliseconds and rounds down,
 which is enough to stamp a sub-millisecond hop as having arrived before it was
 sent, and the tool then reads the two halves as two exchanges that never met.
 `performance.timeOrigin + performance.now()` is the same instant at the
-precision the log is written in. Browsers coarsen these deliberately, so the
-tool tolerates a small backwards skew as well — the two ends of this one hop
-are the only two in the system that never share a clock. One entry still cannot pair, for both
-clients and by design: this end's record of *receiving* the `shutdown` result
-is made after the supervisor has ended its own read, so there is nobody left
-to file it with.
+precision the log is written in.
+
+**Precision is not the same problem as agreement.** The two ends of this hop
+are the only two in the system that never share a clock: the runtime and the
+gateway are children on the supervisor's host, but a page runs on a machine of
+its own, and two machines agree only as well as whatever disciplines them. A desktop that has not reached a time
+server in days sitting a second or two from a server that has is ordinary, and
+a second is thousands of times the hop being measured — every streamed event
+is then recorded as arriving before it left, and the tool reads each one as
+two halves that never met.
+
+So the supervisor dates its replies. `Session._dated` puts its own reading
+under `now` on every `result` frame — beside `rid` and `type`, as transport
+metadata rather than inside any verb's answer, so no verb's contract mentions
+it. The page pairs that reading with the moment it sent the request being
+answered and keeps `now - (sent + received) / 2`, then stamps its later
+entries with the difference. Nothing is added to the protocol and no frame is
+sent that would not have been sent anyway. Four properties make it hold:
+
+* **On replies, not on everything.** A reading is usable only beside a moment
+  this page already has, and a reply has one: the request it answers. Events
+  arrive unprompted, so a reading on one could not be paired with anything.
+* **The narrowest round trip wins.** `Connection._observeClock` keeps a
+  reading only if its trip is the tightest this connection has seen. A reply
+  that waited behind a running turn, or landed on a garbage collection,
+  carries a true clock and a useless pairing; the rule discards those without
+  having to recognise them. It is also why measuring continuously costs
+  nothing: a page open for hours keeps refining rather than trusting a reading
+  taken when it opened.
+* **Read before the frame carrying it is recorded.** `Connection._dispatch`
+  takes the reading first, so this end's record of that very frame is already
+  on the supervisor's timeline. What is left unadjusted is one entry per
+  connection: the page's record of *sending* its first request, made before
+  any reply could arrive.
+* **Nothing outside the rid sequence.** `log_to_csv.assign_sessions` reads a
+  `cli -> super` frame carrying rid 1 as the mark of a client's first request,
+  and so of where one session ends and the next begins. A probe of its own
+  would have to spend a rid or sit outside the sequence; riding the replies
+  spends none.
+
+What is left is the error in the estimate, which assumes the trip took the
+same time each way: at most half a round trip, milliseconds against the
+seconds it removes. Below that the offset is not applied at all — two clocks
+agreeing that closely are indistinguishable at this precision, which is the
+ordinary case for a page served from the supervisor's own host, and correcting
+by the noise would put that seam further out than leaving it alone. What
+remains is what `log_to_csv`'s skew tolerance already absorbs.
+
+One entry still cannot pair, for both clients and by design: this end's record
+of *receiving* the `shutdown` result is made after the supervisor has ended
+its own read, so there is nobody left to file it with.
 
 **An answer is rendered as Markdown, and never as HTML.** `web/markdown.js`
 returns DOM nodes and has no serializer: every piece of author text arrives

@@ -31,7 +31,7 @@ from typing import Callable, List, Optional
 
 from ..config import AgentConfig
 from ..graph.spec import NodeKind, NodeSpec, load_node
-from ..logger import log_fatal, write_entry
+from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import (
     EXIT_FATAL,
     EXIT_OK,
@@ -241,9 +241,34 @@ class Session:
             if transport is None:
                 return
             try:
-                transport.send(payload)
+                transport.send(self._dated(payload))
             except EigenError:
                 self._attachment = None
+
+    @staticmethod
+    def _dated(payload: dict) -> dict:
+        """One outgoing frame, with this process's clock on it if it is a reply.
+
+        The supervisor writes the log, so its clock is the one every entry has
+        to be dated in — and a browser is on a machine of its own, agreeing
+        with this one only as well as whatever disciplines the two. A second
+        apart is ordinary and is thousands of times the hop being measured, so
+        without this every streamed event is recorded as arriving before it
+        left and ``tools/log_to_csv.py`` reads each one as two halves that
+        never met.
+
+        On replies rather than on everything, because a reading is only usable
+        beside the moment the client sent the request it answers: that pair is
+        what gives the round trip the estimate is drawn from. Events arrive
+        unprompted and have no such moment.
+
+        A copy, so the reading does not enter the transcript. What a client
+        attaching later is caught up from is what this session did, not when a
+        frame it will never see went out.
+        """
+        if payload.get("type") != "result":
+            return payload
+        return {**payload, "now": now_stamp()}
 
     def _approval_callback(
         self, rid: int, tool_name: str, input_dict: dict, node: Optional[str] = None

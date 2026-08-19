@@ -63,6 +63,18 @@ def _now_utc() -> str:
     """
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
+
+def now_stamp() -> str:
+    """This process's clock, in the shape the log is written in.
+
+    Public because the supervisor puts its own reading on the replies it
+    sends: a browser is on a machine of its own and stamps its half of the log
+    from a clock nobody disciplined against this one, so it is told what this
+    one says and shifts its entries onto it.
+    """
+    return _now_utc()
+
+
 def _parse_utc(s: str) -> datetime:
     return datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
 

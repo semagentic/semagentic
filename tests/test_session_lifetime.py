@@ -92,6 +92,7 @@ def _start_session(tab: BrowserLikeClient, rid: int = 1) -> dict:
     return reply
 
 
+
 def test_closing_a_tab_leaves_the_session_running(monkeypatch):
     """The reported case: a session started, never chatted with, tab closed.
 
