@@ -1,0 +1,222 @@
+"""What travels an edge.
+
+An envelope is one message a node produced on one output port: a JSON file, and
+optionally a payload file sitting beside it for content that does not belong
+inline. It carries where it came from, because a node reading its inbox has to be
+able to tell one producer's work from another's when two edges feed the same
+port.
+
+**Files rather than a socket.** Two nodes are two sandboxes that must not reach
+each other (architecture §1.5, §1.6 rule 4), so nothing here opens a connection.
+A producer writes into its own workspace, the supervisor copies across the edge,
+and the consumer reads its own workspace. Neither sandbox learns the other
+exists, and the only process that touches both is the one outside them both.
+
+**Written whole or not at all.** Every write lands on a temporary name in the
+same directory and is then renamed, which is atomic on the platforms this runs
+on. A reader that listed a directory mid-write would otherwise pick up a
+truncated JSON file and treat a delivery as corrupt.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+
+from ..runtime.errors import GraphError
+
+# What marks a file in a mailbox as an envelope rather than something a node
+# wrote there itself. Harvesting reads the difference (see ``Mailbox.harvest``),
+# so it has to be something a loose file will not have by accident.
+MARKER = "semagentic.envelope/1"
+
+TEXT = "text/plain"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass
+class Envelope:
+    """One message on one port.
+
+    ``text`` holds the content inline. ``file`` names a payload file beside this
+    envelope instead, for what should not be inlined — anything binary, or large
+    enough that a reader wants to open it rather than parse it out of JSON.
+    """
+
+    id: str
+    node: str
+    port: str
+    seq: int
+    created_at: str
+    content_type: str = TEXT
+    text: Optional[str] = None
+    file: Optional[str] = None
+    meta: dict = field(default_factory=dict)
+
+    @staticmethod
+    def new(
+        node: str,
+        port: str,
+        seq: int,
+        text: Optional[str] = None,
+        content_type: str = TEXT,
+        file: Optional[str] = None,
+        meta: Optional[dict] = None,
+    ) -> "Envelope":
+        return Envelope(
+            id=uuid.uuid4().hex,
+            node=node,
+            port=port,
+            seq=seq,
+            created_at=_now(),
+            content_type=content_type,
+            text=text,
+            file=file,
+            meta=dict(meta or {}),
+        )
+
+    # -- serialization -----------------------------------------------------
+
+    def to_dict(self) -> dict:
+        data = {
+            "marker": MARKER,
+            "id": self.id,
+            "from": {"node": self.node, "port": self.port},
+            "seq": self.seq,
+            "created_at": self.created_at,
+            "content_type": self.content_type,
+        }
+        if self.text is not None:
+            data["text"] = self.text
+        if self.file is not None:
+            data["file"] = self.file
+        if self.meta:
+            data["meta"] = self.meta
+        return data
+
+    @staticmethod
+    def from_dict(data: dict) -> "Envelope":
+        if not isinstance(data, dict) or data.get("marker") != MARKER:
+            raise GraphError("not an envelope")
+        origin = data.get("from") or {}
+        if not isinstance(origin, dict):
+            raise GraphError("an envelope's 'from' must name a node and a port")
+        return Envelope(
+            id=str(data.get("id", "")),
+            node=str(origin.get("node", "")),
+            port=str(origin.get("port", "")),
+            seq=int(data.get("seq", 0) or 0),
+            created_at=str(data.get("created_at", "")),
+            content_type=str(data.get("content_type", TEXT)),
+            text=data.get("text"),
+            file=data.get("file"),
+            meta=data.get("meta") or {},
+        )
+
+    # -- reading -----------------------------------------------------------
+
+    def basename(self) -> str:
+        """The stem both this envelope's file and its payload file are named from."""
+        return f"{self.seq:04d}-{self.id}"
+
+    def payload_path(self, directory: Path) -> Optional[Path]:
+        """Where this envelope's payload file is, if it has one.
+
+        ``file`` is a bare name resolved against the directory the envelope was
+        read from, never a path. An envelope arrives from another node, so a
+        name that could climb out of the mailbox would be that node choosing a
+        path in this one's workspace.
+        """
+        if not self.file:
+            return None
+        return directory / Path(self.file).name
+
+    def read_text(self, directory: Path) -> str:
+        """This envelope's content as text, from wherever it is held."""
+        if self.text is not None:
+            return self.text
+        path = self.payload_path(directory)
+        if path is None:
+            return ""
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise GraphError(f"could not read the payload of envelope {self.id}: {e}")
+
+    def summary(self, directory: Path, limit: int = 400) -> str:
+        """A short rendering, for telling a node what is waiting for it."""
+        body = self.read_text(directory).strip()
+        if len(body) <= limit:
+            return body
+        return body[:limit] + f"… (+{len(body) - limit} more characters)"
+
+
+# -- files -----------------------------------------------------------------
+
+
+def write_envelope(directory: Path, envelope: Envelope, payload: Optional[bytes] = None) -> Path:
+    """Write an envelope, and its payload file when there is one.
+
+    The payload is written first: an envelope naming a file that is not there
+    yet is a delivery a reader can see and cannot open.
+    """
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if payload is not None:
+            name = envelope.file or (envelope.basename() + ".bin")
+            envelope.file = Path(name).name
+            _atomic_write(directory / envelope.file, payload)
+        _atomic_write(
+            directory / (envelope.basename() + ".json"),
+            (json.dumps(envelope.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8"),
+        )
+    except OSError as e:
+        raise GraphError(f"could not write envelope {envelope.id} to {directory}: {e}")
+    return directory / (envelope.basename() + ".json")
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def read_envelope(path: Path) -> Envelope:
+    """Read one envelope. Raises :class:`GraphError` if the file is not one."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise GraphError(f"could not read {path}: {e}")
+    except json.JSONDecodeError:
+        raise GraphError("not an envelope")
+    return Envelope.from_dict(data)
+
+
+def read_envelopes(directory: Path) -> List[Envelope]:
+    """Every envelope in a directory, in the order they were produced.
+
+    Names carry the sequence number first, so sorting by name is sorting by
+    order. Anything in the directory that is not an envelope is skipped — a node
+    is free to write in its own outbox, and ``Mailbox.harvest`` is what decides
+    whether such a file becomes a message.
+    """
+    if not directory.is_dir():
+        return []
+    found = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            found.append(read_envelope(path))
+        except GraphError:
+            continue
+    return found

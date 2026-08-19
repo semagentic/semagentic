@@ -26,10 +26,13 @@ Two things it deliberately does not do:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..prompts import build_system_prompt
+from ..graph.layout import read_node_spec
+from ..graph.mailbox import Mailbox
+from ..graph.spec import NodeKind, NodeSpec
 from . import gateway_link
 from .agent import (
     Agent,
@@ -44,8 +47,10 @@ from .agent import (
 from .errors import EigenError
 from .gateway_catalog import GatewayToolCatalog
 from .gateway_link import GatewayLink
+from .nodes import AgentNode, Node, build_node
 from .providers import Usage, build_provider, kind_from_model
 from .tools import ToolRegistry
+from .tools.emit import EmitTool
 from .workspace_path import WorkspacePath
 
 
@@ -56,6 +61,8 @@ class SessionStatus:
     provider_kind: str
     history_messages: int
     tool_names: List[str]
+    node: str = ""
+    kind: str = ""
 
 
 def _usage_to_dict(usage: Usage) -> dict:
@@ -102,12 +109,50 @@ def serialize_agent_event(ev) -> dict:
     return {"type": "unknown", "repr": repr(ev)}
 
 
+def build_system_prompt(node_prompt: str, tool_names: List[str]) -> str:
+    """A node's system prompt: its own objective, plus context about this run.
+
+    The node's prompt is the whole of its instruction. There is no shared base
+    text underneath it, because a base prompt describes one agent and this
+    system runs several with different scopes — a bookkeeping node told it is a
+    coding assistant is being told something false, and every node would carry
+    instructions about work that is not theirs.
+
+    What is added is context rather than instruction: the date, and the tools
+    this node actually has. Both are facts about the run that the node cannot
+    look up and that change between runs, and neither says anything about what
+    the node is for.
+
+    The prompt itself comes from the node's own workspace, put there by the
+    supervisor before this process started. A node is never handed anybody
+    else's.
+    """
+    parts = []
+
+    objective = (node_prompt or "").strip()
+    if objective:
+        parts.append(objective)
+
+    now = datetime.now().astimezone()
+    parts.append(
+        "# Runtime context\n\n"
+        f"Current local date: {now.date().isoformat()}\n"
+        f"Current local datetime: {now.isoformat()}"
+    )
+
+    if tool_names:
+        parts.append("# Available tools\n\n" + ", ".join(tool_names))
+
+    return "\n\n---\n\n".join(parts)
+
+
 class RuntimeServer:
-    """One agent session and the verbs that drive it."""
+    """One node's session and the verbs that drive it."""
 
     def __init__(self):
         self.cfg: Optional[AgentConfig] = None
-        self.agent: Optional[Agent] = None
+        self.spec: Optional[NodeSpec] = None
+        self.node: Optional[Node] = None
         self.registry: Optional[ToolRegistry] = None
         self.gateway_catalog: Optional[GatewayToolCatalog] = None
         self._gateway: Optional[GatewayLink] = None
@@ -117,12 +162,21 @@ class RuntimeServer:
         self._gateway = gateway
         WorkspacePath.set_root(cfg.working_dir)
 
+        # Which node this is, read from the workspace rather than received in
+        # the config. A node is told what it is inside the one folder it can
+        # see, so no frame carries every node's prompt past a sandbox that
+        # should only know its own (§1.5).
+        self.spec = read_node_spec(cfg.working_dir)
+        mailbox = Mailbox(cfg.working_dir, self.spec.name)
+
         # Providers reach the gateway through this binding; they are module
         # singletons with no constructor to inject into. Bind before building
         # the agent, because building a provider is already enough to want it.
         gateway_link.bind(gateway)
 
         self.registry = ToolRegistry.default()
+        if self.spec.outputs:
+            self.registry.register(EmitTool(self.spec, mailbox))
 
         # The gateway is the only process allowed to read the user's secrets,
         # which also makes it the authority on which credentialed tools exist.
@@ -131,20 +185,25 @@ class RuntimeServer:
         # credentialed half.
         self.gateway_catalog = GatewayToolCatalog.fetch(gateway, rid)
 
-        system = build_system_prompt(cfg, self.registry.names() + self.gateway_catalog.names())
-        self.agent = Agent.build(
-            cfg,
-            system,
-            self.registry,
-            self.gateway_catalog,
-            gateway,
-            approver=approver,
-        )
+        agent = None
+        if self.spec.kind is NodeKind.AGENT:
+            system = build_system_prompt(
+                self.spec.prompt, self.registry.names() + self.gateway_catalog.names()
+            )
+            agent = Agent.build(
+                cfg,
+                system,
+                self.registry,
+                self.gateway_catalog,
+                gateway,
+                approver=approver,
+            )
+        self.node = build_node(self.spec, mailbox, agent)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
-        if self.agent is None:
+        if self.node is None:
             raise EigenError("session not started")
-        for ev in self.agent.run(rid, prompt):
+        for ev in self.node.run(rid, prompt):
             yield serialize_agent_event(ev)
 
     def stop_session(self) -> None:
@@ -155,48 +214,39 @@ class RuntimeServer:
         link from serving a session that has ended.
         """
         gateway_link.unbind()
-        self.agent = None
+        self.node = None
+        self.spec = None
         self.registry = None
         self.gateway_catalog = None
         self._gateway = None
 
     def clear_history(self) -> None:
-        if self.agent is None:
+        if self.node is None:
             raise EigenError("session not started")
-        self.agent.history.clear()
+        self.node.clear_history()
 
     def update_config(self, cfg: AgentConfig) -> None:
-        if self.agent is None:
+        if self.node is None:
             raise EigenError("session not started")
 
         model_changed = cfg.model != self.cfg.model
         self.cfg = cfg
+        self.node.apply_config(cfg)
 
-        self.agent.model = cfg.model
-        self.agent.permissions = cfg.permissions
-        self.agent.max_tokens = cfg.max_tokens
-        self.agent.thinking_budget = cfg.thinking_budget
-        self.agent.temperature = cfg.temperature
-        self.agent.max_iterations = cfg.max_iterations
-        self.agent.allowed_tools = cfg.allowed_tools
-        self.agent.disallowed_tools = cfg.disallowed_tools
-        self.agent.context_management = cfg.context_management
-        self.agent.max_history_messages = cfg.max_history_messages
-        self.agent.max_history_chars = cfg.max_history_chars
-        self.agent.context_overflow_retries = cfg.context_overflow_retries
-
-        if model_changed:
-            self.agent.provider = build_provider(cfg.model, cfg)
+        if model_changed and isinstance(self.node, AgentNode):
+            self.node.agent.provider = build_provider(cfg.model, cfg)
 
     def status(self) -> SessionStatus:
-        if self.agent is None or self.cfg is None:
+        if self.node is None or self.cfg is None or self.spec is None:
             raise EigenError("session not started")
         return SessionStatus(
             model=self.cfg.model,
             permissions=self.cfg.permissions,
             provider_kind=kind_from_model(self.cfg.model).value,
-            history_messages=len(self.agent.history),
-            tool_names=self.agent.tool_names(),
+            history_messages=self.node.history_length(),
+            tool_names=self.node.tool_names(),
+            node=self.spec.name,
+            kind=self.spec.kind.value,
         )
 
     def list_models(self, rid: int) -> List[str]:

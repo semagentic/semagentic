@@ -1,7 +1,7 @@
 """The tool gateway as a child process of the supervisor.
 
 This is a handle on a process, not a way to call it. It can start the gateway,
-register a session with it, end that session and stop it — and it has no method
+register sessions with it, revoke one of them and stop it — and it has no method
 that spends a credential, because the supervisor has no business spending one.
 A runtime reaches the gateway on its own connection, through
 :class:`~semagentic.runtime.socket_gateway_link.SocketGatewayLink`.
@@ -19,7 +19,8 @@ import json
 import os
 import subprocess
 import sys
-from typing import List, Optional, Tuple
+import threading
+from typing import List, Optional, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, GATEWAY_BIND_ENV
 
@@ -80,8 +81,16 @@ class GatewayProcess:
     def __init__(self, command: Optional[List[str]] = None):
         self.command = command or [sys.executable, "-m", "semagentic.gateway.worker"]
         self._proc: Optional[subprocess.Popen] = None
-        self._session_id: Optional[str] = None
+        # Every session registered here and not yet ended. Several at a time,
+        # because a graph run schedules independent nodes at the same time and
+        # each is its own session with its own grant.
+        self._sessions: Set[str] = set()
         self._log_drain: Optional[LogDrain] = None
+        # One pipe, and now several threads with a session to register or
+        # revoke. A frame and its reply have to stay together: two writers
+        # interleaving would leave each thread reading the other's answer, and
+        # the id check below would turn that into a spurious mismatch.
+        self._pipe = threading.Lock()
 
     # -- lifecycle: the supervisor's half ---------------------------------
 
@@ -179,17 +188,21 @@ class GatewayProcess:
             {"rid": rid, "method": "register_session", "session_id": session_id, "token": token},
         )
         self._raise_for_status(resp, "gateway refused the session registration")
-        self._session_id = session_id
+        self._sessions.add(session_id)
 
-    def end_session(self, rid: int) -> None:
-        """Revoke the current session's grant.
+    def end_session(self, session_id: Optional[str], rid: int) -> None:
+        """Revoke one session's grant, naming which.
+
+        Named rather than implied, because several are live at once: the node
+        that finished is the one whose grant goes, and the nodes still running
+        keep theirs.
 
         Cleared on this side first, so a failure to reach the gateway cannot
         leave this end believing a session is still live.
         """
-        session_id, self._session_id = self._session_id, None
-        if session_id is None:
+        if session_id is None or session_id not in self._sessions:
             return
+        self._sessions.discard(session_id)
         resp = self._call({"rid": rid, "method": "end_session", "session_id": session_id})
         self._raise_for_status(resp, "gateway refused to end the session")
 
@@ -198,6 +211,10 @@ class GatewayProcess:
             return
         proc = self._proc
         self._proc = None
+        # Whatever was still registered goes with the process holding it. A
+        # restarted gateway has an empty registry, and this end believing
+        # otherwise would have it refuse to re-register a live session.
+        self._sessions.clear()
 
         if proc.poll() is None:
             try:
@@ -249,14 +266,19 @@ class GatewayProcess:
 
         frame = dict(payload)
 
-        try:
-            log_message(_SUPERVISOR, _GATEWAY, frame, "send")
-            self._proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
-            self._proc.stdin.flush()
-        except OSError as e:
-            raise GatewayClientError(f"failed to write gateway request: {e}")
+        # Held across both halves, not just the write: the reply is identified
+        # by arriving next, so a second thread reading between them would take
+        # this one's answer.
+        with self._pipe:
+            try:
+                log_message(_SUPERVISOR, _GATEWAY, frame, "send")
+                self._proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
+                self._proc.stdin.flush()
+            except OSError as e:
+                raise GatewayClientError(f"failed to write gateway request: {e}")
 
-        line = self._proc.stdout.readline()
+            line = self._proc.stdout.readline()
+
         if not line:
             code = self._proc.poll()
             raise GatewayClientError(f"gateway worker stopped unexpectedly (exit={code})")

@@ -140,7 +140,15 @@ def test_no_frame_declares_who_sent_it():
             lambda p: p.register_session("s1", "t1", rid=0),
             '{"rid": 0, "ok": true}\n',
         ),
-        ("end_session", lambda p: p.end_session(rid=0), '{"rid": 0, "ok": true}\n'),
+        (
+            # Noted as live first, because a session this end never issued is
+            # not one it will ask the gateway to revoke. Set directly rather
+            # than by registering, so this case still puts one frame on the wire
+            # and the assertion below is about that frame.
+            "end_session",
+            lambda p: (p._sessions.add("s1"), p.end_session("s1", rid=0)),
+            '{"rid": 0, "ok": true}\n',
+        ),
     ]
     tools = [
         ("describe", lambda link: link.describe(rid=0), '{"rid": 0, "ok": true, "tools": []}\n'),

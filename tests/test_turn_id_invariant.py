@@ -47,7 +47,7 @@ UNKNOWABLE = {
     ("semagentic/gateway/worker.py", "_serve_frame"),
     ("semagentic/gateway/worker.py", "main"),
     ("semagentic/runtime/__main__.py", "main"),
-    ("semagentic/supervisor/server.py", "serve"),
+    ("semagentic/supervisor/server.py", "_read_from"),
 }
 
 ALLOWED = BELONGS_TO_NO_TURN | UNKNOWABLE
@@ -129,8 +129,8 @@ def test_the_fatal_entry_writes_its_null_rather_than_omitting_it(monkeypatch, tm
     the two mean opposite things about whether something went wrong.
     """
     logger = importlib.reload(logger_mod)
-    log_path = tmp_path / "ipc.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(log_path))
+    log_path = tmp_path / "log.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(tmp_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
     logger.log_fatal("gate", "keychain access failed: MAC check failed")

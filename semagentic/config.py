@@ -1,6 +1,6 @@
-"""The agent's configuration.
+"""A node's configuration.
 
-``AgentConfig`` collects the knobs one agent session runs with — the model, its
+``AgentConfig`` collects the knobs one node's session runs with — the model, its
 limits, the tools it may call. It is per-session and changeable mid-session, and
 it is the one config object handed to the runtime, so nothing belongs in it that
 the sandboxed half must not see. What the *install* runs with is separate and
@@ -8,18 +8,23 @@ lives in the supervisor's settings (:mod:`semagentic.supervisor.memory`).
 
 Resolved in a layered precedence order (higher wins):
 
-  1. CLI flags for this run
-  2. ``~/.semagentic/agents/<agent_id>.json`` — the running agent's own file
-  3. ``~/.semagentic/agents/defaults.json`` — what every agent starts from
+  1. what this run asked for — a flag on the command line
+  2. ``config`` in the node's own spec, ``~/.semagentic/nodes/<name>.json``
+  3. ``~/.semagentic/defaults.json`` — what every node starts from
   4. Compiled-in defaults
 
-Both files are merged by the supervisor, which is the process that knows which
-agent is running and where the install keeps things. This module therefore
-discovers nothing: it holds the fields and merges a path it is handed.
+The chain is resolved by the supervisor, which is the process that knows which
+node it is scheduling and where the install keeps things. This module therefore
+discovers nothing: it holds the fields and merges what it is handed.
 
-The directory the command was run in decides none of it. An agent works in a
+A node's *prompt* is deliberately not one of these fields. It is not a setting a
+client may send or a value that travels with a session: it lives in the node's
+own workspace, where only that node can read it, and the runtime assembles it
+there (:func:`semagentic.runtime.server.build_system_prompt`).
+
+The directory the command was run in decides none of it. A node works in a
 folder of its own and cannot see that directory, so a settings file sitting
-there would configure an agent with no access to it.
+there would configure a node with no access to it.
 
 API keys are never read from these files. Secrets live in the OS keychain,
 not in config or ``.env`` files.
@@ -50,7 +55,6 @@ class AgentConfig:
     model: str = "gpt-5.6-luna"
     max_tokens: int = 8192
     permissions: str = PERMISSION_ASK
-    system_prompt: str = ""            # extra text appended to the base prompt
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
     max_iterations: int = 200

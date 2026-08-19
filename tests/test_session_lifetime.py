@@ -1,0 +1,236 @@
+"""A session belongs to the server, not to the client watching it.
+
+The client is a view. Closing a tab detaches that view and does nothing else:
+the runtime keeps its history, a turn in flight runs to its end, and the next
+tab attaches to the same session and carries on from where the last one left
+off. Nothing here waits for a client to release a session, because nothing
+holds one.
+
+These drive the real `serve_clients` loop over a real listener, because what is
+under test is the seam between connections rather than anything inside one.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+import pytest  # noqa: E402
+
+from semagentic.runtime.errors import EXIT_OK  # noqa: E402
+from semagentic.supervisor import server  # noqa: E402
+
+from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
+from test_websocket_transport import BrowserLikeClient  # noqa: E402
+
+
+class _Server:
+    """The supervisor's serving loop, on a listener this can reach."""
+
+    def __init__(self, monkeypatch):
+        self.backends: list = []
+        self.listeners: list = []
+        self.served: dict = {}
+        real_listener = server.SupervisorListener
+
+        def build_backend(name: str) -> FakeBackend:
+            self.backends.append(FakeBackend())
+            return self.backends[-1]
+
+        def spy_listener(address, **kwargs):
+            self.listeners.append(real_listener(address, **kwargs))
+            return self.listeners[-1]
+
+        monkeypatch.setattr(server, "build_backend", build_backend)
+        monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
+        monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+
+        self.thread = threading.Thread(target=self._run, name="serve_clients", daemon=True)
+        self.thread.start()
+        for _ in range(400):
+            if self.listeners:
+                break
+            time.sleep(0.01)
+        assert self.listeners, "the listener was never bound"
+
+    def _run(self) -> None:
+        self.served["code"] = server.serve_clients("127.0.0.1:0", "local")
+
+    @property
+    def listener(self):
+        return self.listeners[0]
+
+    def tab(self) -> BrowserLikeClient:
+        """A browser tab on this supervisor, handshake completed."""
+        client = BrowserLikeClient(self.listener.port, self.listener.token)
+        assert client.upgraded, client.status
+        return client
+
+    def stop(self) -> None:
+        self.listener.close()
+        self.thread.join(timeout=30)
+
+
+def _close(tab: BrowserLikeClient) -> None:
+    """Close a tab the way closing a browser tab closes it: the socket goes."""
+    try:
+        tab.reader.close()
+    except Exception:
+        pass
+    tab.sock.close()
+
+
+def _start_session(tab: BrowserLikeClient, rid: int = 1) -> dict:
+    tab.send_json({"rid": rid, "method": "start_session", "params": {"node": "solo", "config": {}}})
+    reply = tab.read_json()
+    assert reply["ok"] is True, reply
+    return reply
+
+
+def test_closing_a_tab_leaves_the_session_running(monkeypatch):
+    """The reported case: a session started, never chatted with, tab closed.
+
+    The next tab is served straight away. It is not queued behind a session
+    nobody is watching, and there is nothing for anyone to press Stop on.
+    """
+    srv = _Server(monkeypatch)
+    try:
+        first = srv.tab()
+        _start_session(first)
+        _close(first)
+
+        # Served at once, on the same listener, with no session to wait out.
+        second = srv.tab()
+        second.sock.settimeout(10)
+        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        caught_up = second.read_json()
+        assert caught_up["ok"] is True, caught_up
+        _close(second)
+    finally:
+        srv.stop()
+
+    assert srv.served["code"] == EXIT_OK
+    # One session throughout: the second tab attached rather than being given a
+    # runtime of its own, and the first tab leaving tore nothing down.
+    assert len(srv.backends) == 1
+    assert srv.backends[0].stopped is True  # by the server, on its way out
+
+
+def test_a_new_tab_is_caught_up_on_what_it_missed(monkeypatch):
+    """It picks up where the last tab left off, rather than at an empty page."""
+    srv = _Server(monkeypatch)
+    try:
+        first = srv.tab()
+        _start_session(first)
+        first.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        assert first.read_json()["event"] == {"type": "notice", "text": "turn"}
+        assert first.read_json()["result"] == {"done": True}
+        _close(first)
+
+        second = srv.tab()
+        second.sock.settimeout(10)
+        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        caught_up = second.read_json()["result"]
+
+        # The turn the first tab ran is in the record the second is given.
+        events = [f["event"] for f in caught_up["events"] if f.get("type") == "event"]
+        assert {"type": "notice", "text": "turn"} in events
+        # Including what was asked. A transcript of answers with nothing they
+        # answer is not one, and the prompt was a request rather than anything
+        # the supervisor sent, so it is only there if it was recorded on purpose.
+        assert {"type": "prompt", "text": "hello"} in events
+        # And the session it attached to is the one that was already started.
+        assert caught_up["started"] is True
+        _close(second)
+    finally:
+        srv.stop()
+
+    assert len(srv.backends) == 1
+
+
+def test_a_new_tab_continues_the_same_session(monkeypatch):
+    """Continuing means the same runtime, not a fresh one that looks alike."""
+    srv = _Server(monkeypatch)
+    try:
+        first = srv.tab()
+        _start_session(first)
+        first.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "first"}})
+        first.read_json(), first.read_json()
+        _close(first)
+
+        second = srv.tab()
+        second.sock.settimeout(10)
+        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        second.read_json()
+        # No start_session: it is already started, and asking again would be
+        # asking for a second one.
+        second.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "second"}})
+        assert second.read_json()["event"] == {"type": "notice", "text": "turn"}
+        assert second.read_json()["result"] == {"done": True}
+        _close(second)
+    finally:
+        srv.stop()
+
+    # Both prompts went to one runtime, which is what carrying on means.
+    assert len(srv.backends) == 1
+    assert srv.backends[0].prompts == ["first", "second"]
+
+
+def test_a_second_tab_displaces_the_first(monkeypatch):
+    """One view at a time, and the newest wins.
+
+    A tab that is taken over from is told so, rather than left holding a socket
+    that has quietly stopped being the session's.
+    """
+    srv = _Server(monkeypatch)
+    try:
+        first = srv.tab()
+        _start_session(first)
+
+        second = srv.tab()
+        second.sock.settimeout(10)
+        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        assert second.read_json()["ok"] is True
+
+        first.sock.settimeout(10)
+        assert first.read_json()["type"] == "detached"
+
+        _close(first)
+        _close(second)
+    finally:
+        srv.stop()
+
+    assert len(srv.backends) == 1
+
+
+def test_ending_a_session_is_something_a_client_asks_for(monkeypatch):
+    """Since leaving no longer ends one, saying so is the way it ends."""
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        _start_session(tab)
+        tab.send_json({"rid": 2, "method": "shutdown", "params": {}})
+        assert tab.read_json()["result"] == {"bye": True}
+        _close(tab)
+
+        # Torn down on the client's word, and the next tab gets a new session
+        # rather than the ended one.
+        for _ in range(400):
+            if srv.backends[0].stopped:
+                break
+            time.sleep(0.01)
+        assert srv.backends[0].stopped is True
+
+        nxt = srv.tab()
+        nxt.sock.settimeout(10)
+        _start_session(nxt)
+        _close(nxt)
+    finally:
+        srv.stop()
+
+    assert len(srv.backends) == 2

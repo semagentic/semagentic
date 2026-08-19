@@ -17,38 +17,6 @@
       "justMyCode": true
     },
     {
-      "name": "CLI (vLLM Qwen)",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "semagentic",
-      "subProcess": true,
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "--model",
-        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4"
-      ],
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
-      "name": "CLI (OpenAI)",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "semagentic",
-      "subProcess": true,
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "--model",
-        "gpt-5.6-luna"
-      ],
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
       "name": "Python: Debug Current File",
       "type": "debugpy",
       "request": "launch",
@@ -114,44 +82,6 @@
         "tests/test_supervisor_transport.py",
         "-q",
         "-s"
-      ],
-      "env": {
-        "PYTHONUNBUFFERED": "1"
-      },
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
-      "name": "One Shot (vLLM Qwen)",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "semagentic",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "--model",
-        "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
-        "-p",
-        "list the python files here and summarize agent.py"
-      ],
-      "env": {
-        "PYTHONUNBUFFERED": "1"
-      },
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
-      "name": "One Shot",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "semagentic",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "-p",
-        "list the python files here and summarize agent.py"
       ],
       "env": {
         "PYTHONUNBUFFERED": "1"

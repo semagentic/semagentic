@@ -140,7 +140,7 @@ def test_supervisor_process_never_loads_the_secret_store():
 def test_client_process_never_loads_the_secret_store():
     proc = _probe(
         "import sys\n"
-        "import semagentic.client.cli\n"
+        "import semagentic.client\n"
         "assert 'semagentic.secrets' not in sys.modules, "
         "'the client process loaded the secret store'\n"
     )

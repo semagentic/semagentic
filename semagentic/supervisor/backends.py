@@ -30,7 +30,7 @@ from typing import Iterator, Optional
 from ..config import AgentConfig
 from ..logger import log_message
 from ..runtime.agent import Approver
-from ..runtime.errors import EigenError, FatalError
+from ..runtime.errors import EigenError, FatalError, ReportedError
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
 from .gateway_process import SHUTDOWN_REPLY_TIMEOUT
@@ -344,7 +344,11 @@ class SubprocessSandboxBackend(SandboxBackend):
             # asking a runtime that is already leaving to leave.
             self._runtime_ended = True
             raise FatalError(error)
-        raise EigenError(error)
+        # Everything else the runtime says it can continue from, and this end
+        # has to say so too: recoverability travels on the frame, not with the
+        # class, so raising anything unrecoverable here would end a session over
+        # a failure the runtime already handled.
+        raise ReportedError(error)
 
 
 class ContainerSandboxBackend(SubprocessSandboxBackend):

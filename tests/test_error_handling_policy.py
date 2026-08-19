@@ -45,7 +45,7 @@ from semagentic.runtime.errors import (  # noqa: E402
 # that has an owner elsewhere.
 NO_THROW_PATHS = {
     "semagentic/logger.py",
-    "semagentic/client/cli.py",
+    "semagentic/client/client.py",
     "semagentic/supervisor/gateway_process.py",
     "semagentic/supervisor/launcher.py",
     "semagentic/supervisor/log_drain.py",
@@ -65,8 +65,15 @@ FATAL_BOUNDARIES = {
 # raises whatever its platform layer produces, with no enumerable list. Breadth
 # is safe here only because nothing of ours runs inside the try, so it cannot
 # swallow one of our own bugs. Adding to this set means checking that property.
+#
+# ``runtime/nodes.py`` is here for a function node: importing that node's module
+# and calling its entrypoint runs code this project did not write, and the two
+# handlers there wrap exactly those two calls and nothing else. A failure in
+# either is that node failing, which the graph reports, rather than the runtime
+# reaching a state nobody reasoned about.
 FOREIGN_CALL_BOUNDARIES = {
     "semagentic/secrets.py",
+    "semagentic/runtime/nodes.py",
 }
 
 
@@ -107,7 +114,7 @@ def test_exit_codes_separate_a_bad_turn_from_a_dead_session():
 def test_log_fatal_writes_a_boolean_fatal_and_the_error_text(monkeypatch):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "log.jsonl"
-        monkeypatch.setenv("LOG_PATH", str(path))
+        monkeypatch.setenv("LOG_PATH", str(Path(d)))
         monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
         logger_mod.log_fatal("super", "keychain access failed: unavailable")

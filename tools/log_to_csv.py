@@ -39,8 +39,24 @@ import sys
 from typing import Any, Iterator
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
-DEFAULT_INPUT = PROJECT_ROOT / "logs" / "log.jsonl"
+
+def default_input() -> Path:
+    """The log this install actually writes.
+
+    Asked of the install rather than assumed, and asked the way the supervisor
+    asks: settings are applied to the environment first, because ``LOG_PATH``
+    and ``LOG_FILE`` may be declared in ``supervisor.json`` or ``.env.local``
+    rather than exported by a shell. Guessing a path instead reads whatever
+    happens to sit there — an old log from a run configured differently, which
+    is converted without complaint because it is a perfectly good file.
+    """
+    from semagentic.logger import process_log_path
+    from semagentic.supervisor.memory import apply_settings_to_environment
+
+    apply_settings_to_environment()
+    return process_log_path()
 
 CSV_HEADER = [
     "session",
@@ -427,11 +443,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Convert a Semagentic JSONL log into a grouped, readable CSV."
     )
+    default_log = default_input()
     parser.add_argument(
         "input",
         nargs="?",
-        default=str(DEFAULT_INPUT),
-        help=f"Path to the .jsonl log file (default: {DEFAULT_INPUT})",
+        default=str(default_log),
+        help=f"Path to the .jsonl log file (default: {default_log})",
     )
     parser.add_argument(
         "-o",

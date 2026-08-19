@@ -13,7 +13,7 @@ Ties providers + tools + prompt together. The loop:
 A ``max_iterations`` cap prevents runaway tool-call loops, and a
 degenerate-loop breaker stops a model that repeats the identical tool call.
 
-``run`` is a generator that yields :class:`AgentEvent`s so the CLI can render
+``run`` is a generator that yields :class:`AgentEvent`s so a client can render
 text, tool activity, and results as the turn unfolds.
 """
 
@@ -53,7 +53,7 @@ from .types import (
 )
 
 
-# -- events the loop emits to the CLI --------------------------------------
+# -- events the loop emits to its client -----------------------------------
 
 class AgentEvent:
     pass
@@ -304,7 +304,7 @@ class Agent:
     # -- streaming assembly --------------------------------------------
 
     def _stream_and_assemble(self, req: StreamRequest, rid: int):
-        """Consume provider events, streaming text/thinking to the CLI and
+        """Consume provider events, streaming text/thinking to the client and
         building the final assistant content blocks. Returns
         (content_blocks, stop_reason, usage)."""
         content: List = []

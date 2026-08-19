@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.client.cli import SupervisorClient  # noqa: E402
+from semagentic.client import SupervisorClient  # noqa: E402
 from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
@@ -37,8 +37,10 @@ from semagentic.supervisor import server  # noqa: E402
 from semagentic.supervisor.transport import (  # noqa: E402
     DEFAULT_SUPERVISOR_PORT,
     ClientSideRemoteTransport,
+    ServerSideRemoteTransport,
     SupervisorListener,
     Transport,
+    is_unlogged,
     parse_address,
 )
 from semagentic.supervisor.workspace import workspace_root  # noqa: E402
@@ -76,7 +78,7 @@ class FakeGateway:
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         self.sessions.append((session_id, token))
 
-    def end_session(self, rid: int) -> None:
+    def end_session(self, session_id, rid: int) -> None:
         self.ended += 1
 
     def close(self, rid: int) -> None:
@@ -163,6 +165,61 @@ class UnknownFailBackend(FakeBackend):
         yield  # pragma: no cover
 
 
+def test_a_log_frame_is_not_itself_logged():
+    """Load-bearing rather than tidy: the entry would produce another one."""
+    assert is_unlogged({"method": "log", "params": {"entry": {}}}) is True
+
+
+def test_a_replay_is_not_logged():
+    """An ``attach`` reply is a copy of the log, not news for it.
+
+    Every frame it carries was recorded when it was first sent. Recording them
+    again writes the session's history in a second time, and again on the next
+    attach — so the log would grow with how often a session is reattached to
+    rather than with what happened in it.
+    """
+    reply = {
+        "rid": 7,
+        "type": "result",
+        "ok": True,
+        "result": {
+            "events": [
+                {"rid": 1, "type": "event", "event": {"type": "notice", "text": "one"}},
+                {"rid": 1, "type": "event", "event": {"type": "notice", "text": "two"}},
+            ],
+            "next": 2,
+            "started": True,
+        },
+    }
+    assert is_unlogged(reply) is True
+
+
+def test_an_ordinary_frame_is_logged():
+    """The two rules are exceptions, and everything else is the record."""
+    assert is_unlogged({"rid": 1, "method": "run_turn", "params": {"prompt": "hi"}}) is False
+    assert is_unlogged({"rid": 1, "type": "event", "event": {"type": "notice"}}) is False
+    # A result that is not a replay is an ordinary answer.
+    assert is_unlogged({"rid": 1, "type": "result", "result": {"nodes": ["a"]}}) is False
+
+
+def test_a_replay_is_not_logged_at_either_end():
+    """Both directions ask, so neither end records what the other declined to."""
+    sent: list = []
+    server_sock, client_sock = socket.socketpair()
+    transport = ServerSideRemoteTransport(server_sock)
+    set_sink(sent.append)
+    try:
+        transport.send({"rid": 1, "type": "result", "result": {"events": [{"a": 1}], "next": 1}})
+        transport.send({"rid": 2, "type": "result", "result": {"ok": True}})
+    finally:
+        set_sink(None)
+        client_sock.close()
+        transport.close()
+
+    # Only the ordinary frame was written.
+    assert [e["message"]["rid"] for e in sent] == [2]
+
+
 def test_supervisor_client_uses_transport_contract():
     transport = ScriptedTransport(
         [
@@ -175,7 +232,7 @@ def test_supervisor_client_uses_transport_contract():
     client = SupervisorClient(transport=transport)
 
     cfg = AgentConfig()
-    assert client.start() == {"model": "fake"}
+    assert client.start(node="solo") == {"model": "fake"}
     events = list(client.run_turn("hi"))
     assert events == [{"type": "notice", "text": "hello"}]
     client.close()
@@ -195,14 +252,14 @@ def test_supervisor_client_close_does_not_require_log_clear(monkeypatch):
 
     client = SupervisorClient(transport=transport)
     cfg = AgentConfig()
-    client.start()
+    client.start(node="solo")
     client.close()
 
 
 def test_supervisor_serve_uses_transport_contract():
     transport = ScriptedTransport(
         [
-            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}},
             {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
             {"rid": 3, "method": "shutdown", "params": {}},
         ]
@@ -217,13 +274,12 @@ def test_supervisor_serve_uses_transport_contract():
     assert backend.started is True
     assert backend.prompts == ["hello"]
     assert backend.stopped is True
-    # The status reply carries the runtime's answer plus the two facts only the
-    # supervisor holds: which agent this is and where it works.
+    # The status reply carries the runtime's answer plus the one fact only the
+    # supervisor holds: where on this machine the node works.
     status = {
         "model": "fake", "permissions": "ask", "provider_kind": "openai",
-        "history_messages": 0, "tool_names": ["Read"],
-        "agent_id": supervisor.agent_id(),
-        "workspace": str(workspace_root() / supervisor.agent_id()),
+        "history_messages": 0, "tool_names": ["Read"], "node": "", "kind": "",
+        "workspace": str(workspace_root() / "solo"),
     }
     assert transport.sent == [
         {"rid": 1, "type": "result", "ok": True, "result": status},
@@ -267,7 +323,7 @@ def test_supervisor_client_raises_on_transport_eof():
 def test_supervisor_tears_down_on_secret_store_error():
     transport = ScriptedTransport(
         [
-            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}},
             {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
         ]
     )
@@ -292,7 +348,7 @@ def test_supervisor_tears_down_on_secret_store_error():
 def test_supervisor_keeps_serving_after_a_recoverable_error():
     transport = ScriptedTransport(
         [
-            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}},
             {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
             {"rid": 3, "method": "shutdown"},
         ]
@@ -376,9 +432,9 @@ def test_a_client_and_a_supervisor_hold_a_session_over_a_socket():
         # socket by whichever thread produced them, from both directions at
         # once. The protocol is what this test is about; the logging is not.
         set_sink(None)
-        started = client.start()
+        started = client.start(node="solo")
         assert started["model"] == "fake"
-        assert started["agent_id"]
+        assert started["workspace"].endswith("solo")
         assert list(client.run_turn("hello")) == [{"type": "notice", "text": "turn"}]
         client.close()
         server.join(timeout=30)
@@ -437,7 +493,7 @@ def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
         for prompt in ("first", "second"):
             client = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
             set_sink(None)
-            client.start()
+            client.start(node="solo")
             assert list(client.run_turn(prompt)) == [{"type": "notice", "text": "turn"}]
             client.close()
 
@@ -516,7 +572,7 @@ def test_the_gateway_is_the_servers_and_outlives_every_client_on_it(monkeypatch)
         for prompt in ("first", "second"):
             client = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
             set_sink(None)
-            client.start()
+            client.start(node="solo")
             assert list(client.run_turn(prompt)) == [{"type": "notice", "text": "turn"}]
             client.close()
             # It served that client and is still there for the next one.
@@ -573,7 +629,7 @@ def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
         first.transport.open()
         assert first.request("needs_unlock", {})["needed"] is True
         first.request("unlock", {"passphrase": "right"})
-        first.request("start_session", {"config": {}})
+        first.request("start_session", {"node": "solo", "config": {}})
         first.close()
 
         # The second finds it already open, and is asked for nothing.
@@ -581,7 +637,7 @@ def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
         set_sink(None)
         second.transport.open()
         assert second.request("needs_unlock", {})["needed"] is False
-        second.request("start_session", {"config": {}})
+        second.request("start_session", {"node": "solo", "config": {}})
         second.close()
 
         listeners[0].close()
@@ -665,7 +721,7 @@ def test_a_stop_asked_for_while_idle_ends_the_session_through_its_own_teardown()
     server = _serve_one(listener, backend, gateway, served)
     sock, stream = _raw_client(listener.port)
     try:
-        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.write('{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n')
         stream.flush()
         assert '"ok": true' in stream.readline()
 
@@ -702,7 +758,7 @@ def test_a_stop_asked_for_mid_turn_waits_for_the_turn():
     server = _serve_one(listener, backend, gateway, served)
     sock, stream = _raw_client(listener.port)
     try:
-        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.write('{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n')
         stream.flush()
         assert '"ok": true' in stream.readline()
         stream.write('{"rid": 2, "method": "run_turn", "params": {"prompt": "hi"}}\n')
@@ -736,12 +792,13 @@ def test_a_stop_asked_for_mid_turn_waits_for_the_turn():
     assert gateway.closed is True
 
 
-def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
-    """One client's failure ends one session. The server keeps serving.
+def test_a_client_that_dies_mid_turn_leaves_its_session_running(monkeypatch):
+    """A client going away is a detach, and the work does not notice.
 
     A supervisor on a pipe has exactly one client and dies with it. A listening
-    one must not: the next client is a different session, and a first client
-    that vanished mid-turn has told it nothing about its own health.
+    one keeps its session instead: the turn the departed client asked for runs
+    to its end, and the next client attaches to that same session rather than
+    waiting for it or starting a second one.
     """
     backends = []
 
@@ -776,7 +833,7 @@ def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
         port = listeners[0].port
 
         sock, stream = _raw_client(port)
-        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.write('{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n')
         stream.flush()
         assert '"ok": true' in stream.readline()
         stream.write('{"rid": 2, "method": "run_turn", "params": {"prompt": "doomed"}}\n')
@@ -787,12 +844,19 @@ def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
         _drop(sock, stream)
         backends[0].release.set()
 
-        # The server is still there, and the next client gets a session of its
-        # own rather than the wreckage of the last one.
+        # The next client reaches the supervisor at once — it is not queued
+        # behind the session the departed client left running — and attaches to
+        # that same session rather than being given a second one.
         client = SupervisorClient(transport=ClientSideRemoteTransport(f"127.0.0.1:{port}"))
         set_sink(None)
-        client.start()
-        assert list(client.run_turn("after")) == [{"type": "notice", "text": "turn"}]
+        client.connect()
+        caught_up = client.request("attach", {"after": 0})
+        assert len(backends) == 1, "the session was replaced instead of attached to"
+        # The turn its first client never saw the end of is in the record this
+        # one is caught up from.
+        assert any(
+            frame.get("type") == "event" for frame in caught_up["events"]
+        ), "the turn's events were not kept for whoever attached next"
         client.close()
 
         listeners[0].close()
@@ -804,9 +868,12 @@ def test_a_client_that_dies_mid_turn_does_not_stop_the_server(monkeypatch):
 
     assert not loop.is_alive()
     assert served["code"] == EXIT_OK
-    assert len(backends) == 2
+    # One session throughout: the second client attached to the first client's
+    # rather than being given a backend, a runtime and a workspace of its own.
+    assert len(backends) == 1
+    # And it is torn down once, by the server on its way out, rather than by
+    # either client leaving.
     assert backends[0].stopped is True
-    assert backends[1].prompts == ["after"]
 
 
 @pytest.mark.skipif(pty is None, reason="no POSIX terminal to type into")
@@ -954,7 +1021,7 @@ def test_a_supervisor_that_cannot_be_reached_says_so():
 def test_supervisor_treats_an_unknown_error_as_fatal():
     transport = ScriptedTransport(
         [
-            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}},
             {"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}},
         ]
     )

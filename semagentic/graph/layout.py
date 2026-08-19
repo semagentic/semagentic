@@ -1,0 +1,238 @@
+"""Every folder this system keeps, and what is in each one.
+
+**This docstring is the canonical layout.** Anything that creates, reads or
+documents one of these paths should agree with it, and a change to the shape of
+the tree belongs here first.
+
+```
+~/.semagentic/                 the install. Moved by SEMAGENTIC_HOME.
+                               The supervisor's, in full: it is not sandboxed
+                               and reads and writes all of this directly. No
+                               sandbox is ever given this level.
+
+  graph.json                   AUTHORED. Which nodes are in play, and the edges
+                               between them. An edge is "node:port" to
+                               "node:port"; two edges out of one output port is
+                               fan-out. Optionally "max_parallel".
+
+  nodes/<name>.json            AUTHORED, one file per node, the filename being
+                               the node's name. The node's STRUCTURE: its kind
+                               (agent | function), its input and output ports,
+                               and a "config" block of the settings that node
+                               runs with. No prompt: see below.
+
+  prompts/<name>.md            AUTHORED. The node's PROMPT — what it is for, in
+                               prose. Paired with the spec above by name, with
+                               no key pointing either way, so there is one place
+                               a prompt lives and nothing to keep in step.
+                               Prose is kept out of JSON deliberately: escaped
+                               into a string it is one unreadable line that
+                               re-writes itself whole in every diff. An agent
+                               node without this file is refused; the other
+                               kinds need no prompt at all.
+
+  defaults.json                AUTHORED, optional. The config every node starts
+                               from, before its own spec overrides it.
+
+  memory/supervisor.json       The install's own settings — runtime image,
+                               workspace root, egress allowlist, log
+                               destination. Not a node's config: these describe
+                               the machine, not any agent on it.
+
+  logs/log.jsonl               The one log, written by the supervisor alone.
+                               Every other process streams its entries to it.
+                               Moved by LOG_PATH, renamed by LOG_FILE, and
+                               turned off by LOG_OUTPUT_TYPE=none.
+
+  workspace/                   One folder per node, created on that node's first
+                               run and never deleted. Moved by
+                               AGENT_WORKSPACE_ROOT.
+
+    <name>/                    <<< THE MOUNT. This folder, and nothing else in
+                               this tree, is bind-mounted into node <name>'s
+                               sandbox, where it appears as /workspace. A node
+                               cannot see the install above it, cannot read
+                               graph.json or nodes/, and cannot reach another
+                               node's workspace.
+
+      spec/                    WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
+                               node.json and prompt.md — the same pair as the
+                               two authored files above, split the same way,
+                               copied here because reading them is how the
+                               runtime learns its own ports and objective. File
+                               tools refuse to write here, so a node does not
+                               rewrite its objective while carrying it out.
+
+      inbox/<port>/            WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
+                               One directory per input port, holding the
+                               envelopes delivered for this run — from upstream
+                               nodes, or supplied by the run itself.
+
+      outbox/<port>/           WRITTEN BY THE NODE, READ BY THE SUPERVISOR.
+                               One directory per output port. The Emit tool
+                               writes envelopes here; any other file the node
+                               leaves here is harvested into one, so output does
+                               not depend on which tool produced it. The
+                               supervisor copies from here along the node's
+                               outgoing edges.
+
+      state/                   THE NODE'S. Whatever it wants to survive its next
+                               run — notes, a checklist, anything it chooses to
+                               keep. Nothing here is read by the system.
+
+      <anything else>          THE NODE'S. Its working area: files it is editing,
+                               code it is writing, a repository it cloned. This
+                               is where a node does its work.
+```
+
+**Who owns which half.** This module owns everything below `workspace/<name>/`
+and is handed the path to it. Turning `~/.semagentic` into paths is
+:mod:`semagentic.supervisor.workspace`, because deciding what a node can reach
+is the supervisor's job and never the sandbox's — nothing importable from a
+sandbox can work out where anything else on the host is.
+
+**A run clears the mailboxes and nothing else.** ``prepare_workspace`` empties
+``inbox`` and ``outbox`` because they describe one run: a node re-run against a
+second set of inputs must not read the first set's, and its outbox must not
+report last run's work as this run's. ``spec/`` is rewritten from the authored
+file at the same moment. ``state/`` and the working area are left alone, which
+is the whole difference between them.
+
+**One mount, so parts of this are a layout rather than a boundary.** Everything
+under ``workspace/<name>/`` is inside the single bind mount and therefore
+visible to the node, including ``spec/``. ``WorkspacePath`` refuses file-tool
+writes into ``spec/``, but ``Bash`` is not path-guarded, so a determined node
+can write anywhere under its own workspace. Two things make that acceptable
+rather than a hole:
+
+* **Nothing there is a secret.** A node's spec and prompt are its own, and it is
+  about to be given the prompt anyway. No credential is ever written into a
+  workspace.
+* **Nothing there is authoritative.** The spec in ``spec/`` is a copy; the
+  authored file lives outside every workspace and is copied in again before
+  every run, so a node that rewrites its copy has changed nothing about the next
+  one. The same is true of its inbox: what arrives next is whatever the
+  supervisor delivers after clearing it.
+
+What a node genuinely cannot do is reach *another* node's workspace, which is a
+different mount it was never given. Holding ``spec/`` and ``inbox/`` read-only
+against ``Bash`` too would take a second bind mount, mounted read-only.
+
+**A run's result is not stored.** The outputs no edge carries away are read out
+of the producing nodes' outboxes and returned to whoever asked for the run. There
+is no archive directory: it would be a second copy of something the run already
+reported, going stale as soon as that node ran again.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Optional
+
+from ..runtime.errors import GraphError
+from ..runtime.workspace_path import RESERVED_DIR as SPEC_DIR
+from .spec import NodeSpec
+
+NODE_FILE = "node.json"
+PROMPT_FILE = "prompt.md"
+INBOX = "inbox"
+OUTBOX = "outbox"
+STATE = "state"
+
+
+def spec_dir(workspace: Path) -> Path:
+    return Path(workspace) / SPEC_DIR
+
+
+def node_file(workspace: Path) -> Path:
+    return spec_dir(workspace) / NODE_FILE
+
+
+def prompt_file(workspace: Path) -> Path:
+    return spec_dir(workspace) / PROMPT_FILE
+
+
+def inbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
+    base = Path(workspace) / INBOX
+    return base if port is None else base / port
+
+
+def outbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
+    base = Path(workspace) / OUTBOX
+    return base if port is None else base / port
+
+
+def state_dir(workspace: Path) -> Path:
+    return Path(workspace) / STATE
+
+
+def prepare_workspace(workspace: Path, spec: NodeSpec) -> Path:
+    """Make the workspace ready for one run of ``spec``, and return it.
+
+    Done by the supervisor before the runtime starts, for the same reason the
+    folder itself is: the container backend bind-mounts this path, and a
+    directory the daemon finds missing it creates as root, leaving the node a
+    workspace it cannot write in.
+    """
+    workspace = Path(workspace)
+    try:
+        workspace.mkdir(parents=True, exist_ok=True)
+        spec_dir(workspace).mkdir(parents=True, exist_ok=True)
+        state_dir(workspace).mkdir(parents=True, exist_ok=True)
+
+        _empty(inbox_dir(workspace))
+        _empty(outbox_dir(workspace))
+        for port in spec.input_names():
+            inbox_dir(workspace, port).mkdir(parents=True, exist_ok=True)
+        for port in spec.output_names():
+            outbox_dir(workspace, port).mkdir(parents=True, exist_ok=True)
+
+        node_file(workspace).write_text(
+            json.dumps(spec.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
+    except OSError as e:
+        raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}")
+    return workspace
+
+
+def _empty(directory: Path) -> None:
+    if directory.is_dir():
+        shutil.rmtree(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+
+
+def read_node_spec(workspace: Path) -> NodeSpec:
+    """What this workspace's node is, read from inside it.
+
+    This is how the runtime learns what it is running. It reads its own
+    workspace and is told nothing about any other node, which is what keeps a
+    node's scope and objective private to it: there is no payload carrying every
+    node's prompt that a single sandbox could read.
+
+    Both halves, because the pair here mirrors the authored one exactly:
+    ``node.json`` is the structure and ``prompt.md`` is the prose, and neither
+    file holds the other's half.
+    """
+    path = node_file(workspace)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise GraphError(f"this workspace has no node spec at {path}: {e}")
+    except json.JSONDecodeError as e:
+        raise GraphError(f"the node spec at {path} is not valid JSON ({e})")
+    if not isinstance(data, dict):
+        raise GraphError(f"the node spec at {path} must be a JSON object")
+    spec = NodeSpec.from_dict(str(data.get("name") or Path(workspace).name), data)
+    spec.prompt = read_prompt(workspace)
+    return spec
+
+
+def read_prompt(workspace: Path) -> str:
+    """This node's own prompt. Empty when it has none, which is not this layer's to judge."""
+    try:
+        return prompt_file(workspace).read_text(encoding="utf-8")
+    except OSError:
+        return ""

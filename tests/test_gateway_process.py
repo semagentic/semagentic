@@ -89,13 +89,87 @@ def test_a_stale_token_cannot_spend_credentials():
     gw = RunningGateway()
     try:
         assert gw.link.describe(rid=1)  # the live session works
-        gw.process.end_session(rid=2)
+        gw.process.end_session(gw.session_id, rid=2)
 
         with pytest.raises(GatewayClientError) as excinfo:
             gw.link.describe(rid=3)
         assert "no session is registered" in str(excinfo.value)
     finally:
         gw.close(rid=0)
+
+
+# -- several sessions at once -----------------------------------------------
+#
+# A graph run schedules every node whose dependencies are met, so independent
+# nodes are independent sandboxes calling this process at the same time. Each
+# grant is keyed on its own session, which is what lets the gateway tell one
+# node's calls from another's.
+
+def test_two_sessions_are_live_at_the_same_time():
+    gw = RunningGateway("first", "token-first")
+    try:
+        gw.process.register_session("second", "token-second", rid=1)
+        second = gw.link_with("second", "token-second")
+        try:
+            assert gw.link.describe(rid=2)     # the first still works …
+            assert second.describe(rid=3)      # … and so does the second
+        finally:
+            second.close()
+    finally:
+        gw.close(rid=0)
+
+
+def test_a_session_token_is_no_good_for_another_session():
+    """The token proves which session is calling, not that some session is."""
+    gw = RunningGateway("first", "token-first")
+    try:
+        gw.process.register_session("second", "token-second", rid=1)
+        borrowed = gw.link_with("second", "token-first")
+        try:
+            with pytest.raises(GatewayClientError) as excinfo:
+                borrowed.describe(rid=2)
+            assert "not valid" in str(excinfo.value)
+        finally:
+            borrowed.close()
+    finally:
+        gw.close(rid=0)
+
+
+def test_ending_one_session_leaves_the_others_alone():
+    """A node that finished revokes its own grant and nobody else's.
+
+    Holding one grant for the whole process would mean the node that finished
+    first cut off every node still running.
+    """
+    gw = RunningGateway("first", "token-first")
+    try:
+        gw.process.register_session("second", "token-second", rid=1)
+        second = gw.link_with("second", "token-second")
+        try:
+            gw.process.end_session("first", rid=2)
+
+            with pytest.raises(GatewayClientError):
+                gw.link.describe(rid=3)
+            assert second.describe(rid=4)
+        finally:
+            second.close()
+    finally:
+        gw.close(rid=0)
+
+
+def test_registering_a_second_session_does_not_displace_the_first():
+    """One node starting must not invalidate a node already running.
+
+    A grant held singly would be overwritten by the next registration, and the
+    node holding it would meet the refusal part-way through its turn.
+    """
+    sessions = worker_mod._Sessions()
+    sessions.register("first", "token-first")
+    sessions.register("second", "token-second")
+
+    assert sessions.live() == 2
+    sessions.authorize({"session_id": "first", "token": "token-first"})
+    sessions.authorize({"session_id": "second", "token": "token-second"})
 
 
 def test_a_forged_token_is_refused_while_a_session_is_live():
@@ -211,8 +285,8 @@ def test_the_gateway_labels_each_hop_by_the_channel_it_arrived_on(monkeypatch, t
     ``agent -> gate`` for what reaches its socket, deriving both from the route
     rather than from anything the sender said about itself.
     """
-    log_path = tmp_path / "ipc.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(log_path))
+    log_path = tmp_path / "log.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(tmp_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
     gw = RunningGateway()
@@ -342,4 +416,4 @@ def test_the_tool_channel_will_not_register_a_session():
 
     assert resp["ok"] is False
     assert "not served on the tool channel" in resp["error"]
-    assert sessions.session_id is None
+    assert sessions.live() == 0

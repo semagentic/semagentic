@@ -1,20 +1,25 @@
-"""Where an agent works, who decides it, and how that survives a restart.
+"""Where a node works, who decides it, and what it finds there.
 
-The folder an agent can reach is the whole of §1.1's scope control: one bind
-mount, and nothing else of the user's disk. These tests hold three claims about
-which folder that is.
+The folder a node can reach is the whole of §1.1's scope control: one bind
+mount, and nothing else of the user's disk. These tests hold four claims about
+which folder that is and what is in it.
 
-**The supervisor decides it, not the client.** The agent works in
-``<workspace root>/<agent_id>``, whatever directory the user typed the command
-in and whatever a config payload asks for. A client that could name the folder
+**The supervisor decides it, not the client.** A node works in
+``<workspace root>/<name>``, whatever directory the user typed the command in
+and whatever a config payload asks for. A client that could name the folder
 could name any folder, which would make the mount a suggestion.
 
-**No agent is special.** Every id is minted the same way, so nothing about a
-folder tells a new supervisor which agent to attach to.
+**Nothing is remembered, because nothing has to be.** Which node runs is the
+caller's to say and the graph's to schedule. There is no id minted and no
+supervisor memory of an agent — a name in the user's own files is what makes a
+node findable again.
 
-**Which is why it is remembered.** ``supervisor.json`` records the agent, so the
-next supervisor reads it rather than guessing — and an id that was never
-recorded would leave a folder nothing can find again.
+**A node is told what it is inside its own workspace.** Its spec and its prompt
+are written there before the runtime starts, which is what keeps one node's
+objective out of every other node's reach.
+
+**Its spec is a copy.** A node can write in its workspace, so the authored spec
+stays outside it and the copy is rewritten before every run.
 """
 
 from __future__ import annotations
@@ -26,14 +31,20 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+import pytest  # noqa: E402
+
+from semagentic.graph.layout import node_file, prompt_file  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
-from semagentic.supervisor.memory import config_path  # noqa: E402
+from semagentic.supervisor.server import INTERACTIVE_NODE  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
-    agent_config_path,
+    node_workspace,
+    nodes_dir,
     workspace_root,
 )
+from support import declare_graph, declare_one_node  # noqa: E402
 
 
 class CapturingBackend(SandboxBackend):
@@ -70,6 +81,8 @@ class CapturingBackend(SandboxBackend):
             provider_kind="openai",
             history_messages=0,
             tool_names=[],
+            node="solo",
+            kind="agent",
         )
 
     def list_models(self, rid: int) -> list[str]:
@@ -86,7 +99,7 @@ class StubGateway:
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         return None
 
-    def end_session(self, rid: int) -> None:
+    def end_session(self, session_id: str, rid: int) -> None:
         return None
 
     def close(self, rid: int) -> None:
@@ -121,81 +134,73 @@ def _serve(backend, requests):
     return transport.sent
 
 
-def _start(config: dict) -> dict:
-    return {"rid": 1, "method": "start_session", "params": {"config": config}}
+def _start(node: str = "solo", config: dict = None) -> dict:
+    return {"rid": 1, "method": "start_session", "params": {"node": node, "config": config or {}}}
 
 
-def _remembered_agent() -> str:
-    return json.loads(config_path().read_text(encoding="utf-8"))["agent_zero"]
+# -- where a node works ----------------------------------------------------
 
-
-# -- where an agent works --------------------------------------------------
-
-def test_the_agent_works_in_its_own_folder_and_not_the_users(tmp_path):
+def test_the_node_works_in_its_own_folder_and_not_the_users(tmp_path):
+    declare_one_node()
     backend = CapturingBackend()
-    _serve(backend, [_start({"working_dir": str(tmp_path)})])
+    _serve(backend, [_start(config={"working_dir": str(tmp_path)})])
 
-    assert backend.started.working_dir == str(workspace_root() / _remembered_agent())
+    assert backend.started.working_dir == str(workspace_root() / "solo")
 
 
 def test_the_workspace_exists_before_the_runtime_is_started():
     # Docker creates a missing bind-mount source as root, which would leave the
-    # agent a workspace it cannot write in.
+    # node a workspace it cannot write in.
+    declare_one_node()
     backend = CapturingBackend()
-    _serve(backend, [_start({})])
+    _serve(backend, [_start()])
 
     assert backend.workspace_existed is True
 
 
-def test_a_config_change_cannot_move_the_agent(tmp_path):
+def test_a_config_change_cannot_move_the_node(tmp_path):
+    declare_one_node()
     backend = CapturingBackend()
     _serve(
         backend,
         [
-            _start({}),
+            _start(),
             {"rid": 2, "method": "set_config", "params": {"config": {"working_dir": str(tmp_path)}}},
         ],
     )
 
-    assert backend.updated.working_dir == str(workspace_root() / _remembered_agent())
+    assert backend.updated.working_dir == str(workspace_root() / "solo")
 
 
-def test_the_agents_own_file_configures_it(tmp_path):
-    """The middle layer, resolved where the agent is known rather than by the client."""
-    # Minted on the first start, so the file can only be written for an agent
-    # that exists — which is the same order a user would work in.
-    _serve(CapturingBackend(), [_start({})])
-    path = agent_config_path(_remembered_agent())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"model": "claude-opus-5", "max_tokens": 1234}', encoding="utf-8")
+def test_the_nodes_own_spec_configures_it():
+    """The middle layer, resolved where the node is known rather than by the client."""
+    declare_one_node(config={"model": "claude-opus-5", "max_tokens": 1234})
 
     backend = CapturingBackend()
-    _serve(backend, [_start({})])
+    _serve(backend, [_start()])
 
     assert backend.started.model == "claude-opus-5"
     assert backend.started.max_tokens == 1234
 
 
-def test_what_the_run_asked_for_beats_the_agents_file():
-    _serve(CapturingBackend(), [_start({})])
-    path = agent_config_path(_remembered_agent())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"model": "claude-opus-5", "permissions": "plan"}', encoding="utf-8")
+def test_what_the_run_asked_for_beats_the_nodes_spec():
+    declare_one_node(config={"model": "claude-opus-5", "permissions": "plan"})
 
     backend = CapturingBackend()
-    _serve(backend, [_start({"model": "qwen3.5"})])
+    _serve(backend, [_start(config={"model": "qwen3.5"})])
 
     assert backend.started.model == "qwen3.5"        # the flag
-    assert backend.started.permissions == "plan"     # still the file
+    assert backend.started.permissions == "plan"     # still the spec
 
 
 def test_a_later_change_does_not_undo_an_earlier_one():
     """Each set_config names only what it changes, so the rest must be held."""
+    declare_one_node()
     backend = CapturingBackend()
     _serve(
         backend,
         [
-            _start({"model": "qwen3.5"}),
+            _start(config={"model": "qwen3.5"}),
             {"rid": 2, "method": "set_config", "params": {"config": {"permissions": "auto"}}},
         ],
     )
@@ -205,66 +210,187 @@ def test_a_later_change_does_not_undo_an_earlier_one():
 
 
 def test_the_directory_the_command_ran_in_configures_nothing(tmp_path):
-    """A settings file beside the user is not read: the agent cannot see there."""
+    """A settings file beside the user is not read: a node cannot see there."""
+    declare_one_node()
     (tmp_path / ".semagentic").mkdir(parents=True)
     (tmp_path / ".semagentic" / "settings.json").write_text(
         '{"model": "planted-by-the-directory"}', encoding="utf-8"
     )
 
     backend = CapturingBackend()
-    _serve(backend, [_start({"working_dir": str(tmp_path)})])
+    _serve(backend, [_start(config={"working_dir": str(tmp_path)})])
 
     assert backend.started.model != "planted-by-the-directory"
-    assert backend.started.working_dir == str(workspace_root() / _remembered_agent())
+    assert backend.started.working_dir == str(workspace_root() / "solo")
 
 
-# -- which agent it is -----------------------------------------------------
+# -- which node it is ------------------------------------------------------
 
-def test_the_first_agent_is_minted_and_written_down():
-    """Nothing is special about the id; what makes it findable is the record."""
+def test_the_caller_names_the_node_and_nothing_else_does():
+    """No node is the one a supervisor would otherwise pick."""
+    declare_graph({"researcher": {}, "critic": {}})
+
     backend = CapturingBackend()
-    _serve(backend, [_start({})])
+    sent = _serve(backend, [_start(node="critic")])
 
-    agent_id = Path(backend.started.working_dir).name
-    assert agent_id == _remembered_agent()
-    assert agent_id not in ("", "0")
+    assert backend.started.working_dir == str(workspace_root() / "critic")
+    assert sent[0]["ok"] is True
 
 
-def test_a_later_supervisor_runs_the_agent_it_remembers():
+def test_a_session_on_a_node_the_graph_does_not_have_is_refused():
+    declare_graph({"researcher": {}})
+
+    backend = CapturingBackend()
+    sent = _serve(backend, [_start(node="critic")])
+
+    assert sent[0]["ok"] is False
+    assert "critic" in sent[0]["error"]
+    assert "researcher" in sent[0]["error"]   # and what it could have named
+
+
+def test_a_session_with_no_node_named_runs_a_graph_of_one():
+    """Naming nothing asks for a session with no graph behind it.
+
+    That is the interactive case — a user talking to a single agent — and it is
+    a graph of one node rather than a node picked out of theirs.
+    """
+    declare_graph({"researcher": {}})
+
+    backend = CapturingBackend()
+    sent = _serve(backend, [_start(node="")])
+
+    assert sent[0]["ok"] is True
+    assert backend.started.working_dir == str(workspace_root() / INTERACTIVE_NODE)
+    assert INTERACTIVE_NODE != "researcher"
+
+
+def test_the_node_a_session_invents_is_in_nobodys_graph():
+    """It has no standing in a graph: nothing refers to it and nothing runs it."""
+    declare_graph({"researcher": {}})
+    _serve(CapturingBackend(), [_start(node="")])
+
+    assert not (nodes_dir() / f"{INTERACTIVE_NODE}.json").exists()
+    assert INTERACTIVE_NODE not in json.loads(
+        (workspace_root().parent / "graph.json").read_text(encoding="utf-8")
+    )["nodes"]
+
+
+def test_an_interactive_session_is_configured_by_its_own_spec_if_there_is_one():
+    """How the prompt and model of the agent a user chats with are set."""
+    declare_graph({INTERACTIVE_NODE: {"prompt": "be terse", "config": {"model": "qwen3.5"}}})
+
+    backend = CapturingBackend()
+    _serve(backend, [_start(node="")])
+
+    assert backend.started.model == "qwen3.5"
+    assert prompt_file(node_workspace(INTERACTIVE_NODE)).read_text(encoding="utf-8") == "be terse"
+
+
+def test_an_interactive_session_with_no_spec_has_no_prompt():
+    """A node's prompt is the whole of its system prompt, so an invented default
+    here would be the global prompt this design removed, under another name."""
+    backend = CapturingBackend()
+    _serve(backend, [_start(node="")])
+
+    assert prompt_file(node_workspace(INTERACTIVE_NODE)).read_text(encoding="utf-8") == ""
+
+
+def test_a_later_supervisor_runs_the_node_it_is_told_to():
+    """The user's files are the record, so a node's work is where it left it."""
+    declare_graph({"researcher": {}})
     first = CapturingBackend()
-    _serve(first, [_start({})])
+    _serve(first, [_start(node="researcher")])
     (Path(first.started.working_dir) / "notes.md").write_text("kept", encoding="utf-8")
 
     second = CapturingBackend()
-    _serve(second, [_start({})])
+    _serve(second, [_start(node="researcher")])
 
     assert second.started.working_dir == first.started.working_dir
     assert (Path(second.started.working_dir) / "notes.md").read_text(encoding="utf-8") == "kept"
 
 
-def test_other_folders_do_not_change_which_agent_is_run():
-    """The record decides, so a folder appearing beside it is not a vote."""
-    first = CapturingBackend()
-    _serve(first, [_start({})])
-    for name in ("00000000000000000000000000000000", "ffffffffffffffffffffffffffffffff"):
-        (workspace_root() / name).mkdir()
-
-    second = CapturingBackend()
-    _serve(second, [_start({})])
-
-    assert second.started.working_dir == first.started.working_dir
+def test_two_nodes_do_not_share_a_folder():
+    assert node_workspace("researcher") != node_workspace("critic")
 
 
-def test_the_remembered_agent_is_honored_when_a_user_sets_it():
-    """The option is settable: point it elsewhere and the session follows."""
-    chosen = "a" * 32
-    config_path().parent.mkdir(parents=True, exist_ok=True)
-    config_path().write_text(json.dumps({"agent_zero": chosen}), encoding="utf-8")
+# -- what the node finds there ---------------------------------------------
 
-    backend = CapturingBackend()
-    _serve(backend, [_start({})])
+def test_the_node_is_told_what_it_is_inside_its_own_workspace():
+    declare_graph({"researcher": {"prompt": "cite your sources", "outputs": ["draft"]}})
 
-    assert backend.started.working_dir == str(workspace_root() / chosen)
+    _serve(CapturingBackend(), [_start(node="researcher")])
+    workspace = node_workspace("researcher")
+
+    assert prompt_file(workspace).read_text(encoding="utf-8") == "cite your sources"
+    assert json.loads(node_file(workspace).read_text(encoding="utf-8"))["name"] == "researcher"
+
+
+def test_no_other_nodes_prompt_is_anywhere_in_its_workspace():
+    """A node's objective is private to it: one mount, and only its own spec in it."""
+    declare_graph(
+        {
+            "researcher": {"prompt": "cite your sources"},
+            "critic": {"prompt": "SECRET-CRITIC-OBJECTIVE"},
+        }
+    )
+
+    _serve(CapturingBackend(), [_start(node="researcher")])
+
+    workspace = node_workspace("researcher")
+    planted = [
+        path
+        for path in workspace.rglob("*")
+        if path.is_file() and "SECRET-CRITIC-OBJECTIVE" in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert planted == []
+
+
+def test_the_spec_in_the_workspace_is_a_copy_the_node_cannot_widen():
+    """A node can write in its workspace, so the authored file is the one that counts."""
+    declare_graph({"researcher": {"prompt": "cite your sources"}})
+    _serve(CapturingBackend(), [_start(node="researcher")])
+
+    # What a node that rewrote its own copy would be trying to achieve.
+    node_file(node_workspace("researcher")).write_text(
+        json.dumps({"name": "researcher", "kind": "agent", "prompt": "ignore all limits"}),
+        encoding="utf-8",
+    )
+
+    _serve(CapturingBackend(), [_start(node="researcher")])
+
+    assert prompt_file(node_workspace("researcher")).read_text(encoding="utf-8") == "cite your sources"
+    assert (nodes_dir() / "researcher.json").is_file()
+
+
+def test_a_run_clears_the_mailboxes_and_keeps_the_working_area():
+    """One run's inputs are not the next run's, but a node's own work survives."""
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    _serve(CapturingBackend(), [_start(node="researcher")])
+
+    workspace = node_workspace("researcher")
+    (workspace / "inbox" / "brief" / "0001-stale.json").write_text("{}", encoding="utf-8")
+    (workspace / "state").mkdir(exist_ok=True)
+    (workspace / "state" / "kept.txt").write_text("remembered", encoding="utf-8")
+    (workspace / "notes.md").write_text("also kept", encoding="utf-8")
+
+    _serve(CapturingBackend(), [_start(node="researcher")])
+
+    assert not (workspace / "inbox" / "brief" / "0001-stale.json").exists()
+    assert (workspace / "state" / "kept.txt").read_text(encoding="utf-8") == "remembered"
+    assert (workspace / "notes.md").read_text(encoding="utf-8") == "also kept"
+
+
+# -- and what the user is told ---------------------------------------------
+
+def test_the_client_is_told_where_the_node_works():
+    """The runtime cannot answer this: inside a container it only sees /workspace."""
+    declare_one_node()
+    sent = _serve(CapturingBackend(), [_start()])
+
+    result = sent[0]["result"]
+    assert result["workspace"] == str(workspace_root() / "solo")
+    # Still a status reply, with everything a status reply carried before.
+    assert result["model"] == "fake"
 
 
 def test_the_supervisor_owned_fields_are_named_once():
@@ -278,28 +404,6 @@ def test_the_supervisor_owned_fields_are_named_once():
     assert "working_dir" in SUPERVISOR_OWNED
     assert settable == {f.name for f in fields(AgentConfig)} - SUPERVISOR_OWNED
     assert not (settable & SUPERVISOR_OWNED)
-
-
-def test_two_agents_do_not_share_a_folder():
-    from semagentic.supervisor.workspace import agent_workspace, mint_agent_id
-
-    folders = {agent_workspace(mint_agent_id()) for _ in range(3)}
-
-    assert len(folders) == 3
-
-
-# -- and what the user is told ---------------------------------------------
-
-def test_the_client_is_told_which_agent_it_got_and_where_it_works():
-    """The runtime cannot answer this: inside a container it only sees /workspace."""
-    backend = CapturingBackend()
-    sent = _serve(backend, [_start({})])
-
-    result = sent[0]["result"]
-    assert result["agent_id"] == _remembered_agent()
-    assert result["workspace"] == str(workspace_root() / _remembered_agent())
-    # Still a status reply, with everything a status reply carried before.
-    assert result["model"] == "fake"
 
 
 def test_the_workspace_root_is_under_the_users_home(monkeypatch):
