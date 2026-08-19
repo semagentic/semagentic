@@ -129,10 +129,12 @@ becomes one `ServerSideRemoteTransport` and one *attachment* to the session
 session resolved, the identity it minted and the overrides it accumulated are
 the session's, and every client that attaches sees the same one.
 
-**One session, several views in turn.** The gateway registers a single session
-(§1.5 defers concurrent per-agent grants), so two sessions at once would be one
-it correctly refuses. Holding one and attaching clients to it asks the gateway
-for nothing it cannot give, and asks no client to wait for another. See
+**One session, several views in turn.** The server holds one session and
+attaches clients to it, so no client waits for another. The limit is the shape
+of the server, not the gateway: that registry is keyed by session id and holds
+many at once, which is what a graph run's parallel nodes depend on. What §1.5
+defers is per-agent *grants* — which tools each caller may use, as opposed to
+which caller it is. See
 [A session outlives the clients watching it](#a-session-outlives-the-clients-watching-it)
 for what an attachment is and what happens when one goes.
 
@@ -985,7 +987,8 @@ semagentic/
   client/           talking to a supervisor
     client.py       SupervisorClient: the protocol, over whichever transport
   supervisor/       session lifecycle, launchers, gateway process, log writing
-    server.py       the session protocol, the accept loop, and stopping it
+    server.py       the process: the accept loop, the gateway it owns, stopping
+    session.py      one node's session: its runtime, transcript, and attachment
     backends.py     where a runtime runs: the three names, and the classes they build
     runner.py       scheduling a graph, and carrying data along its edges
     memory.py       supervisor.json: the settings this install runs with

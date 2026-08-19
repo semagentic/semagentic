@@ -8,13 +8,13 @@ from .backends import (
     SubprocessSandboxBackend,
     build_backend,
 )
+from .runner import mint_session_id, mint_session_token
 from .server import (
     Supervisor,
     main,
-    mint_session_id,
-    mint_session_token,
     serve_clients,
 )
+from .session import Session
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
     ClientSideLocalTransport,
@@ -38,6 +38,7 @@ __all__ = [
     "ServerSideWebSocketTransport",
     "SupervisorListener",
     "GatewayProcess",
+    "Session",
     "Supervisor",
     "Transport",
     "main",

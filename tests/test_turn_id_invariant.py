@@ -47,7 +47,7 @@ UNKNOWABLE = {
     ("semagentic/gateway/worker.py", "_serve_frame"),
     ("semagentic/gateway/worker.py", "main"),
     ("semagentic/runtime/__main__.py", "main"),
-    ("semagentic/supervisor/server.py", "_read_from"),
+    ("semagentic/supervisor/session.py", "_read_from"),
 }
 
 ALLOWED = BELONGS_TO_NO_TURN | UNKNOWABLE
