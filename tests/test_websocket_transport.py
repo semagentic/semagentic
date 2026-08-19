@@ -183,10 +183,10 @@ def test_a_browser_handshake_is_upgraded_and_carries_a_session():
         assert client.upgraded, client.status
         assert client.headers["sec-websocket-accept"] == accept_key(client.key)
 
-        client.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        client.send_json({"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}})
         started = client.read_json()
         assert started["ok"] is True
-        assert started["result"]["agent_id"]
+        assert started["result"]["workspace"].endswith("solo")
 
         client.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
         assert client.read_json()["event"] == {"type": "notice", "text": "turn"}
@@ -221,7 +221,7 @@ def test_a_client_that_says_goodbye_and_lingers_does_not_hold_the_session():
     try:
         client = BrowserLikeClient(listener.port, listener.token)
         assert client.upgraded
-        client.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        client.send_json({"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}})
         assert client.read_json()["ok"] is True
 
         client.send_json({"rid": 2, "method": "shutdown", "params": {}})
@@ -245,7 +245,7 @@ def test_a_line_client_is_still_served_on_the_same_port():
     try:
         sock = socket.create_connection(("127.0.0.1", listener.port), timeout=20)
         stream = sock.makefile("rw", encoding="utf-8")
-        stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+        stream.write('{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n')
         stream.flush()
         assert '"ok": true' in stream.readline()
         stream.write('{"rid": 2, "method": "shutdown", "params": {}}\n')
@@ -400,7 +400,7 @@ def test_the_page_is_served_while_a_session_is_running():
     try:
         # A client takes the session and holds it, as a chatting tab does.
         client = BrowserLikeClient(listener.port, listener.token)
-        client.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        client.send_json({"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}})
         assert client.read_json()["ok"] is True
 
         for target in ("/", "/app.css", "/app.js", "/markdown.js"):
@@ -426,7 +426,7 @@ def test_a_refusal_does_not_wait_for_a_session_either():
     listener, thread, _backend, _gateway, _served = _serving_listener()
     try:
         client = BrowserLikeClient(listener.port, listener.token)
-        client.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        client.send_json({"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}})
         assert client.read_json()["ok"] is True
 
         began = time.time()
@@ -465,7 +465,7 @@ def test_a_second_client_waits_unanswered_and_is_served_when_its_turn_comes():
     thread.start()
     try:
         first = BrowserLikeClient(listener.port, listener.token)
-        first.send_json({"rid": 1, "method": "start_session", "params": {"config": {}}})
+        first.send_json({"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}})
         assert first.read_json()["ok"] is True
 
         # The second one's handshake is read but deliberately not answered.

@@ -1,16 +1,13 @@
-"""The supervisor's own file: what it remembers, and what it configures.
+"""The supervisor's own file: what this install runs with.
 
-``~/.semagentic/memory/supervisor.json`` outlives every session and every agent.
-Two things live in it and they are resolved differently, which is what these
-tests hold down.
-
-``agent_zero`` is memory. It is read from the file and nowhere else: a variable
-in a shell must not be able to point a session at another agent's files.
-
-Everything else is configuration, and reaches its reader through the
+``~/.semagentic/memory/supervisor.json`` outlives every session and every node.
+Everything in it is configuration, and reaches its reader through the
 environment. That is what lets a setting cross a process boundary without the
 gateway or the runtime knowing this file exists, and it is why an explicit
 variable still wins: the file only fills in what nothing has set.
+
+There is nothing here to *remember*. Which node runs is the user's graph to say,
+per run, so this file carries settings and only settings.
 """
 
 from __future__ import annotations
@@ -154,36 +151,41 @@ def test_no_debug_variable_is_a_setting():
     assert [v for v in SETTINGS.values() if v.startswith("DEBUG_")] == []
 
 
-# -- memory ----------------------------------------------------------------
+# -- the file itself -------------------------------------------------------
 
 def test_a_malformed_file_does_not_stop_a_session(monkeypatch):
-    """It holds defaults and one id; a stray character must not be fatal."""
+    """It holds defaults; a stray character must not be fatal."""
     config_path().parent.mkdir(parents=True, exist_ok=True)
     config_path().write_text("{not json", encoding="utf-8")
     monkeypatch.delenv("AGENT_RUNTIME_IMAGE", raising=False)
 
     memory = SupervisorMemory.load()
 
-    assert memory.agent_zero is None
+    assert memory.data == {}
     memory.apply_to_environment()  # does not raise
 
 
 def test_saving_keeps_keys_this_version_does_not_know():
     """A newer version's key, or a user's note, must survive being rewritten."""
-    _write({"agent_zero": "a" * 32, "written_by_a_later_version": {"keep": True}})
+    _write({"log_output_type": "none", "written_by_a_later_version": {"keep": True}})
 
     memory = SupervisorMemory.load()
-    memory.agent_zero = "b" * 32
+    memory.data["log_output_type"] = "file"
     memory.save()
 
     on_disk = json.loads(config_path().read_text(encoding="utf-8"))
-    assert on_disk["agent_zero"] == "b" * 32
+    assert on_disk["log_output_type"] == "file"
     assert on_disk["written_by_a_later_version"] == {"keep": True}
 
 
-def test_the_remembered_agent_is_not_read_from_the_environment(monkeypatch):
-    """Memory, not configuration: no variable points a session at another agent."""
-    monkeypatch.setenv("AGENT_ZERO", "c" * 32)
-    _write({"agent_zero": "d" * 32})
+def test_nothing_here_says_which_node_runs():
+    """The removal is the point: a remembered agent was the last privileged node.
 
-    assert SupervisorMemory.load().agent_zero == "d" * 32
+    A supervisor that knew which node to start would be choosing one, and in a
+    graph no node is the one it would choose — the user's graph says, per run.
+    """
+    from semagentic.supervisor import server as server_mod
+
+    assert not hasattr(SupervisorMemory, "agent_zero")
+    assert "agent_zero" not in SETTINGS
+    assert not hasattr(server_mod.Supervisor, "agent_id")

@@ -66,6 +66,19 @@ class SandboxError(EigenError):
     recoverable = True
 
 
+class GraphError(EigenError):
+    """A graph, a node spec, or something travelling an edge is not usable.
+
+    Covers the authored files — a spec that is not JSON, an edge naming a port
+    no node has, a cycle — and the messages that move between nodes at run time.
+
+    Recoverable: these are the user's files, reported so they can be fixed and
+    the command run again. A supervisor that died on a mistyped port name would
+    make every authoring error a restart."""
+
+    recoverable = True
+
+
 class SecretStoreError(EigenError):
     """Raised when the OS keychain cannot be accessed.
 
@@ -110,6 +123,23 @@ class PeerGoneError(EigenError):
     reader does about that depends on which end it is: a client has lost its
     supervisor, while a supervisor serving many clients in turn has lost only
     this one and can go on to the next."""
+
+
+class ReportedError(EigenError):
+    """A process we created reported a failure it can continue from.
+
+    Carries that process's own message across the wire, like
+    :class:`FatalError`, and is the recoverable half of the same pair: a frame
+    saying ``fatal`` becomes one of those, and a frame that only says the
+    request failed becomes one of these.
+
+    It has to be its own type because recoverability is carried by the *class*,
+    and the class the far end raised does not cross a pipe — only its message
+    does. Raising a bare :class:`EigenError` here would silently reclassify
+    every recoverable failure as unrecoverable and tear down a supervisor over
+    a failed turn."""
+
+    recoverable = True
 
 
 class FatalError(EigenError):

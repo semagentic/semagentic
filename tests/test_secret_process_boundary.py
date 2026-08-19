@@ -138,9 +138,18 @@ def test_supervisor_process_never_loads_the_secret_store():
 
 
 def test_client_process_never_loads_the_secret_store():
+    """The protocol half of the seam pulls in nothing that reads a secret.
+
+    The client this project serves is the browser dashboard, which could not
+    load a Python secret store if it tried. What is checked here is the Python
+    end of the same seam — ``tests/supervisor_client.py``, which the suite
+    drives a real supervisor with — because a keychain import reaching it would
+    reach whatever grows from it.
+    """
     proc = _probe(
         "import sys\n"
-        "import semagentic.client.cli\n"
+        "sys.path.insert(0, 'tests')\n"
+        "import supervisor_client\n"
         "assert 'semagentic.secrets' not in sys.modules, "
         "'the client process loaded the secret store'\n"
     )

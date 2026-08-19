@@ -22,6 +22,7 @@ the way one a sender declares about itself can.
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import socket
@@ -29,7 +30,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from typing import IO, Optional
+from typing import IO, Dict, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
@@ -152,23 +153,51 @@ def _handle_http_request(payload: dict) -> dict:
 
 
 class _Sessions:
-    """The sessions this gateway will answer to.
+    """Which callers this gateway will spend the user's credentials for.
 
-    The gateway serves credentialed tools, so "who is asking" has to be a
-    question it can answer on its own rather than an assumption about who owns
-    the other end of the pipe. Today the supervisor is the only writer; once a
-    sandbox can open a socket to this process, this registry is the difference
-    between a tool call and anyone's tool call.
+    Every tool call this process accepts costs the user something real: a search
+    billed to their account, a page fetched with their token, a model request
+    they pay for. Those calls arrive over a TCP socket, and a socket says
+    nothing about who opened it — any process on the machine can connect to a
+    loopback port. So this class is what stands in place of knowing: a frame is
+    served only if it carries the id and the token of a session that was
+    registered here.
 
-    Deliberately one session at a time. Concurrent sessions arrive with
-    per-agent grants (architecture §1.5), which is a policy question this stage
-    does not answer — so it holds one and rejects the rest rather than
-    pretending to isolate them.
+    **How a session comes to be registered, and who may do it.** The two halves
+    arrive by different routes, and the split is what makes the check worth
+    anything:
+
+    * The **supervisor** registers one over the control pipe — the pipe it
+      created and is the only writer of. It mints the id and token itself, one
+      pair for each node it is about to start, and gives the token to that
+      node's sandbox in the frame that starts it. The token never goes in the
+      environment, so it appears neither in ``docker inspect`` nor in what
+      ``Bash`` reads from ``env``.
+    * The **sandbox** presents that pair on every tool frame it sends over the
+      socket, and can do nothing else with this registry: ``register_session``
+      is not in ``_TOOL_METHODS``, so a sandbox that can reach this process
+      still cannot issue itself a grant.
+
+    **Why this is a dict and not one session.** A graph run starts every node
+    whose dependencies are met, so several sandboxes are alive at the same time
+    and all of them call here. Were this a single id and token, the second node
+    to start would overwrite the first one's, and the first would begin failing
+    its tool calls part-way through its turn — with nothing in that node to
+    explain why. One entry per session is what lets nodes run concurrently at
+    all.
+
+    It is also what lets a node that has finished give up its own grant and
+    only its own: ``end`` is told which session ended, so the nodes still
+    working keep theirs.
+
+    **What it decides, and what it does not.** A token proves *which* session is
+    calling, and no more than that: every registered session may call every
+    tool. Per-agent grants (architecture §1.5) would be a rule about what each
+    caller may do, applied to the identity this registry establishes.
     """
 
     def __init__(self):
-        self.session_id: str | None = None
-        self.token: str | None = None
+        self._tokens: Dict[str, str] = {}
         # The pipe and every socket connection touch this from their own
         # threads, and a half-applied registration would authorize the wrong
         # caller.
@@ -180,22 +209,40 @@ class _Sessions:
         if not isinstance(token, str) or not token:
             raise GatewaySessionError("register_session requires a token")
         with self._lock:
-            self.session_id = session_id
-            self.token = token
+            self._tokens[session_id] = token
 
     def end(self, session_id) -> None:
         with self._lock:
-            if session_id != self.session_id:
+            if not isinstance(session_id, str) or session_id not in self._tokens:
                 raise GatewaySessionError("end_session for a session that is not registered")
-            self.session_id = None
-            self.token = None
+            del self._tokens[session_id]
+
+    def live(self) -> int:
+        with self._lock:
+            return len(self._tokens)
 
     def authorize(self, req: dict) -> None:
-        """Raise unless this frame carries the registered session's token."""
+        """Raise unless this frame carries a live session's own token.
+
+        Called on every frame off the socket, before anything is run, so this is
+        the point every credentialed call passes through.
+
+        The two refusals say the same thing on purpose. Which session exists and
+        which token belongs to it are both facts a caller is trying to guess at,
+        and answering "that session is real but the token is wrong" would
+        confirm half the guess.
+        """
         with self._lock:
-            if self.token is None:
+            if not self._tokens:
                 raise GatewaySessionError("no session is registered with the gateway")
-            if req.get("session_id") != self.session_id or req.get("token") != self.token:
+            session_id = req.get("session_id")
+            token = req.get("token")
+            known = self._tokens.get(session_id) if isinstance(session_id, str) else None
+            if known is None or not isinstance(token, str):
+                raise GatewaySessionError("session token is not valid for this gateway")
+            # Constant-time, so how long the refusal takes does not report how
+            # much of the token was right.
+            if not hmac.compare_digest(known, token):
                 raise GatewaySessionError("session token is not valid for this gateway")
 
 
@@ -397,7 +444,7 @@ def main() -> int:
 
         if method == "unlock":
             # The passphrase for a keychain file that is encrypted with it.
-            # Collected by the CLI, because that is the only process with a
+            # Collected by the client, because that is the only process with a
             # terminal to collect it on, and spent here, because this is the
             # only process that reads the keychain. It travels on this channel
             # rather than the socket for the same reason registration does:

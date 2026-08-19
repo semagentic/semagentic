@@ -1,18 +1,15 @@
-"""What the supervisor remembers between runs, and the settings it applies.
+"""The settings the supervisor applies, and the file they live in.
 
-One file, ``~/.semagentic/memory/supervisor.json``, holding both. It survives
-every session and every agent, because what it records is the install rather
-than a run of it:
+One file, ``~/.semagentic/memory/supervisor.json``. It survives every session
+and every node, because what it records is the install rather than a run of it:
+the image, the workspace root, the egress allowlist, each of which is also an
+environment variable. Distinct from a node's own config
+(:class:`~semagentic.config.AgentConfig`), which is per-session and goes to the
+runtime; a setting here is per-install and does not.
 
-* **Memory.** ``agent_zero`` is the agent this supervisor starts. It is written
-  the first time one is minted, which is what makes an agent outlive the
-  process that created it — an id nothing recorded cannot be found again, since
-  ids are minted unguessably and no id is special.
-* **Settings.** What the install runs with — the image, the workspace root, the
-  egress allowlist — each of which is also an environment variable. Distinct
-  from an agent's own config (:class:`~semagentic.config.AgentConfig`), which is
-  per-session and goes to the runtime; a setting here is per-install and does
-  not.
+There is nothing here to *remember*. Which node runs is not a fact about the
+install — the user's graph says it, per run — so this file holds settings and
+only settings.
 
 A setting reaches its reader through the environment: ``apply_to_environment``
 writes the recognized variables at a process's entry point, and the processes
@@ -23,13 +20,9 @@ Written, and also **unwritten**. A recognized variable the files do not set is
 removed from the environment, so the reader falls back to its compiled default
 rather than to whatever the shell that launched us happened to hold. This is the
 point of the mechanism, not a detail of it: a value inherited from a shell is an
-input nobody declared, and one of these decides whether the agent runs in a
+input nobody declared, and one of these decides whether a node runs in a
 container at all. Only two files may speak — this one, and ``.env.local`` in the
 directory the command was run from, which fills in what this one leaves unset.
-
-``agent_zero`` is not a setting and never travels this way. It is read from this
-file directly, so no variable anywhere can point a session at another agent's
-files.
 """
 
 from __future__ import annotations
@@ -40,17 +33,14 @@ from pathlib import Path
 from typing import Dict, Mapping, MutableMapping, Optional
 
 from ..gateway.bind import GATEWAY_BIND_ENV
+from ..home import HOME_ENV, semagentic_home  # noqa: F401  (re-exported)
 from ..runtime.errors import EigenError
 from ..startup_env import parse_env_file
 from .backends import BACKEND_ENV
 from .launcher import RUNTIME_SOURCE_ENV
 
-HOME_ENV = "SEMAGENTIC_HOME"
-_DEFAULT_HOME = ".semagentic"
 _MEMORY_DIR = "memory"
 _CONFIG_FILE = "supervisor.json"
-
-AGENT_ZERO_KEY = "agent_zero"
 
 # The file a project directory may use to fill in what the install file leaves
 # unset. It loses to the install file: a directory the user happened to run in
@@ -77,6 +67,7 @@ SETTINGS: Dict[str, str] = {
     "keyring_backend": "PYTHON_KEYRING_BACKEND",
     "log_output_type": "LOG_OUTPUT_TYPE",
     "log_path": "LOG_PATH",
+    "log_file": "LOG_FILE",
 }
 
 
@@ -91,14 +82,6 @@ RECOGNIZED = tuple(SETTINGS.values()) + (
 )
 
 
-def semagentic_home() -> Path:
-    """The folder this install keeps everything in."""
-    override = os.environ.get(HOME_ENV)
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / _DEFAULT_HOME
-
-
 def memory_dir() -> Path:
     return semagentic_home() / _MEMORY_DIR
 
@@ -108,7 +91,7 @@ def config_path() -> Path:
 
 
 class SupervisorMemory:
-    """The supervisor's own file: what it remembers, and the settings it applies."""
+    """The supervisor's own file: the settings this install runs with."""
 
     def __init__(self, data: Optional[Mapping] = None):
         # Kept whole. A key this version does not know is one a newer version
@@ -120,26 +103,15 @@ class SupervisorMemory:
         """Read the file, or start empty.
 
         An unreadable or malformed file is treated as absent rather than
-        fatal. What it holds are defaults and one id; refusing to start over a
-        stray character would make a session depend on a file the user may
-        never have opened.
+        fatal. What it holds are defaults; refusing to start over a stray
+        character would make every run depend on a file the user may never have
+        opened.
         """
         try:
             data = json.loads(config_path().read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return cls()
         return cls(data if isinstance(data, dict) else None)
-
-    # -- memory ------------------------------------------------------------
-
-    @property
-    def agent_zero(self) -> Optional[str]:
-        value = self.data.get(AGENT_ZERO_KEY)
-        return value.strip() if isinstance(value, str) and value.strip() else None
-
-    @agent_zero.setter
-    def agent_zero(self, agent_id: str) -> None:
-        self.data[AGENT_ZERO_KEY] = agent_id
 
     def save(self) -> None:
         path = config_path()

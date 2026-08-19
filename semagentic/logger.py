@@ -34,6 +34,8 @@ import sys
 import threading
 from typing import Any, Callable, Optional
 
+from .home import semagentic_home
+
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 _STATUS_SEND = "send"
 _STATUS_RECEIVE = "receive"
@@ -61,6 +63,18 @@ def _now_utc() -> str:
     """
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
+
+def now_stamp() -> str:
+    """This process's clock, in the shape the log is written in.
+
+    Public because the supervisor puts its own reading on the replies it
+    sends: a browser is on a machine of its own and stamps its half of the log
+    from a clock nobody disciplined against this one, so it is told what this
+    one says and shifts its entries onto it.
+    """
+    return _now_utc()
+
+
 def _parse_utc(s: str) -> datetime:
     return datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
 
@@ -80,16 +94,36 @@ def _to_pacific(s: str) -> datetime:
 _FILE_LOCK = threading.Lock()
 
 
-def _default_log_path() -> Path:
-    return Path.cwd() / "logs" / "log.jsonl"
+# Where the log goes, in two parts: the directory and the file in it. Two
+# variables rather than one path, so moving the log somewhere else and naming it
+# something else are separate decisions — a second install writing beside the
+# first needs only the name.
+LOG_DIR_ENV = "LOG_PATH"
+LOG_FILE_ENV = "LOG_FILE"
+_LOG_DIR = "logs"
+_DEFAULT_LOG_FILE = "log.jsonl"
+
+
+def _default_log_dir() -> Path:
+    """``<install>/logs``, so the log sits with everything else this install keeps.
+
+    Not the directory the process was started in: the supervisor writes the log
+    and can be started from anywhere — under a service manager, from a shell in
+    any folder — and a log that lands wherever that happened to be is a log
+    nobody can find twice.
+    """
+    return semagentic_home() / _LOG_DIR
 
 
 def process_log_path() -> Path:
-    raw = os.environ.get("LOG_PATH", "").strip()
-    if raw:
-        path = Path(raw)
-    else:
-        path = _default_log_path()
+    directory = os.environ.get(LOG_DIR_ENV, "").strip()
+    name = os.environ.get(LOG_FILE_ENV, "").strip()
+    # ``Path(name).name`` because this is a file name and not a path: a value
+    # with a directory in it — or an absolute one — would otherwise decide where
+    # the log goes, which is the other variable's business.
+    path = (Path(directory) if directory else _default_log_dir()) / (
+        Path(name).name if name else _DEFAULT_LOG_FILE
+    )
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:

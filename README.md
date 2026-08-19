@@ -14,7 +14,7 @@ The adversary is not another customer — it is the agent itself, behaving badly
 
 - **Python 3.9+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
-- **Docker**, or another Docker-compatible CLI, for the default `container` runtime backend. `--runtime-backend subprocess` needs none.
+- **Docker**, or another Docker-compatible CLI, for the default `container` runtime backend. `--backend subprocess` needs none.
 - **Linux or macOS.** On Windows, install inside a WSL2 distribution — see [Windows](docs/user/users.md#windows).
 - **A model to talk to** — an Anthropic or OpenAI API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
@@ -50,17 +50,39 @@ Then clear the values out of `.secrets.local`; nothing reads that file again. Se
 
 ## Usage
 
-Interactive REPL:
+Start the supervisor and open the URL it prints:
 
 ```bash
-python -m semagentic --model vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+python -m semagentic
 ```
 
-One-shot — run a single turn and exit:
-
-```bash
-python -m semagentic -m vllm/nvidia/Qwen3.6-35B-A3B-NVFP4 -p "list the python files here and summarize agent.py"
 ```
+supervisor listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=3e1bc62718c0d746...
+  press q to stop, or Ctrl-C
+```
+
+The page is the client. Pick a hosted or local model and chat — that chat is a
+graph of one agent node, run the same way any other is. See [The dashboard](docs/user/users.md#the-dashboard).
+
+A node has its own prompt, its own workspace and its own sandbox. Nodes are
+declared in `~/.semagentic/nodes/<name>.json` and wired together in
+`~/.semagentic/graph.json`:
+
+```json
+{
+  "edges": [
+    {"from": "researcher:draft", "to": "critic:draft"},
+    {"from": "researcher:draft", "to": "scorer:draft"}
+  ]
+}
+```
+
+A node is usually an agent; it can also be a python function or a single tool
+call. Nodes whose dependencies are met run at the same time, each in its own
+sandbox with its own grant; two edges out of one port is fan-out, giving both
+consumers the same thing to work on. What no edge carries away is the run's
+result. See [The graph](docs/user/users.md#the-graph).
 
 Models route to a provider by name prefix:
 
@@ -68,25 +90,9 @@ Models route to a provider by name prefix:
 - `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
-Both commands start a supervisor of their own. It also runs as a server on a loopback socket — `python -m semagentic.supervisor` — for a client on another machine to reach through an SSH tunnel; see [Running the supervisor as a server](docs/user/users.md#running-the-supervisor-as-a-server).
+The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
 
-That server serves a browser dashboard on the same port: open the tokenized URL it prints, pick a hosted or local model, and chat to the agent with the same slash commands as the REPL. See [The dashboard](docs/user/users.md#the-dashboard).
-
-Each agent works in a folder of its own, `~/.semagentic/workspace/<agent_id>`, and file tools are confined to it — not the directory you ran the command in. Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `--permissions auto` approves automatically, and `plan` refuses mutations entirely.
-
-### REPL commands
-
-```
-/help                 show help
-/model [id]           show or switch model (re-routes the provider)
-/provider             show the active provider and model
-/models               list models the active provider offers
-/tools                list registered tools
-/permissions [mode]   ask (approve mutations) / auto / plan (read-only)
-/history  /clear      inspect or reset conversation
-/quit, /exit          leave the REPL
-! <command>           run a shell command directly (no model round-trip)
-```
+Each node works in a folder of its own, `~/.semagentic/workspace/<name>`, and file tools are confined to it. Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `auto` approves automatically, and `plan` refuses mutations entirely.
 
 ## Documentation
 

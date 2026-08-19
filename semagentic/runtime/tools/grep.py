@@ -16,7 +16,7 @@ from ..workspace_path import WorkspacePath
 from . import Tool, req_str
 
 MAX_LINES = 500
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".semagentic", "target", ".venv"}
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", "target", ".venv"}
 
 
 class GrepTool(Tool):

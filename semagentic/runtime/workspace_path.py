@@ -2,8 +2,13 @@
 
 File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
 ``WorkspacePath.check`` so a tool can't read or write outside the workspace the
-supervisor gave this agent. The reserved ``.semagentic`` control directory is
-rejected for writes.
+supervisor gave this node.
+
+One directory inside the workspace is reserved: ``spec/``, which holds what the
+node *is* — the spec and prompt the supervisor wrote there for it to read. It is
+readable like anything else and rejected for writes, so a node does not rewrite
+its own objective while carrying it out. Everything else in the workspace,
+including its ``state/`` and its mailboxes, is ordinary.
 """
 
 from __future__ import annotations
@@ -13,7 +18,11 @@ from pathlib import Path
 
 from .errors import SandboxError
 
-RESERVED_DIR = ".semagentic"
+# The one directory in a workspace a file tool may read and not write. Its
+# layout is :mod:`semagentic.graph.layout`, which imports this name rather than
+# repeating it, so the guard and the layout cannot disagree about which
+# directory is meant.
+RESERVED_DIR = "spec"
 
 
 class WorkspacePath:

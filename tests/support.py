@@ -28,6 +28,62 @@ def declare_settings(**values) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def declare_graph(nodes: dict, edges=None, **graph) -> None:
+    """Write a graph and its node specs where the supervisor will read them.
+
+    Most of this suite drives a session, and a session is a node's — so a test
+    that wants one has to declare the node first, the same way a user does.
+    ``nodes`` maps a name to the spec's own keys; anything a node spec needs and
+    this leaves out is filled in with something runnable.
+    """
+    import json
+
+    from semagentic.supervisor.workspace import graph_file, nodes_dir, prompts_dir
+
+    nodes_dir().mkdir(parents=True, exist_ok=True)
+    prompts_dir().mkdir(parents=True, exist_ok=True)
+    for name, spec in nodes.items():
+        spec = dict(spec)
+        spec.setdefault("kind", "agent")
+        # A prompt is a file found by the node's name, never a key in the spec,
+        # so declaring one here writes the same pair a user would.
+        prompt = spec.pop("prompt", f"You are the {name} node." if spec["kind"] == "agent" else "")
+        if prompt:
+            (prompts_dir() / f"{name}.md").write_text(prompt, encoding="utf-8")
+        (nodes_dir() / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    graph_file().parent.mkdir(parents=True, exist_ok=True)
+    graph_file().write_text(
+        json.dumps({"nodes": sorted(nodes), "edges": edges or [], **graph}), encoding="utf-8"
+    )
+
+
+def declare_workspace(path, name: str = "solo", **spec):
+    """Make ``path`` a node's workspace, the way the supervisor does.
+
+    A runtime reads what it is from inside its own workspace, so a test that
+    starts one directly has to lay that out first — the folder alone is not a
+    workspace any more.
+    """
+    from semagentic.graph.layout import prepare_workspace
+    from semagentic.graph.spec import NodeSpec
+
+    spec.setdefault("kind", "agent")
+    prompt = spec.pop("prompt", f"You are the {name} node." if spec["kind"] == "agent" else "")
+    node = NodeSpec.from_dict(name, spec)
+    node.prompt = prompt
+    return prepare_workspace(path, node)
+
+
+ONE_NODE = "solo"
+
+
+def declare_one_node(**spec) -> str:
+    """The smallest graph there is: one node, no edges. Returns its name."""
+    declare_graph({ONE_NODE: spec})
+    return ONE_NODE
+
+
 SESSION_ID = "session-under-test"
 TOKEN = "token-under-test"
 

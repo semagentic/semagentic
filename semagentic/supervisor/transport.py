@@ -17,16 +17,13 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import queue
 import select
 import socket
-import subprocess
-import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import IO, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..logger import log_message
 from ..runtime.errors import EigenError, PeerGoneError, TransportError
@@ -85,10 +82,12 @@ _NOT_SERVED = (
     "It serves the dashboard at / and the client protocol over a WebSocket.\n"
 )
 
-# What a client is told when more are already waiting than this server holds.
+# What a client is told when more are arriving than this server will hold at
+# once. Not a queue for a session — connections are taken up as fast as they
+# are accepted — but a bound on how many may be waiting to be read at all.
 _TOO_MANY = (
-    "This supervisor already has as many clients waiting as it will hold.\n"
-    "It serves one session at a time; try again when one has finished.\n"
+    "This supervisor already has as many connections waiting as it will hold.\n"
+    "Try again in a moment.\n"
 )
 
 
@@ -150,6 +149,39 @@ def _is_log_frame(payload: dict) -> bool:
     tidy: logging a log frame would produce another one, without end.
     """
     return isinstance(payload, dict) and payload.get("method") == "log"
+
+
+def _is_replay(payload: dict) -> bool:
+    """Whether this frame is a session's transcript being handed to a client.
+
+    An ``attach`` reply carries the frames a session already sent, so a client
+    arriving partway through is caught up on what it missed. Those are a copy
+    of a record, not news.
+    """
+    if not isinstance(payload, dict):
+        return False
+    result = payload.get("result")
+    return isinstance(result, dict) and isinstance(result.get("events"), list)
+
+
+def is_unlogged(payload: dict) -> bool:
+    """Whether this frame is one the log does not record, and why there are two.
+
+    Logging happens where a frame crosses a process boundary, so this is the
+    level that decides — the writer below is told what to record and knows
+    nothing about which frames these are.
+
+    A **log frame** must not be logged or the entry would produce another one,
+    without end. A **replay** must not be logged because it is a copy of a
+    session's transcript: every frame in it was logged when it was first sent,
+    so writing it again puts that session in a second time, and again on the
+    next attach — a log that grows with how often a session is reattached to
+    rather than with what happened in it.
+
+    Both are asked on the way out and on the way in, so neither end records
+    what the other declined to.
+    """
+    return _is_log_frame(payload) or _is_replay(payload)
 
 
 def parse_address(text: str) -> Tuple[str, int]:
@@ -276,141 +308,6 @@ class Transport(ABC):
         return "supervisor exited unexpectedly"
 
 
-class ClientSideLocalTransport(Transport):
-    """Client-side transport that launches a local supervisor subprocess."""
-
-    def __init__(self, backend: str, cwd: Optional[str] = None):
-        self.backend = backend
-        self.cwd = cwd
-        self._proc: Optional[subprocess.Popen] = None
-
-    @property
-    def process(self) -> Optional[subprocess.Popen]:
-        return self._proc
-
-    def open(self) -> None:
-        if self.is_open():
-            return
-
-        cmd = [sys.executable, "-m", "semagentic.supervisor", "--stdio", "--backend", self.backend]
-        try:
-            self._proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=None,
-                text=True,
-                bufsize=1,
-                # Where the user is, which is where its log file goes. Not
-                # the agent's workspace: that is a folder the supervisor hands
-                # out, and it does not exist yet when this starts.
-                cwd=self.cwd or os.getcwd(),
-            )
-        except OSError as e:
-            raise EigenError(f"failed to start supervisor: {e}")
-
-    def is_open(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
-
-    def send(self, payload: dict) -> None:
-        if self._proc is None or self._proc.stdin is None:
-            raise EigenError("supervisor transport is not connected")
-        try:
-            if not _is_log_frame(payload):
-                log_message("cli", "super", payload, "send")
-            self._proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
-            self._proc.stdin.flush()
-        except OSError as e:
-            raise EigenError(f"failed to write supervisor request: {e}")
-
-    def receive(self) -> Optional[dict]:
-        if self._proc is None or self._proc.stdout is None:
-            raise EigenError("supervisor transport is not connected")
-        line = self._proc.stdout.readline()
-        if not line:
-            return None
-        try:
-            payload = json.loads(line)
-            log_message("super", "cli", payload, "receive")
-            return payload
-        except json.JSONDecodeError as e:
-            raise TransportError(f"invalid supervisor response: {e}")
-
-    def disconnect_reason(self) -> str:
-        code = self._proc.poll() if self._proc is not None else None
-        return f"supervisor exited unexpectedly (exit={code})"
-
-    def close(self) -> None:
-        """Let the supervisor finish before signalling it.
-
-        By the time this runs the supervisor has already answered ``shutdown``
-        and is working through its own teardown — stopping the runtime, telling
-        the gateway to stop and reading its reply, draining both children's
-        logs. Terminating on the strength of that answer arrives in the middle
-        of all of it, and the work it interrupts is exactly the part that
-        records how the session ended.
-
-        So wait for the exit first. Signalling stays as the backstop for a
-        supervisor that is wedged rather than busy.
-        """
-        if self._proc is None:
-            return
-        proc = self._proc
-        self._proc = None
-        if proc.poll() is None:
-            # Closed before the wait, not after: the supervisor reads on to
-            # end-of-file to collect the entries queued above, and this is the
-            # end. Waiting first would leave both sides waiting on each other.
-            try:
-                if proc.stdin is not None:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=SUPERVISOR_EXIT_GRACE)
-            except subprocess.TimeoutExpired:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=2)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-
-
-class ServerSideLocalTransport(Transport):
-    """Supervisor-side JSONL transport over stdin/stdout."""
-
-    def __init__(self, reader: Optional[IO[str]] = None, writer: Optional[IO[str]] = None):
-        self.reader = reader or sys.stdin
-        self.writer = writer or sys.stdout
-
-    def open(self) -> None:
-        return None
-
-    def is_open(self) -> bool:
-        return True
-
-    def send(self, payload: dict) -> None:
-        log_message("super", "cli", payload, "send")
-        self.writer.write(json.dumps(payload, ensure_ascii=True) + "\n")
-        self.writer.flush()
-
-    def receive(self) -> Optional[dict]:
-        raw = self.reader.readline()
-        if not raw:
-            return None
-        try:
-            payload = json.loads(raw)
-            if not _is_log_frame(payload):
-                log_message("cli", "super", payload, "receive")
-            return payload
-        except json.JSONDecodeError as e:
-            raise TransportError(f"invalid JSON request: {e}")
-
-    def close(self) -> None:
-        return None
 
 
 class _SocketTransport(Transport):
@@ -460,7 +357,7 @@ class _SocketTransport(Transport):
 
     def _encode(self, payload: dict) -> str:
         """The text of one outgoing message, recorded on its way out."""
-        if not _is_log_frame(payload):
+        if not is_unlogged(payload):
             log_message(self.near, self.far, payload, "send")
         return json.dumps(payload, ensure_ascii=True)
 
@@ -470,7 +367,7 @@ class _SocketTransport(Transport):
             payload = json.loads(text)
         except json.JSONDecodeError as e:
             raise TransportError(f"invalid JSON from the {self.peer}: {e}")
-        if not _is_log_frame(payload):
+        if not is_unlogged(payload):
             log_message(self.far, self.near, payload, "receive")
         return payload
 
@@ -695,14 +592,15 @@ class ServerSideWebSocketTransport(_SocketTransport):
 
 
 class SupervisorListener:
-    """The socket clients connect to, and one served connection at a time.
+    """The socket clients connect to.
 
     Install-lifetime, like the gateway (architecture §3.4): it is bound before
     any client exists and stays bound as clients come and go. Each accepted
-    connection becomes one transport for one supervisor session, and the next
-    client waits its turn until that session ends — the gateway registers one
-    session at a time, so serving two clients at once would be a second session
-    it would correctly refuse.
+    connection becomes one transport, which its caller attaches to the session
+    it is serving. No connection waits here for a session to be free — a
+    session takes attachments as they arrive — so what bounds the queue below
+    is how many connections may be waiting to be *read*, not how many clients
+    may be served.
 
     **Two kinds of client arrive here**, and the first bytes say which. A
     browser opens with an HTTP request line and is upgraded to a WebSocket; a
@@ -710,23 +608,21 @@ class SupervisorListener:
     can tell the difference afterwards.
 
     **Answering the door is not serving a session, and the two are separated
-    here.** A session lasts as long as somebody is chatting; the page's files
-    are four small requests that must be answered whenever they are asked for.
-    Doing both on one thread meant a stylesheet waiting behind an hour-long
-    chat — the caller only returns to :meth:`accept` between sessions — so a
-    reload during a session hung until that session ended.
+    here.** A connection to a session lasts as long as that client cares to
+    stay; the page's files are four small requests that must be answered
+    whenever they are asked for. On one thread a stylesheet would wait behind
+    an hour-long chat, and a reload would hang for as long as that chat lasted.
 
     So a **doorman thread** runs for the life of this listener and answers
     everything that is not a session: the dashboard's files, a request for a
     path that is not one, a handshake with no token or a foreign origin. What
     it does *not* do is answer a connection that will become a session. Those
-    it puts on a queue, unanswered, for :meth:`accept` to take one at a time.
+    it puts on a queue, unanswered, for :meth:`accept` to hand on.
 
     The handshake stays with :meth:`accept` deliberately. Completing it in the
-    doorman would tell a second browser it was connected and then leave it in
-    silence; leaving it undone keeps that tab reporting "connecting" until the
-    supervisor is genuinely ready, which is what waiting for a turn should look
-    like.
+    doorman would tell a browser it was connected before anything was reading
+    it; leaving it undone keeps that tab reporting "connecting" until the
+    supervisor is genuinely ready for it.
 
     The bind address must be loopback, and a browser is the reason that is no
     longer the whole story. Loopback keeps other *machines* out, which an SSH
@@ -791,17 +687,17 @@ class SupervisorListener:
         return f"http://{host}:{self.port}/?token={self.token}"
 
     def accept(self) -> Optional[Transport]:
-        """Take the next client whose turn it is, and answer it.
+        """Take the next connection that is going to be a session's, and answer it.
 
         ``None`` once the listener is closed. Everything that is not a session
         was answered by the doorman before this was ever called, so what
-        arrives here is only ever a client waiting to be served — and the wait
-        is this queue rather than the kernel's backlog.
+        arrives here is only ever a client to be attached — and it waits on
+        this queue rather than in the kernel's backlog.
 
-        The handshake happens here, at the moment the session actually begins.
-        A connection whose browser gave up while it waited is dropped instead:
-        it would otherwise become a session that starts and ends in the same
-        breath, with a whole supervisor built to discover it.
+        The handshake happens here, at the moment the connection becomes one
+        somebody is reading. A connection whose browser gave up first is
+        dropped instead: it would otherwise be handshaken and attached in the
+        same breath as it was found to be gone.
         """
         while not self._closed:
             try:

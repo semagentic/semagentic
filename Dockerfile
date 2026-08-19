@@ -21,18 +21,22 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# The four top-level modules a runtime process loads, and nothing else:
+# `config` for the session's knobs, `logger` for the entries it streams to its
+# parent, `home` for where this install keeps things, and `__init__` for the
+# package itself.
 COPY semagentic/__init__.py \
      semagentic/config.py \
+     semagentic/home.py \
      semagentic/logger.py \
-     semagentic/prompts.py \
      /app/semagentic/
-COPY semagentic/runtime/ /app/semagentic/runtime/
 
-# `prompts.py` opens this file at run time instead of importing it, so nothing
-# that traces imports will report it as needed. Leaving it out builds a working
-# image that fails with FileNotFoundError on the first session. It is the same
-# file `[tool.setuptools.package-data]` has to name for the wheel.
-COPY semagentic/default_prompts/ /app/semagentic/default_prompts/
+# What a node is, what travels an edge, and where it sits in a workspace. Shared
+# with the supervisor, which is why it is its own package rather than part of
+# either side.
+COPY semagentic/graph/ /app/semagentic/graph/
+
+COPY semagentic/runtime/ /app/semagentic/runtime/
 
 # The directory the supervisor bind-mounts the user's folder onto. Created
 # empty here so that an image run without that mount has an empty directory to

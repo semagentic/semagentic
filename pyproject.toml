@@ -22,13 +22,13 @@ dependencies = [
 ]
 
 [project.scripts]
-semagentic = "semagentic.client.cli:main"
+semagentic = "semagentic.supervisor.server:main"
 
 [tool.setuptools]
 packages = [
 	"semagentic",
-	"semagentic.client",
 	"semagentic.gateway",
+	"semagentic.graph",
 	"semagentic.runtime",
 	"semagentic.runtime.providers",
 	"semagentic.runtime.tools",
@@ -37,7 +37,6 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-semagentic = ["default_prompts/*.md"]
 # The dashboard's own files, which are the whole of what it serves. Not
 # optional: without them the supervisor's client port answers a browser with a
 # 404 instead of a page.

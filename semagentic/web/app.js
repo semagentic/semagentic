@@ -39,11 +39,10 @@ const PROVIDERS = {
 // that will never open is not.
 const UNLOCK_ATTEMPTS = 3;
 
-// How long a connection may be opening before the page says why it might be.
-// The supervisor serves one session at a time and holds the next in a queue,
-// unanswered, until the current one ends — so a connect that has not opened is
-// usually a turn somewhere else still running, and saying nothing about it
-// looks exactly like a hang.
+// How long a connection may be opening before the page says it is still trying.
+// Nothing queues a connection here, so a handshake this slow is a supervisor
+// that is slow to reach rather than one busy with somebody else — but saying
+// nothing at all looks exactly like a hang.
 const CONNECT_HINT_MS = 2500;
 
 const HELP = [
@@ -58,6 +57,48 @@ const HELP = [
   "/quit, /exit          end the session",
 ].join("\n");
 
+/** How far this page's clock sits behind the supervisor's, in milliseconds.
+ *
+ * Zero until the first reply carries the supervisor's reading of its own
+ * clock, and zero for good against a supervisor that sends none — an
+ * unadjusted stamp is what the log held before, and a page that cannot say
+ * what time it is must still be able to say what happened.
+ */
+let clockOffsetMs = 0;
+
+/** This machine's clock, in epoch milliseconds, as finely as it reads.
+ *
+ * `Date.now()` is whole milliseconds, and rounding a hop's arrival *down* by
+ * up to 999µs is enough to record it as having arrived before it was sent —
+ * the frames that cross this seam in well under a millisecond are exactly the
+ * ones it mislabels. `performance.now()` is sub-millisecond and measured from
+ * `timeOrigin`, so the two together are the same instant with the precision
+ * the log is written in. How fine it really is depends on the browser, which
+ * coarsens these deliberately; what matters is that it is no longer coarser
+ * than the hop being measured.
+ */
+function nowMs() {
+  return (typeof performance !== "undefined" && performance.timeOrigin)
+    ? performance.timeOrigin + performance.now()
+    : Date.now();
+}
+
+/** One `logStamp`-shaped timestamp back into epoch milliseconds.
+ *
+ * `Date.parse` is not asked to read the fraction: the format has microsecond
+ * places and the standard one has three, so what an engine does with the extra
+ * digits is its own business. Splitting at the point keeps the reading as fine
+ * as the stamp is.
+ */
+function parseLogStamp(text) {
+  if (typeof text !== "string") return NaN;
+  const dot = text.lastIndexOf(".");
+  if (dot < 0) return Date.parse(`${text}Z`);
+  const seconds = Date.parse(`${text.slice(0, dot)}Z`);
+  const micros = Number(text.slice(dot + 1).padEnd(6, "0").slice(0, 6));
+  return seconds + micros / 1000;
+}
+
 /** The moment an entry was observed, in the shape the log is written in.
  *
  * UTC with microsecond places and no suffix, which is what
@@ -67,22 +108,13 @@ const HELP = [
  * subtract a timezone-aware timestamp from a naive one — a trailing `Z` here
  * would pair the rows and then report no latency for any of them.
  *
- * A browser reached through an SSH tunnel is a different machine, so these
- * numbers are only as good as the two clocks agreeing. The terminal client
- * has the same property when it is not on the host.
+ * Dated in the supervisor's time rather than this machine's. A browser is its
+ * own machine whenever the supervisor is not on this one, and two machines
+ * agree only as well as whatever disciplines their clocks — so `_observeClock`
+ * measures the difference off each reply and every stamp carries it.
  */
 function logStamp() {
-  // `Date.now()` is whole milliseconds, and rounding a hop's arrival *down* by
-  // up to 999µs is enough to record it as having arrived before it was sent —
-  // the frames that cross this seam in well under a millisecond are exactly
-  // the ones it mislabels. `performance.now()` is sub-millisecond and measured
-  // from `timeOrigin`, so the two together are the same instant with the
-  // precision the log is written in. How fine it really is depends on the
-  // browser, which coarsens these deliberately; what matters is that it is no
-  // longer coarser than the hop being measured.
-  const epochMs = (typeof performance !== "undefined" && performance.timeOrigin)
-    ? performance.timeOrigin + performance.now()
-    : Date.now();
+  const epochMs = nowMs() + clockOffsetMs;
   const whole = Math.floor(epochMs);
   const micros = Math.min(999, Math.round((epochMs - whole) * 1000));
   // ...T02:10:08.796Z -> ...T02:10:08.796123
@@ -100,12 +132,27 @@ class ProtocolError extends Error {
 
 /* -- the connection ------------------------------------------------------ */
 
+/** Whether this frame is one the log does not record. Two reasons, as on the
+ * supervisor side (`transport.is_unlogged`, which decides the same for the
+ * frames it writes).
+ *
+ * A **log frame** would produce another one, without end. A **replay** — the
+ * result of `attach` — is a copy of a session's transcript: every frame in it
+ * was logged when it was first sent, so recording it again writes that session
+ * in a second time, and again on the next attach.
+ */
+function isUnlogged(payload) {
+  if (!payload) return true;
+  if (payload.method === "log") return true;
+  return Boolean(payload.result && Array.isArray(payload.result.events));
+}
+
 /** One WebSocket, and the request/response and streaming rules over it.
  *
- * A session's life is this connection's life. The supervisor answers
- * `shutdown` and then stops serving this client, so ending a session and
- * closing the socket are the same act — and starting the next one opens a new
- * socket, which is what the listener is waiting to accept.
+ * This connection is a view of a session, not the session itself. The session
+ * is the supervisor's and outlives any page watching it, so closing this socket
+ * detaches and nothing more; opening one again attaches to whatever is still
+ * running there. Ending a session is a separate act, and `shutdown` is it.
  */
 class Connection {
   constructor(url) {
@@ -117,7 +164,9 @@ class Connection {
     this.ignored = new Set();   // rids whose result is not awaited
     this.onShutdown = () => {};
     this.onClose = () => {};
+    this.onDetached = () => {};  // another page took this session over
     this.onWaiting = () => {};  // still opening after CONNECT_HINT_MS
+    this.bestTrip = null;       // narrowest round trip seen, for the clock offset
   }
 
   open() {
@@ -130,10 +179,9 @@ class Connection {
         return;
       }
       this.socket = socket;
-      // A handshake the supervisor has read but not answered means it is busy
-      // with another session, and this connection is in its queue. Nothing
-      // distinguishes that from a slow one, so it is reported as what it most
-      // likely is once it has taken longer than opening ever should.
+      // Nothing holds a handshake waiting for a session, so one that has not
+      // opened by now is a supervisor that is slow to reach. Said out loud
+      // because silence for this long is indistinguishable from a hang.
       const slow = setTimeout(() => this.onWaiting(), CONNECT_HINT_MS);
       socket.onopen = () => {
         clearTimeout(slow);
@@ -210,7 +258,7 @@ class Connection {
    * that already happened, so failing to file it must not fail the thing.
    */
   _record(status, payload) {
-    if (!payload || payload.method === "log") return;
+    if (isUnlogged(payload)) return;
     const entry = {
       time: logStamp(),
       status,
@@ -229,7 +277,8 @@ class Connection {
   request(method, params) {
     return new Promise((resolve, reject) => {
       const rid = ++this.nextRid;
-      this.pending.set(rid, { resolve, reject });
+      // When it went out, for the reply's reading of the supervisor's clock.
+      this.pending.set(rid, { resolve, reject, sentAt: nowMs() });
       try {
         this._send({ rid, method, params: params || {} });
       } catch (e) {
@@ -239,11 +288,50 @@ class Connection {
     });
   }
 
+  /** Take one reply's `now` as a reading of the supervisor's clock.
+   *
+   * The supervisor writes the log, so its clock is the one every entry has to
+   * be dated in. This page reports its own half of each hop from whatever its
+   * machine believes the time to be, which is only as close to the
+   * supervisor's as whatever disciplines the two clocks. A second of
+   * disagreement is ordinary between a desktop and a server, and it is enough
+   * to have every streamed event recorded as arriving before it was sent.
+   *
+   * The offset is the usual round-trip estimate: the supervisor's reading,
+   * less the midpoint of the two this page took either side of it. That
+   * assumes the trip took the same time in both directions, so it is wrong by
+   * at most half the round trip — milliseconds, against the seconds it exists
+   * to remove, and within what `log_to_csv`'s skew tolerance already absorbs.
+   *
+   * Every reply is a reading, and the narrowest round trip wins: one that
+   * lands on a garbage collection, or answers a turn that ran for a minute,
+   * reports that delay as a difference between clocks. Kept per connection, so
+   * reopening the page measures again rather than trusting a reading whose
+   * machine may have been asleep since.
+   */
+  _observeClock(sentAt, stamp) {
+    const theirs = parseLogStamp(stamp);
+    if (!Number.isFinite(theirs)) return;
+    // One reading of this clock for both halves of the estimate, so the round
+    // trip and the midpoint describe the same trip.
+    const arrived = nowMs();
+    const roundTrip = arrived - sentAt;
+    if (this.bestTrip !== null && roundTrip >= this.bestTrip) return;
+    this.bestTrip = roundTrip;
+    // Adjusted only by more than the measurement can resolve. The estimate is
+    // wrong by up to half the round trip, so an offset smaller than that is
+    // two clocks that already agree as closely as this can tell — and shifting
+    // them by the noise would put a page served from the supervisor's own host
+    // *further* out than leaving it alone.
+    const offset = theirs - (sentAt + arrived) / 2;
+    clockOffsetMs = Math.abs(offset) > roundTrip / 2 ? offset : 0;
+  }
+
   /** A turn: events until the result frame that ends it. */
   runTurn(prompt, onEvent) {
     return new Promise((resolve, reject) => {
       const rid = ++this.nextRid;
-      this.turn = { rid, onEvent, resolve, reject };
+      this.turn = { rid, onEvent, resolve, reject, sentAt: nowMs() };
       try {
         this._send({ rid, method: "run_turn", params: { prompt } });
       } catch (e) {
@@ -253,17 +341,19 @@ class Connection {
     });
   }
 
-  /** Ask the supervisor to end this session, without waiting to hear back.
+  /** Leave, without ending the session this page was watching.
    *
-   * For the one moment there is no waiting left to do: a tab being closed. A
-   * client that simply vanishes is handled — the supervisor discovers it on
-   * the next write and ends the session — but saying so lets it end cleanly
-   * and be ready for the next client instead.
+   * Closing a tab says nothing about the work: the session belongs to the
+   * supervisor, and this page is one view of it. Dropping the socket is the
+   * whole of leaving — the supervisor reads the end of it, detaches, and keeps
+   * the runtime, the history and any turn still running for whoever opens the
+   * page next. Ending a session is a thing the user asks for, and `endSession`
+   * is where that is asked.
    */
   sayGoodbye() {
     if (!this.isOpen()) return;
     try {
-      this._send({ rid: ++this.nextRid, method: "shutdown", params: {} });
+      this.socket.close();
     } catch (e) {
       /* going anyway */
     }
@@ -289,10 +379,25 @@ class Connection {
       return;
     }
 
+    if (msg.type === "result" && typeof msg.now === "string") {
+      const waiting = this.pending.get(msg.rid)
+        || (this.turn && this.turn.rid === msg.rid ? this.turn : null);
+      if (waiting) this._observeClock(waiting.sentAt, msg.now);
+    }
+
+    // After the reading above, so this end's record of the frame that carried
+    // it is already dated in the supervisor's time.
     this._record("receive", msg);
 
     if (msg.type === "shutdown") {
       this.onShutdown(msg.reason || "the supervisor is stopping");
+      return;
+    }
+
+    if (msg.type === "detached") {
+      // The session is still running; this page is simply no longer the one
+      // watching it, because another was opened on the same supervisor.
+      this.onDetached(msg.reason || "another client attached to this session");
       return;
     }
 
@@ -381,7 +486,7 @@ function setFacts(status) {
     ["model", status.model],
     ["provider", status.provider_kind],
     ["permissions", status.permissions],
-    ["agent", status.agent_id],
+    ["node", status.node],
     ["workspace", status.workspace],
   ];
   for (const [key, value] of pairs) {
@@ -464,6 +569,7 @@ class TurnView {
       case "thinking_chunk": return this._chunk("thinkingNode", "thinking", ev.text);
       case "tool_call":     return this._toolCall(ev);
       case "tool_result":   return this._toolResult(ev);
+      case "prompt":        return this._plain(ev.text || "", "user");
       case "notice":        return this._plain("! " + (ev.text || ""), "system note");
       case "turn_done":     return this._done(ev);
       case "approval_request": return this._approval(ev);
@@ -635,9 +741,42 @@ function tokenFromUrl() {
   return new URLSearchParams(window.location.search).get("token") || "";
 }
 
+/** Which node this page is a session on, when it is a particular one.
+ *
+ * Read from the URL the same way the token is, and optional: naming nothing
+ * asks for a session with no graph behind it, which the supervisor runs as a
+ * graph of one node. That is what this page is by default — a chat with a
+ * single agent — and ?node=<name> is how it attaches to a node of a real graph
+ * instead.
+ */
+function nodeFromUrl() {
+  return new URLSearchParams(window.location.search).get("node") || "";
+}
+
 function socketUrl() {
   const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${scheme}//${window.location.host}/?token=${encodeURIComponent(tokenFromUrl())}`;
+}
+
+/** Draw what a session did before this page was watching it.
+ *
+ * The supervisor keeps the record because the session outlives the pages that
+ * watch it, so a page opened after the fact is caught up from that rather than
+ * starting blank. The frames are the ones it sent, so they are drawn by the
+ * same `TurnView` that draws them live — one per turn, because a view holds the
+ * open answer node of the turn it is drawing.
+ */
+function replayInto(frames) {
+  let view = null;
+  let rid = null;
+  for (const frame of frames) {
+    if (!frame || frame.type !== "event") continue;
+    if (view === null || frame.rid !== rid) {
+      view = new TurnView();
+      rid = frame.rid;
+    }
+    view.handle(frame.event || {});
+  }
 }
 
 /** The pane, with no session behind it.
@@ -721,10 +860,17 @@ async function startSession() {
   const conn = new Connection(socketUrl());
   session.conn = conn;
   conn.onWaiting = () => {
-    setState("working", "waiting for a turn");
+    // Nothing is queued any more — a session accepts whoever opens the page,
+    // and a slow handshake is only ever slow.
+    setState("working", "connecting");
+  };
+  conn.onDetached = (reason) => {
+    say(reason, "system note");
+    session.conn = null;
+    showIdle("detached");
     setupError(
-      "The supervisor is serving another session. This one starts as soon as " +
-      "that one finishes — leave this page open, or press Stop there."
+      "This page was detached because the session was opened somewhere else. " +
+      "The session is still running there; press Start session to take it back."
     );
   };
   conn.onShutdown = (reason) => {
@@ -749,15 +895,35 @@ async function startSession() {
     setupError("");
     await unlockIfNeeded(conn);
 
-    setState("working", "starting session");
-    const status = await conn.request("start_session", {
-      config: { model: ui.model.value.trim(), permissions: ui.permissions.value },
-    });
-    session.status = status;
+    // Asked first, because the supervisor may already be running the session
+    // this page is for. A tab that was closed left its session behind, so the
+    // ordinary case on reopening is to take that one up rather than to ask for
+    // a second one.
+    setState("working", "attaching");
+    const caughtUp = await conn.request("attach", { after: 0 });
 
+    let status;
     ui.transcript.textContent = "";
-    showLive(status);
-    say(`session started · ${status.model} · ${status.provider_kind}\ntype /help for commands`, "system");
+    if (caughtUp.started) {
+      replayInto(caughtUp.events || []);
+      status = await conn.request("status", {});
+      session.status = status;
+      showLive(status);
+      say(
+        `reattached · ${status.node || nodeFromUrl()} · ${status.model} · ${status.provider_kind}\n` +
+        `everything above happened while this page was closed`,
+        "system"
+      );
+    } else {
+      setState("working", "starting session");
+      status = await conn.request("start_session", {
+        node: nodeFromUrl(),
+        config: { model: ui.model.value.trim(), permissions: ui.permissions.value },
+      });
+      session.status = status;
+      showLive(status);
+      say(`session started · ${status.node || nodeFromUrl()} · ${status.model} · ${status.provider_kind}\ntype /help for commands`, "system");
+    }
     ui.input.focus();
   } catch (e) {
     conn.close();
@@ -809,12 +975,9 @@ function askForPassphrase() {
  * the store and has no terminal to ask on, so the client asks and forwards.
  * This page keeps no copy — the field is cleared the moment it is read.
  *
- * **Asked and answered on the connection already open.** Closing it to go and
- * collect a passphrase would end the session before it began: the supervisor
- * serves one client at a time and stops the gateway behind it, so coming back
- * means a whole new connection, a new gateway, and a server that has to still
- * be there to accept it. There is nothing to gain for that — the connection is
- * good, and `unlock` is a verb it already speaks.
+ * **Asked and answered on the connection already open.** Dropping it to go and
+ * collect a passphrase would mean reconnecting and attaching again for no
+ * reason: the connection is good, and `unlock` is a verb it already speaks.
  */
 async function unlockIfNeeded(conn) {
   const { needed } = await conn.request("needs_unlock", {});

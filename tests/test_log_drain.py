@@ -122,8 +122,8 @@ def test_gateway_entries_reach_the_supervisors_log(monkeypatch, tmp_path):
     file. Its entries appear in the parent's log all the same, which is the
     whole claim: one writer, every process's entries.
     """
-    log_path = tmp_path / "ipc.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(log_path))
+    log_path = tmp_path / "log.jsonl"
+    monkeypatch.setenv("LOG_PATH", str(tmp_path))
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
 
     link = GatewayProcess()
@@ -154,7 +154,7 @@ def test_the_gateway_child_never_writes_the_log_itself(monkeypatch, tmp_path):
     The child inherits the environment saying "file" and still streams, because
     where the install's log goes is one decision made in one process.
     """
-    log_path = tmp_path / "child.jsonl"
+    log_path = tmp_path / "log.jsonl"
 
     proc = subprocess.run(
         [sys.executable, "-m", "semagentic.gateway.worker"],
@@ -163,7 +163,7 @@ def test_the_gateway_child_never_writes_the_log_itself(monkeypatch, tmp_path):
         text=True,
         env={
             **{k: v for k, v in __import__("os").environ.items()},
-            "LOG_PATH": str(log_path),
+            "LOG_PATH": str(tmp_path),
             "LOG_OUTPUT_TYPE": "file",
         },
         cwd=str(Path(__file__).resolve().parent.parent),

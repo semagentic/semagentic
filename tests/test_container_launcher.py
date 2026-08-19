@@ -29,7 +29,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from support import RunningGateway  # noqa: E402
+from support import RunningGateway, declare_workspace  # noqa: E402
 
 from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
@@ -64,7 +64,11 @@ needs_image = pytest.mark.skipif(
 def session(tmp_path):
     """A workspace, and a secret parked outside it for the sandbox to miss."""
     workspace = tmp_path / "workspace"
-    workspace.mkdir()
+    # Laid out as the supervisor lays one out, because the runtime reads what
+    # node it is from inside the workspace it is given: the folder alone is not
+    # a workspace, and a session started on one fails before the boundary these
+    # tests are about is reached.
+    declare_workspace(workspace)
     (workspace / "inside.txt").write_text("in the workspace", encoding="utf-8")
     outside = tmp_path / "outside.txt"
     outside.write_text("not the agent's business", encoding="utf-8")

@@ -1,23 +1,29 @@
-"""Supervisor process.
+"""Supervisor process: what belongs to the process rather than to a session.
 
-- The CLI runs as a client and talks to this process over a transport.
-- The supervisor owns runtime lifecycle through a uniform backend interface.
+- A client talks to this process over a transport; today that is the browser.
 - The supervisor owns the tool gateway, which outlives every session.
-- Runtime events are serialized and streamed back to the client.
+- A session is a :class:`~semagentic.supervisor.session.Session`, and outlives
+  the connections watching it.
 
 This module keeps the protocol separate from the transport, so the same session
-contract serves a client that started this process and speaks to it over pipes
-(``--stdio``) and one that connected to it over a socket (``--listen``, and
-``serve_clients`` below). Nothing here can tell which it is answering.
+contract serves whatever connected — a browser over a WebSocket, a line client
+over a socket. Nothing here can tell which it is answering.
 
-Two lifetimes meet here, and keeping them apart is the design (architecture
+Three lifetimes meet here, and keeping them apart is the design (architecture
 §3.4). The **gateway** is install-lifetime: started once when this process
 starts serving, shared by every session, stopped when this process exits. A
-**session** is transient: the supervisor mints its identity, registers it with
-the gateway *before* the runtime can make a single call, and revokes it on the
-way out. Registering first is not tidiness — a runtime whose first tool call
+**session** lasts until someone ends it: it mints its identity, registers it
+with the gateway *before* the runtime can make a single call, and revokes it on
+the way out. Registering first is not tidiness — a runtime whose first tool call
 reaches a gateway that has never heard of its session gets a correct refusal,
 which presents as a permissions bug.
+
+An **attachment** is the shortest of the three, and the one nothing else
+depends on. It is one connection watching a session, and it comes and goes
+freely: a session runs whether or not anything is attached, keeps what it
+produces for whoever attaches next, and is never ended by a client leaving.
+Only the session's own transcript travels between them, which is why a session
+holds one rather than writing straight to a socket.
 """
 
 from __future__ import annotations
@@ -27,8 +33,6 @@ import os
 import signal
 import sys
 import threading
-import uuid
-from dataclasses import asdict
 from typing import Callable, Optional
 
 try:
@@ -39,8 +43,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     # these anyway. Absent means the quit key is simply not offered.
     termios = tty = None
 
-from ..config import AgentConfig
-from ..logger import clear_log, log_fatal, write_entry
+from ..logger import clear_log, write_entry
 from ..runtime.errors import (
     EXIT_ERROR,
     EXIT_FATAL,
@@ -48,7 +51,6 @@ from ..runtime.errors import (
     EigenError,
     PeerGoneError,
 )
-from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import (
     BACKEND_ENV,
     BACKEND_NAMES,
@@ -58,451 +60,143 @@ from .backends import (
     gateway_bind_host_for,
 )
 from .gateway_process import GatewayProcess
-from .memory import SupervisorMemory, apply_settings_to_environment
+from .memory import apply_settings_to_environment
+from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
-    ServerSideLocalTransport,
     SupervisorListener,
     Transport,
 )
-from .workspace import (
-    agent_config_path,
-    agent_defaults_path,
-    agent_workspace,
-    mint_agent_id,
-    prepare_agent_workspace,
-)
-
-def mint_session_id() -> str:
-    return uuid.uuid4().hex
-
-
-def mint_session_token() -> str:
-    """A bearer token for one session.
-
-    Opaque and unguessable, because it is the only thing that will distinguish
-    one sandbox's calls from another's once the gateway is reachable over a
-    socket rather than a pipe whose only writer is this process.
-    """
-    return os.urandom(32).hex()
 
 
 class Supervisor:
+    """The supervisor process: the gateway it owns, and the session it serves.
+
+    What is here is what belongs to the *process* rather than to any session —
+    the gateway, which is install-lifetime and shared (architecture §3.4), and
+    the log, which covers this process's run. A :class:`Session` holds
+    everything that belongs to the conversation itself, and outlives the
+    connections watching it.
+
+    One session for now, reached through :attr:`session`. The verbs a client
+    sends are still the session's, and this delegates to it.
+    """
+
     def __init__(
         self,
         backend: SandboxBackend,
         transport: Optional[Transport] = None,
         gateway: Optional[GatewayProcess] = None,
         owns_gateway: bool = True,
+        backend_factory: Optional[Callable[[], SandboxBackend]] = None,
+        graph_path: Optional[str] = None,
     ):
-        self.backend = backend
-        self.transport = transport or ServerSideLocalTransport()
         self.gateway = gateway or GatewayProcess()
-        # Whether starting and stopping the gateway is this supervisor's to do.
+        # Whether starting and stopping the gateway is this process's to do.
         #
         # True for a supervisor that is the whole of its process's serving: the
         # gateway is install-lifetime, and for that process the install and the
-        # session end together. False for one session among many on a server,
-        # where the gateway was started before any client arrived and outlives
-        # this one — stopping it there would take the keychain, the egress
-        # proxy and the unlocked store away from the next client.
+        # session end together. False for one served by a server, where the
+        # gateway was started before any client arrived and outlives this
+        # session — stopping it there would take the keychain, the egress proxy
+        # and the unlocked store away from the next client.
         #
         # It also decides who clears the log, for the same reason: the log
         # covers the run of the process that writes it, and on a server that
         # run is the server's rather than one session's.
         self.owns_gateway = owns_gateway
-        self.session_id: Optional[str] = None
-        # Which agent this supervisor runs. Resolved on first use rather than
-        # here, because the answer is in a file and constructing a supervisor
-        # should not depend on reading one.
-        self._agent_id: Optional[str] = None
-        # What this run asked for, on top of the files. Kept across the
-        # session: each ``set_config`` names only what it changes, and a config
-        # is rebuilt from the files every time, so a model chosen earlier would
-        # be lost by a later change of permissions if it were not held here.
-        self._overrides: dict = {}
-        # Whether something has asked this supervisor to stop, and whether it
-        # is idle between requests when the asking happens. See
-        # :meth:`request_stop`.
-        self._stopping = False
-        self._awaiting_request = False
+        self.session = Session(
+            backend,
+            transport=transport,
+            gateway=self.gateway,
+            backend_factory=backend_factory,
+            graph_path=graph_path,
+        )
+
+    # -- what a client asks of the session ---------------------------------
+
+    @property
+    def backend(self) -> SandboxBackend:
+        return self.session.backend
+
+    @property
+    def ended(self) -> bool:
+        return self.session.ended
+
+    def attach(self, transport: Transport) -> None:
+        self.session.attach(transport)
 
     def request_stop(self) -> None:
-        """Ask this supervisor to stop once the work in hand is done.
+        self.session.request_stop()
 
-        The one way to end a session from outside it. What it does *not* do is
-        any part of the ending: no child is signalled here, no session is torn
-        down, no gateway is stopped. It arranges for :meth:`serve` to return,
-        and returning is what runs the teardown that has always run.
+    # -- the process's own lifecycle ---------------------------------------
 
-        Two states to end from, and they differ:
+    def start(self) -> None:
+        """Start what this process owns, then the session it serves.
 
-        * **Waiting for the next request.** There is nothing to finish, so the
-          wait is ended — the transport is asked to interrupt it and the read
-          comes back as end-of-input.
-        * **In the middle of a turn.** The turn is left alone to finish, and
-          its events and result reach the client as they would have. This flag
-          is read at the top of the loop, so the next thing after that result
-          is the stop rather than another request.
-
-        The read is deliberately not ended in that second case. A turn may
-        still need it: an approval round-trip asks the client and waits for
-        the answer on this same connection, and a read cut short there is not
-        a stop but a silent refusal of whatever the model asked to do.
-
-        Safe to call from a signal handler, which is where it is called from:
-        it sets a flag and makes at most one syscall, and touches no buffered
-        object the interrupted thread might hold.
+        The gateway first and once: a gateway that cannot start is a supervisor
+        that cannot serve, said before any session exists rather than as a
+        puzzling tool failure at some later first tool call.
         """
-        self._stopping = True
-        if self._awaiting_request:
-            self.transport.interrupt()
+        if self.owns_gateway:
+            # This process writes the log, so this process starts it. A session
+            # on a server does not: the log there was started with the server,
+            # and truncating it per client would throw away the record of the
+            # gateway they all share.
+            clear_log()
+            self.gateway.start(bind_host=self.session.backend.gateway_bind_host())
+        self.session.start()
 
-    def _approval_callback(self, rid: int, tool_name: str, input_dict: dict) -> bool:
-        approval_id = int.from_bytes(os.urandom(4), "big")
-        self.transport.send(
-            {
-                "rid": rid,
-                "type": "event",
-                "event": {
-                    "type": "approval_request",
-                    "approval_id": approval_id,
-                    "tool_name": tool_name,
-                    "input": input_dict,
-                },
-            }
-        )
+    def finish(self) -> int:
+        """End the session, then what this process owns. Returns its code.
 
-        while True:
-            try:
-                msg = self.transport.receive()
-            except EigenError as e:
-                if not e.recoverable:
-                    raise
-                # A malformed frame is recoverable: skip it and keep waiting
-                # for the decision. Anything unrecoverable must not be spun on.
-                continue
-            if msg is None:
-                return False
-
-            if msg.get("method") == "log":
-                # Accepted while waiting, and answered with nothing. A log line
-                # is not a decision, so refusing it here would turn an entry
-                # into an error the client has to explain away.
-                write_entry((msg.get("params") or {}).get("entry") or {})
-                continue
-
-            if msg.get("method") != "approval_decision":
-                self.transport.send(
-                    {
-                        "rid": msg.get("rid"),
-                        "type": "result",
-                        "ok": False,
-                        "error": "supervisor is waiting for approval_decision",
-                    }
-                )
-                continue
-
-            params = msg.get("params") or {}
-            if int(params.get("approval_id", -1)) != approval_id:
-                self.transport.send(
-                    {
-                        "rid": msg.get("rid"),
-                        "type": "result",
-                        "ok": False,
-                        "error": "approval_id mismatch",
-                    }
-                )
-                continue
-
-            approved = bool(params.get("approved", False))
-            self.transport.send({"rid": msg.get("rid"), "type": "result", "ok": True, "result": {"accepted": approved}})
-            return approved
-
-    def agent_id(self) -> str:
-        """The agent this supervisor runs, decided once and then remembered.
-
-        Read from ``supervisor.json`` rather than worked out from what is on
-        disk. Ids are minted, so nothing about a folder says which agent a new
-        supervisor should attach to — listing the workspaces and choosing one
-        would be a guess, and a guess that changed as soon as another agent was
-        created.
-
-        Minting writes the id back before the agent is used, because an id that
-        was never recorded is an orphaned folder: nothing can find it again.
+        Strict reverse of :meth:`start`: the session goes before the gateway it
+        was calling. A gateway this process did not start is left running — it
+        belongs to the server, and the next client is about to need it.
         """
-        if self._agent_id is None:
-            memory = SupervisorMemory.load()
-            agent_id = memory.agent_zero
-            if agent_id is None:
-                agent_id = mint_agent_id()
-                memory.agent_zero = agent_id
-                memory.save()
-            self._agent_id = agent_id
-        return self._agent_id
-
-    def _cfg_from_payload(self, payload: dict) -> AgentConfig:
-        """Resolve the session's config: the files, then what this run asked for.
-
-        The whole chain lives here rather than half here and half in the client,
-        because the middle layer is the running agent's own file and this is the
-        process that knows which agent that is. The client sends only what it
-        was told explicitly — a flag, or a ``/model`` — and this adds the rest.
-
-        Where the agent works is not part of it. That is assigned below, so
-        neither a file nor a payload can move an agent.
-        """
-        self._overrides.update(payload or {})
-
-        cfg = AgentConfig()
-        cfg.merge_file(agent_defaults_path())
-        cfg.merge_file(agent_config_path(self.agent_id()))
-        cfg.apply_overrides(self._overrides)
-        cfg.working_dir = str(agent_workspace(self.agent_id()))
-        return cfg
-
-    def _start_session(self, cfg: AgentConfig, rid: int) -> None:
-        """Register the session, then start the runtime. In that order.
-
-        The gateway must know the session before anything can call it. Reverse
-        these two and the runtime's first tool call races a gateway that has
-        never heard of it.
-        """
-        # Before either, because both the mount and the runtime's file tools
-        # need the folder to be there already.
-        prepare_agent_workspace(self.agent_id())
-        session_id = mint_session_id()
-        token = mint_session_token()
-        self.gateway.register_session(session_id, token, rid)
-        self.session_id = session_id
-        try:
-            # Where the gateway listens and which session this is: the two
-            # halves only the supervisor knows. Handed over as coordinates so
-            # the backend can connect, pass them down a pipe, or put them in a
-            # container's environment, depending on where its runtime lives.
-            host, port = self.gateway.get_endpoint(rid)
-            endpoint = GatewayEndpoint(host, port, session_id, token)
-            self.backend.start_session(
-                cfg, lambda _rid, n, i: self._approval_callback(_rid, n, i), endpoint, rid
-            )
-        except Exception:
-            # A session that never started must leave nothing behind: no live
-            # grant at the gateway, and no link still bound in the runtime.
-            #
-            # This is here for the *recoverable* failure specifically. The
-            # other two exits already revoke: an unrecoverable one goes through
-            # ``_fatal``, and anything unwinding out of ``serve`` hits its
-            # ``finally``. A recoverable one does neither — ``serve`` reports
-            # it and carries on — so without this the supervisor would keep
-            # serving while the gateway held a credential for a session that
-            # does not exist.
-            #
-            # It unwinds and re-raises: nothing is classified here, and the
-            # error reaches the same handler it would have reached anyway.
-            self._teardown_session(rid)
-            raise
-
-    def _status_payload(self, rid: int) -> dict:
-        """The runtime's status, plus the two facts only this process holds.
-
-        The runtime cannot report which agent it is or where that agent's
-        folder is on this machine: in a container it only ever sees
-        ``/workspace``, and the host path behind that mount is deliberately
-        never told to it.
-        """
-        payload = asdict(self.backend.status(rid))
-        payload["agent_id"] = self.agent_id()
-        payload["workspace"] = str(agent_workspace(self.agent_id()))
-        return payload
-
-    def _end_session(self, rid: int) -> None:
-        if self.session_id is None:
-            return
-        self.session_id = None
-        try:
-            self.gateway.end_session(rid)
-        except Exception:
-            # Teardown is best-effort and must never mask the root failure.
-            pass
-
-    def _teardown_session(self, rid: int) -> None:
-        try:
-            self.backend.stop_session(rid)
-        except Exception:
-            # Teardown should be best-effort and never mask the root failure.
-            pass
-
-        # Revoke after the runtime has stopped calling, but unconditionally:
-        # a backend that failed to stop must not keep a usable grant.
-        self._end_session(rid)
-
-    def _notify_stopping(self, rid) -> None:
-        """Tell the client this end is going, while the connection still works.
-
-        Sent before the teardown rather than after, so a dashboard can say the
-        server is shutting down instead of showing a connection that stopped
-        answering for no stated reason. It is why :meth:`Transport.interrupt`
-        ends only the read: a session asked to stop can still speak.
-
-        Best effort. A client that has already gone is the ordinary case here,
-        not a failure worth ending a shutdown over.
-        """
-        try:
-            self.transport.send({"rid": rid, "type": "shutdown", "reason": "supervisor is stopping"})
-        except EigenError:
-            pass
-
-    def _fatal(self, rid, error: str) -> None:
-        """End this process's life in the right order.
-
-        Log it, tear down the session we created, then tell the client. The
-        gateway is not torn down here — it belongs to ``serve``, which stops it
-        once, on the way out, however this process ends.
-        """
-        log_fatal("super", error)
-        self._teardown_session(rid)
-        self.transport.send(
-            {"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error}
-        )
+        code = self.session.finish()
+        if self.owns_gateway:
+            self.gateway.close(self.session._last_rid)
+        return code
 
     def serve(self) -> int:
-        if self.owns_gateway:
-            # This process writes the log, so this process starts it. Before
-            # the transport, because opening one is the first thing worth
-            # recording. A session on a server does not do this: the log there
-            # was started with the server, and truncating it per client would
-            # throw away the record of the gateway they all share.
-            clear_log()
-        self.transport.open()
-        if self.owns_gateway:
-            # Install-lifetime, and started before a single session exists: a
-            # gateway that cannot start is a supervisor that cannot serve, said
-            # once here rather than as a puzzling tool failure later. A server
-            # started its own before it began accepting.
-            self.gateway.start(bind_host=self.backend.gateway_bind_host())
+        """Serve one connection for the whole of this session's life.
 
-        # Bound before the loop, because teardown reads it. A client that dies
-        # during startup means no request ever arrived, and the ``None`` that
-        # reaches the log then is the true one: there is no turn to attribute
-        # the teardown to.
-        rid = None
+        What a supervisor that is its own process does: its client started it,
+        so that connection ending is the session ending, and there is no next
+        client to keep anything for. A server keeps its sessions instead — see
+        :func:`serve_clients`, which attaches connections to one that lives on.
+        """
+        self.start()
         try:
-            while True:
-                if self._stopping:
-                    # Asked to stop, and whatever was in hand when the asking
-                    # happened is now done — a turn ran to its end and its
-                    # result has gone. Leaving the loop runs the teardown in
-                    # the ``finally`` below, which is the only teardown there
-                    # is.
-                    break
-
-                self._awaiting_request = True
-                try:
-                    req = self.transport.receive()
-                except EigenError as e:
-                    self.transport.send({"rid": None, "type": "result", "ok": False, "error": str(e)})
-                    continue
-                finally:
-                    self._awaiting_request = False
-                if req is None:
-                    break
-                if not req:
-                    continue
-
-                rid = req.get("rid")
-                method = req.get("method")
-                params = req.get("params") or {}
-
-                try:
-                    if method == "log":
-                        # Fire and forget. The client is not waiting on a
-                        # reply, and a round trip per log line would put the
-                        # log in the hot path of the thing it observes.
-                        write_entry(params.get("entry") or {})
-                    elif method == "needs_unlock":
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"needed": self.gateway.needs_unlock(rid)}})
-                    elif method == "unlock":
-                        # Sent before the first session, once the gateway has
-                        # reported a locked keychain. Forwarded, not held: this
-                        # process has no use for the passphrase, and keeping one
-                        # would put a key to every secret in a process that
-                        # reads none.
-                        self.gateway.unlock(str(params.get("passphrase") or ""), rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"unlocked": True}})
-                    elif method == "start_session":
-                        cfg = self._cfg_from_payload(params.get("config") or {})
-                        self._start_session(cfg, rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self._status_payload(rid)})
-                    elif method == "run_turn":
-                        prompt = str(params.get("prompt", ""))
-                        for event in self.backend.run_turn(rid, prompt):
-                            self.transport.send({"rid": rid, "type": "event", "event": event})
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
-                    elif method == "clear_history":
-                        self.backend.clear_history(rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
-                    elif method == "set_config":
-                        cfg = self._cfg_from_payload(params.get("config") or {})
-                        self.backend.update_config(cfg, rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self._status_payload(rid)})
-                    elif method == "status":
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self._status_payload(rid)})
-                    elif method == "models":
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": self.backend.list_models(rid)})
-                    elif method == "approval_decision":
-                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
-                    elif method == "shutdown":
-                        self._teardown_session(rid)
-                        self.transport.send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
-                        # A client that has asked to end has said everything it
-                        # was going to. The drain on the way out reads until the
-                        # end of the input, and waiting for a client to close
-                        # its own connection makes this session's exit depend on
-                        # a client that has already been answered — a browser
-                        # tab that keeps its socket open would hold the server
-                        # here, where not even a signal reaches. Ending the read
-                        # is what makes the exit this end's own.
-                        self.transport.interrupt()
-                        return EXIT_OK
-                    else:
-                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
-                except EigenError as e:
-                    if e.recoverable:
-                        # A failed turn is not a failed session: report it and
-                        # keep serving so the user can try again.
-                        self.transport.send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
-                        continue
-                    self._fatal(rid, str(e))
-                    return EXIT_FATAL
-                except Exception as e:
-                    # Unknown, so unrecoverable by definition — this process is
-                    # in a state nobody reasoned about.
-                    self._fatal(rid, f"unknown: {e!r}")
-                    return EXIT_FATAL
-
-            if self._stopping:
-                # Both ways out of the loop above reach here when this end is
-                # the one leaving: the read was interrupted while idle, or a
-                # turn finished and the flag was seen at the top. Either way
-                # the client is owed a reason, and gets it while the
-                # connection can still carry one.
-                self._notify_stopping(rid)
+            self.session.transport.open()
+            self.session._bind(self.session.transport)
+            self.session._read_from(self.session.transport)
+            # Drained while still bound, so the answers to what this client
+            # asked reach it. Detaching first would record them and send them
+            # nowhere — on this path the connection is the session's only
+            # audience, and it is still there until the replies are out.
+            self.session._drain_requests()
+            if self.session._stopping:
+                # The client is owed a reason, and gets it while the connection
+                # can still carry one.
+                self.session._notify_stopping(self.session._last_rid)
                 # And then the read side goes. The drain below reads the
-                # client's last entries until it sees the end of the input,
-                # and on a connection this end is closing there is no end
-                # coming — the client has not left, it is being left.
-                self.transport.interrupt()
-            return EXIT_OK
+                # client's last entries until it sees the end of the input, and
+                # on a connection this end is closing there is no end coming —
+                # the client has not left, it is being left.
+                self.session.transport.interrupt()
+            return self.session._exit_code
         finally:
-            self._teardown_session(rid)
+            self.session._teardown_session(self.session._last_rid)
             # Strict reverse of startup: the session goes before the gateway it
             # was calling, and the gateway before this process's own transport.
             # A gateway this supervisor did not start is left running — it
             # belongs to the server, and the next client is about to need it.
             if self.owns_gateway:
-                self.gateway.close(rid)
+                self.gateway.close(self.session._last_rid)
             self._drain_client_logs()
-            self.transport.close()
+            self.session.transport.close()
 
     def _drain_client_logs(self) -> None:
         """Write the client's last entries before this process stops writing.
@@ -525,12 +219,14 @@ class Supervisor:
         """
         while True:
             try:
-                msg = self.transport.receive()
+                msg = self.session.transport.receive()
             except Exception:
                 return  # the pipe is gone, and with it anything still unread
             if msg is None or msg.get("method") != "log":
                 return
             write_entry((msg.get("params") or {}).get("entry") or {})
+
+
 
 
 _STOPPING_NOTICE = b"\nstopping: finishing the session in hand, then shutting down.\n"
@@ -695,23 +391,37 @@ class _QuitKey:
 
 
 def serve_clients(address: str, backend: str) -> int:
-    """Serve clients arriving on a listening socket, one at a time.
+    """Serve one session, to the clients that come and go against it.
 
     This is the supervisor as a server: it is started by whoever runs the host
-    — a service manager, or a shell in a WSL distribution — and clients come
-    and go against it. Each gets a supervisor of its own, because a session's
-    identity, its agent and the overrides it accumulated belong to the client
-    that asked for them and must not be inherited by the next one.
+    — a service manager, or a shell in a WSL distribution — and clients arrive
+    on its socket. They do not each get a session. There is one, held here
+    across connections, and a client that connects attaches to it: its
+    identity, its agent, its history and the overrides it has accumulated are
+    the session's, and every client watching sees the same one.
 
-    Sequential on purpose. The gateway registers one session at a time
-    (architecture §1.5 defers concurrent per-agent grants), so a second client
-    served in parallel would be a second session it would correctly refuse —
-    better to wait in the backlog than to be told no.
+    One session, because one node has one session and this server serves one
+    node's. The gateway itself holds many at once — its registry is keyed by
+    session id, which is what a graph run's parallel nodes depend on — so what
+    limits this is the shape of the server rather than anything the gateway
+    refuses. What §1.5 defers is per-agent *grants*: which tools each caller may
+    use, as opposed to which caller it is.
 
-    A **client** that goes is the end of its session and nothing more: the loop
-    reports it and accepts the next one. Any other unrecoverable failure stops
-    the server, because it says this process is in a state nobody reasoned
-    about and the next client would be attaching to exactly that.
+    **A client going away is a detach.** It is not the end of anything: the
+    runtime, the history and any turn still running belong to the session, and
+    the next client is caught up from its record. Whether a client is still
+    there is not reliably knowable — a closed tab, a dropped tunnel and a
+    sleeping laptop look alike from here — so nothing is torn down on the
+    strength of a guess about it. A session ends when a client asks it to, or
+    when this loop does on the way out. An ended one is collected at the next
+    ``accept``; if it ended fatally the server stops with it, because that says
+    this process is in a state nobody reasoned about and the next client would
+    be attaching to exactly that.
+
+    **Accepting never waits on a connection.** Each one is read on a thread of
+    its own, so this loop returns to ``accept`` at once. Reading a connection
+    lasts as long as that client cares to stay, and doing it here would put
+    every later client behind whoever is currently connected.
 
     **The gateway is the server's, not the session's** (architecture §3.4). It
     is started here, before the first client can connect, and stopped when this
@@ -747,6 +457,10 @@ def serve_clients(address: str, backend: str) -> int:
     # Asked once, from the backend name, because the gateway binds its socket
     # at startup and every session here runs on the same kind of backend.
     bind_host = gateway_bind_host_for(backend)
+    # The session being served, kept across connections. A client closing its
+    # tab is a detach, so the session it was watching outlives it and the next
+    # client attaches to that rather than starting a second one.
+    session: Optional[Supervisor] = None
     try:
         # Before the first client, so a gateway that cannot start is reported
         # by the process that failed to start it rather than by whoever
@@ -772,33 +486,62 @@ def serve_clients(address: str, backend: str) -> int:
                 # has a locked store again, and the next client is asked for
                 # the passphrase, which is the truthful answer.
                 gateway.start(bind_host=bind_host)
-                supervisor = Supervisor(
-                    build_backend(backend),
-                    transport=transport,
-                    gateway=gateway,
-                    owns_gateway=False,
-                )
-                signals.serving(supervisor)
-                try:
-                    code = supervisor.serve()
-                except PeerGoneError as e:
-                    # This client left — mid-turn, most likely — and the
-                    # supervisor serving it has already torn its session down
-                    # on the way out. One client crashing must not take the
-                    # next one's server with it.
-                    print(f"session ended: {e}", file=sys.stderr)
-                    code = EXIT_ERROR
-                finally:
-                    signals.serving(None)
-                if code == EXIT_FATAL:
-                    return code
+                if session is not None and session.ended:
+                    # Collected here rather than on the thread that ended it:
+                    # that thread is one attachment among several, and the
+                    # session is not its to bury.
+                    code = session.finish()
+                    session = None
+                    if code == EXIT_FATAL:
+                        return code
+                if session is None:
+                    session = Supervisor(
+                        build_backend(backend),
+                        gateway=gateway,
+                        owns_gateway=False,
+                        # A graph run needs a backend per node it runs at once,
+                        # so it is given the means to make them rather than the
+                        # one above, which serves this session itself.
+                        backend_factory=lambda: build_backend(backend),
+                    )
+                    session.start()
+                    signals.serving(session)
+                # On a thread, so this loop goes straight back to accepting.
+                threading.Thread(
+                    target=_attach, args=(session, transport), daemon=True
+                ).start()
     except KeyboardInterrupt:
         return EXIT_OK
     finally:
+        # The session outlives its clients but not its server: nothing else is
+        # going to end one that is still running, and leaving it would leave a
+        # runtime and its grant behind.
+        if session is not None:
+            session.finish()
         # The gateway goes with the server that started it, after the last
         # session it served has ended.
         gateway.close(None)
         listener.close()
+
+
+def _attach(session: "Supervisor", transport: Transport) -> None:
+    """Read one connection into a session, and let go of it when it ends.
+
+    Nothing here ends the session. A client's connection dying — cleanly or
+    otherwise — is a detach: the runtime, the history and any turn in flight
+    stay with the session for whoever attaches next.
+    """
+    try:
+        session.attach(transport)
+    except PeerGoneError as e:
+        # The connection died in a way that could not be read as an ordinary
+        # end. Still only this client's affair.
+        print(f"client gone: {e}", file=sys.stderr)
+    except Exception as e:
+        # This runs on a thread of its own, so an exception escaping here would
+        # be lost and take nothing but this attachment with it. Said out loud
+        # instead, and the session goes on serving whoever attaches next.
+        print(f"attachment ended: {e!r}", file=sys.stderr)
 
 
 # Where the supervisor listens when nothing says otherwise. Loopback, and only
@@ -814,26 +557,13 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
 
-    # The two ways to serve, and a process does one or the other. Serving is
-    # the whole of what this process is for, so one of them is what happens
-    # when neither is asked for — and it is the server, because a client that
-    # wants the other kind starts this process itself and says so.
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--stdio",
-        action="store_true",
-        help="serve one client over stdin/stdout, the way a client that started this process does",
-    )
-    mode.add_argument(
+    # Serving is the whole of what this process is for, so it serves whether
+    # or not an address was named — the flag says *where*, not *whether*.
+    parser.add_argument(
         "--listen",
         metavar="ADDRESS",
         nargs="?",
         const=DEFAULT_LISTEN_ADDRESS,
-        # Absent rather than defaulted, and the address is filled in below.
-        # ``argparse`` skips the mutual-exclusion check for a value that *is*
-        # the action's default, so a bare ``--listen`` defaulted to the same
-        # object would not count as given — and ``--stdio --listen`` would be
-        # quietly accepted while ``--stdio --listen HOST`` was refused.
         default=None,
         help=(
             f"serve clients on a socket (default: {DEFAULT_LISTEN_ADDRESS}). "
@@ -846,9 +576,6 @@ def main(argv=None) -> int:
         default=os.environ.get(BACKEND_ENV) or DEFAULT_BACKEND,
     )
     args = parser.parse_args(argv)
-
-    if args.stdio:
-        return Supervisor(build_backend(args.backend)).serve()
 
     try:
         return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS, args.backend)

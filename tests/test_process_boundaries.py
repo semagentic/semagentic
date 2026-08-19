@@ -49,14 +49,16 @@ from semagentic.runtime.server import RuntimeServer, SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor.backends import ContainerSandboxBackend, LocalSandboxBackend  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
+from support import declare_one_node  # noqa: E402
 
 RUNTIME_PACKAGE = REPO_ROOT / "semagentic" / "runtime"
 
+START_SESSION = '{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n'
+
 # What must not exist inside the sandbox image. The gateway holds the user's
-# secrets, the supervisor holds the power to create sandboxes, and the client
-# is the user's own trusted surface. The runtime is the half the model steers,
-# so none of the three may be reachable from it.
-FORBIDDEN_IN_THE_SANDBOX = ("semagentic.gateway", "semagentic.secrets", "semagentic.supervisor", "semagentic.client")
+# secrets and the supervisor holds the power to create sandboxes. The runtime
+# is the half the model steers, so neither may be reachable from it.
+FORBIDDEN_IN_THE_SANDBOX = ("semagentic.gateway", "semagentic.secrets", "semagentic.supervisor")
 
 
 # -- 1. the runtime cannot reach the other side ----------------------------
@@ -223,7 +225,7 @@ class RecordingGateway:
     def register_session(self, session_id: str, token: str, rid: int) -> None:
         self.events.append("register")
 
-    def end_session(self, rid: int) -> None:
+    def end_session(self, session_id, rid: int) -> None:
         self.events.append("end")
 
     def close(self, rid: int) -> None:
@@ -288,6 +290,8 @@ class ScriptedTransport(Transport):
 
 
 def _serve(backend, gateway, requests):
+    # A session is one node's, so a scripted one names a node that exists.
+    declare_one_node()
     return Supervisor(backend, transport=ScriptedTransport(requests), gateway=gateway).serve()
 
 
@@ -306,7 +310,7 @@ def test_the_gateway_outlives_the_session_it_served():
     _serve(
         RecordingBackend(),
         gateway,
-        [{"rid": 1, "method": "start_session", "params": {"config": {}}}, {"rid": 2, "method": "shutdown"}],
+        [{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}, {"rid": 2, "method": "shutdown"}],
     )
 
     assert gateway.events.index("end") < gateway.events.index("close")
@@ -318,7 +322,7 @@ def test_the_gateway_is_closed_even_when_the_session_dies_fatally():
     code = _serve(
         RecordingBackend(start_error=SecretStoreError("keychain access failed")),
         gateway,
-        [{"rid": 1, "method": "start_session", "params": {"config": {}}}],
+        [{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}],
     )
 
     assert code == EXIT_FATAL
@@ -361,8 +365,16 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     log = tmp_path / "interrupt.jsonl"
     (home / "memory").mkdir(parents=True, exist_ok=True)
     (home / "memory" / "supervisor.json").write_text(
-        json.dumps({"log_output_type": "file", "log_path": str(log)}), encoding="utf-8"
+        json.dumps({
+            "log_output_type": "file",
+            "log_path": str(tmp_path),
+            "log_file": log.name,
+        }),
+        encoding="utf-8",
     )
+    # The real supervisor below reads the real files, so the node this session
+    # is for has to be declared the way a user would declare it.
+    declare_one_node()
 
     supervisor = subprocess.Popen(
         [sys.executable, "-m", "semagentic.supervisor", "--listen", "127.0.0.1:0",
@@ -380,7 +392,7 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
 
         sock = socket.create_connection(("127.0.0.1", port), timeout=30)
         with sock, sock.makefile("rw", encoding="utf-8") as stream:
-            stream.write('{"rid": 1, "method": "start_session", "params": {"config": {}}}\n')
+            stream.write('{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n')
             stream.flush()
             assert '"ok": true' in stream.readline()
 
@@ -481,7 +493,7 @@ def test_the_session_is_registered_before_the_runtime_starts():
     gateway.events = order
     backend.events = order
 
-    _serve(backend, gateway, [{"rid": 1, "method": "start_session", "params": {"config": {}}}])
+    _serve(backend, gateway, [{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}])
 
     assert order.index("register") < order.index("start_session")
 
@@ -493,7 +505,7 @@ def test_a_session_that_fails_to_start_leaves_no_live_grant():
     _serve(
         RecordingBackend(start_error=SecretStoreError("keychain access failed")),
         gateway,
-        [{"rid": 1, "method": "start_session", "params": {"config": {}}}],
+        [{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}],
     )
 
     assert "register" in gateway.events
@@ -522,7 +534,7 @@ def test_a_recoverably_failed_start_revokes_before_serving_anything_else():
         backend,
         gateway,
         [
-            {"rid": 1, "method": "start_session", "params": {"config": {}}},
+            {"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}},
             {"rid": 2, "method": "status"},
             {"rid": 3, "method": "shutdown"},
         ],

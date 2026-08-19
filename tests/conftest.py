@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 @pytest.fixture(autouse=True)
@@ -41,3 +46,16 @@ def semagentic_home_under_tmp(monkeypatch, tmp_path_factory):
     memory = home / "memory"
     memory.mkdir(parents=True, exist_ok=True)
     (memory / "supervisor.json").write_text('{"log_output_type": "none"}', encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def a_graph_to_run(semagentic_home_under_tmp):
+    """Give the install one node, the way a user would before running anything.
+
+    A session is a node's and the caller has to name one, so a suite that starts
+    sessions needs a node declared for the same reason a user does. Tests about
+    *which* node — or about a graph of several — declare their own over this one.
+    """
+    from support import declare_one_node
+
+    declare_one_node()

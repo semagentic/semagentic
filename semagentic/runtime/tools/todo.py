@@ -1,14 +1,17 @@
 """TodoWrite tool.
 
 The agent's private scratchpad. It writes a markdown checklist to
-``.semagentic/state/todos.md`` in the working directory. Items carry a status:
-``pending`` / ``in_progress`` / ``completed``. The tool is not
-sandbox-write-checked against the reserved dir because the reserved dir is
-exactly where it's meant to write — it uses a direct path under the working
-root."""
+``state/todos.md`` in the node's workspace — ``state/`` being where a node keeps
+what it wants to survive its next run, which is exactly what a checklist is for.
+Items carry a status: ``pending`` / ``in_progress`` / ``completed``.
+
+It writes a path of its own rather than one the model chose, so there is nothing
+for ``WorkspacePath.check`` to guard against: the destination is fixed and
+inside the workspace by construction."""
 
 from __future__ import annotations
 
+from ...graph.layout import state_dir
 from ..errors import ToolError
 from ..workspace_path import WorkspacePath
 from . import Tool
@@ -58,10 +61,10 @@ class TodoWriteTool(Tool):
             lines.append(f"- {mark} {item.get('content', '')}")
         text = "\n".join(lines) + "\n"
 
-        state_dir = WorkspacePath.root / ".semagentic" / "state"
+        directory = state_dir(WorkspacePath.root)
         try:
-            state_dir.mkdir(parents=True, exist_ok=True)
-            (state_dir / "todos.md").write_text(text, encoding="utf-8")
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "todos.md").write_text(text, encoding="utf-8")
         except OSError as e:
             raise ToolError(f"write todos: {e}")
 
