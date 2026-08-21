@@ -1,0 +1,728 @@
+"""The client seam: one connection's requests, and the answers that go back.
+
+A client talks to the supervisor over a transport, and this is what is on this
+end of it. It reads frames, runs one request at a time on a thread of its own,
+and writes what comes back — for a browser over a WebSocket, or anything else
+that speaks the same verbs.
+
+**It is not a session, and that distinction is the whole reason this class
+exists.** A session is one node's: a runtime, the messages it has been given,
+the node it is. The verbs a client sends are not all of that shape. `unlock`
+opens the host's keychain before any session exists. `load_graph`, `save_graph`
+and `check_graph` are about the authored files, which outlive every session that
+ever runs them. `run_graph` starts a whole graph, which has no single node to be
+a session of. Routing all of them is this class's job because this is where a
+client's requests are read; answering them is the job of whichever thing they
+are actually about.
+
+Three rules hold this together:
+
+* **The record is kept here, and it outlives every connection.** :meth:`_send`
+  adds each frame to the transcript before trying to write it, so a client that
+  attaches later is caught up from that rather than from what it was there for,
+  and a write that fails detaches rather than failing anything.
+* **The work is on its own thread.** :meth:`_work` runs requests one at a time
+  off a queue, so the thread doing a turn is never the thread reading the
+  connection that asked for it — which is what lets a turn outlive the tab that
+  started it.
+* **An attachment is a view.** One at a time, and the newest wins.
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import threading
+from typing import List, Optional
+
+from ..logger import log_fatal, now_stamp, write_entry
+from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
+from .gateway_process import GatewayProcess
+from .memory import semagentic_home
+from .models import forget_model, recent_models
+from .session import Session
+from .transport import Transport
+from .workspace import check_graph, open_graph, remove_node, save_graph
+
+# How long a thread waiting on an approval sleeps before looking up. The wait
+# is bounded rather than indefinite because the thing it is waiting for may
+# never arrive: the client that was asked can close its tab, and a detached
+# connection has to notice that rather than hold the turn open forever.
+APPROVAL_POLL = 0.25
+
+
+class Dispatcher:
+    """One supervisor's client seam: the session it serves, and who is watching.
+
+    Process-lifetime, like the session it holds. Connections come and go
+    against it — :meth:`attach` is called once per connection — and none of
+    them owns anything here.
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        gateway: Optional[GatewayProcess] = None,
+        transport: Optional[Transport] = None,
+        graph_path: Optional[str] = None,
+    ):
+        self.session = session
+        # Held directly rather than reached for through the session, because
+        # the keychain is not a session's: `unlock` is answered before one
+        # exists, and the same gateway serves every session after it.
+        self.gateway = gateway or session.gateway
+        # Which graph this supervisor reads, for the verbs that are about the
+        # authored files rather than about a running node. The session is given
+        # the same value for its own reason — it has to find the node it runs.
+        self.graph_path = graph_path
+        # The one connection this was built around, when it was built around
+        # one. ``None`` on a server, where connections arrive at :meth:`attach`
+        # instead.
+        self.transport = transport
+        # One writer at a time on the way out. A graph run streams events from
+        # several node threads at once, and two frames interleaved on one
+        # connection is a frame neither end can parse.
+        self._send_lock = threading.Lock()
+        # And one question at a time on the way back. An approval is the one
+        # exchange where this end reads the client mid-turn, so two nodes asking
+        # together would have each thread reading for the other's answer.
+        self._approval_lock = threading.Lock()
+        # Whether something has asked this supervisor to stop, and whether it
+        # is idle between requests when the asking happens. See
+        # :meth:`request_stop`.
+        self._stopping = False
+        self._awaiting_request = False
+        # Everything sent to a client, in order, as a client sees it. It
+        # belongs here rather than to a socket: a client attaching later is
+        # caught up from this rather than from what it was there for, and one
+        # that never attaches costs nothing.
+        #
+        # Not the process log in ``logger.py``, which records every hop between
+        # processes for diagnostics, and not the runtime's ``history``, which is
+        # the messages the model is given. Clearing that one leaves this one
+        # standing: what the user has already been shown does not un-happen.
+        self._transcript: List[dict] = []
+        # The connection watching, if any. ``None`` is ordinary — the work goes
+        # on, and what it produces waits in the transcript above.
+        self._attachment: Optional[Transport] = None
+        # Requests read off an attachment, for the worker to run one at a time.
+        # A turn runs on the worker's thread rather than on the reader's, which
+        # is what lets it outlive the connection that asked for it.
+        self._requests: "queue.Queue[Optional[dict]]" = queue.Queue()
+        self._worker: Optional[threading.Thread] = None
+        # Whether the session this serves is over. A connection going away does
+        # not set it: only ``shutdown``, a fatal, or the supervisor stopping do.
+        self._ended = False
+        self._exit_code = EXIT_OK
+        # The rid of the last request the worker took, for a teardown to
+        # attribute itself to. ``None`` until one arrives, which is the truthful
+        # answer for a supervisor torn down before any client asked it anything.
+        self._last_rid: Optional[int] = None
+        # The answer to the one approval that may be outstanding. Delivered by
+        # whichever attachment is reading, and waited for on the worker thread.
+        self._approval_reply: Optional[dict] = None
+        self._approval_ready = threading.Event()
+        # Which approval is outstanding, so a decision for an older one — from
+        # a client that has since been displaced — is not taken for this one.
+        self._pending_approval: Optional[int] = None
+
+    @property
+    def last_rid(self) -> Optional[int]:
+        """What a teardown outside this class attributes itself to."""
+        return self._last_rid
+
+    def request_stop(self) -> None:
+        """Ask this supervisor to stop once the work in hand is done.
+
+        The one way to end a session from outside it. What it does *not* do is
+        any part of the ending: no child is signalled here, no session is torn
+        down, no gateway is stopped. It arranges for :meth:`serve` to return,
+        and returning is what runs the teardown that has always run.
+
+        Two states to end from, and they differ:
+
+        * **Waiting for the next request.** There is nothing to finish, so the
+          wait is ended — the transport is asked to interrupt it and the read
+          comes back as end-of-input.
+        * **In the middle of a turn.** The turn is left alone to finish, and
+          its events and result reach the client as they would have. This flag
+          is read at the top of the loop, so the next thing after that result
+          is the stop rather than another request.
+
+        The read is deliberately not ended in that second case. A turn may
+        still need it: an approval round-trip asks the client for an answer
+        that arrives on this same connection, and a read cut short there is not
+        a stop but a silent refusal of whatever the model asked to do.
+
+        Safe to call from a signal handler, which is where it is called from:
+        it sets a flag and makes at most one syscall, and touches no buffered
+        object the interrupted thread might hold.
+        """
+        self._stopping = True
+        # Nothing is ended here, and the read least of all. The worker is the
+        # one thing that knows whether a turn is in flight, so it is woken and
+        # left to decide: idle, it takes this and stops; mid-turn, this waits
+        # behind the turn and is taken when that turn's result has gone. Ending
+        # the connection's read is then its to do, once there is nothing left
+        # that needs an answer on it.
+        self._requests.put(None)
+
+    def _record(self, payload: dict) -> None:
+        """Put one frame in the transcript without sending it to anybody.
+
+        For what the attached client already knows and a later one will not.
+        """
+        with self._send_lock:
+            self._transcript.append(payload)
+
+    def _send(self, payload: dict, record: bool = True) -> None:
+        """Add one frame to the transcript, and give it to whoever is attached.
+
+        Recorded first and unconditionally, because the record is this class's
+        and the connection is not: a client that attaches after this was sent is
+        caught up from the transcript, and one that never attaches costs
+        nothing.
+
+        Writing is best effort for the same reason. A connection that has gone
+        detaches here rather than ending anything — the work carries on, and
+        what it produces waits in the transcript for whoever attaches next.
+        """
+        with self._send_lock:
+            if record:
+                self._transcript.append(payload)
+            transport = self._attachment
+            if transport is None:
+                return
+            try:
+                transport.send(self._dated(payload))
+            except EigenError:
+                self._attachment = None
+
+    @staticmethod
+    def _dated(payload: dict) -> dict:
+        """One outgoing frame, with this process's clock on it if it is a reply.
+
+        The supervisor writes the log, so its clock is the one every entry has
+        to be dated in — and a browser is on a machine of its own, agreeing
+        with this one only as well as whatever disciplines the two. A second
+        apart is ordinary and is thousands of times the hop being measured, so
+        without this every streamed event is recorded as arriving before it
+        left and ``tools/log_to_csv.py`` reads each one as two halves that
+        never met.
+
+        On replies rather than on everything, because a reading is only usable
+        beside the moment the client sent the request it answers: that pair is
+        what gives the round trip the estimate is drawn from. Events arrive
+        unprompted and have no such moment.
+
+        A copy, so the reading does not enter the transcript. What a client
+        attaching later is caught up from is what happened, not when a frame it
+        will never see went out.
+        """
+        if payload.get("type") != "result":
+            return payload
+        return {**payload, "now": now_stamp()}
+
+    def _approval_callback(
+        self, rid: int, tool_name: str, input_dict: dict, node: Optional[str] = None
+    ) -> bool:
+        with self._approval_lock:
+            return self._ask_approval(rid, tool_name, input_dict, node)
+
+    def _ask_approval(
+        self, rid: int, tool_name: str, input_dict: dict, node: Optional[str]
+    ) -> bool:
+        approval_id = int.from_bytes(os.urandom(4), "big")
+        event = {
+            "type": "approval_request",
+            "approval_id": approval_id,
+            "tool_name": tool_name,
+            "input": input_dict,
+        }
+        if node:
+            event["node"] = node
+
+        # Armed before the question goes out, so a decision that arrives while
+        # this thread is still setting up is waited for rather than missed.
+        self._pending_approval = approval_id
+        self._approval_reply = None
+        self._approval_ready.clear()
+        self._send({"rid": rid, "type": "event", "event": event})
+
+        try:
+            while True:
+                if self._attachment is None:
+                    # Nobody is watching, so nobody can approve. A mutation
+                    # gated on a person is refused rather than assumed when
+                    # there is no person there — the turn carries on with the
+                    # call denied, which is what it would do if they said no.
+                    return False
+                if not self._approval_ready.wait(APPROVAL_POLL):
+                    # Nothing yet. The wait is bounded so that an attachment
+                    # going away is noticed here rather than only when the
+                    # client that left answers, which it never will.
+                    continue
+                reply = self._approval_reply or {}
+                self._approval_reply = None
+                self._approval_ready.clear()
+                params = reply.get("params") or {}
+                if int(params.get("approval_id", -1)) != approval_id:
+                    self._send(
+                        {
+                            "rid": reply.get("rid"),
+                            "type": "result",
+                            "ok": False,
+                            "error": "approval_id mismatch",
+                        }
+                    )
+                    continue
+                approved = bool(params.get("approved", False))
+                self._send(
+                    {"rid": reply.get("rid"), "type": "result", "ok": True, "result": {"accepted": approved}}
+                )
+                return approved
+        finally:
+            self._pending_approval = None
+
+    def _notify_stopping(self, rid) -> None:
+        """Tell the client this end is going, while the connection still works.
+
+        Sent before the teardown rather than after, so a client can say the
+        server is shutting down instead of showing a connection that stopped
+        answering for no stated reason. It is why :meth:`Transport.interrupt`
+        ends only the read: a supervisor asked to stop can still speak.
+
+        Best effort, and to whichever connection is attached rather than to
+        the one in :attr:`transport`: on a server there is no such connection,
+        and the client being told is the one that arrived later. A
+        client that has already gone is the ordinary case here, not a failure
+        worth ending a shutdown over.
+
+        Not recorded. The transcript is what a later client is caught up from,
+        and there is no later client for a process that is stopping.
+        """
+        self._send(
+            {"rid": rid, "type": "shutdown", "reason": "supervisor is stopping"},
+            record=False,
+        )
+
+    def _fatal(self, rid, error: str) -> None:
+        """End this process's life in the right order.
+
+        Log it, tear down the session, then tell the client. The gateway is not
+        torn down here — it belongs to ``serve``, which stops it once, on the
+        way out, however this process ends.
+
+        To whichever connection is attached, like every other frame that goes
+        out here: on a server there is no connection this was built around, and
+        the client owed the error is the one attached now.
+        """
+        log_fatal("super", error)
+        self.session.teardown(rid)
+        self._send({"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error})
+
+    def start(self) -> None:
+        """Start the worker, before any connection is watching.
+
+        Separate from :meth:`attach` because this outlives the connections it
+        serves: the thread started here is the one that runs every request, and
+        a client arriving or leaving does not repeat it.
+
+        The gateway is not started here. It is install-lifetime and shared by
+        every session, so the process that owns it starts it before any session
+        exists — see ``Supervisor.start``.
+        """
+        if self._worker is None:
+            self._worker = threading.Thread(
+                target=self._work, name="dispatcher", daemon=True
+            )
+            self._worker.start()
+
+    def attach(self, transport: Transport) -> None:
+        """Read one connection until that connection goes.
+
+        Returns on disconnect, and a disconnect is a detach rather than the end
+        of anything: the runtime, the history and any turn still running belong
+        to the session, and the next connection is caught up from the log by
+        asking to ``attach``.
+
+        One connection at a time, and the newest wins. A second client displaces
+        the first rather than queueing behind it — queueing is what let a closed
+        tab hold the next client out of a session it could not reach.
+        """
+        transport.open()
+        self._bind(transport)
+        try:
+            self._read_from(transport)
+        finally:
+            self._detach(transport)
+
+    def _bind(self, transport: Transport) -> None:
+        """Make this connection the one that is spoken to."""
+        with self._send_lock:
+            previous, self._attachment = self._attachment, transport
+        if previous is not None and previous is not transport:
+            self._displace(previous)
+
+    @property
+    def ended(self) -> bool:
+        """Whether the session served here is over rather than merely unattached."""
+        return self._ended
+
+    def finish(self) -> int:
+        """Stop the worker and tear the session down, once. Returns its code.
+
+        Reached when the session has ended deliberately or the server is
+        stopping — never because a client went away, which leaves the session
+        running for whoever attaches next.
+        """
+        self._drain_requests()
+        self.session.teardown(self._last_rid)
+        return self._exit_code
+
+    def _displace(self, transport: Transport) -> None:
+        """Let go of the connection a newer one has taken over from."""
+        for act in (
+            lambda: transport.send(
+                {"type": "detached", "reason": "another client attached to this session"}
+            ),
+            transport.interrupt,
+            transport.close,
+        ):
+            try:
+                act()
+            except Exception:
+                pass  # it is being dropped; how it goes is not worth an error
+
+    def _detach(self, transport: Transport) -> None:
+        """Forget a connection, unless a newer one has already replaced it."""
+        with self._send_lock:
+            if self._attachment is transport:
+                self._attachment = None
+
+    def _read_from(self, transport: Transport) -> None:
+        """Take what one connection says, for as long as it says anything.
+
+        Nothing is run here. Requests go to the worker, so the thread reading a
+        connection is never the thread doing the work — which is what lets the
+        work outlive the connection.
+        """
+        while True:
+            try:
+                msg = transport.receive()
+            except EigenError as e:
+                # A frame that would not parse. The rid was inside it, so there
+                # is none to answer with, and the client is told that rather
+                # than left waiting on a reply that will never come.
+                self._send({"rid": None, "type": "result", "ok": False, "error": str(e)})
+                if not e.recoverable:
+                    break
+                continue
+            if msg is None:
+                break
+            if not msg:
+                continue
+            method = msg.get("method")
+            if method == "log":
+                # Fire and forget. The client is not waiting on a reply, and a
+                # round trip per log line would put the log in the hot path of
+                # the thing it observes.
+                write_entry((msg.get("params") or {}).get("entry") or {})
+                continue
+            if method == "approval_decision":
+                self._deliver_approval(msg)
+                continue
+            self._requests.put(msg)
+
+    def _deliver_approval(self, msg: dict) -> None:
+        """Hand one decision to the turn waiting for it."""
+        if self._pending_approval is None:
+            self._send(
+                {"rid": msg.get("rid"), "type": "result", "ok": False, "error": "no pending approval"}
+            )
+            return
+        self._approval_reply = msg
+        self._approval_ready.set()
+
+    def _work(self) -> None:
+        """Run a client's requests, one at a time, for as long as this lives.
+
+        On a thread of its own, which is the whole point: a turn runs here
+        rather than on the thread reading the connection that asked for it, so a
+        client closing its tab never reaches the work.
+        """
+        while True:
+            self._awaiting_request = True
+            req = self._requests.get()
+            self._awaiting_request = False
+            if req is None or self._ended:
+                break
+            self._dispatch(req)
+            if self._ended or self._stopping:
+                break
+        # Nothing more will be answered on the connection, so the read that is
+        # waiting for the next request is ended here. Doing it from this thread
+        # is what keeps it off a turn: this runs only once the turn in hand has
+        # finished and its result has gone.
+        self._stop_reading()
+
+    def _stop_reading(self) -> None:
+        """End the read a connection is waiting in, without closing it.
+
+        The read side only, so a session that is going can still say why on the
+        way out — which is what :meth:`_notify_stopping` then does.
+        """
+        with self._send_lock:
+            attachment = self._attachment
+        if attachment is not None:
+            attachment.interrupt()
+
+    def _drain_requests(self) -> None:
+        """Let the worker finish what it has been given, then stop it."""
+        self._requests.put(None)
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.join()
+
+    def _dispatch(self, req: dict) -> None:
+        """Route one request to whatever it is actually about.
+
+        Four different things, and the grouping below is the point of this
+        class. The **gateway's** keychain, which no session owns and which is
+        opened before the first one exists. The **authored files**, which
+        outlive every session that runs them. The **session**, which is one
+        node's. And the **log**, which is the process's. Only the third group
+        reaches :attr:`session`.
+        """
+        rid = req.get("rid")
+        method = req.get("method")
+        params = req.get("params") or {}
+        # Kept because teardown reads it. A supervisor torn down before any
+        # request arrived has none, and the ``None`` that reaches the log then
+        # is the true one: there is no turn to attribute the teardown to.
+        self._last_rid = rid
+
+        try:
+            if method == "log":
+                # Fire and forget. The client is not waiting on a reply, and a
+                # round trip per log line would put the log in the hot path of
+                # the thing it observes.
+                write_entry(params.get("entry") or {})
+
+            # -- this connection's own view ----------------------------------
+            elif method == "attach":
+                # How a client that was not there for the earlier part of this
+                # session catches up. The reply is not recorded: it is this
+                # client's copy of the record, not a new entry in it.
+                after = max(0, int(params.get("after") or 0))
+                self._send(
+                    {
+                        "rid": rid,
+                        "type": "result",
+                        "ok": True,
+                        "result": {
+                            "events": self._transcript[after:],
+                            "next": len(self._transcript),
+                            "node": self.session.node_name or "",
+                            "started": self.session.started,
+                            # Where this supervisor keeps its files. A client
+                            # that has just attached is entitled to know which
+                            # install it is looking at, and it is the same
+                            # answer for every session, so it is said once here
+                            # rather than repeated in each session's status.
+                            "home": str(semagentic_home()),
+                        },
+                    },
+                    record=False,
+                )
+
+            # -- the gateway's keychain, which belongs to no session ----------
+            elif method == "needs_unlock":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": self.gateway.needs_unlock(rid)}})
+            elif method == "unlock":
+                # Sent before the first session, once the gateway has
+                # reported a locked keychain. Forwarded, not held: this
+                # process has no use for the passphrase, and keeping one
+                # would put a key to every secret in a process that
+                # reads none.
+                self.gateway.unlock(str(params.get("passphrase") or ""), rid)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"unlocked": True}})
+
+            # -- the authored graph, which outlives every session -------------
+            # Each of these is a route and nothing more: what a graph is
+            # belongs to :mod:`semagentic.graph`, and where the install keeps
+            # one to :mod:`semagentic.supervisor.workspace`. They are the whole
+            # of what a client may do to the authored files — there is no other
+            # way in, and no verb below the graph: a client authors a graph, and
+            # one node of it is a graph with one node in it.
+            elif method == "check_graph":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": check_graph(self.graph_path)})
+            elif method == "load_graph":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": open_graph(self.graph_path)})
+            elif method == "delete_node":
+                # The one edit a save cannot express. `save_graph` writes the
+                # graph it is given and leaves a spec it does not name on disk,
+                # so a client that has dropped a task has no way to say the
+                # node's files should go — this is that way, and it names the
+                # node rather than describing a graph without it.
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": remove_node(params, self.graph_path),
+                })
+            elif method == "save_graph":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
+
+            # -- what the install has noticed, which belongs to no session ----
+            elif method == "recent_models":
+                # The ids this install has been asked to run. Answered without
+                # a session because a client wants them before it starts one:
+                # it is filling in a picker, not asking a provider anything.
+                self._send({"rid": rid, "type": "result", "ok": True, "result": recent_models()})
+            elif method == "forget_model":
+                # The only thing a client may do to that list. It cannot add
+                # one: what belongs there is what actually ran.
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": forget_model(str(params.get("model") or "")),
+                })
+
+            # -- a run of the whole graph, which is no single node's session --
+            elif method == "run_graph":
+                result = self.session.run_graph(
+                    rid,
+                    params,
+                    send=lambda node, event: self._send(
+                        {"rid": rid, "type": "event", "event": {**event, "node": node}}
+                    ),
+                    approver=lambda node: (
+                        lambda _rid, name, input_dict: self._approval_callback(
+                            _rid, name, input_dict, node
+                        )
+                    ),
+                )
+                self._send({"rid": rid, "type": "result", "ok": True, "result": result})
+
+            # -- one node's session -------------------------------------------
+            elif method == "start_session":
+                # A session being replaced takes the record with it. The
+                # transcript is what a client attaching later is caught up
+                # from, and turns belonging to a node that is no longer running
+                # are not a record of the session that is. Cleared here rather
+                # than in the session, because the record was never the
+                # session's — nothing between this and the start writes to it.
+                if self.session.started:
+                    with self._send_lock:
+                        self._transcript = []
+                self.session.start_node(
+                    str(params.get("node") or ""),
+                    params.get("config") or {},
+                    rid,
+                    approver=self._approval_callback,
+                )
+                self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.status(rid)})
+            elif method == "end_session":
+                # The session ends; this process does not. One supervisor holds
+                # one session at a time, so ending one leaves it able to start
+                # the next — a user finished with a chat has not said they are
+                # finished with the editor.
+                #
+                # The record goes with it, for the same reason it does when
+                # `start_session` replaces one: the transcript is what a client
+                # attaching later is caught up from, and turns belonging to a
+                # session that has ended are not a record of anything running.
+                with self._send_lock:
+                    self._transcript = []
+                self.session.teardown(rid)
+                # Not recorded, or the record cleared a line above would hold
+                # one frame: the last word about a session that is no longer
+                # there for a later client to be caught up on.
+                self._send(
+                    {"rid": rid, "type": "result", "ok": True, "result": {"ended": True}},
+                    record=False,
+                )
+            elif method == "run_turn":
+                prompt = str(params.get("prompt", ""))
+                # Recorded and not sent. The client that asked has already put
+                # its own prompt on screen, but the record is what a client
+                # attaching later is caught up from, and a transcript of
+                # answers with nothing they answer is not one.
+                self._record({"rid": rid, "type": "event", "event": {"type": "prompt", "text": prompt}})
+                for event in self.session.run_turn(rid, prompt):
+                    self._send({"rid": rid, "type": "event", "event": event})
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
+            elif method == "clear_history":
+                self.session.clear_history(rid)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
+            elif method == "set_config":
+                status = self.session.set_config(params.get("config") or {}, rid)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": status})
+            elif method == "status":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.status(rid)})
+            elif method == "models":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.list_models(rid)})
+            elif method == "approval_decision":
+                self._send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
+            elif method == "shutdown":
+                # The session itself, ended deliberately. This is the one way
+                # it ends now that a client leaving is only a detach — a tab
+                # that closes keeps its session, and a user who says they are
+                # finished does not.
+                self.session.teardown(rid)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"bye": True}})
+                self._ended = True
+                # A client that has asked to end has said everything it was
+                # going to. Waiting for it to close its own connection makes
+                # this end's exit depend on a client that has already been
+                # answered — a browser tab that keeps its socket open would
+                # hold the server where not even a signal reaches.
+                with self._send_lock:
+                    attachment = self._attachment
+                if attachment is not None:
+                    attachment.interrupt()
+            else:
+                self._send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
+        except EigenError as e:
+            if e.recoverable:
+                # A failed turn is not a failed session: report it and keep
+                # serving so the user can try again.
+                self._send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
+                return
+            self._fatal(rid, str(e))
+            self._ended, self._exit_code = True, EXIT_FATAL
+        except Exception as e:
+            # Unknown, so unrecoverable by definition — this process is in a
+            # state nobody reasoned about.
+            self._fatal(rid, f"unknown: {e!r}")
+            self._ended, self._exit_code = True, EXIT_FATAL
+
+    # -- serving one connection for the whole of a session's life ------------
+
+    def serve_one(self) -> int:
+        """Read :attr:`transport` until it ends, answer what it asked, return.
+
+        For a supervisor that is its own process: its client started it, so
+        that connection ending is the session ending and there is no next
+        client to keep anything for. A server keeps its sessions instead and
+        calls :meth:`attach` per connection.
+
+        The sequence here is not obvious, and each step is load-bearing:
+
+        * **Drained while still bound.** The answers to what this client asked
+          have to reach it, and detaching first would record them and send them
+          nowhere — on this path the connection is the only audience, and it is
+          still there until the replies are out.
+        * **A stop is explained before the read ends.** The client is owed a
+          reason and gets it while the connection can still carry one.
+        * **Then the read side goes.** The caller's log drain reads the
+          client's last entries until it sees the end of the input, and on a
+          connection this end is closing there is no end coming — the client
+          has not left, it is being left.
+        """
+        self.transport.open()
+        self._bind(self.transport)
+        self._read_from(self.transport)
+        self._drain_requests()
+        if self._stopping:
+            self._notify_stopping(self._last_rid)
+            self.transport.interrupt()
+        return self._exit_code

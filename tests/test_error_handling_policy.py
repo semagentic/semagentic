@@ -54,13 +54,16 @@ NO_THROW_PATHS = {
 # The fatal boundaries. These are *supposed* to catch everything, because
 # catching an unknown error is precisely their job. There is one per process:
 # each is where that process reports what it could not classify and ends.
-# The supervisor has two files here rather than one. ``session.py`` holds the
-# boundary proper — a session's dispatch, where an error nobody classified ends
-# that session — along with the teardown paths that must not mask the failure
-# they are unwinding from. ``server.py`` keeps the process's own: an attachment
-# thread whose exception would otherwise be lost with it.
+# The supervisor has three files here rather than one, and they differ.
+# ``dispatcher.py`` holds the boundary proper — the dispatch, where an error
+# nobody classified ends the session — and the dropping of a connection a newer
+# one displaced, where how it goes is not worth an error. ``session.py`` keeps
+# the teardown paths, which must not mask the failure they are unwinding from.
+# ``server.py`` keeps the process's own: an attachment thread whose exception
+# would otherwise be lost with it.
 FATAL_BOUNDARIES = {
     "semagentic/supervisor/server.py",
+    "semagentic/supervisor/dispatcher.py",
     "semagentic/supervisor/session.py",
     "semagentic/gateway/worker.py",
     "semagentic/runtime/__main__.py",

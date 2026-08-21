@@ -33,6 +33,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
+from ..config import context_mode
 from ..graph.envelope import TEXT, Envelope
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
@@ -171,7 +172,7 @@ class AgentNode(Node):
         self.agent.max_iterations = cfg.max_iterations
         self.agent.allowed_tools = cfg.allowed_tools
         self.agent.disallowed_tools = cfg.disallowed_tools
-        self.agent.context_management = cfg.context_management
+        self.agent.context_management = context_mode(cfg.context_management)
         self.agent.max_history_messages = cfg.max_history_messages
         self.agent.max_history_chars = cfg.max_history_chars
         self.agent.context_overflow_retries = cfg.context_overflow_retries

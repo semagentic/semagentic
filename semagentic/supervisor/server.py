@@ -1,11 +1,14 @@
 """Supervisor process: what belongs to the process rather than to a session.
 
 - A client talks to this process over a transport; today that is the browser.
+  :class:`~semagentic.supervisor.dispatcher.Dispatcher` is this end of that seam:
+  it reads the frames, routes each verb to whatever it is about, and keeps the
+  record a later client is caught up from.
 - The supervisor owns the tool gateway, which outlives every session.
-- A session is a :class:`~semagentic.supervisor.session.Session`, and outlives
-  the connections watching it.
+- A session is a :class:`~semagentic.supervisor.session.Session` — one node's
+  runtime and what it runs with — and outlives the connections watching it.
 
-This module keeps the protocol separate from the transport, so the same session
+This module keeps the dispatcher separate from the transport, so the same session
 contract serves whatever connected — a browser over a WebSocket, a line client
 over a socket. Nothing here can tell which it is answering.
 
@@ -61,6 +64,7 @@ from .backends import (
 )
 from .gateway_process import GatewayProcess
 from .memory import apply_settings_to_environment
+from .dispatcher import Dispatcher
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
@@ -105,15 +109,25 @@ class Supervisor:
         # covers the run of the process that writes it, and on a server that
         # run is the server's rather than one session's.
         self.owns_gateway = owns_gateway
+        # Two objects, two lifetimes' worth of concerns. The session is one
+        # node's — its runtime, its identity at the gateway, what it runs with.
+        # The dispatcher is the client seam: the connections watching, the
+        # record they are caught up from, and the routing of every verb, most
+        # of which are not a session's at all.
         self.session = Session(
             backend,
-            transport=transport,
             gateway=self.gateway,
             backend_factory=backend_factory,
             graph_path=graph_path,
         )
+        self.dispatcher = Dispatcher(
+            self.session,
+            gateway=self.gateway,
+            transport=transport,
+            graph_path=graph_path,
+        )
 
-    # -- what a client asks of the session ---------------------------------
+    # -- what a client asks of this supervisor ------------------------------
 
     @property
     def backend(self) -> SandboxBackend:
@@ -121,13 +135,13 @@ class Supervisor:
 
     @property
     def ended(self) -> bool:
-        return self.session.ended
+        return self.dispatcher.ended
 
     def attach(self, transport: Transport) -> None:
-        self.session.attach(transport)
+        self.dispatcher.attach(transport)
 
     def request_stop(self) -> None:
-        self.session.request_stop()
+        self.dispatcher.request_stop()
 
     # -- the process's own lifecycle ---------------------------------------
 
@@ -145,7 +159,7 @@ class Supervisor:
             # gateway they all share.
             clear_log()
             self.gateway.start(bind_host=self.session.backend.gateway_bind_host())
-        self.session.start()
+        self.dispatcher.start()
 
     def finish(self) -> int:
         """End the session, then what this process owns. Returns its code.
@@ -154,9 +168,9 @@ class Supervisor:
         was calling. A gateway this process did not start is left running — it
         belongs to the server, and the next client is about to need it.
         """
-        code = self.session.finish()
+        code = self.dispatcher.finish()
         if self.owns_gateway:
-            self.gateway.close(self.session._last_rid)
+            self.gateway.close(self.dispatcher.last_rid)
         return code
 
     def serve(self) -> int:
@@ -169,34 +183,17 @@ class Supervisor:
         """
         self.start()
         try:
-            self.session.transport.open()
-            self.session._bind(self.session.transport)
-            self.session._read_from(self.session.transport)
-            # Drained while still bound, so the answers to what this client
-            # asked reach it. Detaching first would record them and send them
-            # nowhere — on this path the connection is the session's only
-            # audience, and it is still there until the replies are out.
-            self.session._drain_requests()
-            if self.session._stopping:
-                # The client is owed a reason, and gets it while the connection
-                # can still carry one.
-                self.session._notify_stopping(self.session._last_rid)
-                # And then the read side goes. The drain below reads the
-                # client's last entries until it sees the end of the input, and
-                # on a connection this end is closing there is no end coming —
-                # the client has not left, it is being left.
-                self.session.transport.interrupt()
-            return self.session._exit_code
+            return self.dispatcher.serve_one()
         finally:
-            self.session._teardown_session(self.session._last_rid)
+            self.session.teardown(self.dispatcher.last_rid)
             # Strict reverse of startup: the session goes before the gateway it
             # was calling, and the gateway before this process's own transport.
             # A gateway this supervisor did not start is left running — it
             # belongs to the server, and the next client is about to need it.
             if self.owns_gateway:
-                self.gateway.close(self.session._last_rid)
+                self.gateway.close(self.dispatcher.last_rid)
             self._drain_client_logs()
-            self.session.transport.close()
+            self.dispatcher.transport.close()
 
     def _drain_client_logs(self) -> None:
         """Write the client's last entries before this process stops writing.
@@ -219,7 +216,7 @@ class Supervisor:
         """
         while True:
             try:
-                msg = self.session.transport.receive()
+                msg = self.dispatcher.transport.receive()
             except Exception:
                 return  # the pipe is gone, and with it anything still unread
             if msg is None or msg.get("method") != "log":

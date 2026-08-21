@@ -23,6 +23,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
+from ..config import CONTEXT_COMPACTION, context_mode
 from .context_manager import ContextManager
 from .errors import EigenError, GatewayClientError, GatewayLinkError, ProviderError
 from .providers import (
@@ -121,7 +122,7 @@ class Agent:
     # way to start, stop or reconfigure one.
     gateway_link: Optional[GatewayLink] = None
     approver: Optional[Approver] = None
-    context_management: str = "auto"
+    context_management: str = CONTEXT_COMPACTION
     max_history_messages: int = 80
     max_history_chars: int = 120_000
     context_overflow_retries: int = 2
@@ -171,7 +172,7 @@ class Agent:
             allowed_tools=cfg.allowed_tools,
             disallowed_tools=cfg.disallowed_tools,
             approver=approver,
-            context_management=getattr(cfg, "context_management", "auto"),
+            context_management=context_mode(getattr(cfg, "context_management", None)),
             max_history_messages=getattr(cfg, "max_history_messages", 80),
             max_history_chars=getattr(cfg, "max_history_chars", 120_000),
             context_overflow_retries=getattr(cfg, "context_overflow_retries", 2),
@@ -222,7 +223,7 @@ class Agent:
                 overflow_retries = 0
             except ProviderError as e:
                 if (
-                    self.context_management == "auto"
+                    self.context_management == CONTEXT_COMPACTION
                     and self.context_manager.looks_like_context_overflow(str(e))
                     and overflow_retries < self.context_overflow_retries
                 ):
@@ -282,7 +283,7 @@ class Agent:
         if self._model_context_checked:
             return None
         self._model_context_checked = True
-        if self.context_management != "auto":
+        if self.context_management != CONTEXT_COMPACTION:
             return None
 
         max_ctx = self.provider.get_model_max_context(self.model, rid)

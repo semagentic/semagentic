@@ -166,12 +166,21 @@ def http_response(
     The body may be bytes, because not everything this server hands out is
     text: an icon is a file of bytes, and encoding one as UTF-8 is not a
     smaller version of it but a failure.
+
+    **Never cached.** ``dashboard.asset_for`` reads each file on the request so
+    that a change to the page shows on a reload — which a browser undoes if it
+    is left to guess. With no ``Cache-Control`` and no validator it may reuse a
+    response without asking, and the page that comes back is the one from before
+    the edit: a stylesheet, or a script writing a settings key that nothing
+    reads any more. Everything here is a few kilobytes off loopback, so there is
+    nothing to save by caching and a stale editor to lose.
     """
     payload = body.encode("utf-8") if isinstance(body, str) else body
     head = (
         f"HTTP/1.1 {status}\r\n"
         f"Content-Type: {content_type}\r\n"
         f"Content-Length: {len(payload)}\r\n"
+        "Cache-Control: no-store\r\n"
         "Connection: close\r\n"
         "\r\n"
     )

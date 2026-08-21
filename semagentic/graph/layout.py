@@ -39,6 +39,12 @@ the tree belongs here first.
                                destination. Not a node's config: these describe
                                the machine, not any agent on it.
 
+  memory/models.json           NOTICED, not authored. The model ids this
+                               install has been asked to run, most recent
+                               first, so a client can offer the ids it could
+                               not have been built knowing. Nothing reads it to
+                               decide anything.
+
   logs/log.jsonl               The one log, written by the supervisor alone.
                                Every other process streams its entries to it.
                                Moved by LOG_PATH, renamed by LOG_FILE, and

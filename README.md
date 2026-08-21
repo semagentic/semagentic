@@ -62,8 +62,9 @@ supervisor listening on 127.0.0.1:8080
   press q to stop, or Ctrl-C
 ```
 
-The page is the client. Pick a hosted or local model and chat — that chat is a
-graph of one agent node, run the same way any other is. See [The dashboard](docs/user/users.md#the-dashboard).
+The page is the client: a workflow editor. Add a task, give it a prompt and a
+model, and test it — that chat is a graph of one agent node, run the same way
+any other is. See [The workflow editor](docs/user/users.md#the-workflow-editor).
 
 A node has its own prompt, its own workspace and its own sandbox. Nodes are
 declared in `~/.semagentic/nodes/<name>.json` and wired together in

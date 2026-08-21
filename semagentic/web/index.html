@@ -5,90 +5,70 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>semagentic</title>
 <link rel="icon" href="/favicon-v3_1.ico">
+<link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<!-- Before the stylesheet, and blocking: it sets the theme the stylesheet
+     draws in, and a page that painted first would be seen turning over. -->
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<script src="/icons.js"></script>
 
-<header class="bar">
-  <div class="brand">semagentic</div>
-  <div class="facts" id="facts"></div>
-  <div class="state">
-    <button id="chatToggle" class="btn ghost" hidden aria-pressed="true">Hide chat</button>
-    <span class="dot" id="dot" data-state="idle"></span>
-    <span id="stateText">not connected</span>
+<!-- The editor. Everything in here is drawn by `workflow.js` from the workflow
+     being authored, and is inert until the gate below has let the user in. -->
+<div class="app" id="app">
+  <div class="sidebar">
+    <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-list-tree"/></svg> Tasks</div>
+    <div class="sb-list" id="sbList"></div>
+    <div style="padding: 4px 12px 6px">
+      <button class="link-btn" id="addTaskBtn">
+        <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg> Add task
+      </button>
+    </div>
+    <div class="sb-divider"></div>
+    <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-topology-star-3"/></svg> Workflow</div>
+    <div id="sbWorkflow"></div>
+    <div class="sb-spacer"></div>
+    <!-- Saving is one act on the whole graph, so it is here with the run
+         button rather than on any one task's panel. -->
+    <div class="sb-save" id="saveState" data-kind="" hidden></div>
+    <button class="save-btn" id="saveBtn">
+      <svg class="ic" aria-hidden="true"><use href="#i-check"/></svg> Save graph
+    </button>
+    <button class="run-btn" id="runBtn">
+      <svg class="ic" aria-hidden="true"><use href="#i-player-play"/></svg> Run workflow
+    </button>
   </div>
-</header>
+  <div class="detail" id="detailPanel"></div>
+</div>
 
-<main id="main">
+<!-- Dropdowns are positioned against the viewport, so they are appended here
+     rather than inside the panel that opened one: a panel that scrolls or
+     re-renders must not take an open menu with it. -->
+<div id="dropdownPortal"></div>
 
-  <!-- The session pane. Stays put once a session is running: what it holds is
-       what the session is running with, and both are still worth reaching. -->
-  <section id="session" class="pane">
-    <h1 id="paneTitle">Start a session</h1>
-    <p class="lede" id="paneLede">
-      This page is the supervisor's client. It connects back to the address it
-      was served from, over the WebSocket on that same port.
-    </p>
-
-    <h2>Model</h2>
-    <div class="providers" id="providers">
-      <label class="provider">
-        <input type="radio" name="provider" value="openai" checked>
-        <span class="pname">OpenAI</span>
-        <span class="pnote">A hosted model, through the API key in your keychain.</span>
-      </label>
-      <label class="provider">
-        <input type="radio" name="provider" value="local">
-        <span class="pname">Local</span>
-        <span class="pnote">A model served on this machine, by vLLM or Ollama. The request stays on the host and carries no key.</span>
-      </label>
+<!-- The gate: the first thing the user meets, and the only thing they can
+     reach until the supervisor has answered. What it asks depends on what the
+     supervisor said — a locked keychain asks for the passphrase, a refused
+     connection says why. -->
+<div class="gate" id="gate">
+  <div class="gate-card" id="gateCard">
+    <div class="gate-icon"><svg class="ic" aria-hidden="true"><use href="#i-lock" id="gateIcon"/></svg></div>
+    <h1 id="gateTitle">Connecting</h1>
+    <p id="gateText">Opening the connection back to the supervisor that served this page.</p>
+    <p class="gate-error" id="gateError" hidden></p>
+    <input type="password" id="gatePass" autocomplete="off" spellcheck="false"
+           placeholder="Keychain passphrase" hidden>
+    <div class="gate-actions">
+      <button class="btn primary" id="gateBtn" hidden>Unlock</button>
+      <div class="spinner" id="gateSpinner"></div>
     </div>
-
-    <div class="field">
-      <label for="model">Model id</label>
-      <input type="text" id="model" spellcheck="false" autocomplete="off">
-      <p class="hint" id="modelHint"></p>
-    </div>
-
-    <div class="field">
-      <label for="permissions">Permissions</label>
-      <select id="permissions">
-        <option value="ask" selected>ask &mdash; approve each mutating tool call</option>
-        <option value="auto">auto &mdash; approve everything</option>
-        <option value="plan">plan &mdash; read-only, refuse mutations</option>
-      </select>
-    </div>
-
-    <!-- Only when the gateway reports the keychain is locked. -->
-    <div class="field" id="unlockField" hidden>
-      <label for="passphrase">Keychain passphrase</label>
-      <input type="password" id="passphrase" autocomplete="off">
-      <p class="hint">The store on this host is locked. This is forwarded to the
-        gateway and kept nowhere.</p>
-    </div>
-
-    <div class="actions">
-      <button id="startBtn" class="btn primary">Start session</button>
-      <button id="stopBtn" class="btn" hidden>Stop session</button>
-    </div>
-    <p class="note" id="liveNote" hidden>Changing the model or permissions applies to the running session.</p>
-    <p class="error" id="setupError" hidden></p>
-  </section>
-
-  <!-- The chat, alongside rather than instead of the pane. -->
-  <section id="chat" class="chat" hidden>
-    <div id="transcript" class="transcript"></div>
-    <form id="composer" class="composer">
-      <textarea id="input" rows="1" placeholder="Send a message, or a command starting with /"
-                spellcheck="false" autocomplete="off"></textarea>
-      <button type="submit" id="sendBtn" class="btn primary">Send</button>
-    </form>
-    <p class="hint composer-hint">Enter sends &middot; Shift+Enter for a newline &middot; /help for commands</p>
-  </section>
-
-</main>
+  </div>
+</div>
 
 <script src="/markdown.js"></script>
+<script src="/workflow.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

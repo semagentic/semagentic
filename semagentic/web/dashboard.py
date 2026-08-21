@@ -28,8 +28,19 @@ _ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
+    # Loaded from the page's head, before anything is painted: it decides which
+    # theme the stylesheet below it draws in.
+    "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/workflow.js": ("workflow.js", "text/javascript; charset=utf-8"),
+    "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
+    # The two faces the page is designed in. Served from here rather than
+    # linked from a font CDN: a page served from loopback must not need
+    # somebody else's host to finish drawing itself, and a request to one
+    # would tell that host every time this tool is opened.
+    "/inter.woff2": ("inter.woff2", "font/woff2"),
+    "/jetbrains-mono.woff2": ("jetbrains-mono.woff2", "font/woff2"),
     f"/{_ICON}": (_ICON, "image/x-icon"),
     # Browsers ask for this one whether or not the page names an icon, so it
     # is answered rather than left as a 404 in everybody's console.

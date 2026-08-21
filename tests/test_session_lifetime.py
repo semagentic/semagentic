@@ -24,6 +24,7 @@ import pytest  # noqa: E402
 
 from semagentic.runtime.errors import EXIT_OK  # noqa: E402
 from semagentic.supervisor import server  # noqa: E402
+from semagentic.supervisor.memory import semagentic_home  # noqa: E402
 
 from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
 from test_websocket_transport import BrowserLikeClient  # noqa: E402
@@ -154,6 +155,60 @@ def test_a_new_tab_is_caught_up_on_what_it_missed(monkeypatch):
     assert len(srv.backends) == 1
 
 
+def test_leaving_a_view_and_coming_back_redraws_the_same_conversation(monkeypatch):
+    """The editor's other tabs replace the chat panel, and it is drawn afresh.
+
+    The record is the seam's and outlives every panel that draws it, so a page
+    coming back to a chat asks the same question a new tab asks — and asking
+    twice must answer the same both times. Nothing is kept in the page to redraw
+    from, which is why this has to hold.
+    """
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        _start_session(tab)
+        tab.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        assert tab.read_json()["event"] == {"type": "notice", "text": "turn"}
+        assert tab.read_json()["result"] == {"done": True}
+
+        # Opening another editor tab, then coming back to the chat.
+        tab.send_json({"rid": 3, "method": "attach", "params": {"after": 0}})
+        first_look = tab.read_json()["result"]
+        tab.send_json({"rid": 4, "method": "attach", "params": {"after": 0}})
+        second_look = tab.read_json()["result"]
+
+        assert first_look["events"] == second_look["events"]
+        assert {"type": "prompt", "text": "hello"} in [
+            f["event"] for f in second_look["events"] if f.get("type") == "event"
+        ]
+        # Reading the record does not add to it. Otherwise switching tabs would
+        # grow the transcript by one copy of itself each time.
+        assert second_look["next"] == first_look["next"]
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_attaching_says_which_install_this_is(monkeypatch):
+    """One answer for every session, so it is given once at the door.
+
+    The page shows where the graph and every node's files live, and it shows it
+    whether or not a session has ever started — so it cannot come from a
+    session's status.
+    """
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        caught_up = tab.read_json()["result"]
+
+        assert caught_up["started"] is False
+        assert caught_up["home"] == str(semagentic_home())
+        _close(tab)
+    finally:
+        srv.stop()
+
+
 def test_a_new_tab_continues_the_same_session(monkeypatch):
     """Continuing means the same runtime, not a fresh one that looks alike."""
     srv = _Server(monkeypatch)
@@ -207,6 +262,45 @@ def test_a_second_tab_displaces_the_first(monkeypatch):
         srv.stop()
 
     assert len(srv.backends) == 1
+
+
+def test_ending_a_chat_ends_the_session_and_not_the_supervisor(monkeypatch):
+    """The editor stays. Being finished with a chat is not being finished here.
+
+    One supervisor holds one session at a time, so ending one has to leave it
+    able to start the next — otherwise the only way out of a chat would take the
+    whole page with it, and every authored graph on screen with that.
+    """
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        _start_session(tab)
+        tab.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        assert tab.read_json()["event"] == {"type": "notice", "text": "turn"}
+        assert tab.read_json()["result"] == {"done": True}
+
+        tab.send_json({"rid": 3, "method": "end_session", "params": {}})
+        assert tab.read_json()["result"] == {"ended": True}
+        assert srv.backends[0].stopped is True, "the runtime was left running"
+
+        # The session is gone, and so is the record of it: what a client
+        # attaching now would be caught up on is a session that has ended.
+        tab.send_json({"rid": 4, "method": "attach", "params": {"after": 0}})
+        caught_up = tab.read_json()["result"]
+        assert caught_up["started"] is False
+        assert caught_up["node"] == ""
+        assert caught_up["events"] == []
+
+        # And the same connection is still good for everything else — including
+        # starting the next session, which is the whole point of not having
+        # stopped.
+        tab.send_json({"rid": 5, "method": "check_graph", "params": {}})
+        assert tab.read_json()["ok"] is True
+        _start_session(tab, rid=6)
+        assert srv.backends[0].started is True
+        _close(tab)
+    finally:
+        srv.stop()
 
 
 def test_ending_a_session_is_something_a_client_asks_for(monkeypatch):
