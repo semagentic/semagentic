@@ -29,6 +29,8 @@ from semagentic.graph.spec import (  # noqa: E402
     load_graph,
     load_node,
     valid_node_name,
+    write_graph,
+    write_node,
 )
 from semagentic.runtime.errors import GraphError  # noqa: E402
 
@@ -212,6 +214,34 @@ def test_the_outputs_no_edge_carries_away_are_the_runs_result():
     assert _pipeline().sink_outputs() == [("critic", "review"), ("scorer", "score")]
 
 
+def test_the_report_of_a_graph_holds_no_node_s_prompt():
+    """It describes the graph, not the nodes in it.
+
+    One reading answers what is in the graph and what is wrong with it at once,
+    so a client cannot be shown one and run the other — but a node's objective
+    is its own, and a report every client reads is not where it travels.
+    """
+    report = _pipeline().describe()
+
+    assert [n["name"] for n in report["nodes"]] == ["critic", "researcher", "scorer"]
+    assert report["nodes"][1]["outputs"] == ["draft"]
+    assert report["edges"] == [{"from": "researcher:draft", "to": "critic:draft"},
+                               {"from": "researcher:draft", "to": "scorer:draft"}]
+    assert report["problems"] == []
+    assert report["open_inputs"] == ["researcher:brief"]
+    assert report["outputs"] == ["critic:review", "scorer:score"]
+    assert "do the work" not in json.dumps(report)
+
+
+def test_the_report_names_what_is_wrong_rather_than_refusing_to_describe_it():
+    """A graph being authored is unrunnable most of the time, and still drawn."""
+    report = _graph([_node("critic", inputs=["draft"])],
+                    [Edge("ghost", "draft", "critic", "draft")]).describe()
+
+    assert [n["name"] for n in report["nodes"]] == ["critic"]
+    assert any("ghost" in p for p in report["problems"])
+
+
 def test_a_required_input_with_no_edge_and_no_seed_is_refused_for_a_run():
     graph = _pipeline()
 
@@ -331,3 +361,103 @@ def test_a_spec_round_trips_through_the_copy_left_in_a_workspace():
     assert rebuilt == _node("researcher", kind="agent", prompt="",
                             inputs=[{"name": "brief", "required": False}],
                             outputs=["draft"], config={"model": "m"})
+
+
+# -- authoring --------------------------------------------------------------
+
+
+def test_a_node_authored_whole_is_the_node_its_two_files_read_back_as(tmp_path):
+    """One object in, the same spec out as ``load_node`` hands back from the pair.
+
+    A node is authored and sent in one piece, and kept as a spec file with a
+    prompt beside it. Both ways of arriving at a node are the same node, which
+    is what lets one be written from the other without a translation.
+    """
+    spec = NodeSpec.from_authored(
+        {
+            "name": "drafter",
+            "spec": {"kind": "agent", "outputs": ["draft"], "config": {"model": "m"}},
+            "prompt": "You draft it.",
+        }
+    )
+    (tmp_path / "nodes").mkdir()
+    (tmp_path / "prompts").mkdir()
+    write_node(spec, tmp_path / "nodes", tmp_path / "prompts")
+
+    assert load_node(tmp_path / "nodes" / "drafter.json", tmp_path / "prompts") == spec
+    assert spec.prompt == "You draft it."
+    assert spec.problems() == []
+
+
+def test_a_prompt_sent_inside_the_spec_is_refused_the_same_way_a_file_is():
+    """The refusal is the spec's, wherever the spec came from."""
+    with pytest.raises(GraphError) as excinfo:
+        NodeSpec.from_authored({"name": "drafter", "spec": {"prompt": "inline"}})
+
+    assert "prompts/drafter.md" in str(excinfo.value)
+
+
+def test_a_name_that_is_not_a_node_name_is_refused_before_it_is_a_path():
+    """``problems`` is what refuses it, and ``write_node`` is what asks."""
+    assert any("name" in p for p in NodeSpec.from_authored({"name": "../etc", "spec": {}}).problems())
+
+
+def test_a_whole_graph_is_written_and_read_back_as_the_same_graph(tmp_path):
+    """``write_graph`` is ``load_graph``'s other half, so the round trip is the test.
+
+    An editor holds every node whole and saves them together; the supervisor
+    reads them back as a graph file naming its nodes, with each node's two files
+    beside it. Both readings have to be the same graph or a saved workflow is
+    not the one that runs.
+    """
+    graph = _pipeline()
+
+    write_graph(graph, tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
+    reread = load_graph(tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
+
+    assert reread.to_authored() == graph.to_authored()
+    assert json.loads((tmp_path / "graph.json").read_text(encoding="utf-8"))["nodes"] == [
+        "critic", "researcher", "scorer",
+    ]
+    assert (tmp_path / "prompts" / "critic.md").read_text(encoding="utf-8") == "do the work"
+
+
+def test_a_graph_sent_whole_is_the_graph_that_comes_back(tmp_path):
+    """What a client is handed is what it may send again, unchanged."""
+    form = _pipeline().to_authored()
+
+    assert GraphSpec.from_authored(form).to_authored() == form
+
+
+def test_one_unwritable_node_stops_the_whole_save(tmp_path):
+    """Half a graph on disk is worse than the graph the client still holds."""
+    graph = _graph([_node("researcher", outputs=["draft"]), _node("critic", prompt="  ")])
+
+    with pytest.raises(GraphError) as excinfo:
+        write_graph(graph, tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
+
+    assert "critic" in str(excinfo.value)
+    assert not (tmp_path / "graph.json").exists()
+    assert not (tmp_path / "nodes").exists()
+
+
+def test_a_graph_may_be_saved_while_it_is_still_wrong(tmp_path):
+    """An editor that could not save until the graph was finished would be no editor.
+
+    What is wrong *between* nodes is reported by ``problems``, not refused by
+    the writer — unlike a node that could not be read back at all.
+    """
+    graph = _graph([_node("critic", inputs=["draft"])], [Edge("ghost", "draft", "critic", "draft")])
+
+    write_graph(graph, tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
+
+    assert any("ghost" in p for p in
+               load_graph(tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts").problems())
+
+
+def test_two_nodes_under_one_name_are_refused():
+    """A name is a node's identity: one name is one spec, one prompt, one workspace."""
+    with pytest.raises(GraphError) as excinfo:
+        GraphSpec.from_authored({"nodes": [{"name": "critic", "spec": {}}] * 2})
+
+    assert "critic" in str(excinfo.value)

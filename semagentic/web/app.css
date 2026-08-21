@@ -1,320 +1,1177 @@
-:root {
-  --bg: #0d1117;
-  --panel: #131923;
-  --raised: #1a2230;
-  --line: #263042;
-  --text: #d8e0ea;
-  --muted: #8593a8;
-  --dim: #5f6d82;
-  --accent: #58d3a0;
-  --accent-dim: #2f6f57;
-  --warn: #e2b341;
-  --error: #e8736b;
-  --user: #7aa7e8;
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+/* The workflow editor's stylesheet.
+ *
+ * Every colour is a token, and there are exactly two blocks of them: `:root`
+ * is the dark theme and `:root[data-theme="light"]` is the light one, the same
+ * list with the surfaces and the accents swapped. No rule below names a colour,
+ * which is what keeps the two themes one stylesheet rather than two.
+ *
+ * `data-theme` always holds a *resolved* theme, never "system": the page works
+ * out what the system means and writes the answer, so the CSS never has to ask.
+ * That is why there is no `prefers-color-scheme` media query here — one would be
+ * a second place the light palette lived.
+ *
+ * The two fonts are served from this same port (`web/inter.woff2`,
+ * `web/jetbrains-mono.woff2`) rather than linked from a font CDN. A page
+ * served from loopback must not need somebody else's host to finish drawing
+ * itself, and a request to one would tell that host every time this tool is
+ * opened. Each stack still names system faces after them, so a browser that
+ * declines to load a font renders in something close rather than in a serif.
+ */
+
+/* Inter and JetBrains Mono, latin subsets, both under the SIL Open Font
+   License 1.1 (https://rsms.me/inter, https://jetbrains.com/mono). */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/inter.woff2") format("woff2");
 }
 
-* { box-sizing: border-box; }
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/jetbrains-mono.woff2") format("woff2");
+}
+
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* The mockup's ramp, carried down about ten levels. Its values — #1a1a1a,
+     #222221, #2c2c2a — were drawn for a 900px card sitting inside a dark
+     field, where the lightest of the three is a panel with darkness around it.
+     Filling a window the same value is three quarters of the screen, and a
+     screen that is mostly mid-grey has nothing to be lighter or darker *than*.
+     The steps between them are the mockup's, and so is the faint warmth (green
+     and blue a shade under red); only the floor has moved. */
+  --surface-0: #121211;
+  --surface-1: #1a1a19;
+  --surface-2: #222221;
+  /* Widened with it. A hairline at 8% reads on #2c2c2a and disappears on
+     #222221, and these borders are what separate every panel from the next. */
+  --border: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.20);
+  --text-primary: #e8e8e4;
+  /* Lifted from the mockup's #a0a09b / #6b6b66. Those were drawn for a card
+     900px wide, where the dim text is a caption beside something louder. Filling
+     a window, the same values are most of what is on screen, and #6b6b66 under
+     it is beneath 3:1 — a label nobody reads is not a quiet label, it is a
+     missing one. */
+  --text-secondary: #bdbdb7;
+  --text-muted: #92928c;
+  /* Which of those two a thing gets is a question about the thing, not about
+     how loud it should be. A label naming the field under it is how the reader
+     knows what the field is, so it is `secondary`. `muted` is for what is
+     genuinely an aside — an empty state, a node id, when a run happened. */
+  --text-accent: #85b7eb;
+  --text-success: #97c459;
+  --text-warning: #ef9f27;
+  --text-danger: #f09595;
+  --bg-accent: #0c447c;
+  --bg-success: #27500a;
+  --bg-warning: #633806;
+  --bg-danger: #791f1f;
+  --fill-accent: #378add;
+  --fill-accent-hover: #5ea0e4;
+  --fill-ghost-hover: rgba(255, 255, 255, 0.065);
+  --on-accent: #ffffff;
+  /* The four that are not a surface, a text or a fill, and were the only
+     colours below this block until the light theme needed them named. */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(9, 9, 9, 0.76);
+  --radius: 8px;
+}
+
+/* The light theme: the same list, and nothing else. Values are chosen against
+   the surface each one sits on rather than lightened from the dark theme — a
+   #85b7eb that reads on #1a1a19 is unreadable on white, and a text colour that
+   fails on its own background is not a theme. */
+:root[data-theme="light"] {
+  --surface-0: #f3f3f0;
+  --surface-1: #fbfbf9;
+  --surface-2: #ffffff;
+  --border: rgba(0, 0, 0, 0.12);
+  --border-strong: rgba(0, 0, 0, 0.22);
+  --text-primary: #1b1b19;
+  --text-secondary: #4a4a44;
+  --text-muted: #6d6d66;
+  --text-accent: #1a5da5;
+  --text-success: #45711b;
+  --text-warning: #855205;
+  --text-danger: #a5271f;
+  /* Tints rather than fills. In the dark theme these are the deep end of each
+     hue with light text on them; here they are the pale end with dark text,
+     which is the same tag read the same way round. */
+  --bg-accent: #dbe9f8;
+  --bg-success: #e3f0d1;
+  --bg-warning: #fbe9c9;
+  --bg-danger: #fadedc;
+  /* Dark enough to carry white text at 4.8:1. The dark theme's #378add is a
+     brighter blue because it sits on near-black; the same blue under white
+     text on a white page is a button whose label is hard to read. */
+  --fill-accent: #2573c7;
+  --fill-accent-hover: #1b5fa8;
+  --fill-ghost-hover: rgba(0, 0, 0, 0.05);
+  --on-accent: #ffffff;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.22);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.38);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.16);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.20);
+  --scrim: rgba(243, 243, 240, 0.78);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* -- scrollbars ---------------------------------------------------------- */
+
+/* The platform default is a light-mode widget with stepper buttons on the
+   ends, and in a box only a couple of lines tall those buttons are most of it —
+   the composer ends up with two arrowheads jammed against each other where a
+   thumb should be. Overlay-styled everywhere instead: no buttons, no track, and
+   a thumb that only shows where something actually scrolls. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 6px;
+  /* Inset by a transparent border, so the thumb is a bar with air around it
+     rather than a stripe welded to the edge of the box. */
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: content-box;
+}
 
 /* `hidden` is an attribute the page sets to mean gone, and the browser's own
    `display: none` for it is weaker than any class selector here that sets a
-   display of its own. Every rule below that does — `.chat` is flex, the
-   provider list is a grid — would otherwise show an element the page had
-   hidden. Stated once, so a new layout rule cannot quietly reopen it. */
+   display of its own. Stated once, so a new layout rule cannot quietly
+   reopen an element the page had hidden. */
 [hidden] { display: none !important; }
 
-html, body {
-  height: 100%;
-  margin: 0;
-}
+html, body { height: 100%; }
 
 body {
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+/* -- icons --------------------------------------------------------------- */
+
+/* The sprite in `icons.js` is bare geometry; the stroke is here, so an icon
+   takes the colour of the text around it and one rule changes the weight of
+   every icon at once. */
+.ic {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.15em;
+}
+
+/* -- the frame ----------------------------------------------------------- */
+
+.app {
+  display: flex;
+  width: 100%;
+  max-width: 1400px;
+  height: 100%;
+  min-height: 0;
+  border: 0.5px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+/* -- sidebar ------------------------------------------------------------- */
+
+.sidebar {
+  width: 216px;
+  flex: none;
+  border-right: 0.5px solid var(--border);
+  background: var(--surface-1);
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 
-/* -- header ------------------------------------------------------------- */
-
-.bar {
+.sb-section {
+  padding: 10px 10px 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 10px 18px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  flex: none;
+  gap: 5px;
 }
 
-.brand {
-  font-family: var(--mono);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--accent);
+.sb-section .ic { font-size: 14px; }
+
+.sb-list {
+  overflow-y: auto;
+  min-height: 0;
 }
 
-.facts {
+.sb-item {
+  padding: 7px 12px;
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+  border-left: 2px solid transparent;
+}
+
+.sb-item:hover { background: var(--fill-ghost-hover); }
+
+.sb-item.active {
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  border-left-color: var(--fill-accent);
+}
+
+.sb-item .label {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.facts b {
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.state {
-  display: flex;
+.sb-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted);
+  justify-content: center;
+  font-size: 14px;
   flex: none;
 }
 
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dim);
+.sb-divider { height: 0.5px; background: var(--border); margin: 6px 12px; }
+
+.sb-settings {
+  padding: 7px 12px;
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  border-left: 2px solid transparent;
 }
 
-.dot[data-state="live"]    { background: var(--accent); }
-.dot[data-state="working"] { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
-.dot[data-state="error"]   { background: var(--error); }
+.sb-settings:hover { background: var(--fill-ghost-hover); color: var(--text-primary); }
+
+.sb-settings.active {
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  border-left-color: var(--fill-accent);
+}
+
+.sb-settings .ic { font-size: 16px; }
+
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--text-accent);
+  cursor: pointer;
+  font-size: 13px;
+  font-family: var(--font-sans);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 0;
+}
+
+.link-btn .ic { font-size: 15px; }
+.link-btn:hover { color: var(--fill-accent-hover); }
+
+.sb-spacer { flex: 1; min-height: 8px; }
+
+.run-btn {
+  margin: 8px 12px 12px;
+  padding: 7px 0;
+  background: var(--fill-accent);
+  color: var(--on-accent);
+  border: none;
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+/* Beside the run button and quieter than it: saving is the ordinary act and
+   running is the one with consequences. */
+.save-btn {
+  margin: 8px 12px 0;
+  padding: 6px 0;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.save-btn .ic { font-size: 15px; }
+.save-btn:hover:not(:disabled) { border-color: var(--fill-accent); color: var(--text-accent); }
+.save-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* What the last save did, under the button that did it. */
+.sb-save {
+  padding: 2px 14px 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.sb-save[data-kind="ok"] { color: var(--text-success); }
+.sb-save[data-kind="bad"] { color: var(--text-danger); }
+
+.run-btn { margin-top: 6px; }
+.run-btn .ic { font-size: 16px; }
+.run-btn:hover:not(:disabled) { background: var(--fill-accent-hover); }
+.run-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* The connection shows itself in the chat and nowhere else. Everything else on
+   this page is the workflow being authored, which is true whether or not a
+   supervisor is answering. */
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex: none;
+}
+
+.dot[data-state="live"] { background: var(--text-success); }
+.dot[data-state="working"] { background: var(--text-warning); animation: pulse 1.2s ease-in-out infinite; }
+.dot[data-state="error"] { background: var(--text-danger); }
 
 @keyframes pulse { 50% { opacity: 0.25; } }
 
-/* -- layout ------------------------------------------------------------- */
+/* -- detail panel -------------------------------------------------------- */
 
-main {
+.detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dt-hdr {
+  padding: 12px 18px;
+  border-bottom: 0.5px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.dt-hdr .sb-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+.dt-title {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 0;
+}
+
+/* The task title is the node's display name and is edited in place, so it is
+   an input wearing the heading's clothes rather than a heading with a pencil
+   beside it. */
+input.dt-title {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  font-family: var(--font-sans);
+  color: inherit;
+}
+
+input.dt-title:hover { border-color: var(--border); }
+input.dt-title:focus { outline: none; border-color: var(--fill-accent); background: var(--surface-1); }
+
+.dt-node {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  flex: none;
+}
+
+.dt-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  flex: none;
+}
+
+.icon-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+}
+
+.icon-btn:hover { color: var(--text-danger); background: var(--fill-ghost-hover); }
+
+/* Capped, because these are forms. A prompt box or a settings row stretched
+   across a wide monitor is a line nobody can track back to its label — the
+   design is drawn at this width and reads at it. The header above spans the
+   panel, as it does in a narrow window. */
+.dt-body {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 980px;
+  padding: 14px 18px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* -- tabs ---------------------------------------------------------------- */
+
+.tabs {
+  display: flex;
+  border-bottom: 0.5px solid var(--border);
+  margin-bottom: 14px;
+  flex: none;
+}
+
+.tab {
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font-family: var(--font-sans);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tab .ic { font-size: 14px; }
+.tab:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
+
+.tab.active {
+  color: var(--text-accent);
+  border-bottom-color: var(--fill-accent);
+  background: var(--bg-accent);
+}
+
+/* The tab body is what grows: the chat and the code browser fill the panel
+   rather than standing in a box of their own height. */
+#tabContent {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: stretch;
+  flex-direction: column;
 }
 
-/* The session pane: one fixed column, the same whether or not the chat is
-   beside it. Showing the chat must not move or resize this — it is where the
-   session is controlled from, and a control that shifts when a panel opens is
-   a control the reader has to find again. */
-.pane {
-  width: 380px;
-  flex: none;
-  padding: 24px 20px 20px;
-  overflow-y: auto;
-  border-right: 1px solid var(--line);
-}
+/* -- fields -------------------------------------------------------------- */
 
-@media (max-width: 760px) {
-  main {
-    flex-direction: column;
-  }
-  .pane {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    max-height: 45vh;
-  }
-}
+.field { margin-bottom: 14px; flex: none; }
 
-h1 {
-  font-size: 19px;
-  margin: 0 0 6px;
-}
-
-h2 {
+.field-label {
   font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--dim);
-  margin: 26px 0 10px;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.lede {
-  margin: 0;
-  color: var(--muted);
-  max-width: 60ch;
+.field-label .ic { font-size: 14px; }
+
+.field-textarea {
+  width: 100%;
+  min-height: 48px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 7px 9px;
+  font-family: var(--font-mono);
+  line-height: 1.5;
+  resize: vertical;
 }
 
-/* -- setup form --------------------------------------------------------- */
+.field-textarea:focus { outline: none; border-color: var(--text-accent); }
 
-.providers {
+/* -- property cards ------------------------------------------------------ */
+
+.prop-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+  flex: none;
+}
+
+.prop-card {
+  background: var(--surface-1);
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border);
+  padding: 8px 10px;
+}
+
+.prop-card-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prop-card-label .ic { font-size: 14px; }
+
+.prop-card-val { font-size: 14px; color: var(--text-primary); font-weight: 500; }
+
+/* A property card holds a real control, not a rendering of one: the model and
+   the limits it runs under are what the session will run with, so they are
+   edited where they are read. */
+.prop-input {
+  width: 100%;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-family: var(--font-sans);
+}
+
+.prop-input:focus { outline: none; border-color: var(--text-accent); }
+.prop-input.mono { font-family: var(--font-mono); font-size: 13px; }
+
+/* The model control is a button rather than a `select`, because each id in its
+   menu carries a second control — the one that forgets it. */
+.prop-picker { text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+.prop-picker:hover { border-color: var(--text-accent); }
+
+/* Which group an id in the model menu came from, said on the row rather than
+   as a heading above it: the rows are removable, and a heading left behind by
+   the last row under it would be a group of nothing. */
+.dropdown-group {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  min-width: 72px;
+}
+
+select.prop-input, select.settings-input { cursor: pointer; }
+option { background: var(--surface-2); color: var(--text-primary); }
+
+/* -- tags ---------------------------------------------------------------- */
+
+.tool-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+
+.tool-tag {
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: var(--radius);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tool-tag .ic { font-size: 13px; }
+.tool-tag[data-removable]:hover { text-decoration: line-through; opacity: 0.75; cursor: pointer; }
+
+.tag-dep { background: var(--bg-accent); color: var(--text-accent); }
+
+.add-dep-btn {
+  font-size: 17px;
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1;
+  padding: 0 3px;
+  background: none;
+  border: none;
+  font-family: var(--font-sans);
+}
+
+.add-dep-btn:hover { color: var(--text-accent); }
+
+.empty { font-size: 13px; color: var(--text-muted); }
+
+/* -- section headers and I/O rows ---------------------------------------- */
+
+.sect-hdr {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 16px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 0.5px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.sect-hdr .ic { font-size: 14px; }
+
+.io-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  font-size: 13px;
+  border-bottom: 0.5px solid var(--border);
+}
+
+.io-row:last-child { border-bottom: none; }
+.io-name { font-weight: 500; color: var(--text-primary); min-width: 80px; }
+.io-type { font-size: 12px; color: var(--text-muted); font-family: var(--font-mono); min-width: 50px; }
+.io-desc { color: var(--text-secondary); flex: 1; }
+
+/* -- dropdown ------------------------------------------------------------ */
+
+.dropdown {
+  position: fixed;
+  background: var(--surface-2);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 4px;
+  z-index: 20;
+  min-width: 150px;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 14px;
+  box-shadow: var(--shadow-menu);
+}
+
+.dropdown button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 5px 8px;
+  cursor: pointer;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  text-align: left;
+}
+
+.dropdown button:hover { background: var(--bg-accent); color: var(--text-accent); }
+.dropdown .ic { font-size: 15px; }
+
+/* A row is the choice and, for one that can be forgotten, the button that
+   forgets it. The two are siblings because a button inside a button is not
+   markup a browser keeps. */
+.dropdown-row { display: flex; align-items: center; }
+.dropdown-row button:first-child { flex: 1; min-width: 0; }
+.dropdown-row .dropdown-drop {
+  width: auto;
+  flex: none;
+  padding: 5px 6px;
+  color: var(--text-muted);
+}
+
+.dropdown-row .dropdown-drop:hover { background: var(--bg-danger); color: var(--text-danger); }
+
+/* -- graph --------------------------------------------------------------- */
+
+/* Top-aligned rather than stretched: a graph given the panel's full height
+   is scaled to it by `preserveAspectRatio`, which floats a three-node
+   workflow in the middle of an empty tab. */
+.graph-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12px 0;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.graph-node { cursor: pointer; }
+.graph-node:hover rect { stroke-width: 1.5; }
+
+/* -- code browser -------------------------------------------------------- */
+
+.code-wrap {
+  display: flex;
+  flex: 1;
+  min-height: 240px;
+  background: var(--surface-1);
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border);
+  overflow: hidden;
+}
+
+.code-tree {
+  width: 170px;
+  flex: none;
+  border-right: 0.5px solid var(--border);
+  overflow-y: auto;
+  padding: 8px 0;
+}
+
+.code-tree-item {
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  width: 100%;
+  border: none;
+  background: none;
+  text-align: left;
+}
+
+.code-tree-item:hover { background: var(--fill-ghost-hover); color: var(--text-primary); }
+.code-tree-item.active { background: var(--bg-accent); color: var(--text-accent); }
+.code-tree-item.folder { color: var(--text-muted); font-weight: 500; font-family: var(--font-sans); cursor: default; }
+.code-tree-item .ic { font-size: 15px; }
+
+.code-content {
+  flex: 1;
+  overflow: auto;
+  padding: 12px 14px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre;
+  tab-size: 2;
+}
+
+.code-line-num {
+  color: var(--text-muted);
+  display: inline-block;
+  width: 26px;
+  text-align: right;
+  margin-right: 12px;
+  user-select: none;
+}
+
+/* -- settings, variables, history ---------------------------------------- */
+
+.panel-card {
+  background: var(--surface-1);
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border);
+  padding: 4px 12px;
+  flex: none;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 0.5px solid var(--border);
+  font-size: 14px;
   gap: 10px;
 }
 
-.provider {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 10px;
-  padding: 12px 14px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  cursor: pointer;
-}
+.settings-row:last-child { border-bottom: none; }
 
-.provider:has(input:checked) {
-  border-color: var(--accent-dim);
-  background: var(--raised);
-}
-
-.provider input {
-  grid-row: span 2;
-  align-self: center;
-  accent-color: var(--accent);
-  margin: 0;
-}
-
-.pname { font-weight: 600; }
-
-.pnote {
-  grid-column: 2;
-  color: var(--dim);
-  font-size: 12px;
-}
-
-.field { margin-top: 18px; }
-
-.field label {
-  display: block;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--dim);
-  margin-bottom: 6px;
-}
-
-input[type="text"], input[type="password"], select, textarea {
-  width: 100%;
-  padding: 9px 11px;
-  background: var(--panel);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-family: var(--mono);
+.settings-key {
+  width: 130px;
+  flex: none;
+  color: var(--text-secondary);
   font-size: 13px;
-}
-
-input:focus, select:focus, textarea:focus {
-  outline: none;
-  border-color: var(--accent-dim);
-}
-
-.hint {
-  margin: 6px 0 0;
-  font-size: 12px;
-  color: var(--dim);
-}
-
-.actions {
-  margin-top: 24px;
   display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.settings-key .ic { font-size: 15px; }
+.settings-val { flex: 1; min-width: 0; color: var(--text-primary); font-size: 14px; }
+.settings-val.mono { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+
+.settings-input {
+  width: 100%;
+  font-size: 14px;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  font-family: var(--font-sans);
+}
+
+.settings-input:focus { outline: none; border-color: var(--text-accent); }
+
+.run-row {
+  display: flex;
+  align-items: center;
   gap: 8px;
-}
-
-.note {
-  margin: 12px 0 0;
-  font-size: 12px;
-  color: var(--dim);
-}
-
-.btn {
-  font: inherit;
+  padding: 10px 0;
+  border-bottom: 0.5px solid var(--border);
   font-size: 13px;
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--text);
+}
+
+.run-id { font-family: var(--font-mono); color: var(--text-primary); font-weight: 500; }
+.run-when { color: var(--text-muted); margin-left: auto; }
+
+.pill {
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: var(--radius);
+}
+
+.pill.ok { background: var(--bg-success); color: var(--text-success); }
+.pill.bad { background: var(--bg-danger); color: var(--text-danger); }
+
+.panel-note {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+  flex: none;
+}
+
+/* -- test tab ------------------------------------------------------------ */
+
+.test-card {
+  background: var(--surface-1);
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border);
+  padding: 12px;
+  flex: none;
+}
+
+.test-card-hdr {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.test-card-hdr .ic { font-size: 15px; }
+
+.test-input {
+  width: 100%;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  min-height: 36px;
+  resize: vertical;
+}
+
+.test-input:focus { outline: none; border-color: var(--text-accent); }
+
+.io-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.io-label b { font-weight: 500; color: var(--text-primary); }
+.io-label span { font-family: var(--font-mono); }
+
+.upstream {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.upstream .ic { font-size: 15px; color: var(--text-accent); }
+.upstream select { margin-left: auto; }
+
+.chat-btn {
+  margin-top: 10px;
+  padding: 6px 14px;
+  background: var(--fill-accent);
+  color: var(--on-accent);
+  border: none;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-btn .ic { font-size: 15px; }
+
+/* Why a test did not start, under the button that was pressed. Loud enough to
+   read at a glance: it is the answer to something the user just did. */
+.test-problem {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-danger);
+  overflow-wrap: anywhere;
+}
+.chat-btn:hover:not(:disabled) { background: var(--fill-accent-hover); }
+.chat-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* -- chat ---------------------------------------------------------------- */
+
+/* Under the input: what this chat is running, and the one button that ends it.
+   Named rather than an icon, because ending a session stops the supervisor
+   serving this page and that is not something to discover by hovering. */
+.chat-foot {
+  border-top: 0.5px solid var(--border);
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.chat-with {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Pushed right so it sits with the button that ends the session: what the
+   session is doing and how to stop it are one thought. */
+.chat-state {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.chat-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-family: var(--font-sans);
+  color: var(--text-danger);
+  /* Red at rest, not only under the pointer. It is the one destructive control
+     on the panel, and a neutral outline that turns red on hover says so only to
+     somebody who has already reached it. The pale end of the hue carries the
+     deep end as text — the same pairing every other danger tag on this page
+     uses, and the same one either theme round. */
+  background: var(--bg-danger);
+  border: 0.5px solid transparent;
+  border-radius: var(--radius);
   cursor: pointer;
 }
 
-.btn:hover:not(:disabled) { border-color: var(--accent-dim); }
-.btn:disabled { opacity: 0.5; cursor: default; }
+.chat-end .ic { font-size: 15px; }
+.chat-end:hover { border-color: var(--text-danger); }
 
-.btn.primary {
-  background: var(--accent-dim);
-  border-color: var(--accent-dim);
-  color: #eafff6;
-  font-weight: 600;
-}
-
-.btn.ghost {
-  background: transparent;
-  padding: 5px 10px;
-}
-
-.error {
-  margin: 16px 0 0;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: rgba(232, 115, 107, 0.1);
-  border: 1px solid rgba(232, 115, 107, 0.35);
-  color: var(--error);
-  font-family: var(--mono);
-  font-size: 12px;
-  white-space: pre-wrap;
-}
-
-/* -- chat --------------------------------------------------------------- */
-
-.chat {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
+.chat-wrap {
   display: flex;
   flex-direction: column;
-  padding: 18px 20px 12px;
+  flex: 1;
+  min-height: 240px;
+  background: var(--surface-1);
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border);
+  overflow: hidden;
 }
 
-.transcript {
+.chat-msgs {
   flex: 1;
   overflow-y: auto;
-  padding-right: 6px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
+
+.chat-msg { display: flex; gap: 8px; align-items: flex-start; }
+
+.chat-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  flex: none;
+}
+
+.chat-bubble {
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  max-width: 85%;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.chat-input-wrap {
+  border-top: 0.5px solid var(--border);
+  padding: 10px 12px;
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+  flex: none;
+}
+
+.chat-input {
+  flex: 1;
+  font-size: 14px;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 9px 11px;
+  font-family: var(--font-sans);
+  resize: none;
+  min-height: 40px;
+  max-height: 30vh;
+  overflow-y: auto;
+  line-height: 1.5;
+}
+
+.chat-input:focus { outline: none; border-color: var(--text-accent); }
+
+.chat-send {
+  width: 32px;
+  height: 32px;
+  margin-bottom: 4px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--fill-accent);
+  color: var(--on-accent);
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.chat-send:hover:not(:disabled) { background: var(--fill-accent-hover); }
+.chat-send:disabled { opacity: 0.45; cursor: default; }
+
+/* -- transcript ---------------------------------------------------------- */
+
+/* Everything the runtime streams is drawn as one of these. `.msg.user` and
+   `.msg.agent` sit inside the bubble layout above; the rest are the narrower
+   things a turn also emits — thinking, tool calls, notices, the done line. */
 
 .msg { max-width: 100%; }
 
 .msg.user {
   align-self: flex-end;
-  max-width: 80%;
-  padding: 8px 12px;
-  border-radius: 10px 10px 2px 10px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  color: var(--user);
+  max-width: 85%;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  font-size: 13px;
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+/* The answer is a bubble, as the message opposite it is. The narrower things
+   a turn also emits — thinking, tool calls, the done line — are not: they are
+   a margin note on the answer rather than another side of the conversation. */
 .msg.agent {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 /* A rendered answer is markup, so its own block elements carry the spacing —
    the pre-wrap that keeps a plain answer's newlines would double every one. */
-.msg.markdown {
-  white-space: normal;
-}
+.msg.markdown { white-space: normal; }
 
 .msg.markdown > :first-child { margin-top: 0; }
 .msg.markdown > :last-child { margin-bottom: 0; }
-
 .msg.markdown p { margin: 0 0 10px; }
 
 .msg.markdown h1,
@@ -323,15 +1180,13 @@ input:focus, select:focus, textarea:focus {
 .msg.markdown h4,
 .msg.markdown h5,
 .msg.markdown h6 {
-  margin: 18px 0 8px;
+  margin: 16px 0 8px;
   line-height: 1.3;
-  color: var(--text);
-  text-transform: none;
-  letter-spacing: 0;
+  color: var(--text-primary);
   font-weight: 600;
 }
 
-.msg.markdown h1 { font-size: 18px; }
+.msg.markdown h1 { font-size: 17px; }
 .msg.markdown h2 { font-size: 16px; }
 .msg.markdown h3 { font-size: 15px; }
 .msg.markdown h4,
@@ -339,20 +1194,17 @@ input:focus, select:focus, textarea:focus {
 .msg.markdown h6 { font-size: 14px; }
 
 .msg.markdown ul,
-.msg.markdown ol {
-  margin: 0 0 10px;
-  padding-left: 22px;
-}
+.msg.markdown ol { margin: 0 0 10px; padding-left: 20px; }
 
 .msg.markdown li { margin: 3px 0; }
 .msg.markdown li > ul,
 .msg.markdown li > ol { margin: 3px 0; }
 
 .msg.markdown code {
-  font-family: var(--mono);
+  font-family: var(--font-mono);
   font-size: 12.5px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--surface-1);
+  border: 0.5px solid var(--border);
   border-radius: 4px;
   padding: 1px 5px;
   overflow-wrap: anywhere;
@@ -361,8 +1213,8 @@ input:focus, select:focus, textarea:focus {
 .msg.markdown pre {
   margin: 0 0 10px;
   padding: 10px 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--surface-1);
+  border: 0.5px solid var(--border);
   border-radius: 6px;
   overflow-x: auto;
 }
@@ -380,129 +1232,209 @@ input:focus, select:focus, textarea:focus {
 .msg.markdown blockquote {
   margin: 0 0 10px;
   padding-left: 12px;
-  border-left: 2px solid var(--accent-dim);
-  color: var(--muted);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
 }
 
-.msg.markdown a { color: var(--user); }
+.msg.markdown a { color: var(--text-accent); }
 .msg.markdown a:hover { text-decoration: none; }
 
-.msg.markdown hr {
-  border: none;
-  border-top: 1px solid var(--line);
-  margin: 14px 0;
-}
-
-.msg.markdown strong { font-weight: 600; color: #eaf2fb; }
-.msg.markdown del { color: var(--dim); }
+.msg.markdown hr { border: none; border-top: 0.5px solid var(--border); margin: 14px 0; }
+.msg.markdown strong { font-weight: 600; }
+.msg.markdown del { color: var(--text-muted); }
 
 /* Tables scroll in their own box: an answer with a wide one must not widen
-   the transcript and put the whole page into a horizontal scroll. */
-.table-scroll {
-  overflow-x: auto;
-  margin: 0 0 10px;
-}
+   the transcript and put the whole panel into a horizontal scroll. */
+.table-scroll { overflow-x: auto; margin: 0 0 10px; }
 
-.msg.markdown table {
-  border-collapse: collapse;
-  font-size: 13px;
-}
+.msg.markdown table { border-collapse: collapse; font-size: 13px; }
 
 .msg.markdown th,
 .msg.markdown td {
-  border: 1px solid var(--line);
+  border: 0.5px solid var(--border);
   padding: 5px 10px;
   text-align: left;
   vertical-align: top;
 }
 
-.msg.markdown th {
-  background: var(--panel);
-  font-weight: 600;
-}
+.msg.markdown th { background: var(--surface-1); font-weight: 600; }
 
 .msg.thinking {
   white-space: pre-wrap;
-  color: var(--dim);
+  color: var(--text-muted);
   font-style: italic;
-  border-left: 2px solid var(--line);
+  font-size: 13px;
+  border-left: 2px solid var(--border);
   padding-left: 10px;
 }
 
 .msg.system {
-  font-family: var(--mono);
+  font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.msg.system.bad { color: var(--error); }
-.msg.system.note { color: var(--warn); }
+.msg.system.bad { color: var(--text-danger); }
+.msg.system.note { color: var(--text-warning); }
 
 .tool {
-  font-family: var(--mono);
+  font-family: var(--font-mono);
   font-size: 12px;
-  border-left: 2px solid var(--accent-dim);
+  border-left: 2px solid var(--border-strong);
   padding-left: 10px;
 }
 
-.tool .name { color: var(--accent); }
-.tool .args { color: var(--dim); overflow-wrap: anywhere; }
+.tool .name { color: var(--text-accent); }
+.tool .args { color: var(--text-muted); overflow-wrap: anywhere; }
 
 .tool .out {
-  color: var(--muted);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   margin-top: 2px;
 }
 
-.tool .out.bad { color: var(--error); }
+.tool .out.bad { color: var(--text-danger); }
 
-.done {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--dim);
-}
+.done { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
 
-/* -- approvals ---------------------------------------------------------- */
+/* -- approvals ----------------------------------------------------------- */
 
 .approval {
-  border: 1px solid rgba(226, 179, 65, 0.4);
-  background: rgba(226, 179, 65, 0.07);
-  border-radius: 8px;
-  padding: 12px 14px;
-  font-family: var(--mono);
+  border: 0.5px solid var(--text-warning);
+  background: var(--bg-warning);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 
-.approval .head { color: var(--warn); margin-bottom: 6px; }
+.approval .head {
+  color: var(--text-warning);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 
 .approval pre {
   margin: 0 0 10px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--text);
+  color: var(--text-primary);
 }
 
 .approval .buttons { display: flex; gap: 8px; }
-.approval .verdict { color: var(--muted); }
+.approval .verdict { color: var(--text-secondary); }
 
-/* -- composer ----------------------------------------------------------- */
+.btn {
+  padding: 4px 12px;
+  border-radius: var(--radius);
+  border: 0.5px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  cursor: pointer;
+}
 
-.composer {
+.btn:hover:not(:disabled) { border-color: var(--fill-accent); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+
+.btn.primary { background: var(--fill-accent); border-color: var(--fill-accent); color: var(--on-accent); }
+.btn.primary:hover:not(:disabled) { background: var(--fill-accent-hover); border-color: var(--fill-accent-hover); }
+
+/* -- the gate ------------------------------------------------------------ */
+
+/* Nothing behind this is reachable until the supervisor has answered, so it
+   covers the whole viewport and blurs what it covers rather than dimming it:
+   the app is visible as a shape, and unreadable as a page. */
+.gate {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
   display: flex;
-  gap: 10px;
-  align-items: flex-end;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--scrim);
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
 }
 
-.composer textarea {
-  resize: none;
-  max-height: 40vh;
-  overflow-y: auto;
+.gate-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--surface-2);
+  border: 0.5px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 22px 22px 18px;
+  box-shadow: var(--shadow-modal);
 }
 
-.composer-hint { margin-top: 8px; }
+.gate-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  margin-bottom: 12px;
+}
+
+.gate-card h1 { font-size: 17px; font-weight: 500; margin-bottom: 6px; }
+
+.gate-card p {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+}
+
+.gate-card input[type="password"] {
+  width: 100%;
+  font-size: 14px;
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 7px 9px;
+  font-family: var(--font-sans);
+  margin-bottom: 12px;
+}
+
+.gate-card input[type="password"]:focus { outline: none; border-color: var(--fill-accent); }
+
+.gate-actions { display: flex; gap: 8px; align-items: center; }
+
+.gate-error {
+  font-size: 13px;
+  color: var(--text-danger);
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.gate-card.bad .gate-icon { background: var(--bg-danger); color: var(--text-danger); }
+
+.spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--fill-accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* -- narrow screens ------------------------------------------------------ */
+
+@media (max-width: 760px) {
+  body { padding: 0; }
+  .app { border: none; border-radius: 0; }
+  .sidebar { width: 168px; }
+}

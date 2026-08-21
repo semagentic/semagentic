@@ -39,6 +39,12 @@ BELONGS_TO_NO_TURN = {
     # Teardown that runs before any request arrived, because the client died
     # during startup. There is no turn to attribute it to.
     ("semagentic/supervisor/backends.py", "stop_session"),
+    # The same teardown, one level up, and the same reason. It is handed the
+    # last rid the client seam took, and a supervisor torn down before any
+    # client asked it anything has none — which is the truthful answer rather
+    # than a missing one. The annotation says so; the call below it is the one
+    # already excused above.
+    ("semagentic/supervisor/session.py", "teardown"),
 }
 
 # The id existed, and cannot be recovered.
@@ -47,7 +53,7 @@ UNKNOWABLE = {
     ("semagentic/gateway/worker.py", "_serve_frame"),
     ("semagentic/gateway/worker.py", "main"),
     ("semagentic/runtime/__main__.py", "main"),
-    ("semagentic/supervisor/session.py", "_read_from"),
+    ("semagentic/supervisor/dispatcher.py", "_read_from"),
 }
 
 ALLOWED = BELONGS_TO_NO_TURN | UNKNOWABLE

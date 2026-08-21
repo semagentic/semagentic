@@ -351,6 +351,36 @@ def test_the_dashboard_is_served_on_the_client_port():
         renderer = _http_get(listener.port, "/markdown.js")
         assert renderer.startswith("HTTP/1.1 200")
         assert "renderMarkdown" in renderer
+
+        editor = _http_get(listener.port, "/workflow.js")
+        assert editor.startswith("HTTP/1.1 200")
+        assert "workflow" in editor
+
+        # Nothing here may be cached. These files are read on each request so
+        # that an edit shows on a reload, and a browser reusing a response
+        # without asking is what undoes that — the page then runs code from
+        # before the edit, which is a bug nobody can see from either end.
+        for asset in (reply, script, renderer, editor):
+            assert "Cache-Control: no-store" in asset, asset.splitlines()[0]
+
+        # Named from the page's head and served before the stylesheet, because
+        # it decides which theme the stylesheet draws in.
+        assert "/theme.js" in reply
+        theme = _http_get(listener.port, "/theme.js")
+        assert theme.startswith("HTTP/1.1 200")
+        assert "prefers-color-scheme" in theme
+
+        # The page draws its own icons and loads its own faces. Both are here
+        # rather than on somebody's CDN, so a client with no route to the
+        # internet still renders the design it was written in.
+        sprite = _http_get(listener.port, "/icons.js")
+        assert sprite.startswith("HTTP/1.1 200")
+        assert "<symbol" in sprite
+        for face in ("/inter.woff2", "/jetbrains-mono.woff2"):
+            font = _http_get(listener.port, face)
+            assert font.startswith("HTTP/1.1 200"), face
+            assert "font/woff2" in font, face
+        assert "http://" not in editor and "https://" not in editor
     finally:
         listener.close()
         thread.join(timeout=30)
@@ -361,11 +391,13 @@ def test_the_dashboard_stylesheet_cannot_reopen_what_the_page_hid():
 
     The page shows and hides its panels by setting the ``hidden`` attribute,
     and the browser's own ``display: none`` for that attribute is weaker than
-    any class selector with a display of its own — ``.chat`` is a flex column,
-    the provider list is a grid. Without a rule that outranks them, an element
+    any class selector with a display of its own — the gate is a flex box, so
+    is the row of buttons on it. Without a rule that outranks them, an element
     the page had hidden stays on screen, and the layout is one the code does
-    not think it is showing. Checked here because nothing else can see it: the
-    attribute is set correctly either way, so only the stylesheet decides.
+    not think it is showing. The gate is the case that matters: it covers the
+    whole viewport, and one that will not close is an app nobody can reach.
+    Checked here because nothing else can see it: the attribute is set
+    correctly either way, so only the stylesheet decides.
     """
     listener, thread, _backend, _gateway, _served = _serving_listener()
     try:
@@ -381,7 +413,7 @@ def test_the_dashboard_stylesheet_cannot_reopen_what_the_page_hid():
 
         # And the page really does rely on it.
         page = _http_get(listener.port, "/")
-        assert 'id="chat"' in page and "hidden" in page
+        assert 'id="gate"' in page and "hidden" in page
     finally:
         listener.close()
         thread.join(timeout=30)
@@ -403,7 +435,7 @@ def test_the_page_is_served_while_a_session_is_running():
         client.send_json({"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}})
         assert client.read_json()["ok"] is True
 
-        for target in ("/", "/app.css", "/app.js", "/markdown.js"):
+        for target in ("/", "/app.css", "/app.js", "/workflow.js", "/theme.js", "/icons.js", "/markdown.js"):
             began = time.time()
             reply = _http_get(listener.port, target)
             assert reply.startswith("HTTP/1.1 200"), target

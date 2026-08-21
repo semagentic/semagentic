@@ -192,6 +192,36 @@ class NodeSpec:
             config=config,
         )
 
+    @staticmethod
+    def from_authored(data: dict) -> "NodeSpec":
+        """One node arriving whole, as fields rather than as the two files it is kept in.
+
+        ``name``, ``spec`` and ``prompt``: the same split those files are
+        written in — structure apart from prose, paired by the node's name —
+        carried in one object because a node is authored and sent in one piece.
+        Reading that shape is this package's, not the caller's: a node is a node
+        however it arrived, and the alternative is a second place that knows a
+        prompt is not a key of a spec.
+
+        The prompt is put on the spec, which is where :func:`load_node` puts the
+        one it found beside a spec file, so both ways of arriving at a node hand
+        back the same thing — and :func:`write_node` takes it from there either
+        way.
+        """
+        if not isinstance(data, dict):
+            raise GraphError(f"a node must be an object, not {type(data).__name__}")
+        spec = NodeSpec.from_dict(str(data.get("name") or ""), data.get("spec") or {})
+        spec.prompt = str(data.get("prompt") or "")
+        return spec
+
+    def to_authored(self) -> dict:
+        """This node in the shape :meth:`from_authored` reads.
+
+        What a client is given back is what it may send again, so an editor that
+        opens a node and saves it unchanged writes back what it opened.
+        """
+        return {"name": self.name, "spec": self.to_dict(), "prompt": self.prompt}
+
     def to_dict(self) -> dict:
         return {
             "name": self.name,
@@ -401,6 +431,98 @@ class GraphSpec:
         return found
 
 
+    # -- the authored form -------------------------------------------------
+
+    @staticmethod
+    def from_authored(data: dict) -> "GraphSpec":
+        """A whole graph arriving as one object: every node whole, and the wiring.
+
+        The nodes are here in full rather than by name, because this is the
+        shape a graph is *authored* in and an editor holds the prompts it is
+        about to write. Reading a graph from disk is the other way round —
+        :func:`load_graph` is handed a file that names its nodes and finds each
+        one's files beside it.
+
+        Nothing is checked against anything else: an edge to a port no node has,
+        or a cycle, is what :meth:`problems` reports and what a graph part-way
+        through being authored is full of. What is refused here is a graph that
+        could not be read back — two nodes under one name, which is one node
+        with two sets of files.
+        """
+        if not isinstance(data, dict):
+            raise GraphError(f"a graph must be an object, not {type(data).__name__}")
+
+        raw_nodes = data.get("nodes")
+        if raw_nodes is None:
+            raw_nodes = []
+        if not isinstance(raw_nodes, list):
+            raise GraphError("a graph's 'nodes' must be a list of nodes")
+        nodes: Dict[str, NodeSpec] = {}
+        for raw in raw_nodes:
+            spec = NodeSpec.from_authored(raw)
+            if spec.name in nodes:
+                raise GraphError(
+                    f"two nodes are called '{spec.name}'. A node's name is its identity: "
+                    "one name is one spec, one prompt and one workspace"
+                )
+            nodes[spec.name] = spec
+
+        raw_edges = data.get("edges") or []
+        if not isinstance(raw_edges, list):
+            raise GraphError("a graph's 'edges' must be a list")
+
+        return GraphSpec(
+            nodes=nodes,
+            edges=tuple(Edge.from_dict(e) for e in raw_edges),
+            max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), "a graph"),
+        )
+
+    def to_authored(self) -> dict:
+        """This graph in the shape :meth:`from_authored` reads.
+
+        What an editor is given back is what it may send again. It is not
+        :meth:`describe`: that says what is in the graph and what is wrong with
+        it, for a client that wants to know whether it will run; this is every
+        node whole, for one that is about to change them.
+        """
+        return {
+            "nodes": [spec.to_authored() for _, spec in sorted(self.nodes.items())],
+            "edges": [edge.to_dict() for edge in self.edges],
+            "max_parallel": self.max_parallel,
+        }
+
+    # -- reporting ---------------------------------------------------------
+
+    def describe(self) -> dict:
+        """This graph as one object: what is in it, and whether it will run.
+
+        One reading answers both questions, so what a caller is shown and what
+        would be scheduled cannot disagree. ``problems`` is part of it rather
+        than raised, because a graph being authored is wrong most of the time
+        and a client draws it anyway.
+
+        Ports are named and nothing else, and no prompt is here at all. This
+        describes the graph, not the nodes in it — a node's objective is its
+        own, and reading one is :func:`load_node`.
+        """
+        return {
+            "nodes": [
+                {
+                    "name": name,
+                    "kind": spec.kind.value,
+                    "description": spec.description,
+                    "inputs": spec.input_names(),
+                    "outputs": spec.output_names(),
+                }
+                for name, spec in sorted(self.nodes.items())
+            ],
+            "edges": [edge.to_dict() for edge in self.edges],
+            "problems": self.problems(),
+            "open_inputs": self.open_inputs(),
+            "outputs": [f"{node}:{port}" for node, port in self.sink_outputs()],
+        }
+
+
 # -- loading ---------------------------------------------------------------
 
 
@@ -481,10 +603,201 @@ def load_graph(
         raise GraphError(f"{graph_file}: 'edges' must be a list")
     edges = tuple(Edge.from_dict(e) for e in raw_edges)
 
-    max_parallel = data.get("max_parallel", DEFAULT_MAX_PARALLEL)
-    try:
-        max_parallel = max(1, int(max_parallel))
-    except (TypeError, ValueError):
-        raise GraphError(f"{graph_file}: 'max_parallel' must be a whole number")
+    return GraphSpec(
+        nodes=nodes,
+        edges=edges,
+        max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), str(graph_file)),
+    )
 
-    return GraphSpec(nodes=nodes, edges=edges, max_parallel=max_parallel)
+
+def _max_parallel(raw, where: str) -> int:
+    """How many nodes a run may have going at once. One is the floor."""
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        raise GraphError(f"{where}: 'max_parallel' must be a whole number")
+
+
+# -- authoring -------------------------------------------------------------
+
+
+def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
+    """Write one authored node, and return the spec file it went to.
+
+    The other half of :func:`load_node`, and the same two files: structure in
+    ``nodes/<name>.json``, prose in ``prompts/<name>.md``, paired by the node's
+    own name with no key pointing either way. The prompt is taken from
+    ``spec.prompt`` for the same reason ``load_node`` puts it there — one spec
+    object either side, and nothing to keep in step.
+
+    **Checked before anything is written**, by the same ``problems`` every
+    reader of a node applies. That is what stands between a client and the
+    filesystem: a name is a filename and a folder name here, so one that is not
+    a node name — ``..`` above all — is refused before it is ever joined onto a
+    path. An agent node with no prompt is refused by the same call, because its
+    objective is the whole of its system prompt and there is no default under
+    it.
+
+    Which nodes are *in* the graph is not settled here. That is the graph file's,
+    written by :func:`write_graph` from the graph it was handed, so a node's
+    files and the list naming it are never two separate claims about the same
+    thing.
+
+    Handed paths, like every other function in this module. Where the install
+    keeps its files is the supervisor's to know and never the sandbox's, and
+    nothing here reaches a path a node could name: a node sees only its own
+    workspace, and none of these are in it.
+
+    These are the *authored* files. The copy a node runs from is made by
+    :func:`~semagentic.graph.layout.prepare_workspace` from this one, before
+    every run — writing the workspace copy instead would put a node's own scope
+    inside its reach.
+    """
+    problems = spec.problems()
+    if problems:
+        raise GraphError("; ".join(problems))
+
+    try:
+        nodes_dir.mkdir(parents=True, exist_ok=True)
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        path = nodes_dir / f"{spec.name}.json"
+        path.write_text(
+            json.dumps(spec.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        (prompts_dir / f"{spec.name}.md").write_text(spec.prompt, encoding="utf-8")
+    except OSError as e:
+        raise GraphError(f"could not write node '{spec.name}' under {nodes_dir}: {e}")
+    return path
+
+
+def delete_node(
+    name: str, graph_file: Path, nodes_dir: Path, prompts_dir: Path
+) -> dict:
+    """Remove one node: its two authored files, its name in the graph, and its edges.
+
+    The one thing :func:`write_graph` deliberately cannot do. Saving a graph
+    writes what it was given and leaves a spec it does not name on disk — which
+    is right for a save, because a client holding half a graph must not delete
+    the other half, and wrong as the only option, because then nothing removes a
+    node at all.
+
+    **Everything the name is attached to goes at once.** The spec, the prompt
+    beside it, the name in the graph file, and every edge with this node at
+    either end — an edge to a node that is gone is not an edge, and leaving one
+    behind would make the next ``load_graph`` report a fault nobody caused.
+
+    **The workspace is left.** ``workspace/<name>/`` is what the node *did* —
+    files it wrote, a repository it cloned — rather than what it was, and this
+    package does not know where it is (:mod:`semagentic.supervisor.workspace`
+    resolves that). Removing a node's definition is not a reason to delete its
+    work, and the caller is told the folder is still there.
+
+    Missing files are not an error. What is asked for is that the node be gone,
+    and a node whose spec was already deleted by hand is gone.
+    """
+    if not valid_node_name(name):
+        raise GraphError(
+            f"'{name}' is not a node name. A name is lowercase letters, digits, '-' or "
+            "'_', starting with a letter or digit"
+        )
+
+    removed = []
+    try:
+        for path in (nodes_dir / f"{name}.json", prompts_dir / f"{name}.md"):
+            if path.is_file():
+                path.unlink()
+                removed.append(str(path))
+    except OSError as e:
+        raise GraphError(f"could not delete node '{name}': {e}")
+
+    edges_removed = _forget_in_graph(graph_file, name)
+    return {"name": name, "removed": removed, "edges_removed": edges_removed}
+
+
+def _forget_in_graph(graph_file: Path, name: str) -> int:
+    """Take ``name`` out of the graph file, and every edge that touches it.
+
+    Returns how many edges went with it. A graph file that will not parse is
+    left alone: ``load_graph`` reports that against the file itself, which is a
+    better error than one about whichever node was being deleted at the time.
+    """
+    if not graph_file.is_file():
+        return 0
+    try:
+        data = json.loads(graph_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+
+    if isinstance(data.get("nodes"), list):
+        data["nodes"] = [named for named in data["nodes"] if named != name]
+
+    kept = []
+    dropped = 0
+    for raw in data.get("edges") or []:
+        try:
+            edge = Edge.from_dict(raw)
+        except GraphError:
+            kept.append(raw)
+            continue
+        if edge.source == name or edge.target == name:
+            dropped += 1
+        else:
+            kept.append(raw)
+    if "edges" in data or dropped:
+        data["edges"] = kept
+
+    try:
+        graph_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    except OSError as e:
+        raise GraphError(f"could not update the graph at {graph_file}: {e}")
+    return dropped
+
+
+def write_graph(
+    graph: GraphSpec, graph_file: Path, nodes_dir: Path, prompts_dir: Path
+) -> Path:
+    """Write a whole authored graph — every node, then the file wiring them together.
+
+    The other half of :func:`load_graph`, and the same three paths. A node is
+    written by :func:`write_node`, so the two authored files are the same two
+    however many nodes are being saved at once.
+
+    **Every node is checked before any file is written**, and the faults are
+    reported together. A save that stopped at the first bad node would leave
+    half a graph on disk, which is worse than the graph the client still holds.
+
+    **The nodes are written first**, then the graph file that names them. That
+    order is what keeps the graph readable: :func:`load_graph` refuses a graph
+    naming a node with no spec beside it, so a graph file written first would be
+    unreadable for as long as it took the rest of this function to run — and
+    unreadable for good if it did not.
+
+    **What is wrong *between* nodes is not refused here.** An edge to a port no
+    node has, or a cycle, is what :meth:`GraphSpec.problems` reports and what a
+    graph part-way through being authored is full of. Refusing to save one would
+    mean an editor that cannot save until the graph is finished.
+
+    Listing the nodes explicitly is deliberate: the graph a client saved is the
+    graph it drew, and a spec left on disk that this graph does not name is out
+    of play rather than silently back in it.
+    """
+    problems = [p for name in sorted(graph.nodes) for p in graph.nodes[name].problems()]
+    if problems:
+        raise GraphError("; ".join(problems))
+
+    for name in sorted(graph.nodes):
+        write_node(graph.nodes[name], nodes_dir, prompts_dir)
+
+    data = {
+        "nodes": sorted(graph.nodes),
+        "edges": [edge.to_dict() for edge in graph.edges],
+        "max_parallel": graph.max_parallel,
+    }
+    try:
+        graph_file.parent.mkdir(parents=True, exist_ok=True)
+        graph_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    except OSError as e:
+        raise GraphError(f"could not write the graph at {graph_file}: {e}")
+    return graph_file

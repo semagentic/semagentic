@@ -29,9 +29,12 @@ from .spec import (
     NodeKind,
     NodeSpec,
     Port,
+    delete_node,
     load_graph,
     load_node,
     valid_node_name,
+    write_graph,
+    write_node,
 )
 
 __all__ = [
@@ -42,6 +45,7 @@ __all__ = [
     "NodeKind",
     "NodeSpec",
     "Port",
+    "delete_node",
     "load_graph",
     "load_node",
     "prepare_workspace",
@@ -50,4 +54,6 @@ __all__ = [
     "read_prompt",
     "valid_node_name",
     "write_envelope",
+    "write_graph",
+    "write_node",
 ]

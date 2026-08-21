@@ -23,7 +23,7 @@ Anything a user configures belongs in [the user guide](../user/users.md) instead
 
 | Process | Package | Holds |
 | --- | --- | --- |
-| Client | `semagentic.web` | The browser page that speaks the protocol. Renders events, collects approvals and the keychain passphrase. Reads no long-lived credential. |
+| Client | `semagentic.web` | The browser page that speaks the protocol: a workflow editor. Authors nodes, renders events, collects approvals and the keychain passphrase. Reads no long-lived credential. |
 | Supervisor | `semagentic.supervisor` | Session lifecycle. Starts the gateway and the agent runtime, mints session identities, writes the log. |
 | Gateway | `semagentic.gateway` | The user's secrets and the credentialed tools. The only process that reads the keychain, and the only one that makes an outbound request. |
 | Agent runtime | `semagentic.runtime` | The agent loop, the provider adapters, and the workspace tools. The process the model's output gets to act inside. |
@@ -153,15 +153,15 @@ process's health, or about work the next client will want. Errors that are
 *not* a client's stop the server: a gateway that will not start is a broken
 install, and carrying on would turn one loud failure into one per client.
 
-### The dashboard, and why this port serves it
+### The editor, and why this port serves it
 
-`web/` is the whole of the dashboard: the page the listener serves at `/`, and
+`web/` is the whole of the client: the page the listener serves at `/`, and
 `web/dashboard.py`, the route table deciding which of its files a request
 names. They sit in one folder because that table is a list of exactly those
 files. Serving the page *here* rather than from any other web server is what
 makes the two handshake checks above work at all: the page is opened from the
 URL the listener printed, so it has the token, and it is served by the
-listener, so its origin is the one origin the listener recognises. A dashboard
+listener, so its origin is the one origin the listener recognises. A page
 hosted anywhere else would fail both checks, and could not be made to pass
 either without giving up what they buy.
 
@@ -171,27 +171,305 @@ request names a route or it names nothing, and there is no path arithmetic for
 `..` to take part in. No token is checked for the files themselves — they carry
 no authority, and the token is what admits a *session*.
 
-**A session's life is the connection's life.** The supervisor answers
-`shutdown` and stops serving that client, so the page's Stop is `shutdown`
-followed by closing the socket, and starting the next session opens a new one —
-which is exactly what the listener is waiting to accept. The page holds no
-session state across that, because there is none to hold: the node, the
-workspace and the model all come back from `start_session`.
+**Nothing is fetched from anywhere else.** The two faces the page is drawn in
+and its icon sprite are served from this port alongside the scripts. A page
+served from loopback that pulls its own typeface off a CDN cannot finish
+drawing itself without the internet, and tells that CDN's operator every time
+the tool is opened — which is a poor trade for a font, and a worse one for a
+client whose whole point is that credentials stay on this host.
 
-**Starting a session with no node named runs a graph of one.** The page is a
-chat with a single agent, and that agent is a node like any other — its own
-workspace, its own prompt, its own sandbox — constructed for the session rather
-than taken out of the user's graph, where no node is the one a supervisor would
-otherwise pick. `?node=<name>` attaches the chat to a node of a real graph
-instead.
+### What a client's requests are actually about
+
+`Dispatcher` is this end of the seam and `Session` is one node's session, and the
+split is not tidiness — it is the observation that **most of what a client
+sends is not about a session at all**:
+
+| Verb | Belongs to | Reaches `Session`? |
+| --- | --- | --- |
+| `needs_unlock`, `unlock` | the gateway's keychain | No — answered before any session exists |
+| `check_graph`, `load_graph`, `save_graph`, `delete_node` | the authored files | No — they outlive every session that runs them |
+| `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
+| `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
+| `attach` | this connection's catching-up | No — the record is the seam's |
+| `log` | the process's log | No |
+| `start_session`, `end_session`, `run_turn`, `set_config`, `status`, `models`, `clear_history`, `shutdown` | one node's session | Yes |
+
+Routing all of them is `Dispatcher`'s job because that is where a client's
+requests are read. Answering them is the job of whichever thing they are about,
+which for most of the table is a free function or the gateway.
+
+What that leaves in `Session` is what a session *is*: the backend its node runs
+in, the identity it is registered at the gateway under, the config chain that
+decides what it runs with, and starting and ending it. **Nothing in it writes
+to a client** — it produces events and returns status, and who is watching is
+not its business. That is what lets a turn outlive the tab that started it, and
+it is why `run_graph` is handed its `send` and `approver` rather than reaching
+for them.
+
+The **transcript** is the seam's, not the session's, and the reason is the same
+one: it is a record of frames sent to clients, in the shape a client reads them
+back. It survives connections because `Dispatcher` is process-lifetime, not
+per-connection — `attach` is called once per connection and none of them owns
+anything there.
+
+**The page is an authoring tool, so the graph is something a client writes.**
+`workflow.js` holds the workflow being edited and every panel that draws it;
+its fields are `NodeSpec`'s fields, so writing one out is a rename rather than
+a translation. `app.js` holds the connection and the one tab that uses it.
+
+**The unit a client authors is the graph, so it is the unit it saves.** A graph
+of one node is still a graph, and a change to one node of twenty is still a
+changed graph — so `load_graph` and `save_graph` carry all of it, and
+`check_graph` says what is wrong with what is on disk. Each is one line of `Dispatcher._dispatch` — routing is what belongs
+there, because that is where a client's requests are read; the same reason
+`unlock` is routed there without the keychain belonging to a session either. A
+node-level pair beside them would be a second way to write the same files, and
+the two could disagree: `save_node` would have to add the name to the graph
+file, which is the graph file making a claim nobody asked it to make.
+
+**A prompt is why these verbs carry one at all.** A node's prompt is not a
+setting a client may send: it lives in a file the node's workspace is built
+from, so a client that could only send a config could test a model but never the
+*agent* on screen. The Test tab therefore saves the graph — writing
+`nodes/<name>.json` and `prompts/<name>.md` for every node in it — and then
+calls `start_session` on the task being tested. Every node is checked first with
+the same `problems()` every other reader applies, which is why an agent node
+with no prompt is refused there rather than at the far end of a start that half
+happened.
+
+**A graph is authored; a session is run.** The two are different lifetimes, and
+the write is split along that line rather than kept wherever the verb happens to
+arrive. `graph.spec.write_graph` is the other half of `load_graph` and sits
+beside it, and `write_node` — the two files of one node, paired by name, the
+prompt carried on the spec because that is where `load_node` puts it — is what
+it writes each node with. All of them are handed their paths, like everything
+else in that module, because where the install keeps its files is the
+supervisor's to know and never the sandbox's. `write_node` refuses a spec that
+has `problems()` *before* joining a name onto a path, which is the whole
+traversal defence: a name is a filename and a folder name here, so one that is
+not a node name never reaches the filesystem.
+
+**What a client is handed back is what it may send again.** `NodeSpec` and
+`GraphSpec` each carry a `from_authored`/`to_authored` pair beside the
+`from_dict`/`to_dict` that reads and writes a spec *file*, and `load_graph`
+answers in exactly the shape `save_graph` takes. An editor that opens the graph,
+changes one field and saves it therefore writes back the graph it opened, and
+the round trip is what the tests assert rather than the two ends agreeing
+separately. It is not `GraphSpec.describe`, which is what `check_graph` reports:
+that says what is in the graph and whether it will run, for a client that wants
+to know; the authored form is every node whole, for one that is about to change
+them.
+
+**Everything about what a graph is stays in `graph/`, including the shape one
+arrives in.** A graph is a graph however it arrived, and a second place that
+knows a prompt is not a key of a spec is a second place to keep in step — so the
+package that owns `load_graph` owns `write_graph`, and the refusals a client
+meets are the ones every other reader of these files meets.
+`supervisor.workspace` adds only what the graph package cannot know — where
+`~/.semagentic` is — resolved for reading and writing by the same `graph_paths`,
+so a save and a read cannot disagree about the folders.
+
+**Removing a node is the one edit a save cannot express, so it is its own
+verb.** `save_graph` writes the graph it is given and leaves a spec it does not
+name on disk — which is right for a save, because a client holding half a graph
+must not delete the other half, and wrong as the only option, because then
+nothing removes a node at all and orphaned specs pile up unseen. `delete_node`
+names the node instead of describing a graph without it, and takes everything
+the name is attached to at once: both authored files, the entry in the graph
+file, and every edge at either end of it — an edge to a node that is gone would
+be a fault reported against a graph nobody broke.
+
+Its **workspace is reported and left**. `workspace/<name>/` is what the node did
+rather than what it was, and removing a definition is not a reason to throw away
+a repository it cloned. There is no matching `add_node`: a node that does not
+exist yet appears in the next `save_graph`, so adding one is already expressed,
+and a second verb that wrote a node would be a second place that knows what a
+node's two files are.
+
+**Saving writes the nodes first, then the file that names them, and checks every
+node before writing any of it.** `load_graph` refuses a graph naming a node with
+no spec beside it, so the order is what keeps the graph readable, and the
+all-at-once check is what keeps half a graph off the disk when one node is
+unwritable. What is wrong *between* nodes — an edge to a port no node has, a
+cycle — is not refused: that is `problems()`'s to report, and an editor that
+could not save until the graph was finished would be no editor. What the saved
+graph names is what is in play, so a spec on disk the graph leaves out is out of
+it.
+
+**The page loads the graph at the door and saves it whole.** `load_graph` runs
+on connect, before anything is drawn from it, because everything below is about
+a node of it: a session found running is a view of one, and `?node=` names one.
+`workflow.js` holds the two-way map — `graphIntoWorkflow` and
+`workflowIntoGraph` — so the mapping lives with the model rather than with the
+connection, and a task is a `NodeSpec` renamed rather than translated.
+
+**Loaded once per page, not once per connection.** A reconnect runs the same
+path, and a load that replaced the tasks on screen would throw away whatever was
+typed since: a connection dropping is not a reason to lose an unsaved edit. What
+a save then writes may be older than disk — but the alternative loses work the
+user can see, and this one loses nothing.
+
+**A page that never read the graph may not replace it.** `save_graph` writes the
+graph it is given, so `workflow.loaded` gates the Save button: a load that
+failed leaves the button reporting why rather than offering to write an empty
+graph over a real one. Saving is manual for now, one act on the whole graph —
+the same call the Test tab makes before it starts a session, because testing a
+task is testing the graph that task is in.
+
+**Two things a task holds that a spec has no place for.** Its display name goes
+in `description`, the spec's one field for prose about a node — a node's own
+name is `valid_node_name` and cannot hold "Draft the brief". The two are not
+independent, though: **the node name follows the display name until the first
+save and freezes after**, because until something on disk answers to it the name
+is fixed to nothing, and a task called "Chat" whose files are `task-1.json` is a
+rename with no visible effect. After the save it is what files are called, and
+this page has no verb to delete the ones the old name was given — so `renameTask`
+re-mints only while `task.saved` is false, and rewrites the dependencies and
+input port names that were derived from the old node name when it does. Its icon and colour
+are *derived* from the node name rather than stored: a look is not something the
+user authors, so hashing the name is what makes a task recognisable across a
+reload without inventing a key in the spec to keep in step.
+
+**Naming a dependency is the whole of wiring two nodes.** An edge needs ports at
+both ends and the page asks for none: `addDep` gives the upstream an `out` port
+if it has none, gives the downstream one named after the upstream, and records
+both on the dependency. Settled once, when the dependency is made, rather than
+derived again at save time — a graph loaded from disk brings its own port names,
+and re-deriving would rename somebody else's edges into whatever this page would
+have called them. It is also why a dependency is `{node, from, to}` and not a
+name: the name alone cannot say which ports the edge it stands for used.
+
+**A node the graph does not hold is never written.** The load brings back every
+node in the graph, prompt and config included, so all of those are the page's to
+edit — including the one `?node=` opened it on. What is left is the single agent
+an interactive session runs, which the supervisor builds rather than reads and
+which no graph names: it is drawn as a task, marked as not the page's, and left
+out of every save. Sending it would put a node in the graph the user never
+authored.
+
+**What the Agent tab sets is `AgentConfig`, spelled its way.** `nodeSpec` writes
+`model`, `max_tokens`, `thinking`, `context_management` and `allowed_tools` into
+the node's `config` block, which is the middle layer of the chain the supervisor
+resolves before a session starts — so a key spelled differently here is a
+setting that silently does nothing, and the page uses the dataclass's names
+rather than its own.
+
+**Two settings needed a switch the runtime did not have.** `thinking` is new:
+the budget said *how much* a model may reason and nothing said *whether*, so a
+node with no budget got the provider's own default — which for a reasoning model
+is to reason. Off is therefore sent rather than omitted (`reasoning: {effort:
+"none"}` on the Responses API, no `thinking` block on Anthropic). And the two
+context modes were renamed from `auto`/`off` to `compaction`/`default`, which
+they had always meant; `context_mode` reads the older spellings, and
+`ContextManager` normalises in `__post_init__` rather than trusting its callers,
+because every decision it makes is one comparison and an unrecognised mode would
+read as "not compaction" and turn the policy off in silence.
+
+**Temperature is gone from the page but not from the config.** The Responses API
+rejects it on the models this is pointed at, so the control would offer a
+setting that fails the request; the field stays for Anthropic and Ollama, which
+take it, and a node that sets it by hand still gets it.
+
+**A model id is typed, not picked, so the supervisor remembers.** The page is
+built knowing a handful of ids, and on a machine running its own server the ones
+that matter are exactly the ones it could not have been built knowing. So
+`Session._start_session` records the id the config chain ended on — what
+actually ran, not what a client asked for — in `memory/models.json`, and
+`recent_models` hands the list to whichever client connects next. It is the
+machine's list rather than a tab's, which is why it is not in browser storage:
+the ids belong to the host the models run on. Noticed rather than configured,
+which is what keeps it out of `supervisor.json`, and losing it costs one retyped
+id.
+
+**A client may forget an id and may not add one.** `forget_model` is the only
+write, because a list of what ran fills with things nobody meant to keep — a
+typo, something tried once — and what belongs in it is what actually ran. It
+answers with the list that is left, so a client that removed one is not left
+holding a different list from the next client to connect.
+
+**`start_session` replaces the session that was running.** One supervisor holds
+one session, and an editor moving between tasks starts one per task — so the
+previous runtime is torn down rather than left holding a sandbox and a live
+gateway grant, and the transcript goes with it. The transcript is what a client
+attaching later is caught up from, and turns belonging to a node that is no
+longer running are not a record of this session.
+
+**The connection's state is reported in the chat and nowhere else.** `setState`
+records it and `paintState` writes it beside **End this chat**, if a chat is
+drawn; with none it writes nothing. A permanent dot in the sidebar was worse
+than none: it read "connected" while there was nothing to be connected *for*,
+and then disappeared at the moment a session made it worth reading. The states
+that happen before a chat exists are not lost with it — connecting, a locked
+keychain and a refused connection are the gate's, which is the one thing the
+user cannot get past, and a save is the Save button's line. Each of those says
+more than a word in a corner could.
+
+The state is kept rather than only pushed, because the element showing it comes
+and goes with the panel: a chat drawn after the last change has to be able to
+ask what the state is instead of waiting for it to change again. That is why
+`render` calls `paintState` last, after the redraw has decided whether there is
+anywhere to paint.
+
+**A session's life is not the connection's life, and it is not the process's
+either.** Closing the tab detaches; the session keeps running and the next page
+attaches to it. `end_session` is what ends one: it tears the runtime down,
+revokes the gateway grant and clears the transcript — the same three things
+`start_session` does when it replaces a session — and then leaves the supervisor
+serving. One supervisor holds one session at a time, so ending one has to leave
+it able to start the next; a user finished with a chat has not said they are
+finished with the editor, and `shutdown` would have taken every authored task on
+screen with it.
+
+The page offers it as **End this chat**, a named button under the message box
+rather than an icon in a row of icons, and red at rest rather than red on hover
+— it is the one destructive control on the panel, and an outline that only turns
+red under the pointer says so to somebody who has already reached it. It is
+deliberately the only control there: a row that also offered leaving the view
+and clearing the history read as three ways out of a chat, only one of which
+ended anything.
+
+**Starting a session with no node named runs a graph of one.** A chat with a
+single agent is that agent as a node like any other — its own workspace, its
+own prompt, its own sandbox. It is what the Test tab starts, and what
+`?node=` attaches to in somebody's real graph.
+
+**Two themes, one stylesheet, and no media query.** Every colour is a token, and
+there are exactly two blocks of them: `:root` is dark and
+`:root[data-theme="light"]` is light. `theme.js` writes a *resolved* theme into
+that attribute — `light` or `dark`, never `system` — so the stylesheet never has
+to ask what the system means. A `prefers-color-scheme` rule would work equally
+well for the system case and would put the light palette in a second place,
+which is the thing worth avoiding: a token added to one copy and forgotten in
+the other is a colour that changes when the theme does.
+
+It is loaded from `<head>`, before the stylesheet, and that is why it is its own
+file rather than a few lines in `workflow.js`: a script at the end of the body
+would let a light-theme user watch the page arrive dark and turn over. The
+listener on `prefers-color-scheme` is what makes `System` mean *follow*, rather
+than "whatever it was when this tab opened".
+
+**The setting is the browser's, not the install's.** It goes in `localStorage`,
+where losing it costs one click and a browser that refuses to store it still
+draws. A theme is a fact about the room somebody is sitting in rather than about
+the graph they are editing, so two tabs may honestly disagree and the supervisor
+is not asked to arbitrate — unlike the model ids, which belong to the machine
+the models run on.
+
+**The two colour tables that are not in the stylesheet get reversed instead.**
+A tool tag is one hue's deep end against its pale end; which of the two is the
+background is the whole difference between the themes, so `toolSwatch` swaps
+them rather than a second table existing to be kept in step. `theme.js` calls
+`onThemeChange` when the theme actually changes, and the page redraws for those
+tags alone — everything in the stylesheet has already followed the attribute.
 
 **The page has no shell escape**, and that is a boundary rather than an
 omission. A key like that would run a command on the machine the *client* is on;
 for a page that machine is the browser, and the same key here could only mean
 running commands on the supervisor's host, outside the sandbox that exists to contain
-exactly that. The session verbs — `/model`, `/models`, `/provider`, `/tools`,
-`/permissions`, `/history`, `/clear` — are the same verbs over the same seam and
-are offered.
+exactly that. There is no command line at all now: the model, the tools and the
+permission mode are controls, and what they send is `save_graph` and
+`set_config` — the same verbs over the same seam that `/model` and
+`/permissions` sent.
 
 **The page reports its own half of the log.** The supervisor is the only
 process that writes the log, so every other process has to say what it saw:
@@ -224,7 +502,7 @@ a second is thousands of times the hop being measured — every streamed event
 is then recorded as arriving before it left, and the tool reads each one as
 two halves that never met.
 
-So the supervisor dates its replies. `Session._dated` puts its own reading
+So the supervisor dates its replies. `Dispatcher._dated` puts its own reading
 under `now` on every `result` frame — beside `rid` and `type`, as transport
 metadata rather than inside any verb's answer, so no verb's contract mentions
 it. The page pairs that reading with the moment it sent the request being
@@ -282,6 +560,27 @@ arrived. The re-render is coalesced to one an animation frame, so the cost is
 per frame rather than per token. Thinking output is not rendered: it is a
 stream of reasoning rather than a document, and it is the one place where
 appending is right.
+
+**A chat panel is drawn afresh every time, and filled from the record.**
+Switching to another tab of the editor replaces the panel, so the conversation
+would otherwise look as though it had never happened while the supervisor was
+holding all of it. Coming back therefore asks `attach` again — the same question
+a new tab asks, answered from the same transcript, and not recorded, so asking
+twice does not grow what is asked about. Nothing is kept in the page to redraw
+from: a second copy of the record would be a second thing to keep in step with
+the one the seam already keeps.
+
+**A turn in flight keeps its nodes when that happens.** The view a turn streams
+into holds the DOM nodes it is appending to, and a rebuilt panel has left those
+detached — so the view is held on `session` rather than closed over by the call
+that started it, and the replay hands the running turn the view it just drew
+into. Without it the rest of an answer would arrive in a bubble nobody can see,
+or open a second one under the first.
+
+**Where the install keeps its files is answered at the door.** `attach` reports
+it, because it is the same answer for every session and the page shows it
+whether or not one has started — putting it in a session's status would make a
+constant of the install look like a fact about a run.
 
 **Model and provider are the supervisor's answer, never the page's guess.** The
 front page chooses between a hosted OpenAI model and a local one, but that
@@ -1018,12 +1317,14 @@ asserted in prose:
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
-| `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on. |
+| `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
-| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the dashboard: that the page and its assets are served from this port with the right content types, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
+| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
+| `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
+| `tests/test_recent_models.py` | That the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |
 | `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same `Supervisor.serve` a browser is served by, driven by the line client in `tests/supervisor_client.py` — and that a listening supervisor refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn leaves its session running for the next client to attach to, and that a failure which is *not* the client's stops the server. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
@@ -1036,20 +1337,28 @@ it widens a secret's blast radius by one process.
 semagentic/
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
-    session.py      one node's session: its runtime, transcript, and attachment
+    dispatcher.py   the client seam: reading a connection, routing every verb
+    session.py      one node's session: its runtime, and what it runs with
     backends.py     where a runtime runs: the three names, and the classes they build
     runner.py       scheduling a graph, and carrying data along its edges
     memory.py       supervisor.json: the settings this install runs with
+    models.py       models.json: the model ids this install has been asked to run
     workspace.py    the install's files, and the per-node workspaces
     transport.py    the client seam: a child's pipes, a socket, or a WebSocket
     websocket.py    the handshake and frame codec a browser client needs
-  web/              the browser dashboard, served on the supervisor's client port
+  web/              the workflow editor, served on the supervisor's client port
     dashboard.py    the route table: which file a request path names
+    workflow.js     the workflow being authored, its two-way map to a graph,
+                    and the panels that draw it
+    theme.js        which of the two themes is drawn, decided before first paint
+    app.js          the connection, the gate, and the tab with a session behind it
     markdown.js     answers rendered to DOM nodes, never to HTML text
-    index.html      the page, its stylesheet and its script — no build step
+    icons.js        the icon sprite, written out rather than fetched
+    index.html      the page and its stylesheet — no build step, no CDN
   gateway/          credentialed tools, egress proxy, the only keychain reader
   graph/            what a node is, what travels an edge, where it sits
-    spec.py         Node, Port, Edge, Graph — and what makes one runnable
+    spec.py         Node, Port, Edge, Graph — what makes one runnable, and
+                    the reading and writing of the files they are authored in
     envelope.py     one message on one port, written whole or not at all
     mailbox.py      an inbox, an outbox, and the copy that crosses an edge
     layout.py       what is inside a node's workspace

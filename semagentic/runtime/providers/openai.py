@@ -412,6 +412,11 @@ def _reasoning_from_budget(thinking_budget: int | None) -> dict | None:
 
     The runtime uses a coarse optional thinking budget; map it to low/no
     reasoning guidance without forcing a model-specific high-effort policy.
+
+    A budget of zero is *said*, as an effort of none, rather than left unsaid:
+    saying nothing leaves the model's own default, which for a reasoning model
+    is to reason. That is the whole difference between "no budget" and "no
+    thinking", and it is why one field carries both.
     """
     if thinking_budget is None:
         return None

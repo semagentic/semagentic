@@ -1,10 +1,17 @@
-/* The dashboard: one session, driven over the supervisor's WebSocket.
+/* The editor's connection to the supervisor, and the one tab that uses it.
  *
- * The same client protocol the CLI speaks, and the same order of verbs — ask
- * whether the keychain needs unlocking, start the session, then a run_turn per
- * message with the events rendered as they arrive. Nothing here is a shortcut
- * around the supervisor: the model, the permissions and the agent's workspace
- * are all what it answers, never what this page decided.
+ * `workflow.js` is the workflow being authored, which is true whether or not
+ * anything is listening on the other end of this socket. This file is the
+ * other half: the gate the user meets first, and the Test tab, where one task
+ * becomes a running session.
+ *
+ * Testing a task is two verbs in order. `save_graph` writes the workflow where
+ * the supervisor keeps it — every node's spec and prompt, and the wiring — and
+ * `start_session` names the node to run. It is that way round because a node's
+ * prompt is not a setting a client may send: it lives in a file the node's own
+ * workspace is built from, so an agent tested without writing it first would be
+ * a different agent from the one on screen. The graph is the unit that is
+ * saved; there is no verb for one node of it.
  *
  * There is deliberately no shell escape. The CLI's `!` runs a command on the
  * machine the *client* is on, which for a page is the browser; the same key
@@ -15,25 +22,6 @@
 
 "use strict";
 
-/* -- the two choices on the front page ---------------------------------- */
-
-// Model ids route to a provider by prefix in the supervisor, so choosing a
-// provider here is choosing a default id — and any id may be typed over it.
-const PROVIDERS = {
-  openai: {
-    model: "gpt-5.6-luna",
-    hint: "Routes to the OpenAI-compatible provider. gpt-*, o1-*, o3*, o4-*, " +
-          "oai/… and vllm/… all take this path.",
-  },
-  local: {
-    model: "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
-    hint: "A vllm/… id reaches an OpenAI-compatible server on this machine — " +
-          "http://localhost:8000/v1 unless OPENAI_BASE_URL says otherwise — so " +
-          "it is the openai provider that will be reported, serving a local " +
-          "model.",
-  },
-};
-
 // How many times to re-ask for a keychain passphrase before giving up, as the
 // CLI does. A mistyped one is ordinary; an unbounded loop in front of a store
 // that will never open is not.
@@ -41,21 +29,8 @@ const UNLOCK_ATTEMPTS = 3;
 
 // How long a connection may be opening before the page says it is still trying.
 // Nothing queues a connection here, so a handshake this slow is a supervisor
-// that is slow to reach rather than one busy with somebody else — but saying
-// nothing at all looks exactly like a hang.
+// that is slow to reach — but saying nothing at all looks exactly like a hang.
 const CONNECT_HINT_MS = 2500;
-
-const HELP = [
-  "/help                 show this help",
-  "/model [id]           show or switch the active model",
-  "/provider             show the active provider and model",
-  "/models               list models available from the active provider",
-  "/tools                list registered tools",
-  "/permissions [mode]   show or set permission mode (ask/auto/plan)",
-  "/history              show conversation length",
-  "/clear                clear conversation history",
-  "/quit, /exit          end the session",
-].join("\n");
 
 /** How far this page's clock sits behind the supervisor's, in milliseconds.
  *
@@ -73,9 +48,7 @@ let clockOffsetMs = 0;
  * the frames that cross this seam in well under a millisecond are exactly the
  * ones it mislabels. `performance.now()` is sub-millisecond and measured from
  * `timeOrigin`, so the two together are the same instant with the precision
- * the log is written in. How fine it really is depends on the browser, which
- * coarsens these deliberately; what matters is that it is no longer coarser
- * than the hop being measured.
+ * the log is written in.
  */
 function nowMs() {
   return (typeof performance !== "undefined" && performance.timeOrigin)
@@ -101,12 +74,12 @@ function parseLogStamp(text) {
 
 /** The moment an entry was observed, in the shape the log is written in.
  *
- * UTC with microsecond places and no suffix, which is what
- * `logger._now_utc` produces (`%Y-%m-%dT%H:%M:%S.%f`). Matching it exactly is
- * load-bearing rather than tidy: `tools/log_to_csv.py` folds a send and its
- * receive into one row and subtracts the two times, and it declines to
- * subtract a timezone-aware timestamp from a naive one — a trailing `Z` here
- * would pair the rows and then report no latency for any of them.
+ * UTC with microsecond places and no suffix, which is what `logger._now_utc`
+ * produces (`%Y-%m-%dT%H:%M:%S.%f`). Matching it exactly is load-bearing
+ * rather than tidy: `tools/log_to_csv.py` folds a send and its receive into one
+ * row and subtracts the two times, and it declines to subtract a
+ * timezone-aware timestamp from a naive one — a trailing `Z` here would pair
+ * the rows and then report no latency for any of them.
  *
  * Dated in the supervisor's time rather than this machine's. A browser is its
  * own machine whenever the supervisor is not on this one, and two machines
@@ -152,7 +125,9 @@ function isUnlogged(payload) {
  * This connection is a view of a session, not the session itself. The session
  * is the supervisor's and outlives any page watching it, so closing this socket
  * detaches and nothing more; opening one again attaches to whatever is still
- * running there. Ending a session is a separate act, and `shutdown` is it.
+ * running there. Ending a session is a separate act, and `end_session` is it —
+ * a `shutdown` frame arriving here is the supervisor stopping, which is a
+ * different thing and not something this page asks for.
  */
 class Connection {
   constructor(url) {
@@ -347,8 +322,7 @@ class Connection {
    * supervisor, and this page is one view of it. Dropping the socket is the
    * whole of leaving — the supervisor reads the end of it, detaches, and keeps
    * the runtime, the history and any turn still running for whoever opens the
-   * page next. Ending a session is a thing the user asks for, and `endSession`
-   * is where that is asked.
+   * page next.
    */
   sayGoodbye() {
     if (!this.isOpen()) return;
@@ -436,80 +410,363 @@ class Connection {
   }
 }
 
-/* -- the page ------------------------------------------------------------ */
+/* -- what this page is holding ------------------------------------------- */
 
 const el = (id) => document.getElementById(id);
 
-const ui = {
-  main: el("main"),
-  facts: el("facts"),
-  dot: el("dot"),
-  stateText: el("stateText"),
-  chatToggle: el("chatToggle"),
-  stopBtn: el("stopBtn"),
-  paneTitle: el("paneTitle"),
-  paneLede: el("paneLede"),
-  liveNote: el("liveNote"),
-  providers: el("providers"),
-  model: el("model"),
-  modelHint: el("modelHint"),
-  permissions: el("permissions"),
-  unlockField: el("unlockField"),
-  passphrase: el("passphrase"),
-  startBtn: el("startBtn"),
-  setupError: el("setupError"),
-  chat: el("chat"),
-  transcript: el("transcript"),
-  composer: el("composer"),
-  input: el("input"),
-  sendBtn: el("sendBtn"),
-};
-
 const session = {
   conn: null,
-  status: {},      // the last status payload the supervisor answered with
-  busy: false,     // a turn is running
-  starting: false, // a start is in progress, possibly waiting on a passphrase
+  status: {},       // the last status payload the supervisor answered with
+  node: null,       // the node the live session is on, when there is one
+  busy: false,      // a turn is running
+  starting: false,  // a start is in progress
+  // Frames from `attach`, held until the chat that draws them exists. A
+  // session outlives the page, so the ordinary case on a reload is that there
+  // is already a transcript to catch up on.
+  replay: null,
+  runs: [],         // what this page has started, for the Run history panel
+  // Where the supervisor keeps its files, as `attach` reported it. The same
+  // answer for every session, so it is asked for once and not per session.
+  home: "",
+  // The turn being streamed, held here rather than in the call that started it
+  // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
+  view: null,
 };
 
-/* -- header -------------------------------------------------------------- */
+// The live chat's own nodes, set when it is drawn and cleared when it is not.
+// The transcript belongs to whichever chat is on screen, so nothing appends to
+// a panel that has been replaced.
+const chat = { msgs: null, input: null, send: null, generation: 0 };
 
-function setState(state, text) {
-  ui.dot.dataset.state = state;
-  ui.stateText.textContent = text;
+/** Where this supervisor keeps its files. Read by the Settings panel. */
+function installHome() {
+  return session.home || "";
 }
 
-function setFacts(status) {
-  ui.facts.textContent = "";
-  if (!status || !status.model) return;
-  const pairs = [
-    ["model", status.model],
-    ["provider", status.provider_kind],
-    ["permissions", status.permissions],
-    ["node", status.node],
-    ["workspace", status.workspace],
-  ];
-  for (const [key, value] of pairs) {
-    if (!value) continue;
-    const span = document.createElement("span");
-    const label = document.createElement("b");
-    label.textContent = key + " ";
-    span.append(label, document.createTextNode(String(value)));
-    ui.facts.append(span);
+/** The status the supervisor last reported. Read by the Settings panel. */
+function liveStatus() {
+  return session.status || {};
+}
+
+/** The sessions this page has started. Read by the Run history panel. */
+function testRuns() {
+  return session.runs;
+}
+
+/* -- one piece of connection state, wherever it is being shown ----------- */
+
+// What the last `setState` said. Kept because the element showing it is not
+// always the same one: a panel redrawn has to be able to ask what the state is
+// rather than wait for it to change again.
+const connection = { kind: "idle", text: "not connected" };
+
+function setState(state, text) {
+  connection.kind = state;
+  connection.text = text;
+  paintState();
+}
+
+/** Show the connection's state, when there is somewhere it belongs.
+ *
+ * That is the chat, next to **End this chat**, and nowhere else: what this
+ * reports — thinking, live, stopping — is about a conversation, and a page with
+ * no conversation on it was reporting a dot that said "connected" and then
+ * vanished the moment a session made it worth reading.
+ *
+ * The states that happen before a chat exists are not lost by this. Connecting,
+ * a locked keychain and a refused connection are the gate's, which is the one
+ * thing the user cannot get past; a save is the Save button's line. Those say
+ * more than a word in a corner could.
+ */
+function paintState() {
+  const dot = el("chatDot");
+  if (!dot) return;
+  dot.dataset.state = connection.kind;
+  el("chatState").textContent = connection.text;
+}
+
+/* -- the gate ------------------------------------------------------------ */
+
+/** Put the gate in one state, described in full.
+ *
+ * Every field is set on every call rather than only the ones that changed:
+ * this is the one element the user cannot get past, and a stale button or a
+ * left-over error on it is a dead end with no way back.
+ */
+function gateState({ icon: iconName, title, text, error, ask, button, busy, bad, onSubmit }) {
+  el("gate").hidden = false;
+  el("gateCard").className = "gate-card" + (bad ? " bad" : "");
+  el("gateIcon").setAttribute("href", "#i-" + (iconName || "plug"));
+  el("gateTitle").textContent = title;
+  el("gateText").textContent = text;
+  el("gateError").textContent = error || "";
+  el("gateError").hidden = !error;
+  el("gatePass").hidden = !ask;
+  el("gateBtn").hidden = !button;
+  el("gateBtn").textContent = button || "";
+  el("gateBtn").disabled = Boolean(busy);
+  el("gateSpinner").hidden = !busy;
+  el("gateBtn").onclick = onSubmit || null;
+  if (ask) {
+    el("gatePass").value = "";
+    el("gatePass").focus();
   }
 }
 
-/* -- transcript ---------------------------------------------------------- */
+function closeGate() {
+  el("gate").hidden = true;
+}
+
+/** Ask for the passphrase and resolve with what was typed.
+ *
+ * The store on this host is locked, the gateway is the process that opens it
+ * and has no terminal to ask on, so the client asks and forwards. This page
+ * keeps no copy — the field is cleared the moment it is read.
+ */
+function askForPassphrase(error) {
+  return new Promise((resolve) => {
+    const submit = () => {
+      const typed = el("gatePass").value;
+      el("gatePass").value = "";
+      el("gatePass").onkeydown = null;
+      resolve(typed);
+    };
+    gateState({
+      icon: "lock",
+      title: "Unlock the keychain",
+      text: "The host stores secrets such as the agent's model key in the OS keychain. " +
+            "The passphrase is needed to unlock that keychain. " +
+            "It is not stored anywhere and needed just once until the server is restarted.",
+      error: error,
+      ask: true,
+      button: "Unlock",
+      onSubmit: submit,
+    });
+    el("gatePass").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    };
+  });
+}
+
+/** Open the connection, unlock if the gateway asks, then let the user in.
+ *
+ * Run before anything else on the page is usable. A workflow can be authored
+ * against a supervisor that is not answering, but the first thing this app
+ * does with one is start a session — so the connection and the keychain are
+ * settled at the door rather than three clicks later, in the middle of a task.
+ */
+async function enterApp() {
+  if (!tokenFromUrl()) {
+    gateState({
+      icon: "alert-triangle",
+      title: "This page has no token",
+      text: "The supervisor refuses a connection that does not carry one. Open the URL " +
+            "the supervisor printed when it started — it has ?token=… on the end.",
+      bad: true,
+    });
+    return;
+  }
+
+  gateState({
+    icon: "plug",
+    title: "Connecting",
+    text: "Opening the connection back to the supervisor that served this page.",
+    busy: true,
+  });
+  setState("working", "connecting");
+
+  const conn = new Connection(socketUrl());
+  session.conn = conn;
+  conn.onWaiting = () => setState("working", "still connecting");
+  conn.onDetached = (reason) => {
+    session.conn = null;
+    session.node = null;
+    setState("idle", "detached");
+    gateState({
+      icon: "alert-triangle",
+      title: "Opened somewhere else",
+      text: "This page was detached because the session was opened in another tab. " +
+            "It is still running there.",
+      error: reason,
+      button: "Take it back",
+      bad: true,
+      onSubmit: enterApp,
+    });
+  };
+  conn.onShutdown = (reason) => {
+    session.node = null;
+    setState("idle", "supervisor stopped");
+    gateState({
+      icon: "alert-triangle",
+      title: "The supervisor stopped",
+      text: "Its next run mints a new token, so open the URL that one prints.",
+      error: reason,
+      bad: true,
+    });
+  };
+  conn.onClose = () => {
+    if (session.conn !== conn) return;
+    session.conn = null;
+    session.node = null;
+    setState("error", "disconnected");
+    gateState({
+      icon: "alert-triangle",
+      title: "The connection closed",
+      text: "The supervisor is no longer answering on this port.",
+      button: "Reconnect",
+      bad: true,
+      onSubmit: enterApp,
+    });
+  };
+
+  try {
+    await conn.open();
+    await unlockIfNeeded(conn);
+
+    // The graph first, because everything below is about a node of it: a
+    // session found running is a view of one, and `?node=` names one. A page
+    // that attached first would draw a task for that node and then be handed
+    // the same node again by the load.
+    setState("working", "loading the graph");
+    await loadWorkflow(conn);
+
+    // Asked before anything is drawn, because the supervisor may already be
+    // running a session this page is a view of. A tab that was closed left its
+    // session behind, so the ordinary case on reopening is to take that one up
+    // rather than to start a second.
+    setState("working", "attaching");
+    const caughtUp = await conn.request("attach", { after: 0 });
+    session.home = caughtUp.home || "";
+    if (caughtUp.started) {
+      session.status = await conn.request("status", {});
+      session.node = session.status.node || caughtUp.node || null;
+      session.replay = caughtUp.events || [];
+      adoptExistingNode(session.node);
+      setState("live", "session live");
+    } else if (nodeFromUrl()) {
+      setState("working", "starting " + nodeFromUrl());
+      session.status = await conn.request("start_session", {
+        node: nodeFromUrl(),
+        config: { permissions: workflow.permissions },
+      });
+      session.node = session.status.node || nodeFromUrl();
+      adoptExistingNode(session.node);
+      setState("live", "session live");
+    } else {
+      setState("idle", "connected");
+    }
+    closeGate();
+    render();
+  } catch (e) {
+    conn.close();
+    session.conn = null;
+    setState("error", "not connected");
+    gateState({
+      icon: "alert-triangle",
+      title: "Cannot start",
+      text: "The supervisor did not let this page in.",
+      error: String(e.message || e),
+      button: "Try again",
+      bad: true,
+      onSubmit: enterApp,
+    });
+  }
+}
+
+/** Show a node this page did not author as a task, and open its chat.
+ *
+ * Two arrivals need it. A workflow lives in the page and a session lives in
+ * the supervisor, so a reload holds one and not the other — making a task out
+ * of what the supervisor reports is what keeps the conversation reachable
+ * instead of stranding a live runtime behind a page that has forgotten it. And
+ * `?node=` names a node of the user's real graph, which was never this page's
+ * to begin with.
+ *
+ * Either way the task is marked as not authored here, so nothing on this page
+ * offers to write over the files that node already has.
+ */
+function adoptExistingNode(node) {
+  if (!node) return;
+  let task = taskByNode(node);
+  if (!task) {
+    task = addTask();
+    task.node = node;
+    task.name = node;
+    Object.assign(task, lookOf(node));
+    task.authored = false;
+  }
+  task.agent.model = session.status.model || task.agent.model;
+  view.panel = "task";
+  view.taskId = task.node;
+  view.tab = "test";
+}
+
+/** Collect the keychain passphrase, but only when the gateway says it is wanted.
+ *
+ * **Asked and answered on the connection already open.** Dropping it to go and
+ * collect a passphrase would mean reconnecting and attaching again for no
+ * reason: the connection is good, and `unlock` is a verb it already speaks.
+ */
+async function unlockIfNeeded(conn) {
+  const { needed } = await conn.request("needs_unlock", {});
+  if (!needed) return;
+
+  let error = "";
+  for (let attemptsLeft = UNLOCK_ATTEMPTS - 1; attemptsLeft >= 0; attemptsLeft--) {
+    setState("idle", "keychain locked");
+    const passphrase = await askForPassphrase(error);
+    if (!conn.isOpen()) {
+      throw new ProtocolError("the supervisor closed the connection while it was waiting", true);
+    }
+    gateState({ icon: "lock", title: "Unlocking", text: "Opening the store on the supervisor's host.", busy: true });
+    setState("working", "unlocking");
+    try {
+      await conn.request("unlock", { passphrase });
+      return;
+    } catch (e) {
+      // A wrong passphrase is ordinary and asks again. A far end that is
+      // dying is not disagreeing about the passphrase, and is not retried.
+      if (e.fatal || attemptsLeft === 0) throw e;
+      error = String(e.message || e);
+    }
+  }
+}
+
+function tokenFromUrl() {
+  return new URLSearchParams(window.location.search).get("token") || "";
+}
+
+/** Which node of the user's real graph this page was opened on, if any.
+ *
+ * Optional, and naming nothing is the ordinary case: the editor authors its
+ * own nodes and tests those. `?node=<name>` is how a node that is already in
+ * the graph is reached — to try one node's prompt before the rest of it is
+ * wired up — and such a node is never written over from here.
+ */
+function nodeFromUrl() {
+  return new URLSearchParams(window.location.search).get("node") || "";
+}
+
+function socketUrl() {
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${scheme}//${window.location.host}/?token=${encodeURIComponent(tokenFromUrl())}`;
+}
+
+/* -- the transcript ------------------------------------------------------ */
 
 function atBottom() {
-  const t = ui.transcript;
-  return t.scrollHeight - t.scrollTop - t.clientHeight < 40;
+  const box = chat.msgs;
+  return !box || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
 }
 
 function append(node) {
+  if (!chat.msgs) return node;
   const stick = atBottom();
-  ui.transcript.append(node);
-  if (stick) ui.transcript.scrollTop = ui.transcript.scrollHeight;
+  chat.msgs.append(node);
+  if (stick) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   return node;
 }
 
@@ -554,7 +811,7 @@ class TurnView {
     this.thinkingNode = null;
     // The answer being streamed: the node it is drawn into, and the markdown
     // source it is drawn from. The source is kept because rendering it is not
-    // an append — see :meth:`_answer`.
+    // an append — see `_answer`.
     this.answerNode = null;
     this.answerRaw = "";
     this.renderQueued = false;
@@ -565,15 +822,15 @@ class TurnView {
 
   handle(ev) {
     switch (ev.type) {
-      case "text_chunk":    return this._answer(ev.text);
+      case "text_chunk":     return this._answer(ev.text);
       case "thinking_chunk": return this._chunk("thinkingNode", "thinking", ev.text);
-      case "tool_call":     return this._toolCall(ev);
-      case "tool_result":   return this._toolResult(ev);
-      case "prompt":        return this._plain(ev.text || "", "user");
-      case "notice":        return this._plain("! " + (ev.text || ""), "system note");
-      case "turn_done":     return this._done(ev);
+      case "tool_call":      return this._toolCall(ev);
+      case "tool_result":    return this._toolResult(ev);
+      case "prompt":         return this._plain(ev.text || "", "user");
+      case "notice":         return this._plain("! " + (ev.text || ""), "system note");
+      case "turn_done":      return this._done(ev);
       case "approval_request": return this._approval(ev);
-      default:              return this._plain(JSON.stringify(ev), "system");
+      default:               return this._plain(JSON.stringify(ev), "system");
     }
   }
 
@@ -632,7 +889,7 @@ class TurnView {
     const stick = atBottom();
     node.textContent = "";
     node.append(renderMarkdown(this.answerRaw));
-    if (stick) ui.transcript.scrollTop = ui.transcript.scrollHeight;
+    if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
   _chunk(slot, kind, text) {
@@ -640,7 +897,7 @@ class TurnView {
     this.lastTool = null;
     if (!this[slot]) this[slot] = say("", kind);
     this[slot].textContent += text;
-    if (atBottom()) ui.transcript.scrollTop = ui.transcript.scrollHeight;
+    if (atBottom() && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
   _plain(text, kind) {
@@ -703,7 +960,7 @@ class TurnView {
 
     const head = document.createElement("div");
     head.className = "head";
-    head.textContent = `⚠ approve ${ev.tool_name || "tool"}?`;
+    head.append(iconEl("alert-triangle"), document.createTextNode(`approve ${ev.tool_name || "tool"}?`));
 
     const detail = document.createElement("pre");
     const input = ev.input && typeof ev.input === "object" ? ev.input : {};
@@ -735,29 +992,6 @@ class TurnView {
   }
 }
 
-/* -- starting and stopping ----------------------------------------------- */
-
-function tokenFromUrl() {
-  return new URLSearchParams(window.location.search).get("token") || "";
-}
-
-/** Which node this page is a session on, when it is a particular one.
- *
- * Read from the URL the same way the token is, and optional: naming nothing
- * asks for a session with no graph behind it, which the supervisor runs as a
- * graph of one node. That is what this page is by default — a chat with a
- * single agent — and ?node=<name> is how it attaches to a node of a real graph
- * instead.
- */
-function nodeFromUrl() {
-  return new URLSearchParams(window.location.search).get("node") || "";
-}
-
-function socketUrl() {
-  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${window.location.host}/?token=${encodeURIComponent(tokenFromUrl())}`;
-}
-
 /** Draw what a session did before this page was watching it.
  *
  * The supervisor keeps the record because the session outlives the pages that
@@ -765,6 +999,12 @@ function socketUrl() {
  * starting blank. The frames are the ones it sent, so they are drawn by the
  * same `TurnView` that draws them live — one per turn, because a view holds the
  * open answer node of the turn it is drawing.
+ */
+/** Draw recorded frames into the chat, and hand back the last turn's view.
+ *
+ * The view is returned because a turn may still be running: its remaining
+ * chunks have to go on appending to the nodes just drawn rather than starting
+ * a second answer beside them.
  */
 function replayInto(frames) {
   let view = null;
@@ -777,460 +1017,479 @@ function replayInto(frames) {
     }
     view.handle(frame.event || {});
   }
+  return { view, rid };
 }
 
-/** The pane, with no session behind it.
+/** Fill a freshly drawn chat with the conversation the supervisor is holding.
  *
- * The chat goes, because there is nothing to say anything to; the pane stays,
- * because it is where the next session is started from.
- */
-function showIdle(message) {
-  showChat(false);
-  ui.chatToggle.hidden = true;
-  ui.startBtn.hidden = false;
-  ui.stopBtn.hidden = true;
-  ui.liveNote.hidden = true;
-  ui.paneTitle.textContent = "Start a session";
-  ui.paneLede.hidden = false;
-  setControlsEnabled(true);
-  setFacts(null);
-  setState("idle", message || "not connected");
-}
-
-/** The pane and the chat, side by side, with a session running. */
-function showLive(status) {
-  ui.chatToggle.hidden = false;
-  showChat(true);
-  ui.startBtn.hidden = true;
-  ui.stopBtn.hidden = false;
-  ui.liveNote.hidden = false;
-  ui.paneTitle.textContent = "Session";
-  ui.paneLede.hidden = true;
-  ui.unlockField.hidden = true;
-  setFacts(status);
-  setState("live", "session live");
-}
-
-/** Show or hide the chat. Nothing else on the page moves.
+ * The transcript is the seam's and outlives every panel that draws it, so
+ * leaving the Test tab and coming back is the same question a client attaching
+ * later asks — and it is asked the same way. Nothing is kept in this page to
+ * redraw from: a second copy of the record would be a second thing to keep in
+ * step with the one the supervisor already keeps.
  *
- * The pane keeps its width either way, so this only ever fills or empties the
- * space beside it.
+ * `generation` is what stops a slow answer painting into a panel that has since
+ * been replaced. The panel that asked is the only one that may be filled.
  */
-function showChat(visible) {
-  ui.chat.hidden = !visible;
-  ui.chatToggle.textContent = visible ? "Hide chat" : "Show chat";
-  ui.chatToggle.setAttribute("aria-pressed", String(visible));
-  if (visible) ui.transcript.scrollTop = ui.transcript.scrollHeight;
+async function catchUp(conn) {
+  const mine = ++chat.generation;
+  let caughtUp;
+  try {
+    caughtUp = await conn.request("attach", { after: 0 });
+  } catch (e) {
+    console.warn("could not read the transcript back:", e.message || e);
+    return;
+  }
+  if (mine !== chat.generation || !chat.msgs) return;
+
+  chat.msgs.innerHTML = "";
+  const { view, rid } = replayInto(caughtUp.events || []);
+  // A turn still running keeps the view its own events were just drawn into,
+  // so the rest of the answer lands in the same bubble rather than opening a
+  // new one under it.
+  if (session.busy && view && conn.turn && rid === conn.turn.rid) session.view = view;
+  chat.msgs.scrollTop = chat.msgs.scrollHeight;
 }
 
-/** The controls that name what to start. Frozen only while starting one. */
-function setControlsEnabled(enabled) {
-  for (const control of [ui.model, ui.permissions, ...providerInputs()]) {
-    control.disabled = !enabled;
+/* -- the Test tab -------------------------------------------------------- */
+
+/** One task's Test tab: the setup card, or the chat once it is running.
+ *
+ * Called by `workflow.js`, which owns every other tab. This one is here
+ * because it is the tab with a session behind it.
+ */
+function renderTestTab(task) {
+  chat.msgs = null;
+  const content = el("tabContent");
+  if (session.conn && session.node === task.node) renderChat(task, content);
+  else renderTestSetup(task, content);
+}
+
+function renderTestSetup(task, content) {
+  const inputs = task.inputs.map(
+    (port) =>
+      '<div style="margin-bottom:8px"><div class="io-label"><b>' + esc(port.name) + "</b>" +
+      "<span>" + (port.required ? "required" : "optional") + "</span></div>" +
+      '<textarea class="test-input" spellcheck="false" ' +
+      'placeholder="Paste or type what arrives on this port…"></textarea></div>'
+  ).join("");
+
+  const upstream = task.deps.length
+    ? '<div class="upstream">' + icon("plug") + "<span>Use outputs from a previous run</span>" +
+      '<select class="settings-input" style="width:auto" disabled><option>Manual input</option></select></div>'
+    : "";
+
+  // The one thing that really makes this button do nothing. An empty system
+  // prompt is refused too, by the supervisor — but it is refused with a
+  // sentence saying so, which is a better answer than a button greyed out for
+  // a reason the user has to guess at from somewhere else on the page.
+  const blocked = session.conn ? "" : "Not connected to a supervisor.";
+
+  content.innerHTML =
+    '<div class="test-card"><div class="test-card-hdr">' + icon("flask") + " Test this task</div>" +
+    '<div class="panel-note">' +
+    (task.authored
+      ? 'Testing writes this task to <span style="font-family:var(--font-mono)">nodes/' +
+        esc(task.node) + ".json</span> and its prompt beside it, then starts a session on that node. "
+      : 'This node is already in your graph, so nothing here is written over it. ') +
+    "A graph of one node is a chat.</div>" +
+    upstream +
+    (task.inputs.length
+      ? '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Mock inputs</div>" + inputs
+      : "") +
+    '<button class="chat-btn" id="startTestBtn"' + (blocked ? ' disabled title="' + esc(blocked) + '"' : "") + ">" +
+    icon("message-chatbot") + " Chat</button>" +
+    (blocked ? '<div class="empty" style="margin-top:8px">' + esc(blocked) + "</div>" : "") +
+    "</div>";
+
+  const button = el("startTestBtn");
+  if (!blocked) button.onclick = () => startTest(task);
+}
+
+/** Say why a test could not start, under the button that was pressed. */
+function testProblem(text) {
+  const card = document.querySelector(".test-card");
+  if (!card) return;
+  const existing = card.querySelector(".test-problem");
+  if (existing) existing.remove();
+  const line = document.createElement("div");
+  line.className = "test-problem";
+  line.textContent = text;
+  card.append(line);
+}
+
+/** Load the graph the supervisor holds, and the model ids it has run.
+ *
+ * Done at the door, on every connection, because the graph is the thing this
+ * page edits and a page that opened on an empty one would offer to save that
+ * emptiness over it. It is also what makes the editor pick up where the last
+ * tab left off without the user finding a menu item to do it.
+ *
+ * A graph that will not load is not a reason to keep the user out — the editor
+ * works against no supervisor at all. It leaves `workflow.loaded` false, which
+ * is what stops the Save button replacing files this page never read.
+ */
+async function loadWorkflow(conn) {
+  // Once per page. A reconnect runs this path again, and a load that replaced
+  // the tasks on screen would throw away whatever the user has typed since —
+  // a connection dropping is not a reason to lose an unsaved edit. The Save
+  // button stays usable because the graph was read on the first connection.
+  if (workflow.loaded) return;
+
+  try {
+    graphIntoWorkflow(await conn.request("load_graph", {}));
+    saveState("", "");
+  } catch (e) {
+    saveState("bad", "could not load the graph: " + (e.message || e));
+  }
+  try {
+    workflow.recentModels = (await conn.request("recent_models", {})).models || [];
+  } catch (e) {
+    // A picker offering fewer ids is a smaller inconvenience than a page that
+    // will not come up, so this one is noted and dropped.
+    console.warn("could not load the model list:", e.message || e);
   }
 }
 
-function providerInputs() {
-  return Array.from(ui.providers.querySelectorAll("input[name=provider]"));
+/** Drop one id from the list the supervisor remembers.
+ *
+ * The list is what the install ran, so it collects ids nobody meant to keep —
+ * a typo, something tried once. Forgetting is the only thing a client may do
+ * to it. The answer is the list that is left, so this page and the next one to
+ * connect cannot disagree about what is in it.
+ *
+ * The row is already gone from the menu when this is called: a click that
+ * removes something should look like it did, and a supervisor that refuses is
+ * reported where the other save failures are.
+ */
+async function forgetModel(id) {
+  if (!session.conn) return;
+  try {
+    workflow.recentModels = (await session.conn.request("forget_model", { model: id })).models || [];
+  } catch (e) {
+    saveState("bad", "could not forget " + id + ": " + (e.message || e));
+  }
 }
 
-function setupError(text) {
-  ui.setupError.textContent = text;
-  ui.setupError.hidden = !text;
+/** Delete a task, and the node's files with it if any were ever written.
+ *
+ * The trash can. A task the page has never saved exists only here, so dropping
+ * it is a local edit; one that has been saved has a spec and a prompt on disk,
+ * and `save_graph` cannot say they should go — writing a graph without a node
+ * leaves that node's files where they are, deliberately, because a client
+ * holding half a graph must not delete the other half. `delete_node` is how a
+ * client says it.
+ *
+ * Asked first, and the prompt is why: a system prompt is something the user
+ * wrote, and this is the one control on the page that throws away work with no
+ * way back.
+ */
+async function deleteTask(task) {
+  if (task.saved && task.authored) {
+    const sure = window.confirm(
+      `Delete "${task.name}"?\n\nIts spec and prompt (nodes/${task.node}.json and ` +
+      `prompts/${task.node}.md) are deleted, and any dependency on it is dropped. ` +
+      `Anything the task wrote in its workspace is kept.`
+    );
+    if (!sure) return;
+    if (session.conn) {
+      try {
+        const gone = await session.conn.request("delete_node", { name: task.node });
+        saveState("ok", `deleted ${task.node} · ${(gone.removed || []).length} files · ${clockTime()}`);
+      } catch (e) {
+        saveState("bad", `could not delete ${task.node}: ${e.message || e}`);
+        return;
+      }
+    } else {
+      saveState("bad", "not connected — this task's files are still on disk");
+    }
+  }
+  removeTask(task.node);
 }
 
-async function startSession() {
-  // The Start button is also what submits a passphrase, so a click while a
-  // start is already in progress belongs to that start and not to a new one.
-  if (session.starting) return;
-  setupError("");
-  if (!tokenFromUrl()) {
-    setupError(
-      "This page was opened without a token, so the supervisor will refuse " +
-      "the connection. Open the URL the supervisor printed when it started — " +
-      "it has ?token=… on the end."
+/** Write the workflow this page holds, as the one graph it is.
+ *
+ * The supervisor takes a graph, never a node: a graph of one node is still a
+ * graph, and changing one task of five is still a changed graph. `save_graph`
+ * writes the graph it is given — a node left out of one is a node out of play —
+ * which is why this is refused until a load has said what is there.
+ */
+async function saveWorkflow(conn) {
+  if (!workflow.loaded) {
+    throw new Error(
+      "this page has not read the graph on disk, so saving would replace it with " +
+      "what is on screen. Reconnect and try again."
+    );
+  }
+  const saved = await conn.request("save_graph", workflowIntoGraph());
+  // From here these names are what files are called, so renaming a task stops
+  // renaming its node. Marked from what the supervisor says it wrote rather
+  // than from what was sent, so a task only stops following its name once
+  // something on disk answers to it.
+  for (const name of saved.nodes || []) {
+    const task = taskByNode(name);
+    if (task) task.saved = true;
+  }
+  return saved;
+}
+
+/** What the Save button reports: nothing, saving, saved, or why not. */
+function saveState(kind, text) {
+  const line = el("saveState");
+  if (!line) return;
+  line.textContent = text;
+  line.dataset.kind = kind;
+  line.hidden = !text;
+}
+
+async function saveNow() {
+  if (!session.conn) {
+    saveState("bad", "not connected to a supervisor");
+    return;
+  }
+  const button = el("saveBtn");
+  button.disabled = true;
+  saveState("", "saving…");
+  try {
+    const saved = await saveWorkflow(session.conn);
+    const count = (saved.nodes || []).length;
+    saveState("ok", `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
+  } catch (e) {
+    saveState("bad", String(e.message || e));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function clockTime() {
+  return new Date().toLocaleTimeString();
+}
+
+async function startTest(task) {
+  if (session.starting || !session.conn) return;
+
+  // Asked here as well as at the far end, and not to gate the button: the
+  // supervisor's refusal names the file a prompt lives in, which is the right
+  // answer for a client that authored one and the wrong one for a page with
+  // the box on its other tab. Same rule, said where the user can act on it.
+  if (task.authored && !task.agent.prompt.trim()) {
+    testProblem(
+      "This task has no system prompt. Write one on the Agent tab — it is the " +
+      "whole of the agent's objective, so there is nothing to fall back on."
     );
     return;
   }
 
   session.starting = true;
-  ui.startBtn.disabled = true;
-  setState("working", "connecting");
-
-  const conn = new Connection(socketUrl());
-  session.conn = conn;
-  conn.onWaiting = () => {
-    // Nothing is queued any more — a session accepts whoever opens the page,
-    // and a slow handshake is only ever slow.
-    setState("working", "connecting");
-  };
-  conn.onDetached = (reason) => {
-    say(reason, "system note");
-    session.conn = null;
-    showIdle("detached");
-    setupError(
-      "This page was detached because the session was opened somewhere else. " +
-      "The session is still running there; press Start session to take it back."
-    );
-  };
-  conn.onShutdown = (reason) => {
-    // Said in both places, because the transcript is about to be hidden and
-    // this is the one explanation for why the session ended on its own.
-    say(reason, "system note");
-    endSession(reason);
-    setupError(`${reason}. Its next run mints a new token, so open the URL it prints.`);
-  };
-  conn.onClose = () => {
-    if (session.conn === conn) {
-      say("the supervisor closed the connection", "system bad");
-      session.conn = null;
-      showIdle("disconnected");
-      setupError("The supervisor closed the connection.");
-    }
-  };
-
+  el("startTestBtn").disabled = true;
   try {
-    await conn.open();
-    // Clears the "waiting for a turn" notice if one was shown; harmless if not.
-    setupError("");
-    await unlockIfNeeded(conn);
-
-    // Asked first, because the supervisor may already be running the session
-    // this page is for. A tab that was closed left its session behind, so the
-    // ordinary case on reopening is to take that one up rather than to ask for
-    // a second one.
-    setState("working", "attaching");
-    const caughtUp = await conn.request("attach", { after: 0 });
-
-    let status;
-    ui.transcript.textContent = "";
-    if (caughtUp.started) {
-      replayInto(caughtUp.events || []);
-      status = await conn.request("status", {});
-      session.status = status;
-      showLive(status);
-      say(
-        `reattached · ${status.node || nodeFromUrl()} · ${status.model} · ${status.provider_kind}\n` +
-        `everything above happened while this page was closed`,
-        "system"
-      );
-    } else {
-      setState("working", "starting session");
-      status = await conn.request("start_session", {
-        node: nodeFromUrl(),
-        config: { model: ui.model.value.trim(), permissions: ui.permissions.value },
-      });
-      session.status = status;
-      showLive(status);
-      say(`session started · ${status.node || nodeFromUrl()} · ${status.model} · ${status.provider_kind}\ntype /help for commands`, "system");
+    // Only what this page authored. A node that came from the user's graph has
+    // its own spec and prompt on disk, and this page holds neither — writing
+    // what it does hold would replace them with a blank.
+    if (task.authored) {
+      setState("working", "saving the workflow");
+      await saveWorkflow(session.conn);
+      saveState("ok", "saved · " + clockTime());
     }
-    ui.input.focus();
+
+    setState("working", "starting " + task.node);
+    session.status = await session.conn.request("start_session", {
+      node: task.node,
+      // Only what belongs to the run. The model, its limits and the tools are
+      // the node's own and were just written into its spec, so sending them
+      // here as well would be a second, session-wide copy that the next task's
+      // session would inherit.
+      config: { permissions: workflow.permissions },
+    });
+    session.node = task.node;
+    session.replay = null;
+    session.runs.unshift({
+      node: task.node,
+      model: session.status.model,
+      ok: true,
+      when: new Date().toLocaleTimeString(),
+    });
+    setState("live", "session live");
+    renderDetail();
+    say(
+      `session started · ${session.status.node || task.node} · ${session.status.model} · ` +
+      `${session.status.provider_kind} · permissions ${session.status.permissions}`,
+      "system"
+    );
   } catch (e) {
-    conn.close();
-    session.conn = null;
-    setupError(String(e.message || e));
-    setState("error", "not connected");
+    session.runs.unshift({
+      node: task.node,
+      model: task.agent.model,
+      ok: false,
+      when: new Date().toLocaleTimeString(),
+    });
+    setState("error", "could not start");
+    renderDetail();
+    testProblem(String(e.message || e));
   } finally {
     session.starting = false;
-    ui.startBtn.disabled = false;
-    ui.startBtn.textContent = "Start session";
   }
 }
 
-/** Show the passphrase field and resolve with what the user types.
- *
- * The Start button doubles as this form's submit, because a second button for
- * the same act — begin the session — would be one to explain.
- */
-function askForPassphrase() {
-  return new Promise((resolve) => {
-    ui.unlockField.hidden = false;
-    ui.passphrase.value = "";
-    ui.startBtn.textContent = "Unlock and start";
-    ui.startBtn.disabled = false;
-    ui.passphrase.focus();
+function renderChat(task, content) {
+  const status = session.status || {};
+  const stale = status.model && status.model !== task.agent.model;
 
-    const submit = () => {
-      ui.startBtn.removeEventListener("click", submit);
-      ui.passphrase.removeEventListener("keydown", onKey);
-      ui.startBtn.disabled = true;
-      const typed = ui.passphrase.value;
-      ui.passphrase.value = "";
-      resolve(typed);
-    };
-    const onKey = (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        submit();
-      }
-    };
-    ui.startBtn.addEventListener("click", submit);
-    ui.passphrase.addEventListener("keydown", onKey);
-  });
-}
+  content.innerHTML =
+    (stale
+      ? '<div class="panel-note">This session is running ' + esc(status.model) +
+        ". The model on the Agent tab changed; start the test again to apply it.</div>"
+      : "") +
+    '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
+    '<div class="chat-input-wrap">' +
+    '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Message the agent…" ' +
+    'spellcheck="false"></textarea>' +
+    '<button class="chat-send" id="chatSend" title="Send">' + icon("arrow-up") + "</button>" +
+    "</div>" +
+    // What this chat is running, and the one thing that ends it. Under the
+    // conversation rather than over it: the model is what the answers came
+    // from, and a button that ends a session should not sit where a button
+    // that navigates would.
+    '<div class="chat-foot">' +
+    '<span class="chat-with">' + esc(status.model || task.agent.model) +
+    (status.provider_kind ? " · " + esc(status.provider_kind) : "") + "</span>" +
+    '<span class="chat-state"><span class="dot" id="chatDot"></span>' +
+    '<span id="chatState"></span></span>' +
+    '<button class="chat-end" id="chatEnd" ' +
+    'title="End this session. The editor stays; the supervisor keeps serving.">' +
+    icon("player-stop") + "End this chat</button>" +
+    "</div></div>";
 
-/** Collect the keychain passphrase, but only when the gateway says it is wanted.
- *
- * Same reasoning as the CLI's prompt: the gateway is the process that opens
- * the store and has no terminal to ask on, so the client asks and forwards.
- * This page keeps no copy — the field is cleared the moment it is read.
- *
- * **Asked and answered on the connection already open.** Dropping it to go and
- * collect a passphrase would mean reconnecting and attaching again for no
- * reason: the connection is good, and `unlock` is a verb it already speaks.
- */
-async function unlockIfNeeded(conn) {
-  const { needed } = await conn.request("needs_unlock", {});
-  if (!needed) {
-    ui.unlockField.hidden = true;
-    return;
+  chat.msgs = el("chatMsgs");
+  chat.input = el("chatInput");
+  chat.send = el("chatSend");
+
+  el("chatEnd").onclick = () => endSession();
+  // The footer exists now, so the state belongs in it rather than in the
+  // sidebar. Painted here as well as from `render`, because a chat can be
+  // drawn without a full redraw behind it.
+  paintState();
+  chat.send.onclick = () => submit(chat.input.value);
+  chat.input.oninput = () => resizeInput();
+  chat.input.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit(chat.input.value);
+    }
+  };
+
+  // What the session did before this panel existed. A panel is drawn afresh
+  // every time this tab is opened, so without this the conversation would look
+  // as though it had never happened — while the supervisor was holding all of
+  // it the whole time.
+  if (session.replay) {
+    replayInto(session.replay);
+    session.replay = null;
+    say("everything above happened while this page was not watching", "system");
+  } else if (session.conn) {
+    catchUp(session.conn);
   }
-
-  setupError("This host's keychain is locked. Enter its passphrase to start a session.");
-  for (let attemptsLeft = UNLOCK_ATTEMPTS - 1; attemptsLeft >= 0; attemptsLeft--) {
-    setState("idle", "keychain locked");
-    const passphrase = await askForPassphrase();
-    if (!conn.isOpen()) {
-      throw new ProtocolError("the supervisor closed the connection while it was waiting", true);
-    }
-    setupError("");
-    setState("working", "unlocking");
-    try {
-      await conn.request("unlock", { passphrase });
-      ui.unlockField.hidden = true;
-      return;
-    } catch (e) {
-      // A wrong passphrase is ordinary and asks again. A far end that is
-      // dying is not disagreeing about the passphrase, and is not retried.
-      if (e.fatal || attemptsLeft === 0) throw e;
-      setupError(String(e.message || e));
-    }
-  }
+  chat.input.focus();
 }
 
-/** End the session. ``reason`` is set when the far end is the one ending it.
- *
- * Asking to stop during a turn is answered when that turn is over, not before:
- * the supervisor is writing events and is not reading requests until it has
- * finished. So the wait is real and is said out loud rather than looking like
- * a button that did nothing.
- */
-async function endSession(reason) {
-  const conn = session.conn;
-  session.conn = null;
-  ui.stopBtn.disabled = true;
-  if (session.busy && !reason) setState("working", "stopping after this turn");
-  if (conn) {
-    try {
-      if (conn.isOpen() && !reason) await conn.request("shutdown", {});
-    } catch (e) {
-      // The supervisor is already going, which is what was being asked for.
-    }
-    conn.close();
-  }
-  ui.stopBtn.disabled = false;
-  showIdle(reason ? "session ended" : "not connected");
+function resizeInput() {
+  if (!chat.input) return;
+  chat.input.style.height = "auto";
+  chat.input.style.height = Math.min(chat.input.scrollHeight, window.innerHeight * 0.3) + "px";
 }
-
-/* -- commands ------------------------------------------------------------ */
-
-async function refreshStatus() {
-  session.status = await session.conn.request("status", {});
-  setFacts(session.status);
-  return session.status;
-}
-
-/** A slash command. Returns false when the session should end. */
-async function runCommand(line) {
-  const [cmd, ...rest] = line.trim().split(/\s+/);
-  const arg = rest.join(" ").trim();
-
-  switch (cmd) {
-    case "/quit":
-    case "/exit":
-      return false;
-
-    case "/help":
-      say(HELP, "system");
-      break;
-
-    case "/clear":
-      await session.conn.request("clear_history", {});
-      say("history cleared.", "system");
-      break;
-
-    case "/history": {
-      const status = await refreshStatus();
-      say(`${status.history_messages || 0} messages in history.`, "system");
-      break;
-    }
-
-    case "/tools": {
-      const status = await refreshStatus();
-      say((status.tool_names || []).map((n) => "  · " + n).join("\n") || "(none)", "system");
-      break;
-    }
-
-    case "/provider": {
-      const status = await refreshStatus();
-      say(`provider: ${status.provider_kind}  model: ${status.model}`, "system");
-      break;
-    }
-
-    case "/models": {
-      say("asking the provider…", "system");
-      const models = await session.conn.request("models", {});
-      say(models && models.length ? models.map((m) => "  " + m).join("\n") : "(none)", "system");
-      break;
-    }
-
-    case "/model": {
-      if (!arg) {
-        say(`current model: ${session.status.model}`, "system");
-        break;
-      }
-      // The supervisor answers with the status the session is actually running
-      // with, including which provider that id routed to.
-      session.status = await session.conn.request("set_config", { config: { model: arg } });
-      setFacts(session.status);
-      say(`model → ${session.status.model} (provider: ${session.status.provider_kind})`, "system");
-      break;
-    }
-
-    case "/permissions": {
-      if (!arg) {
-        say(`permissions: ${session.status.permissions}`, "system");
-        break;
-      }
-      if (!["ask", "auto", "plan"].includes(arg)) {
-        say("mode must be one of: ask, auto, plan", "system bad");
-        break;
-      }
-      session.status = await session.conn.request("set_config", { config: { permissions: arg } });
-      setFacts(session.status);
-      say(`permissions → ${session.status.permissions}`, "system");
-      break;
-    }
-
-    default:
-      say(`unknown command: ${cmd} (try /help)`, "system bad");
-  }
-  return true;
-}
-
-/* -- sending ------------------------------------------------------------- */
 
 async function submit(text) {
-  if (session.busy || !text.trim()) return;
+  if (session.busy || !session.conn || !text.trim()) return;
   const line = text.trim();
-
-  ui.input.value = "";
+  chat.input.value = "";
   resizeInput();
-  say(line, "user");
-
-  if (line.startsWith("/")) {
-    try {
-      if (!(await runCommand(line))) await endSession(null);
-    } catch (e) {
-      say(String(e.message || e), "system bad");
-      if (e.fatal) await endSession("the session ended");
-    }
-    return;
-  }
 
   session.busy = true;
-  ui.sendBtn.disabled = true;
+  chat.send.disabled = true;
   setState("working", "thinking");
-  const view = new TurnView();
+  say(line, "user");
+  session.view = new TurnView();
   try {
-    await session.conn.runTurn(line, (ev) => view.handle(ev));
+    // Read from `session` on every event rather than closed over: a panel
+    // rebuilt mid-turn replaces this view with one holding its own nodes.
+    await session.conn.runTurn(line, (ev) => session.view.handle(ev));
     setState("live", "session live");
   } catch (e) {
     say(String(e.message || e), "system bad");
     if (e.fatal) {
       setState("error", "session ended");
-      await endSession("the session ended");
+      session.node = null;
     } else {
       setState("live", "session live");
     }
   } finally {
     session.busy = false;
-    ui.sendBtn.disabled = false;
-    ui.input.focus();
+    session.view = null;
+    if (chat.send) chat.send.disabled = false;
+    if (chat.input) chat.input.focus();
   }
 }
 
-function resizeInput() {
-  ui.input.style.height = "auto";
-  ui.input.style.height = Math.min(ui.input.scrollHeight, window.innerHeight * 0.4) + "px";
+/** End the session this task is chatting with, and nothing else.
+ *
+ * One supervisor holds one session at a time, so ending one leaves it able to
+ * start the next: the editor stays where it is, this task's Test tab goes back
+ * to its setup card, and the supervisor keeps serving. Being finished with a
+ * chat is not being finished with the editor.
+ *
+ * The transcript goes with the session, which is why nothing here tries to keep
+ * it: it was the record of a session that has ended.
+ */
+async function endSession() {
+  const conn = session.conn;
+  if (!conn) return;
+  setState("working", session.busy ? "ending after this turn" : "ending");
+  try {
+    await conn.request("end_session", {});
+  } catch (e) {
+    // A supervisor that will not answer has not ended the session, so the page
+    // says so rather than drawing a setup card over a runtime that is still up.
+    setState("error", String(e.message || e));
+    return;
+  }
+  session.node = null;
+  session.status = {};
+  session.replay = null;
+  chat.msgs = null;
+  setState("idle", "no session");
+  render();
+}
+
+/** Send the workflow's permission mode to a session already running.
+ *
+ * Called by the Settings panel. A permission mode belongs to the run rather
+ * than to a node's spec, so it travels as a config override — which is the
+ * same thing `start_session` sends and the reason it is the only key there.
+ */
+async function applyPermissions() {
+  if (!session.conn || !session.node) return;
+  if (session.status.permissions === workflow.permissions) return;
+  try {
+    session.status = await session.conn.request("set_config", {
+      config: { permissions: workflow.permissions },
+    });
+    if (view.panel === "settings") renderDetail();
+  } catch (e) {
+    console.warn("could not apply permissions:", e.message || e);
+  }
 }
 
 /* -- wiring -------------------------------------------------------------- */
 
-function selectedProvider() {
-  const checked = ui.providers.querySelector("input[name=provider]:checked");
-  return checked ? checked.value : "openai";
-}
+el("saveBtn").onclick = saveNow;
 
-function applyProvider() {
-  const provider = PROVIDERS[selectedProvider()];
-  ui.model.value = provider.model;
-  ui.modelHint.textContent = provider.hint;
-  applyToLiveSession();
-}
-
-/** Send a control's new value to the session it is describing.
- *
- * The pane stays on screen while a session runs, so a control changed there
- * means what `/model` and `/permissions` mean and is sent the same way. The
- * supervisor's answer is what the header then shows: it decides which provider
- * an id routed to, and this end would only be guessing.
- */
-async function applyToLiveSession() {
-  // Only a running session has anything to apply to: before one, these
-  // controls are describing what to start rather than what is running.
-  if (!session.conn || session.starting || !session.conn.isOpen()) return;
-  const config = {
-    model: ui.model.value.trim(),
-    permissions: ui.permissions.value,
-  };
-  if (config.model === session.status.model && config.permissions === session.status.permissions) {
-    return;
-  }
-  try {
-    session.status = await session.conn.request("set_config", { config });
-    setFacts(session.status);
-    say(`model ${session.status.model} · provider ${session.status.provider_kind} · permissions ${session.status.permissions}`,
-        "system");
-  } catch (e) {
-    say(String(e.message || e), "system bad");
-  }
-}
-
-ui.providers.addEventListener("change", applyProvider);
-ui.model.addEventListener("change", applyToLiveSession);
-ui.permissions.addEventListener("change", applyToLiveSession);
-ui.chatToggle.addEventListener("click", () => showChat(ui.chat.hidden));
-ui.startBtn.addEventListener("click", startSession);
-ui.stopBtn.addEventListener("click", () => endSession(null));
-
-ui.composer.addEventListener("submit", (e) => {
-  e.preventDefault();
-  submit(ui.input.value);
-});
-
-ui.input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    submit(ui.input.value);
-  }
-});
-
-ui.input.addEventListener("input", resizeInput);
+el("runBtn").disabled = true;
+el("runBtn").title =
+  "Running the whole graph is not wired up to this page yet. Test one task at a time from its Test tab.";
 
 window.addEventListener("pagehide", () => {
   if (session.conn) session.conn.sayGoodbye();
 });
 
-applyProvider();
-showIdle("not connected");
+render();
+enterApp();

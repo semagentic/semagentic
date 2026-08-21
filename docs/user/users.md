@@ -124,8 +124,8 @@ selection is used instead.
 ### The keychain passphrase (Linux)
 
 The encrypted keyring file is locked with the passphrase you set during the first
-import. Something has to supply it, so the dashboard asks once, before the
-first session:
+import. Something has to supply it, so the editor asks once, at the door,
+before it will show you anything:
 
 ```
 Keychain passphrase:
@@ -141,13 +141,13 @@ attached — the prompt is skipped rather than failing the run, because a sessio
 may never reach a secret at all. A session that does then reach a locked store
 is on its own: `keyrings.cryptfile` asks for the passphrase itself, and in a
 process with nowhere to ask that question goes unanswered — expect a failed read
-or a stalled one, not a clean error. Unlock through the dashboard, or use a model
+or a stalled one, not a clean error. Unlock through the editor, or use a model
 that needs no key (a local Ollama one) for runs nobody is watching.
 
 ## Running
 
-There is one thing to run: the supervisor. It serves the browser dashboard on
-its own client port, and every session and graph run happens behind it.
+There is one thing to run: the supervisor. It serves the browser client on its
+own client port, and every session and graph run happens behind it.
 
 ```bash
 python -m semagentic                          # 127.0.0.1:8080
@@ -157,7 +157,7 @@ python -m semagentic --backend subprocess     # no container runtime installed
 
 Installed as a package, `semagentic` is the same entry point. It prints a
 tokenized URL — open that, and the page is the client; see
-[The dashboard](#the-dashboard).
+[The workflow editor](#the-workflow-editor).
 
 | Flag | Meaning |
 | --- | --- |
@@ -165,12 +165,12 @@ tokenized URL — open that, and the page is the client; see
 | `--backend {container,subprocess,local}` | Where each node's runtime runs. `container` is the default and the isolation the design targets; the others are for a machine with no container runtime, and for working on the code. |
 
 There is no terminal client and no interactive command loop. A session belongs
-to a node and exists because something started one — the dashboard starts one by
-running a graph of a single node, which is what its chat is.
+to a node and exists because something started one — the editor's Test tab
+starts one by running a graph of a single node, which is what its chat is.
 
 **Running a multi-node graph** is a supervisor verb (`run_graph`) rather than a
 command you type: it schedules every node in the graph, streams what each one
-does, and returns what came out. The dashboard does not offer it — what it
+does, and returns what came out. The editor does not offer it yet — what it
 starts is a single-node session — so a graph is run by a client that speaks the
 protocol directly.
 
@@ -185,10 +185,13 @@ under `~/.semagentic`, which you edit directly:
   nodes/<name>.json   one node: its kind, ports, prompt and config
   prompts/<name>.md   a node's prompt, when it is longer than a JSON string suits
   defaults.json       the config every node starts from
+  memory/models.json  the model ids this install has run, offered in the picker
   workspace/<name>/   that node's own storage — the one folder it can reach
 ```
 
-You edit the first four. The last is written for you.
+You edit the first four. The last two are written for you — the editor writes
+the first four as well, so a graph authored in the page and one authored by hand
+are the same files.
 
 A node is given `workspace/<name>/` and nothing else: it cannot read
 `graph.json`, cannot see `nodes/`, and cannot reach another node's workspace. In
@@ -411,9 +414,9 @@ listening on loopback inside the distribution is reachable at `localhost` from
 Windows.
 
 The CLI in this tree always starts a supervisor of its own, so the client that
-connects to a server is the browser dashboard below.
+connects to a server is the browser editor below.
 
-### The dashboard
+### The workflow editor
 
 Open the URL the supervisor printed. That is the whole of the setup — the page
 is served by the supervisor itself, on the same port that carries the session,
@@ -421,20 +424,13 @@ and the token on the end of the URL is what admits it. Opening `127.0.0.1:8080`
 without the token loads the page and then says what is missing, because a
 connection without it is refused.
 
-The front page starts a session:
-
-| | |
-| --- | --- |
-| **OpenAI** | A hosted model, through the API key in your keychain. Defaults to `gpt-5.6-luna`. |
-| **Local** | A model on this machine. Defaults to `vllm/nvidia/Qwen3.6-35B-A3B-NVFP4` — a `vllm/…` id reaches an OpenAI-compatible server on `http://localhost:8000/v1`, so the header then reads `provider openai` for a model that never leaves the host. A bare tag such as `qwen3.5` goes to Ollama instead. |
-| **Model id** | Free text, and it is the id that decides the provider — the two choices above only fill in a default. Any id from the routing table below works, `claude-*` included. |
-| **Permissions** | `ask`, `auto` or `plan`, the same three modes as `--permissions`. |
-
-If this host's keychain is locked, the page asks for the passphrase before it
-starts the session: the gateway is the process that opens the store, and it has
-no terminal to ask on. It is forwarded and kept
-nowhere, and a mistyped one is asked again — three tries, on the connection
-already open, so a locked keychain never costs you the session.
+**The first thing the page does is connect**, and the editor behind it is
+covered until that has worked. If this host's keychain is locked, the cover is
+where the passphrase is asked for: the gateway is the process that opens the
+store, and it has no terminal to ask on. It is forwarded and kept nowhere, and
+a mistyped one is asked again — three tries, on the connection already open, so
+a locked keychain never costs you the session. A supervisor that has stopped,
+or a page with no token, says so in the same place.
 
 **Once per server, not once per session.** The gateway holds the unlocked store
 and is started with the server rather than with each client, so a second session
@@ -447,15 +443,151 @@ client in turn. It has no rotation, so a server left running for a long time
 keeps growing — `LOG_OUTPUT_TYPE=none` turns the writing off. A CLI run, which
 is one session in one process, still starts a fresh log each time.
 
-The session pane stays on screen while a session runs, and the model and
-permissions in it stay live: changing either applies to the running session, the
-same as `/model` and `/provider`. **Hide chat** in the header collapses the
-transcript without ending anything.
+#### Tasks
 
-If the page cannot connect at all, the usual cause is that the supervisor is no
-longer running: it stops on Ctrl-C or when its terminal closes, and the next one
-mints a **new token**, which makes the URL in an open tab stale. Restart it and
-open the URL it prints.
+A workflow is a graph of tasks, and one task is one agent node: its own name,
+its own prompt, its own model, its own workspace. **Add task** makes one and
+puts the cursor in its title with the placeholder selected, so the next thing
+you type is what the task is called. Beside the title is the node name — the
+task's name in lowercase with dashes — and that name is the node's identity: it
+names `nodes/<name>.json`, `prompts/<name>.md`, the workspace folder and both
+ends of every edge.
+
+It follows the task's name until the first save, and stops after. Before the
+save nothing answers to it, so a task renamed to **Chat** becomes the node
+`chat`; once the files exist, renaming the task changes only what you read,
+because the page has no way to delete the files the old name was given. Tasks
+that depend on a renamed one are rewired as it is renamed.
+
+Each task has these tabs:
+
+| | |
+| --- | --- |
+| **Agent** | The model and the limits it runs under, the system prompt, the tools this task may call, and the tasks it depends on. |
+| **Graph** | A read-only drawing of the dependencies, top-down. Clicking a node selects that task. There is nothing to draw on: an edge is added by naming a task in **Depends on**. |
+| **Test** | Runs this one task as a session, and chats with it. |
+
+On the Agent tab, **Model** offers the ids below, any id this install has run
+before, and **Another id…** for anything else — an id decides the provider by
+prefix, so any of the routing table's forms works. An id you type once is
+offered from then on, in any tab: the supervisor remembers what it has been
+asked to run, which is what makes a locally served model easy to pick again.
+An id you no longer want offered is dropped with the trash button beside it in
+the menu; only the remembered ones have one, since the ids this page was built
+with are not the supervisor's to forget.
+
+**Max output tokens** caps one response, and is `max_tokens` in the node's spec.
+**Thinking** turns the model's reasoning on or off — on by default, and off is
+sent as a request for *none* rather than left unsaid, so a reasoning model does
+not go on thinking anyway. **Context** is what happens when a conversation
+outgrows the model's window: `compaction` summarises the oldest turns and keeps
+the recent ones, which is also what lets an overflow be retried, and `default`
+sends the history as it stands and leaves the outcome to the provider.
+
+**Tools** left empty is every tool the runtime has; naming any holds the task to
+those, which is `allowed_tools` in the node's spec. **Depends on** is authored by
+picking a task from the `+` menu and cleared by clicking a tag.
+
+Naming a dependency is the whole of wiring two tasks together. The upstream task
+gets an output port — `out`, unless it already has one — the downstream gets an
+input port named after the upstream, and the edge between them is what
+`graph.json` records. Both appear under **Inputs** and **Outputs** on the Agent
+tab. A graph authored by hand keeps its own port names: they are read back with
+the graph and written out again unchanged.
+
+The **Workflow** section of the sidebar holds what is not one task's:
+**Settings** has the workflow's name, the permission mode every session starts
+with (`ask`, `auto` or `plan`, the same three as `--permissions`), the colour
+**Theme** — `System`, which follows the device and changes with it while the
+page is open, or `Light` or `Dark` outright — and the
+folder this supervisor keeps its files in — the graph, every node's spec and
+prompt, and the per-node workspaces under it. Which model and provider a session
+is actually running is on the chat itself, where it applies. **Variables** and
+**Run history** are there too. **Run workflow** is not wired up yet — a whole
+graph is run from the CLI for now, and one task at a time from its Test tab.
+
+#### Saving, and what is loaded when you open the page
+
+**Save graph** writes the whole workflow: every task as its
+`nodes/<name>.json` and `prompts/<name>.md`, and the dependencies between them
+as `graph.json`. It is one act on the graph rather than one per task — a change
+to one task is still a changed graph — and the line above the button says what
+happened, including why a save was refused. Saving is manual for now; nothing is
+written as you type.
+
+Opening the page loads that graph back, so a new tab starts where the last one
+left off rather than with an empty canvas. It is read once per page: if the
+connection drops and you reconnect, what is on screen is kept rather than being
+replaced by what is on disk.
+
+The trash can beside a task's name deletes it: the task, its
+`nodes/<name>.json` and `prompts/<name>.md`, its entry in the graph and any
+dependency on it. You are asked first, because a system prompt is something you
+wrote and there is no way back. What the task wrote in its own workspace is
+kept — that is its work rather than its definition, and it stays at
+`workspace/<name>/`. A task you have never saved has no files yet, so deleting
+one is nothing but closing it.
+
+If the page could not read the graph when it connected, **Save graph** refuses
+rather than replacing files it never saw.
+
+Two things are not saved yet, because `graph.json` has nowhere to keep them: the
+workflow's name and its variables. They are the page's until then.
+
+The theme is not saved there either, and not on the supervisor at all: it is
+remembered by the browser you chose it in. A theme is a fact about where you are
+sitting rather than about the graph, so two machines opening the same graph may
+honestly want different ones.
+
+#### Testing a task
+
+**Chat** on the Test tab does two things in order. It saves the graph — the same
+write **Save graph** does, including this task's
+`~/.semagentic/nodes/<name>.json` and `~/.semagentic/prompts/<name>.md` — and
+then starts a session on that node. It is that way round because a node's prompt
+is not a setting a client may send — it lives in a file the node's workspace is
+built from — so a test that skipped the write would be a test of a different
+agent.
+
+An agent task with no system prompt is refused, for the same reason: its
+objective is the whole of its system prompt, and there is no default underneath
+it. **Chat** stays pressable anyway and says so when you press it, rather than
+sitting greyed out for a reason you would have to go and find.
+
+The chat that follows is an ordinary session with one node, which is a graph of
+one. Enter sends and Shift+Enter starts a newline. Leaving the Test tab and
+coming back redraws the whole conversation: the transcript is the supervisor's
+and outlives the panel showing it, so coming back asks the same question a new
+tab asks. Under `ask` permissions, a tool call that mutates something stops the
+turn and asks in place, with Approve and Deny.
+
+Under the message box is what the session is running — the model and its
+provider — then what it is doing at the moment, and **End this chat**. The state
+is only ever here: *thinking*, *session live*, *stopping* are about a
+conversation, and there is no conversation to report on anywhere else. What
+happens before one exists is said where it can be acted on — the gate says why a
+connection was refused or asks for the keychain passphrase, and a save reports
+itself under the **Save graph** button.
+
+**End this chat** is the one thing that ends a session. It ends that session and
+nothing else: the runtime stops, its transcript goes with it, and the editor
+stays exactly where it is — the Test tab goes back to its setup card, ready to
+start another. The supervisor keeps serving, so nothing needs restarting and no
+new URL is printed. Switching tabs and closing the page do not end a session
+either; they leave it running.
+
+Testing a second task ends the first task's session and starts one on the new
+node — one supervisor holds one session at a time.
+
+**Changing the model while a chat is running** does not reach it: the model is
+the node's own and is read when the session starts. The chat says which model it
+is actually running and asks you to test again to apply a change.
+
+There is no `!` shell escape. It would run a command on the supervisor's host
+outside the sandbox, which is the thing the sandbox exists to prevent. There is
+no command line either — the model, the tools and the permission mode are the
+controls above, and the session verbs the CLI spells `/model`, `/tools` and
+`/permissions` are what those controls send.
 
 The agent's answers are rendered as Markdown — headings, lists, tables, links,
 and fenced code in a block you can scroll — because that is what models tend to
@@ -464,42 +596,31 @@ beyond that: the renderer builds elements rather than HTML, so a page the agent
 read cannot put anything of its own into this one, and a link that is not
 `http`, `https` or `mailto` is shown as text rather than made clickable.
 
-What follows is a chat with one node, and it takes these commands:
+#### A node from a graph you already have
 
-```
-/help                 show this help
-/model [id]           show or switch the active model
-/provider             show the active provider and model
-/models               list models available from the active provider
-/tools                list registered tools
-/permissions [mode]   show or set permission mode (ask/auto/plan)
-/history              show conversation length
-/clear                clear conversation history
-/quit, /exit          end the session
-```
+Adding `?node=<name>` to the page's URL opens it on a node of your real graph
+instead of on a task authored here — a way to go straight to one node before
+wiring the rest of it in. The graph is loaded either way, so that node is an
+ordinary task with its prompt and config in the fields, and editing and saving
+it works as it does for any other.
 
-Enter sends and Shift+Enter starts a newline. Under `ask` permissions, a tool
-call that mutates something stops the turn and asks in place, with Approve and
-Deny.
+The one task that is not editable is the agent an interactive session runs when
+no node was named. No graph holds it — the supervisor builds it — so the Agent
+tab says so and a save leaves it alone rather than adding a node you never
+authored.
 
-There is no `!` shell escape. It would run a command on the supervisor's host
-outside the sandbox, which is the thing the sandbox exists to prevent.
+The same happens on a reload. A session belongs to the supervisor and outlives
+the page watching it, so a page opened onto a running session takes it up and
+replays what it missed, rather than starting a second one.
 
-**Which node the chat is with.** Starting a session with nothing else named runs
-a graph of one agent node, called `session`. It is an ordinary node — its own
-workspace at `workspace/session`, its own prompt, its own sandbox — and writing
-`~/.semagentic/prompts/session.md` is how you give it a prompt, and
-`~/.semagentic/nodes/session.json` a model.
-Without that file it runs with no prompt at all, since a node's prompt is the
-whole of its instruction and there is no shared text underneath it. Adding
-`?node=<name>` to the page's URL attaches the chat to a node of your real graph
-instead, which is a way to try one node's prompt before wiring it in.
+If the page cannot connect at all, the usual cause is that the supervisor is no
+longer running: it stops on Ctrl-C or when its terminal closes, and the next one
+mints a **new token**, which makes the URL in an open tab stale. Restart it and
+open the URL it prints.
 
-**Stop session** ends the session and disconnects, as does `/exit`. The
-supervisor goes back to waiting, and starting another session reconnects — so
-one browser tab can run one session after another against a server that keeps
-running. Closing the tab is the same as any client leaving: that session ends
-and the server accepts the next client.
+Closing the tab is not ending anything — that session keeps running, and the
+next page to open attaches to it. Ending it is the stop button in the chat, and
+the supervisor stops serving once it has answered.
 
 ## Models and providers
 
@@ -521,8 +642,8 @@ the other provider addresses.
 ### Local models on vLLM
 
 Use a `vllm/` prefix and point the OpenAI-compatible provider at your server.
-The model id is a node's, so it goes in that node's `config` (or the dashboard's
-model box); the address is the machine's:
+The model id is a node's, so it goes in that node's `config` — which is where
+the editor's **Model** picker writes it too; the address is the machine's:
 
 ```bash
 export OPENAI_BASE_URL=http://localhost:8000/v1
@@ -575,9 +696,11 @@ clearing them out is yours to do.
 These are one node's settings — the model, its limits, the tools it may use.
 They are resolved in this order, highest first:
 
-1. What the client asked for, for that session or run — the dashboard's model
-   and permissions pickers send exactly this
-2. `config` in that node's own spec, `~/.semagentic/nodes/<name>.json`
+1. What the client asked for, for that session or run — the editor's
+   **Permissions** picker sends exactly this
+2. `config` in that node's own spec, `~/.semagentic/nodes/<name>.json` — where
+   the editor's **Model**, **Temperature** and **Tools** are written, because
+   those are the node's own rather than the run's
 3. `~/.semagentic/defaults.json` — what every node starts from
 4. Compiled-in defaults
 
@@ -595,11 +718,12 @@ API keys are never read from these files.
 | --- | --- | --- |
 | `model` | `claude-sonnet-5` | Model id; routes the provider by prefix. |
 | `max_tokens` | `8192` | Max output tokens per turn. |
+| `thinking` | `true` | Whether the model may reason before answering. `false` asks the provider for none, rather than leaving it to the model. |
 | `permissions` | `ask` | `ask`, `auto`, or `plan`. |
 | `thinking_budget` | unset | Extended thinking budget, in tokens. |
 | `temperature` | unset | Sampling temperature; unset leaves it to the provider. |
 | `max_iterations` | `200` | Tool-call rounds in a single turn before the loop stops. |
-| `context_management` | `auto` | `auto` compacts old history when it grows too large; `off` disables it. |
+| `context_management` | `compaction` | `compaction` summarises old history when it grows too large and retries a context overflow; `default` sends the history as it stands. The former spellings `auto` and `off` are still read as these two. |
 | `max_history_messages` | `80` | Messages kept before compaction. |
 | `max_history_chars` | `120000` | Characters kept before compaction. |
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
@@ -611,7 +735,7 @@ Example `~/.semagentic/defaults.json`:
 
 ```json
 {
-  "context_management": "auto",
+  "context_management": "compaction",
   "max_history_messages": 80,
   "max_history_chars": 120000,
   "context_overflow_retries": 2

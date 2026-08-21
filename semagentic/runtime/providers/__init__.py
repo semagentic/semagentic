@@ -130,6 +130,9 @@ class StreamRequest:
     tools: List[ToolDef] = field(default_factory=list)
     system: Optional[str] = None
     max_tokens: int = 8192
+    # Unset leaves reasoning to the model's default, ``0`` asks for none, and a
+    # positive number is a budget. One field, because a request that both
+    # allowed thinking and set it to none would be two answers to one question.
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
 

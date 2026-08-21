@@ -178,3 +178,61 @@ def test_responses_stream_dedupes_same_call_id_across_done_and_completed(monkeyp
 
 if __name__ == "__main__":
     print("Run with pytest")
+
+
+def _capture_body(provider, req, monkeypatch) -> dict:
+    captured = {}
+
+    def fake_post_stream(url, headers, body, *, rid):
+        captured["body"] = body
+        yield 'data: {"type":"response.completed","response":{"status":"completed"}}'
+        yield "data: [DONE]"
+
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
+    list(provider.stream(req, rid=1))
+    return captured["body"]
+
+
+def test_a_budget_of_none_is_said_rather_than_left_unsaid(monkeypatch):
+    """A node asking for no thinking must not get the model's own default.
+
+    Saying nothing leaves the provider to decide, which for a reasoning model
+    means it thinks anyway — so zero is sent as an effort of none. That is the
+    whole difference between "no budget" and "no thinking", and why one field
+    carries both.
+    """
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    provider.api_key = "test-key"
+    req = _mk_req("gpt-5.6-luna", with_tools=False)
+    req.thinking_budget = 0
+
+    assert _capture_body(provider, req, monkeypatch)["reasoning"] == {"effort": "none"}
+
+
+def test_a_budget_asks_for_reasoning(monkeypatch):
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    provider.api_key = "test-key"
+    req = _mk_req("gpt-5.6-luna", with_tools=False)
+    req.thinking_budget = 4096
+
+    assert _capture_body(provider, req, monkeypatch)["reasoning"] == {"effort": "low"}
+
+
+def test_no_budget_leaves_the_choice_to_the_model(monkeypatch):
+    """The default, and on its own it asks for nothing in particular."""
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    provider.api_key = "test-key"
+
+    assert "reasoning" not in _capture_body(
+        provider, _mk_req("gpt-5.6-luna", with_tools=False), monkeypatch
+    )
+
+
+def test_the_cap_on_a_response_is_the_one_the_node_asked_for(monkeypatch):
+    """`AgentConfig.max_tokens` is the user's cap, so it reaches the request."""
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    provider.api_key = "test-key"
+    req = _mk_req("gpt-5.6-luna", with_tools=False)
+    req.max_tokens = 2048
+
+    assert _capture_body(provider, req, monkeypatch)["max_output_tokens"] == 2048

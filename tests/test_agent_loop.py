@@ -17,6 +17,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.runtime.agent import Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.config import (  # noqa: E402
+    CONTEXT_COMPACTION,
+    CONTEXT_DEFAULT,
+    AgentConfig,
+    context_mode,
+)
 from semagentic.runtime.context_manager import ContextManager  # noqa: E402
 from semagentic.runtime.errors import ProviderError  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
@@ -25,6 +31,7 @@ from semagentic.runtime.providers import (  # noqa: E402
     MessageStop,
     Provider,
     ProviderKind,
+    StreamRequest,
     TextDelta,
     ToolUseDelta,
     ToolUseStart,
@@ -296,3 +303,61 @@ if __name__ == "__main__":
     test_compaction_preserves_latest_user_text_turn()
     test_context_budget_adapts_from_model_metadata()
     print("all tests passed")
+
+
+def test_a_node_written_before_these_names_still_compacts():
+    """`auto` and `off` were what the two context modes used to be called.
+
+    A node spec is a file the user wrote and nobody migrates it, so the older
+    spelling has to keep meaning what it meant. Normalised in `ContextManager`
+    itself rather than only where a config is resolved, because every decision
+    it makes is one comparison — a mode it did not recognise would read as "not
+    compaction" and turn the policy off without saying so.
+    """
+    assert ContextManager(mode="auto").mode == CONTEXT_COMPACTION
+    assert ContextManager(mode="off").mode == CONTEXT_DEFAULT
+    assert ContextManager(mode="compaction").mode == CONTEXT_COMPACTION
+    assert ContextManager(mode="").mode == CONTEXT_COMPACTION
+
+    cfg = AgentConfig()
+    cfg.apply_overrides({"context_management": "auto"})
+    assert context_mode(cfg.context_management) == CONTEXT_COMPACTION
+
+
+def test_thinking_is_one_field_and_not_two():
+    """Whether a model reasons and how much are one question, so one field.
+
+    A boolean beside the budget adds no outcome it cannot express — unset is
+    the model's own default, ``0`` is none, a positive number is a budget — and
+    two fields can disagree: off with a budget of 4096 says two things and
+    honours one. This is asserted structurally because that is the shape being
+    protected; the behaviour it produces is checked in
+    ``tests/test_openai_responses_protocol.py``.
+    """
+    request = StreamRequest(model="m", messages=[], tools=[], system="")
+
+    assert not hasattr(request, "thinking")
+    assert not hasattr(AgentConfig(), "thinking")
+    assert "thinking" not in AgentConfig.settable_fields()
+    assert AgentConfig().thinking_budget is None
+
+
+def test_the_new_model_options_are_settable_from_a_spec():
+    """What the editor writes into a node's `config` has to land in the config.
+
+    These are the keys the page sends, spelled as `AgentConfig` spells them —
+    a settable field is derived from the dataclass, so this is what stands
+    between a renamed field and a setting that silently does nothing.
+    """
+    cfg = AgentConfig()
+    assert (cfg.thinking_budget, cfg.max_tokens, cfg.context_management) == (
+        None, 8192, CONTEXT_COMPACTION,
+    )
+
+    cfg.apply_overrides({"max_tokens": 2048, "thinking_budget": 0, "context_management": "default"})
+
+    assert cfg.max_tokens == 2048
+    # Zero rather than absent: the editor's Thinking switch is this field, and
+    # off has to be said or the model falls back to its own default.
+    assert cfg.thinking_budget == 0
+    assert cfg.context_management == CONTEXT_DEFAULT

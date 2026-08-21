@@ -38,6 +38,24 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import List, Optional
 
+# What is done with a conversation that outgrows the model's context window.
+# ``compaction`` summarises the oldest turns and keeps the recent ones, and is
+# also what lets an overflow be retried instead of ending the turn;
+# ``default`` sends the history as it stands and leaves the outcome to the
+# provider. The older spellings are still read (see ``context_mode``), because a
+# node spec written before these names existed must not quietly lose its
+# compaction.
+CONTEXT_COMPACTION = "compaction"
+CONTEXT_DEFAULT = "default"
+_CONTEXT_ALIASES = {"auto": CONTEXT_COMPACTION, "off": CONTEXT_DEFAULT}
+
+
+def context_mode(value) -> str:
+    """One of the two context modes, whichever spelling was written down."""
+    text = str(value or "").strip().lower()
+    return _CONTEXT_ALIASES.get(text, text) or CONTEXT_COMPACTION
+
+
 # Permission modes, mirroring the original ``permissions`` string field.
 PERMISSION_ASK = "ask"          # approve each mutating tool call
 PERMISSION_AUTO = "auto"        # auto-approve everything
@@ -53,12 +71,19 @@ SUPERVISOR_OWNED = frozenset({"working_dir"})
 @dataclass
 class AgentConfig:
     model: str = "gpt-5.6-luna"
+    # The cap on one response. Every provider is told it, so a model that would
+    # ramble is stopped at a length the user chose rather than at the provider's.
     max_tokens: int = 8192
     permissions: str = PERMISSION_ASK
+    # Whether the model may reason before it answers, and how much, in one
+    # field because they are one question. Three states, and there is no fourth:
+    # unset leaves it to the model's own default, ``0`` asks for none, and a
+    # positive number is a budget to think within. A second boolean beside this
+    # could disagree with it, and one of the two would have to lose.
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
     max_iterations: int = 200
-    context_management: str = "auto"  # auto|off: compact history when context gets large
+    context_management: str = CONTEXT_COMPACTION  # compaction|default
     max_history_messages: int = 80
     max_history_chars: int = 120_000
     context_overflow_retries: int = 2

@@ -27,10 +27,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from ..graph.layout import prepare_workspace
-from ..graph.spec import GraphSpec, NodeSpec, load_graph
+from ..graph.spec import (
+    GraphSpec,
+    NodeSpec,
+    delete_node,
+    load_graph,
+    write_graph,
+)
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
 
@@ -72,20 +78,104 @@ def defaults_path() -> Path:
     return semagentic_home() / DEFAULTS_FILE
 
 
-def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
-    """Load the install's graph, or one named explicitly.
+def graph_paths(graph_path: Optional[str] = None) -> Tuple[Path, Path, Path]:
+    """The graph file, and the two folders its nodes are described in.
 
     A named graph brings its own ``nodes/`` and ``prompts/`` alongside it, so a
     graph can be kept with the project it is for rather than only in the
-    install. Workspaces are unaffected: they are the supervisor's to hand out
-    and stay under the install, whoever wrote the graph.
+    install. Resolved in one place because reading a graph and writing a node
+    into one have to agree about where those folders are — a node written to
+    the install while the graph being read is somewhere else is a node the
+    supervisor will not find.
     """
     if graph_path:
         path = Path(graph_path).expanduser()
-        if not path.is_file():
-            raise EigenError(f"there is no graph at {path}")
-        return load_graph(path, path.parent / NODES_DIR, path.parent / PROMPTS_DIR)
-    return load_graph(graph_file(), nodes_dir(), prompts_dir())
+        return path, path.parent / NODES_DIR, path.parent / PROMPTS_DIR
+    return graph_file(), nodes_dir(), prompts_dir()
+
+
+def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
+    """Load the install's graph, or one named explicitly.
+
+    Workspaces are unaffected by which of the two it is: they are the
+    supervisor's to hand out and stay under the install, whoever wrote the
+    graph.
+    """
+    graph, nodes, prompts = graph_paths(graph_path)
+    if graph_path and not graph.is_file():
+        raise EigenError(f"there is no graph at {graph}")
+    return load_graph(graph, nodes, prompts)
+
+
+def check_graph(graph_path: Optional[str] = None) -> dict:
+    """Read the graph and report what is wrong with it, without running it.
+
+    Answered on this side rather than in the client because the client is not
+    the process that knows where the install keeps its files — and because a
+    graph checked by one process and run by another is two readings of it. The
+    report itself is :meth:`~semagentic.graph.spec.GraphSpec.describe`'s; what
+    is decided here is only which files the graph is read from.
+
+    Nothing about a session: this is the authored files, which are there before
+    any session starts and stay after every one has ended.
+    """
+    return read_graph(graph_path).describe()
+
+
+def open_graph(graph_path: Optional[str] = None) -> dict:
+    """Read the whole authored graph back, in the shape :func:`save_graph` takes.
+
+    What a client opens the editor on. Every node in full — its ports, its
+    config and its prompt — because the client is about to change them, which is
+    what makes this different from the summary :func:`check_graph` reports.
+
+    A prompt comes back with the node it belongs to. A prompt is private to the
+    node that runs it, and that is about what one *sandbox* can reach: the
+    client that authors a graph is the one that wrote the prompts in it, and an
+    editor that could not read them back could only ever write over them blind.
+    """
+    return read_graph(graph_path).to_authored()
+
+
+def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
+    """Write the authored graph: every node in it, and the file wiring them together.
+
+    The unit a client authors is the graph, so it is the unit it saves. A graph
+    of one node is still a graph, and a change to one node of twenty is still a
+    changed graph — the write is the same either way, and there is no separate
+    node-level verb to keep in step with this one.
+
+    What arrives is read by the graph package, which knows what a graph is and
+    what makes one writable; what is added here is where ``~/.semagentic`` keeps
+    one, resolved by the same ``graph_paths`` every reader uses so a save and a
+    read cannot disagree about the folders.
+    """
+    graph = GraphSpec.from_authored(params)
+    path, nodes, prompts = graph_paths(graph_path)
+    return {
+        "path": str(write_graph(graph, path, nodes, prompts)),
+        "nodes": sorted(graph.nodes),
+    }
+
+
+def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
+    """Delete one node from the graph the install keeps, and say what went.
+
+    The other half of :func:`save_graph`, and the half a save cannot be: saving
+    writes the graph it was given and leaves a spec it does not name on disk,
+    because a client holding half a graph must not delete the other half.
+    Removing a node is therefore something a client asks for by name.
+
+    Its workspace is reported rather than deleted. ``workspace/<name>/`` is what
+    the node did rather than what it was, and this is the layer that knows where
+    it is — so it is named here, and left, so nothing is quietly thrown away
+    with the definition.
+    """
+    path, nodes, prompts = graph_paths(graph_path)
+    name = str(params.get("name") or "")
+    result = delete_node(name, path, nodes, prompts)
+    result["workspace"] = str(node_workspace(name))
+    return result
 
 
 def prepare_node_workspace(spec: NodeSpec) -> Path:

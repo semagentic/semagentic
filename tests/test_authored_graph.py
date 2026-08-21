@@ -1,0 +1,497 @@
+"""Authoring a graph from a client, and running a node of it.
+
+**The unit a client authors is the graph.** A graph of one node is still a
+graph, and a change to one node of twenty is still a changed graph — so
+``save_graph`` and ``load_graph`` are the whole of what a client may do to the
+authored files, and there is no verb below them. Folding the node-level write
+into the graph-level one is what keeps a node's files and the graph naming that
+node from being two claims that can disagree.
+
+Two files are still what a node is on disk — ``nodes/<name>.json`` and
+``prompts/<name>.md`` — and most of what is asserted here is that saving a graph
+writes exactly those, and that what a client loads is what it may send again.
+
+The prompt is why these verbs carry one at all. A node's objective is the whole
+of its system prompt and lives in a file its workspace is built from, never in
+the config a client may send — so a client that could only send a config could
+not test the agent it has on screen, only a different one with the same model.
+
+Note what most of these do not build: a session. A graph is authored and a
+session is run, and the authored files outlive every session that ever runs one
+— so writing them needs no runtime, no transcript and no client attached. The
+rules about what a node is live in :mod:`semagentic.graph.spec` beside the ones
+for reading it back; the supervisor supplies only what a client cannot, which is
+where the install keeps its files.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+import pytest  # noqa: E402
+
+from semagentic.graph.spec import load_node  # noqa: E402
+from semagentic.runtime.errors import GraphError  # noqa: E402
+from semagentic.supervisor.server import Supervisor  # noqa: E402
+from semagentic.supervisor.transport import SupervisorListener  # noqa: E402
+from semagentic.supervisor.workspace import (  # noqa: E402
+    check_graph,
+    graph_file,
+    nodes_dir,
+    remove_node,
+    open_graph,
+    prompts_dir,
+    save_graph,
+)
+
+from support import declare_graph  # noqa: E402
+from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
+from test_websocket_transport import BrowserLikeClient  # noqa: E402
+
+
+def _node(**overrides) -> dict:
+    """One node as a client authors it: a name, a structure, and its prose."""
+    node = {
+        "name": "drafter",
+        "spec": {"kind": "agent", "description": "Draft the thing", "config": {"model": "gpt-5.6-luna"}},
+        "prompt": "You draft the thing.",
+    }
+    node.update(overrides)
+    return node
+
+
+def _graph(*nodes, **graph) -> dict:
+    """The graph those nodes make up, as ``save_graph`` takes it."""
+    return {"nodes": list(nodes), "edges": [], **graph}
+
+
+# -- what gets written ------------------------------------------------------
+
+
+def test_a_saved_node_is_two_files_that_load_back():
+    """Structure in JSON, prose in markdown — and read as one spec again.
+
+    The round trip is the assertion. A writer that agrees with itself but not
+    with ``load_node`` produces files the supervisor cannot schedule.
+    """
+    assert save_graph(_graph(_node()))["nodes"] == ["drafter"]
+
+    spec_file = nodes_dir() / "drafter.json"
+    assert (prompts_dir() / "drafter.md").read_text(encoding="utf-8") == "You draft the thing."
+    # The prompt is beside the spec, never inside it.
+    assert "prompt" not in json.loads(spec_file.read_text(encoding="utf-8"))
+
+    spec = load_node(spec_file, prompts_dir())
+    assert spec.name == "drafter"
+    assert spec.prompt == "You draft the thing."
+    assert spec.config == {"model": "gpt-5.6-luna"}
+    assert spec.problems() == []
+
+
+def test_ports_survive_the_round_trip():
+    save_graph(
+        _graph(
+            _node(
+                spec={
+                    "kind": "agent",
+                    "inputs": [{"name": "brief", "required": True, "description": "what to draft"}],
+                    "outputs": [{"name": "draft", "required": True, "description": ""}],
+                    "config": {},
+                }
+            )
+        )
+    )
+    spec = load_node(nodes_dir() / "drafter.json", prompts_dir())
+    assert spec.input_names() == ["brief"]
+    assert spec.output_names() == ["draft"]
+
+
+def test_saving_the_same_node_again_replaces_it():
+    """A node's name is its identity, so authoring is an edit and not an append."""
+    save_graph(_graph(_node()))
+    save_graph(_graph(_node(prompt="You draft it differently.")))
+    assert load_node(nodes_dir() / "drafter.json", prompts_dir()).prompt == "You draft it differently."
+
+
+def test_changing_one_node_of_two_saves_the_graph_both_are_in():
+    """The write is the same one whether one node changed or all of them.
+
+    An editor holds the workflow and sends it; there is no second verb that
+    would let the node's files and the graph naming it be written apart.
+    """
+    save_graph(_graph(_node(), _node(name="critic", prompt="You judge it.")))
+    save_graph(_graph(_node(prompt="You draft it differently."), _node(name="critic", prompt="You judge it.")))
+
+    assert load_node(nodes_dir() / "drafter.json", prompts_dir()).prompt == "You draft it differently."
+    assert load_node(nodes_dir() / "critic.json", prompts_dir()).prompt == "You judge it."
+    assert json.loads(graph_file().read_text(encoding="utf-8"))["nodes"] == ["critic", "drafter"]
+
+
+# -- what is refused --------------------------------------------------------
+
+
+def test_a_name_that_is_not_a_node_name_is_refused():
+    """The name is a filename and a folder name, so it is held to what is safe.
+
+    ``..`` is the one that matters: a name reaching outside the nodes folder
+    would let a client write anywhere the supervisor can.
+    """
+    for name in ("../escape", "Drafter", "", "a b", "-leading"):
+        with pytest.raises(GraphError):
+            save_graph(_graph(_node(name=name)))
+    assert not (nodes_dir().parent / "escape.json").exists()
+    assert not (nodes_dir() / "Drafter.json").exists()
+
+
+def test_an_agent_node_with_no_prompt_is_refused():
+    """The same rule every other reader of a node applies.
+
+    An agent's objective is the whole of its system prompt, so there is no
+    default to fall back on — and a node written without one is a node the
+    supervisor would refuse to start, reported later and further away.
+    """
+    with pytest.raises(GraphError):
+        save_graph(_graph(_node(prompt="   ")))
+    assert not (nodes_dir() / "drafter.json").is_file()
+
+
+def test_one_unwritable_node_leaves_the_whole_graph_unwritten():
+    """Half a graph on disk is worse than the graph the client still holds.
+
+    Every node is checked before any of them is written, so a graph that will
+    not save changes nothing — not the nodes that were fine, and not the file
+    naming which nodes are in play.
+    """
+    before = graph_file().read_text(encoding="utf-8")
+
+    with pytest.raises(GraphError):
+        save_graph(_graph(_node(), _node(name="critic", prompt="")))
+
+    assert not (nodes_dir() / "drafter.json").exists()
+    assert graph_file().read_text(encoding="utf-8") == before
+
+
+def test_a_spec_carrying_its_own_prompt_is_refused():
+    """``NodeSpec.from_dict`` names the file to put it in, and this inherits that."""
+    with pytest.raises(GraphError):
+        save_graph(_graph(_node(spec={"kind": "agent", "prompt": "inline"})))
+
+
+# -- reading the graph back -------------------------------------------------
+
+
+def test_a_graph_is_loaded_back_in_the_shape_it_was_saved_in():
+    """What a client loads is what it may send again.
+
+    An editor opens the graph, changes one field and saves it. That is only
+    true if the two verbs agree about the shape, so the round trip is the
+    assertion — including the prompts, which the editor has no other way of
+    reading.
+    """
+    save_graph(_graph(_node(), _node(name="critic", prompt="You judge it."), max_parallel=2))
+    loaded = open_graph()
+
+    assert [n["name"] for n in loaded["nodes"]] == ["critic", "drafter"]
+    assert loaded["nodes"][1]["prompt"] == "You draft the thing."
+    assert loaded["nodes"][1]["spec"]["description"] == "Draft the thing"
+    assert loaded["max_parallel"] == 2
+
+    # Sent back unchanged, it writes the graph it was read from.
+    save_graph(loaded)
+    assert open_graph() == loaded
+
+
+def test_the_wiring_survives_the_round_trip():
+    save_graph(
+        {
+            "nodes": [
+                _node(spec={"kind": "agent", "outputs": ["draft"]}),
+                _node(name="critic", prompt="You judge it.", spec={"kind": "agent", "inputs": ["draft"]}),
+            ],
+            "edges": [{"from": "drafter:draft", "to": "critic:draft"}],
+        }
+    )
+
+    assert open_graph()["edges"] == [{"from": "drafter:draft", "to": "critic:draft"}]
+
+
+def test_an_install_with_no_graph_yet_opens_an_empty_one():
+    """What the page meets on a first run, and it is not an error.
+
+    The editor loads the graph before it saves one, so an install nobody has
+    authored anything in has to answer with a graph that has nothing in it
+    rather than refuse to be read.
+    """
+    graph_file().unlink()
+    for spec in nodes_dir().glob("*.json"):
+        spec.unlink()
+
+    assert open_graph() == {"nodes": [], "edges": [], "max_parallel": 4}
+
+
+def test_saving_the_graph_puts_a_node_it_does_not_name_out_of_play():
+    """The graph a client saved is the graph it drew.
+
+    A spec left on disk that the saved graph does not name stays on disk and
+    out of the graph, which is what naming nodes explicitly means.
+    """
+    declare_graph({"retired": {}})
+
+    save_graph(_graph(_node()))
+
+    assert (nodes_dir() / "retired.json").is_file()
+    assert [n["name"] for n in open_graph()["nodes"]] == ["drafter"]
+
+
+# -- taking a node out again ------------------------------------------------
+
+
+def test_deleting_a_node_takes_its_files_and_its_edges_with_it():
+    """The one edit a save cannot express.
+
+    ``save_graph`` writes the graph it is given and leaves a spec it does not
+    name on disk — right for a save, because a client holding half a graph must
+    not delete the other half, and the reason removing a node has to be asked
+    for by name. Everything the name is attached to goes at once: both files,
+    the entry in the graph, and every edge at either end of it.
+    """
+    save_graph(
+        {
+            "nodes": [
+                _node(spec={"kind": "agent", "outputs": ["draft"]}),
+                _node(name="critic", prompt="You judge it.", spec={"kind": "agent", "inputs": ["draft"]}),
+            ],
+            "edges": [{"from": "drafter:draft", "to": "critic:draft"}],
+        }
+    )
+
+    result = remove_node({"name": "drafter"})
+
+    assert len(result["removed"]) == 2
+    assert result["edges_removed"] == 1
+    assert not (nodes_dir() / "drafter.json").exists()
+    assert not (prompts_dir() / "drafter.md").exists()
+    assert json.loads(graph_file().read_text(encoding="utf-8"))["nodes"] == ["critic"]
+    # An edge to a node that is gone is not an edge, and one left behind would
+    # be a fault reported against a graph nobody broke.
+    assert open_graph()["edges"] == []
+    assert check_graph()["problems"] == []
+
+
+def test_deleting_a_node_keeps_what_it_wrote():
+    """A node's workspace is what it did, not what it was.
+
+    Removing a definition is not a reason to throw away a repository it cloned
+    or a file it was editing, so the folder is named in the answer and left
+    where it is.
+    """
+    save_graph(_graph(_node()))
+    workspace = Path(remove_node({"name": "drafter"})["workspace"])
+
+    assert workspace.name == "drafter"
+    assert not (nodes_dir() / "drafter.json").exists()
+
+
+def test_deleting_a_node_that_is_already_gone_is_not_an_error():
+    """What was asked for is that the node be gone, and it is."""
+    result = remove_node({"name": "never-existed"})
+
+    assert result["removed"] == []
+    assert result["edges_removed"] == 0
+
+
+def test_a_name_that_is_not_a_node_name_deletes_nothing():
+    """A name is joined onto a path here, so it is held to what a name may be."""
+    with pytest.raises(GraphError):
+        remove_node({"name": "../../etc/passwd"})
+
+
+def test_a_client_deletes_a_node_over_the_seam():
+    """The trash can, end to end: the verb is routed and the files go."""
+    listener, thread, _backends = _serving()
+    try:
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json({"rid": 1, "method": "save_graph", "params": _graph(_node())})
+        assert client.read_json()["ok"] is True
+
+        client.send_json({"rid": 2, "method": "delete_node", "params": {"name": "drafter"}})
+        gone = client.read_json()
+        assert gone["ok"] is True, gone
+        assert len(gone["result"]["removed"]) == 2
+
+        client.send_json({"rid": 3, "method": "load_graph", "params": {}})
+        assert client.read_json()["result"]["nodes"] == []
+
+        client.send_json({"rid": 4, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+# -- authoring a graph and then running a node of it ------------------------
+
+
+def _serving():
+    listener = SupervisorListener("127.0.0.1:0")
+    backends: list = []
+    served: dict = {}
+
+    def build() -> FakeBackend:
+        backends.append(FakeBackend())
+        return backends[-1]
+
+    def serve() -> None:
+        transport = listener.accept()
+        if transport is None:
+            return
+        served["code"] = Supervisor(
+            build(), transport=transport, gateway=FakeGateway(), backend_factory=build
+        ).serve()
+
+    thread = threading.Thread(target=serve, name="supervisor", daemon=True)
+    thread.start()
+    return listener, thread, backends
+
+
+def test_a_client_authors_a_graph_and_starts_a_session_on_a_node_of_it():
+    """The whole of what the editor's Test tab does, in the order it does it.
+
+    Saving first is the point: the session that starts afterwards is built from
+    the files just written, so the agent that answers is the one on screen. What
+    is saved is the graph — testing one task saves the workflow that task is in,
+    because that is the unit the client authors.
+    """
+    listener, thread, _backends = _serving()
+    try:
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json({"rid": 1, "method": "save_graph", "params": _graph(_node())})
+        assert client.read_json()["result"]["nodes"] == ["drafter"]
+
+        client.send_json(
+            {"rid": 2, "method": "start_session", "params": {"node": "drafter", "config": {"permissions": "auto"}}}
+        )
+        started = client.read_json()
+        assert started["ok"] is True, started
+        assert started["result"]["workspace"].endswith("drafter")
+
+        client.send_json({"rid": 3, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_starting_a_second_node_ends_the_first_and_drops_its_transcript():
+    """One supervisor holds one session, so a second start replaces the first.
+
+    Two things follow, and both are what an editor moving between tasks needs:
+    the first node's runtime is stopped rather than left holding a sandbox and
+    a live gateway grant, and the record a later client is caught up from is
+    the running session's rather than a mixture of two.
+    """
+    declare_graph({"drafter": {"config": {}}, "critic": {"config": {}}})
+    listener, thread, backends = _serving()
+    try:
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json({"rid": 1, "method": "start_session", "params": {"node": "drafter", "config": {}}})
+        assert client.read_json()["ok"] is True
+
+        client.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        assert client.read_json()["event"]["type"] == "notice"
+        assert client.read_json()["result"] == {"done": True}
+
+        client.send_json({"rid": 3, "method": "start_session", "params": {"node": "critic", "config": {}}})
+        assert client.read_json()["ok"] is True
+        assert backends[0].stopped is True, "the first node's runtime was left running"
+
+        # Nothing of the first node's turn is in what a client would be caught
+        # up from now.
+        client.send_json({"rid": 4, "method": "attach", "params": {"after": 0}})
+        events = client.read_json()["result"]["events"]
+        assert not any(
+            (frame.get("event") or {}).get("text") == "hello" for frame in events
+        ), events
+
+        client.send_json({"rid": 5, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_a_client_authors_the_graph_over_the_seam():
+    """Every authoring verb is routed by ``Dispatcher``, so a client needs nothing else.
+
+    Save the workflow, read it back, and ask what is wrong with it: three verbs
+    against the files the supervisor keeps, none of them a session's, and none
+    of them below the graph. A client that could not do this over the seam would
+    need a second way to reach those files, and there is deliberately none.
+    """
+    listener, thread, _backends = _serving()
+    try:
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json(
+            {
+                "rid": 1,
+                "method": "save_graph",
+                "params": {
+                    "nodes": [
+                        _node(spec={"kind": "agent", "outputs": ["draft"]}),
+                        _node(
+                            name="critic",
+                            prompt="You judge it.",
+                            spec={"kind": "agent", "inputs": ["draft"], "outputs": ["review"]},
+                        ),
+                    ],
+                    "edges": [{"from": "drafter:draft", "to": "critic:draft"}],
+                },
+            }
+        )
+        saved = client.read_json()
+        assert saved["ok"] is True, saved
+        assert saved["result"]["nodes"] == ["critic", "drafter"]
+
+        client.send_json({"rid": 2, "method": "load_graph", "params": {}})
+        loaded = client.read_json()["result"]
+        assert [n["name"] for n in loaded["nodes"]] == ["critic", "drafter"]
+        assert loaded["nodes"][0]["prompt"] == "You judge it."
+
+        client.send_json({"rid": 3, "method": "check_graph", "params": {}})
+        checked = client.read_json()["result"]
+        assert checked["problems"] == []
+        assert checked["outputs"] == ["critic:review"]
+
+        client.send_json({"rid": 4, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
+
+
+def test_a_graph_a_client_could_not_read_back_is_refused_at_the_seam():
+    """The refusal is the graph package's, and it reaches the client as one."""
+    listener, thread, _backends = _serving()
+    try:
+        client = BrowserLikeClient(listener.port, listener.token)
+        client.send_json({"rid": 1, "method": "save_graph", "params": _graph(_node(prompt=""))})
+        refused = client.read_json()
+        assert refused["ok"] is False
+        assert "prompt" in refused["error"]
+
+        client.send_json({"rid": 2, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=30)
