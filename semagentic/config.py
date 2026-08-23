@@ -71,6 +71,13 @@ SUPERVISOR_OWNED = frozenset({"working_dir"})
 @dataclass
 class AgentConfig:
     model: str = "gpt-5.6-luna"
+    # Where the server serving :attr:`model` listens, for a model served on
+    # this machine. It is a node's rather than the install's because a graph
+    # may hold two nodes on two engines on two ports, and one variable cannot
+    # be both addresses. Unset leaves the provider on ``OPENAI_BASE_URL`` or
+    # ``OLLAMA_BASE_URL`` and then its own default, which is what a hosted
+    # model wants and what every node had before there was a field to set.
+    base_url: Optional[str] = None
     # The cap on one response. Every provider is told it, so a model that would
     # ramble is stopped at a length the user chose rather than at the provider's.
     max_tokens: int = 8192

@@ -39,10 +39,10 @@ from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from .gateway_process import GatewayProcess
 from .memory import semagentic_home
-from .models import forget_model, recent_models
+from .models import forget_model, known_models, recent_models
 from .session import Session
 from .transport import Transport
-from .workspace import check_graph, open_graph, remove_node, save_graph
+from .workspace import check_graph, open_graph, remove_node, reset_workspace, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -487,11 +487,14 @@ class Dispatcher:
     def _dispatch(self, req: dict) -> None:
         """Route one request to whatever it is actually about.
 
-        Four different things, and the grouping below is the point of this
+        Six different things, and the grouping below is the point of this
         class. The **gateway's** keychain, which no session owns and which is
         opened before the first one exists. The **authored files**, which
-        outlive every session that runs them. The **session**, which is one
-        node's. And the **log**, which is the process's. Only the third group
+        outlive every session that runs them. The **install**, which outlives
+        those files in turn — emptying it is not an edit to a graph. This
+        **build**, which outlives every install of it — the curated model ids
+        are the same answer on every machine. The **session**, which is one
+        node's. And the **log**, which is the process's. Only the session group
         reaches :attr:`session`.
         """
         rid = req.get("rid")
@@ -571,6 +574,30 @@ class Dispatcher:
                 })
             elif method == "save_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
+
+            # -- the install itself, which outlives the files above -----------
+            elif method == "reset_workspace":
+                # Everything the install keeps, deleted at once — which is why
+                # it is refused while a session is running: that node's
+                # workspace is bind-mounted into a live sandbox, and taking the
+                # files out from under it leaves a container writing into a
+                # folder nothing will read. Ending the session first is the
+                # user's to do, so it is said rather than done for them.
+                if self.session.started:
+                    self._send({
+                        "rid": rid, "type": "result", "ok": False,
+                        "error": "end the session before resetting the workspace",
+                    })
+                else:
+                    self._send({"rid": rid, "type": "result", "ok": True, "result": reset_workspace()})
+
+            # -- what this build knows, which belongs to no install ----------
+            elif method == "list_known_models":
+                # The curated ids and the engine names, so every client offers
+                # the same ones. Constants, so this is answered with no session,
+                # no keychain and no provider behind it — it is what the build
+                # knows a provider serves, not what an account can reach.
+                self._send({"rid": rid, "type": "result", "ok": True, "result": known_models()})
 
             # -- what the install has noticed, which belongs to no session ----
             elif method == "recent_models":

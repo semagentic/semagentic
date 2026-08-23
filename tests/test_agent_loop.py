@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -36,6 +37,7 @@ from semagentic.runtime.providers import (  # noqa: E402
     ToolUseDelta,
     ToolUseStart,
     Usage,
+    build_provider,
     kind_from_model,
     strip_prefix,
 )
@@ -224,6 +226,57 @@ def test_vllm_prefix_routes_to_openai_provider():
     assert kind_from_model("qwen3.5") is ProviderKind.OLLAMA
 
 
+def test_sglang_prefix_routes_to_openai_provider():
+    """An engine the picker offers has to be an engine the runtime routes.
+
+    Without a rule of its own an `sglang/` id falls through to the local Ollama
+    default, which is a request to a server that is not serving it.
+    """
+    assert kind_from_model("sglang/Qwen3.6-35B-A3B-NVFP4") is ProviderKind.OPENAI
+    assert strip_prefix("sglang/Qwen3.6-35B-A3B-NVFP4") == "Qwen3.6-35B-A3B-NVFP4"
+
+
+def test_a_node_is_dialled_at_the_address_it_names():
+    """`base_url` is the node's, which is what lets two nodes differ.
+
+    An engine listens where it was started, so no port can be inferred from a
+    prefix: a graph may hold a vLLM on 8000 and an SGLang on 30000, and one
+    environment variable cannot be both.
+    """
+    with mock.patch.dict(os.environ, {}, clear=True):
+        here = AgentConfig(model="vllm/Qwen3.6", base_url="http://localhost:8000/v1")
+        there = AgentConfig(model="sglang/Qwen3.6", base_url="http://localhost:30000/v1")
+        assert build_provider(here.model, here).base_url == "http://localhost:8000/v1"
+        assert build_provider(there.model, there).base_url == "http://localhost:30000/v1"
+
+        # The local Ollama provider is addressed the same way.
+        ollama = AgentConfig(model="ollama/qwen3.5", base_url="http://otherbox:11434")
+        assert build_provider(ollama.model, ollama).base_url == "http://otherbox:11434"
+
+
+def test_a_node_that_names_no_address_keeps_the_install_wide_one():
+    """Unset is what every node had before there was a field, so it must not move.
+
+    An empty string is unset too: a client clearing a box has named no address,
+    not an address of ``""``.
+    """
+    with mock.patch.dict(os.environ, {"OPENAI_BASE_URL": "http://elsewhere/v1"}, clear=True):
+        for cfg in (AgentConfig(model="vllm/Qwen3.6"), AgentConfig(model="vllm/Qwen3.6", base_url="")):
+            assert build_provider(cfg.model, cfg).base_url == "http://elsewhere/v1"
+
+    # And with neither, the provider's own default — which is the hosted API,
+    # because nothing here guesses a port for a server it was never told about.
+    with mock.patch.dict(os.environ, {}, clear=True):
+        cfg = AgentConfig(model="gpt-5.6-luna")
+        assert build_provider(cfg.model, cfg).base_url == "https://api.openai.com/v1"
+
+
+def test_a_local_address_is_not_forced_on_a_hosted_provider():
+    """Anthropic is one hosted service, so a node's address is not its to take."""
+    cfg = AgentConfig(model="claude-opus-5", base_url="http://localhost:8000/v1")
+    assert build_provider(cfg.model, cfg).kind is ProviderKind.ANTHROPIC
+
+
 def test_context_overflow_triggers_compaction_and_retry():
     with tempfile.TemporaryDirectory() as d:
         WorkspacePath.set_root(d)
@@ -299,6 +352,10 @@ if __name__ == "__main__":
     test_denied_mutation_is_reported_to_model()
     test_sandbox_blocks_escape()
     test_vllm_prefix_routes_to_openai_provider()
+    test_sglang_prefix_routes_to_openai_provider()
+    test_a_node_is_dialled_at_the_address_it_names()
+    test_a_node_that_names_no_address_keeps_the_install_wide_one()
+    test_a_local_address_is_not_forced_on_a_hosted_provider()
     test_context_overflow_triggers_compaction_and_retry()
     test_compaction_preserves_latest_user_text_turn()
     test_context_budget_adapts_from_model_metadata()

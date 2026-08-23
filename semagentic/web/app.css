@@ -62,10 +62,15 @@
      missing one. */
   --text-secondary: #bdbdb7;
   --text-muted: #92928c;
-  /* Which of those two a thing gets is a question about the thing, not about
-     how loud it should be. A label naming the field under it is how the reader
-     knows what the field is, so it is `secondary`. `muted` is for what is
-     genuinely an aside — an empty state, a node id, when a run happened. */
+  /* Which of the three a thing gets is a question about the thing, not about
+     how loud it should be. `secondary` is text read for what it says — a
+     description beside a row, a note under a title, a message from the run.
+     `muted` is an aside: an empty state, a node id, a type, when a run
+     happened. `label` is the naming around all of it, read once and then
+     looked past — the label over a field, the heading over a group of rows, a
+     tab that is not the open one. A further step down the ramp would put it
+     under 3:1 on #222221, so this is where the ramp ends. */
+  --text-label: #7c7c76;
   --text-accent: #85b7eb;
   --text-success: #97c459;
   --text-warning: #ef9f27;
@@ -101,6 +106,7 @@
   --text-primary: #1b1b19;
   --text-secondary: #4a4a44;
   --text-muted: #6d6d66;
+  --text-label: #828279;
   --text-accent: #1a5da5;
   --text-success: #45711b;
   --text-warning: #855205;
@@ -169,7 +175,7 @@ html, body { height: 100%; }
 
 body {
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1.55;
   background: var(--surface-0);
   color: var(--text-primary);
@@ -224,14 +230,14 @@ body {
 
 .sb-section {
   padding: 10px 10px 4px;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 13px;
+  color: var(--text-label);
   display: flex;
   align-items: center;
   gap: 5px;
 }
 
-.sb-section .ic { font-size: 14px; }
+.sb-section .ic { font-size: 15px; }
 
 .sb-list {
   overflow-y: auto;
@@ -240,7 +246,7 @@ body {
 
 .sb-item {
   padding: 7px 12px;
-  font-size: 14px;
+  font-size: 15px;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -272,7 +278,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 15px;
   flex: none;
 }
 
@@ -280,7 +286,7 @@ body {
 
 .sb-settings {
   padding: 7px 12px;
-  font-size: 14px;
+  font-size: 15px;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -297,14 +303,14 @@ body {
   border-left-color: var(--fill-accent);
 }
 
-.sb-settings .ic { font-size: 16px; }
+.sb-settings .ic { font-size: 17px; }
 
 .link-btn {
   background: none;
   border: none;
   color: var(--text-accent);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   font-family: var(--font-sans);
   display: flex;
   align-items: center;
@@ -312,7 +318,7 @@ body {
   padding: 3px 0;
 }
 
-.link-btn .ic { font-size: 15px; }
+.link-btn .ic { font-size: 16px; }
 .link-btn:hover { color: var(--fill-accent-hover); }
 
 .sb-spacer { flex: 1; min-height: 8px; }
@@ -324,7 +330,7 @@ body {
   color: var(--on-accent);
   border: none;
   border-radius: var(--radius);
-  font-size: 14px;
+  font-size: 15px;
   font-family: var(--font-sans);
   cursor: pointer;
   display: flex;
@@ -342,7 +348,7 @@ body {
   color: var(--text-primary);
   border: 0.5px solid var(--border-strong);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: 14px;
   font-family: var(--font-sans);
   cursor: pointer;
   display: flex;
@@ -351,7 +357,7 @@ body {
   gap: 5px;
 }
 
-.save-btn .ic { font-size: 15px; }
+.save-btn .ic { font-size: 16px; }
 .save-btn:hover:not(:disabled) { border-color: var(--fill-accent); color: var(--text-accent); }
 .save-btn:disabled { opacity: 0.5; cursor: default; }
 
@@ -359,7 +365,7 @@ body {
 .sb-save {
   padding: 2px 14px 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--text-muted);
 }
@@ -368,7 +374,7 @@ body {
 .sb-save[data-kind="bad"] { color: var(--text-danger); }
 
 .run-btn { margin-top: 6px; }
-.run-btn .ic { font-size: 16px; }
+.run-btn .ic { font-size: 17px; }
 .run-btn:hover:not(:disabled) { background: var(--fill-accent-hover); }
 .run-btn:disabled { opacity: 0.45; cursor: default; }
 
@@ -412,11 +418,11 @@ body {
   width: 28px;
   height: 28px;
   border-radius: 6px;
-  font-size: 16px;
+  font-size: 17px;
 }
 
 .dt-title {
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 500;
   color: var(--text-primary);
   flex: 1;
@@ -441,13 +447,13 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 
 .dt-node {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   flex: none;
 }
 
 .dt-badge {
-  font-size: 12px;
+  font-size: 13px;
   padding: 2px 8px;
   border-radius: var(--radius);
   flex: none;
@@ -458,7 +464,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 16px;
+  font-size: 17px;
   padding: 4px;
   display: flex;
   align-items: center;
@@ -493,9 +499,9 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 
 .tab {
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
-  color: var(--text-secondary);
+  color: var(--text-label);
   border: none;
   border-bottom: 2px solid transparent;
   background: none;
@@ -505,7 +511,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   gap: 4px;
 }
 
-.tab .ic { font-size: 14px; }
+.tab .ic { font-size: 15px; }
 .tab:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
 
 .tab.active {
@@ -528,20 +534,20 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 .field { margin-bottom: 14px; flex: none; }
 
 .field-label {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 13px;
+  color: var(--text-label);
   margin-bottom: 3px;
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.field-label .ic { font-size: 14px; }
+.field-label .ic { font-size: 15px; }
 
 .field-textarea {
   width: 100%;
   min-height: 48px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-primary);
   background: var(--surface-1);
   border: 0.5px solid var(--border);
@@ -572,24 +578,24 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .prop-card-label {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 13px;
+  color: var(--text-label);
   margin-bottom: 3px;
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.prop-card-label .ic { font-size: 14px; }
+.prop-card-label .ic { font-size: 15px; }
 
-.prop-card-val { font-size: 14px; color: var(--text-primary); font-weight: 500; }
+.prop-card-val { font-size: 15px; color: var(--text-primary); font-weight: 500; }
 
 /* A property card holds a real control, not a rendering of one: the model and
    the limits it runs under are what the session will run with, so they are
    edited where they are read. */
 .prop-input {
   width: 100%;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   color: var(--text-primary);
   background: var(--surface-2);
@@ -600,22 +606,25 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .prop-input:focus { outline: none; border-color: var(--text-accent); }
-.prop-input.mono { font-family: var(--font-mono); font-size: 13px; }
+.prop-input.mono { font-family: var(--font-mono); font-size: 14px; }
 
 /* The model control is a button rather than a `select`, because each id in its
    menu carries a second control — the one that forgets it. */
 .prop-picker { text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
 .prop-picker:hover { border-color: var(--text-accent); }
 
-/* Which group an id in the model menu came from, said on the row rather than
-   as a heading above it: the rows are removable, and a heading left behind by
-   the last row under it would be a group of nothing. */
-.dropdown-group {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  min-width: 72px;
-}
+/* The "Another id…" helper: the engine that serves a local model, and the name
+   it is served under. Side by side because they compose one id — the engine is
+   the prefix on what is typed beside it — and the name is the long half. */
+.model-custom { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.model-custom-row { display: flex; gap: 6px; }
+.model-custom-row #engineBtn { flex: 0 0 92px; }
+.model-custom-row #engineModel { flex: 1; min-width: 0; }
+
+/* Where that engine is listening, under the id it serves rather than beside
+   it: an address is the longer text of the two and belongs to both halves of
+   the row above, not to either one of them. */
+.model-custom-url { width: 100%; }
 
 select.prop-input, select.settings-input { cursor: pointer; }
 option { background: var(--surface-2); color: var(--text-primary); }
@@ -625,7 +634,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .tool-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
 .tool-tag {
-  font-size: 12px;
+  font-size: 13px;
   padding: 2px 7px;
   border-radius: var(--radius);
   display: inline-flex;
@@ -633,13 +642,13 @@ option { background: var(--surface-2); color: var(--text-primary); }
   gap: 3px;
 }
 
-.tool-tag .ic { font-size: 13px; }
+.tool-tag .ic { font-size: 14px; }
 .tool-tag[data-removable]:hover { text-decoration: line-through; opacity: 0.75; cursor: pointer; }
 
 .tag-dep { background: var(--bg-accent); color: var(--text-accent); }
 
 .add-dep-btn {
-  font-size: 17px;
+  font-size: 18px;
   color: var(--text-muted);
   cursor: pointer;
   line-height: 1;
@@ -651,13 +660,13 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .add-dep-btn:hover { color: var(--text-accent); }
 
-.empty { font-size: 13px; color: var(--text-muted); }
+.empty { font-size: 14px; color: var(--text-muted); }
 
 /* -- section headers and I/O rows ---------------------------------------- */
 
 .sect-hdr {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 13px;
+  color: var(--text-label);
   margin: 16px 0 6px;
   padding-bottom: 3px;
   border-bottom: 0.5px solid var(--border);
@@ -667,20 +676,20 @@ option { background: var(--surface-2); color: var(--text-primary); }
   flex: none;
 }
 
-.sect-hdr .ic { font-size: 14px; }
+.sect-hdr .ic { font-size: 15px; }
 
 .io-row {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 5px 0;
-  font-size: 13px;
+  font-size: 14px;
   border-bottom: 0.5px solid var(--border);
 }
 
 .io-row:last-child { border-bottom: none; }
 .io-name { font-weight: 500; color: var(--text-primary); min-width: 80px; }
-.io-type { font-size: 12px; color: var(--text-muted); font-family: var(--font-mono); min-width: 50px; }
+.io-type { font-size: 13px; color: var(--text-muted); font-family: var(--font-mono); min-width: 50px; }
 .io-desc { color: var(--text-secondary); flex: 1; }
 
 /* -- dropdown ------------------------------------------------------------ */
@@ -693,9 +702,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
   padding: 4px;
   z-index: 20;
   min-width: 150px;
+  /* The height is set on the element as the menu opens, from the room left
+     under its anchor. This is the fallback for a menu opened before layout has
+     a rectangle to measure. */
   max-height: 260px;
   overflow-y: auto;
-  font-size: 14px;
+  font-size: 15px;
   box-shadow: var(--shadow-menu);
 }
 
@@ -711,17 +723,42 @@ option { background: var(--surface-2); color: var(--text-primary); }
   background: none;
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 15px;
   text-align: left;
 }
 
 .dropdown button:hover { background: var(--bg-accent); color: var(--text-accent); }
-.dropdown .ic { font-size: 15px; }
+.dropdown .ic { font-size: 16px; }
+
+/* A section head, naming the rows below it. The rule above it separates it
+   from the section that ended; the first head in the menu has none, since
+   there is nothing above it to separate from. */
+.dropdown-heading {
+  font-size: 12px;
+  font-family: var(--font-sans);
+  color: var(--text-label);
+  padding: 5px 8px 3px;
+}
+
+.dropdown-heading:not(:first-child) {
+  margin-top: 4px;
+  border-top: 0.5px solid var(--border);
+}
 
 /* A row is the choice and, for one that can be forgotten, the button that
    forgets it. The two are siblings because a button inside a button is not
    markup a browser keeps. */
 .dropdown-row { display: flex; align-items: center; }
+
+/* A row that ends a menu without belonging to the section above it. The rule
+   is the same one a section head carries, for the same reason: without it the
+   row reads as the last id in the last section. Suppressed when it is the only
+   row there is, where the line would divide it from nothing. */
+.dropdown-row.divided:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--border);
+}
 .dropdown-row button:first-child { flex: 1; min-width: 0; }
 .dropdown-row .dropdown-drop {
   width: auto;
@@ -772,7 +809,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .code-tree-item {
   padding: 4px 10px;
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -788,14 +825,14 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .code-tree-item:hover { background: var(--fill-ghost-hover); color: var(--text-primary); }
 .code-tree-item.active { background: var(--bg-accent); color: var(--text-accent); }
 .code-tree-item.folder { color: var(--text-muted); font-weight: 500; font-family: var(--font-sans); cursor: default; }
-.code-tree-item .ic { font-size: 15px; }
+.code-tree-item .ic { font-size: 16px; }
 
 .code-content {
   flex: 1;
   overflow: auto;
   padding: 12px 14px;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--text-primary);
   white-space: pre;
@@ -826,7 +863,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   align-items: center;
   padding: 8px 0;
   border-bottom: 0.5px solid var(--border);
-  font-size: 14px;
+  font-size: 15px;
   gap: 10px;
 }
 
@@ -836,19 +873,19 @@ option { background: var(--surface-2); color: var(--text-primary); }
   width: 130px;
   flex: none;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   display: flex;
   align-items: center;
   gap: 5px;
 }
 
-.settings-key .ic { font-size: 15px; }
-.settings-val { flex: 1; min-width: 0; color: var(--text-primary); font-size: 14px; }
-.settings-val.mono { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+.settings-key .ic { font-size: 16px; }
+.settings-val { flex: 1; min-width: 0; color: var(--text-primary); font-size: 15px; }
+.settings-val.mono { font-family: var(--font-mono); font-size: 14px; overflow-wrap: anywhere; }
 
 .settings-input {
   width: 100%;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text-primary);
   background: var(--surface-2);
   border: 0.5px solid var(--border);
@@ -857,6 +894,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   font-family: var(--font-sans);
 }
 
+.settings-input.mono { font-family: var(--font-mono); font-size: 14px; }
 .settings-input:focus { outline: none; border-color: var(--text-accent); }
 
 .run-row {
@@ -865,14 +903,14 @@ option { background: var(--surface-2); color: var(--text-primary); }
   gap: 8px;
   padding: 10px 0;
   border-bottom: 0.5px solid var(--border);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .run-id { font-family: var(--font-mono); color: var(--text-primary); font-weight: 500; }
 .run-when { color: var(--text-muted); margin-left: auto; }
 
 .pill {
-  font-size: 12px;
+  font-size: 13px;
   padding: 1px 6px;
   border-radius: var(--radius);
 }
@@ -880,8 +918,72 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .pill.ok { background: var(--bg-success); color: var(--text-success); }
 .pill.bad { background: var(--bg-danger); color: var(--text-danger); }
 
+/* -- danger zone --------------------------------------------------------- */
+
+/* What cannot be undone, kept apart from what can. The heading and the red
+   outline are the whole of the separation, and both are needed: a card that
+   only differed in colour would still read as one more group of settings. */
+.danger-hdr {
+  margin: 22px 0 8px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text-danger);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.danger-hdr .ic { font-size: 17px; }
+
+.danger-card { border-color: var(--text-danger); }
+
+.danger-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 0.5px solid var(--border);
+}
+
+.danger-row:last-child { border-bottom: none; }
+
+.danger-what { flex: 1; min-width: 0; }
+
+.danger-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+
+.danger-note {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.danger-path { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+
+/* Red at rest, like `.chat-end`: this is the button it is worth recognising
+   before reaching it, not after. */
+.danger-btn {
+  flex: none;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--text-danger);
+  background: var(--bg-danger);
+  border: 0.5px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.danger-btn:hover { border-color: var(--text-danger); }
+
 .panel-note {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-secondary);
   margin-bottom: 12px;
   flex: none;
@@ -898,7 +1000,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .test-card-hdr {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: 8px;
@@ -907,11 +1009,11 @@ option { background: var(--surface-2); color: var(--text-primary); }
   gap: 5px;
 }
 
-.test-card-hdr .ic { font-size: 15px; }
+.test-card-hdr .ic { font-size: 16px; }
 
 .test-input {
   width: 100%;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-primary);
   background: var(--surface-2);
   border: 0.5px solid var(--border);
@@ -925,8 +1027,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .test-input:focus { outline: none; border-color: var(--text-accent); }
 
 .io-label {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 13px;
+  color: var(--text-label);
   margin-bottom: 2px;
   display: flex;
   align-items: center;
@@ -942,14 +1044,14 @@ option { background: var(--surface-2); color: var(--text-primary); }
   background: var(--surface-2);
   border-radius: var(--radius);
   border: 0.5px solid var(--border);
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-secondary);
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.upstream .ic { font-size: 15px; color: var(--text-accent); }
+.upstream .ic { font-size: 16px; color: var(--text-accent); }
 .upstream select { margin-left: auto; }
 
 .chat-btn {
@@ -959,7 +1061,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   color: var(--on-accent);
   border: none;
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: 14px;
   font-family: var(--font-sans);
   cursor: pointer;
   display: flex;
@@ -967,13 +1069,13 @@ option { background: var(--surface-2); color: var(--text-primary); }
   gap: 4px;
 }
 
-.chat-btn .ic { font-size: 15px; }
+.chat-btn .ic { font-size: 16px; }
 
 /* Why a test did not start, under the button that was pressed. Loud enough to
    read at a glance: it is the answer to something the user just did. */
 .test-problem {
   margin-top: 10px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
   color: var(--text-danger);
   overflow-wrap: anywhere;
@@ -996,7 +1098,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .chat-with {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   font-family: var(--font-mono);
   overflow: hidden;
@@ -1012,7 +1114,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   align-items: center;
   gap: 7px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -1023,7 +1125,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   align-items: center;
   gap: 5px;
   padding: 5px 10px;
-  font-size: 13px;
+  font-size: 14px;
   font-family: var(--font-sans);
   color: var(--text-danger);
   /* Red at rest, not only under the pointer. It is the one destructive control
@@ -1037,7 +1139,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   cursor: pointer;
 }
 
-.chat-end .ic { font-size: 15px; }
+.chat-end .ic { font-size: 16px; }
 .chat-end:hover { border-color: var(--text-danger); }
 
 .chat-wrap {
@@ -1069,12 +1171,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 14px;
   flex: none;
 }
 
 .chat-bubble {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
   padding: 6px 10px;
   border-radius: var(--radius);
@@ -1095,7 +1197,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .chat-input {
   flex: 1;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text-primary);
   background: var(--surface-2);
   border: 0.5px solid var(--border);
@@ -1124,7 +1226,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 17px;
 }
 
 .chat-send:hover:not(:disabled) { background: var(--fill-accent-hover); }
@@ -1145,7 +1247,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border-radius: var(--radius);
   background: var(--bg-accent);
   color: var(--text-accent);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1160,7 +1262,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   padding: 6px 10px;
   border-radius: var(--radius);
   background: var(--surface-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1186,12 +1288,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
   font-weight: 600;
 }
 
-.msg.markdown h1 { font-size: 17px; }
-.msg.markdown h2 { font-size: 16px; }
-.msg.markdown h3 { font-size: 15px; }
+.msg.markdown h1 { font-size: 18px; }
+.msg.markdown h2 { font-size: 17px; }
+.msg.markdown h3 { font-size: 16px; }
 .msg.markdown h4,
 .msg.markdown h5,
-.msg.markdown h6 { font-size: 14px; }
+.msg.markdown h6 { font-size: 15px; }
 
 .msg.markdown ul,
 .msg.markdown ol { margin: 0 0 10px; padding-left: 20px; }
@@ -1202,7 +1304,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .msg.markdown code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13.5px;
   background: var(--surface-1);
   border: 0.5px solid var(--border);
   border-radius: 4px;
@@ -1247,7 +1349,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
    the transcript and put the whole panel into a horizontal scroll. */
 .table-scroll { overflow-x: auto; margin: 0 0 10px; }
 
-.msg.markdown table { border-collapse: collapse; font-size: 13px; }
+.msg.markdown table { border-collapse: collapse; font-size: 14px; }
 
 .msg.markdown th,
 .msg.markdown td {
@@ -1263,14 +1365,14 @@ option { background: var(--surface-2); color: var(--text-primary); }
   white-space: pre-wrap;
   color: var(--text-muted);
   font-style: italic;
-  font-size: 13px;
+  font-size: 14px;
   border-left: 2px solid var(--border);
   padding-left: 10px;
 }
 
 .msg.system {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1281,7 +1383,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .tool {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   border-left: 2px solid var(--border-strong);
   padding-left: 10px;
 }
@@ -1298,7 +1400,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .tool .out.bad { color: var(--text-danger); }
 
-.done { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.done { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); }
 
 /* -- approvals ----------------------------------------------------------- */
 
@@ -1308,7 +1410,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border-radius: var(--radius);
   padding: 10px 12px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .approval .head {
@@ -1336,7 +1438,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   background: var(--surface-2);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
 }
 
@@ -1345,6 +1447,69 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .btn.primary { background: var(--fill-accent); border-color: var(--fill-accent); color: var(--on-accent); }
 .btn.primary:hover:not(:disabled) { background: var(--fill-accent-hover); border-color: var(--fill-accent-hover); }
+
+/* -- a confirmation the page asks itself ---------------------------------- */
+
+/* In front of the app but behind the gate: the gate is the supervisor not
+   answering, and that outranks a question about what to do next. */
+.confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--scrim);
+}
+
+.confirm-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface-2);
+  border: 0.5px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 20px 20px 16px;
+  box-shadow: var(--shadow-modal);
+}
+
+.confirm-title {
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+
+.confirm-body {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+}
+
+.confirm-ask { display: block; font-size: 14px; color: var(--text-primary); margin-bottom: 6px; }
+.confirm-ask b { font-family: var(--font-mono); font-weight: 500; }
+
+.confirm-input {
+  width: 100%;
+  font-size: 15px;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 6px 9px;
+}
+
+.confirm-input:focus { outline: none; border-color: var(--fill-accent); }
+
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+/* The one button in this dialog that does something, coloured like every other
+   destructive control on the page. Disabled until the word is typed, which is
+   what the dialog is for. */
+.btn.danger { background: var(--bg-danger); border-color: transparent; color: var(--text-danger); }
+.btn.danger:hover:not(:disabled) { border-color: var(--text-danger); }
 
 /* -- the gate ------------------------------------------------------------ */
 
@@ -1383,21 +1548,21 @@ option { background: var(--surface-2); color: var(--text-primary); }
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  font-size: 21px;
   margin-bottom: 12px;
 }
 
-.gate-card h1 { font-size: 17px; font-weight: 500; margin-bottom: 6px; }
+.gate-card h1 { font-size: 18px; font-weight: 500; margin-bottom: 6px; }
 
 .gate-card p {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-secondary);
   margin-bottom: 14px;
 }
 
 .gate-card input[type="password"] {
   width: 100%;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text-primary);
   background: var(--surface-1);
   border: 0.5px solid var(--border);
@@ -1412,7 +1577,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .gate-actions { display: flex; gap: 8px; align-items: center; }
 
 .gate-error {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-danger);
   margin-bottom: 12px;
   overflow-wrap: anywhere;
