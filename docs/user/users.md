@@ -92,7 +92,7 @@ service:
 | In `.secrets.local` | Keychain entry | Used for |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
-| `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…` models |
+| `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` models |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
@@ -467,14 +467,55 @@ Each task has these tabs:
 | **Graph** | A read-only drawing of the dependencies, top-down. Clicking a node selects that task. There is nothing to draw on: an edge is added by naming a task in **Depends on**. |
 | **Test** | Runs this one task as a session, and chats with it. |
 
-On the Agent tab, **Model** offers the ids below, any id this install has run
-before, and **Another id…** for anything else — an id decides the provider by
-prefix, so any of the routing table's forms works. An id you type once is
-offered from then on, in any tab: the supervisor remembers what it has been
-asked to run, which is what makes a locally served model easy to pick again.
-An id you no longer want offered is dropped with the trash button beside it in
-the menu; only the remembered ones have one, since the ids this page was built
-with are not the supervisor's to forget.
+On the Agent tab, **Model** opens a menu in three parts:
+
+- **Recent** — the last three ids this install has run, whatever they were. An
+  id you type once is offered from then on, in any tab, because the supervisor
+  remembers what it was asked to run rather than the browser doing it. The trash
+  button beside a row drops it; only these rows have one, since the rest are not
+  a list of what ran.
+- **A section per provider** — **OpenAI** and **Anthropic**, the hosted ids this
+  build knows. Picking one still needs that provider's key.
+- **Another id…** — for anything neither list has, which on a machine serving
+  its own models is most of them. It opens two controls: an **engine** — `vllm`,
+  `sglang`, `ollama`, or `<none>` — and a box for the model name. The engine
+  becomes the id's prefix, so `vllm` and `nvidia/Qwen3.6-35B-A3B-NVFP4` compose
+  `vllm/nvidia/Qwen3.6-35B-A3B-NVFP4`; `<none>` adds no prefix, which is how a
+  bare `ollama pull` tag such as `codellama:13b` is typed. Below them is a third
+  box, the **address** this model is served at — one machine may serve several
+  models on several ports, so every local model names its own. It is filled in
+  from **Local model URL** on the Workflow settings page under every engine,
+  `<none>` included, so the usual one is never typed. Clear it for a model that
+  is not served here: empty means the provider's own address, which is what a
+  hosted id typed under `<none>` wants.
+
+  The id is built as you type and shown above the controls; **Enter** closes
+  them. Opening the helper on an id already set puts its halves back in the
+  controls, address included, so an id is edited rather than retyped.
+
+  Changing the engine clears the name and resets the address. Both belong to
+  the engine serving the model: carrying a name over composes something like
+  `vllm/gpt-5.6-luna` — two halves each right once, an id that looks typed and
+  is served nowhere — and carrying a port over sends the new engine's id to the
+  old engine's server. The task keeps the model it had until a name is typed
+  for the new engine.
+
+There is no curated list of local model ids, because what a machine serves is
+whatever was pulled or loaded on it. The menu is a convenience either way: the
+prefix is what decides the provider, so any form in the routing table works
+whether or not it appears here.
+
+The address is written into the task, as `base_url` in its node's `config`, so
+a graph may hold two tasks on two servers on two ports of the same machine.
+Picking a ready-made id out of the menu settles it from the id alone, because a
+menu row has nowhere to say a port: a hosted id under a provider section clears
+it — a `claude-…` task must not carry a local address — and one under an engine
+gets the settings default if it has none yet. Anything with a port of its own is
+named through **Another id…**, which has the box.
+
+**Local model URL** is only what a local id is *offered*: changing it changes
+what the next task is filled in with, not where an existing one is dialled. It
+is remembered by this browser, like the theme.
 
 **Max output tokens** caps one response, and is `max_tokens` in the node's spec.
 **Thinking** turns the model's reasoning on or off — on by default, and off is
@@ -505,6 +546,18 @@ prompt, and the per-node workspaces under it. Which model and provider a session
 is actually running is on the chat itself, where it applies. **Variables** and
 **Run history** are there too. **Run workflow** is not wired up yet — a whole
 graph is run from the CLI for now, and one task at a time from its Test tab.
+
+Under those rows is the **Danger Zone**, and its one entry is **Reset
+workspace**: it deletes everything under the folder named above it — the graph,
+every task's spec and prompt, what each task wrote in its workspace, the log,
+and this install's settings and the model ids it remembered. The folder itself
+stays, empty, which is the state a machine that has never run this is in. There
+is no going back and nothing is backed up first, so it opens a dialog that
+wants you to type `yes` — the button in it does nothing until you have — and it
+is refused while a session is running: end
+the session first, because a running task's workspace is mounted into its
+sandbox. A workspace root moved with `AGENT_WORKSPACE_ROOT` is somewhere you
+chose and is left where it is.
 
 #### Saving, and what is loaded when you open the page
 
@@ -629,40 +682,50 @@ A model id routes to a provider by prefix:
 | Prefix | Provider | Credential |
 | --- | --- | --- |
 | `claude-*` | Anthropic | `anthropic_api_key` |
-| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` | OpenAI-compatible API | `openai_api_key` |
+| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` | OpenAI-compatible API | `openai_api_key` |
 | `ollama/…`, `qwen*`, `qwq-*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*` | local Ollama | none |
 | anything else | local Ollama | none |
 
 Anything unrecognized is treated as a local Ollama tag, which is what makes
-`codellama:13b` work without a prefix. Ollama's address comes from
-`OLLAMA_BASE_URL`, defaulting to `http://localhost:11434` — where a model is
-served is a property of the machine rather than of a session, so it sits with
-the other provider addresses.
+`codellama:13b` work without a prefix. Every routed provider is reached at the
+node's own `base_url` when it names one; Ollama otherwise falls back to
+`OLLAMA_BASE_URL` and then `http://localhost:11434`.
 
-### Local models on vLLM
+### Local models on vLLM or SGLang
 
-Use a `vllm/` prefix and point the OpenAI-compatible provider at your server.
-The model id is a node's, so it goes in that node's `config` — which is where
-the editor's **Model** picker writes it too; the address is the machine's:
+Use a `vllm/` or `sglang/` prefix and name the address the server is listening
+on. Both are the node's, so both go in that node's `config` — which is where the
+editor's **Model** picker writes them too:
+
+```json
+{"kind": "agent", "prompt": "…", "config": {
+  "model": "vllm/Qwen2.5-Coder-32B-Instruct",
+  "base_url": "http://localhost:8000/v1"
+}}
+```
+
+`base_url` is per node deliberately. An engine listens wherever it was started,
+so no port can be inferred from a prefix — and a graph may well hold a vLLM on
+one port and an SGLang on another, which one address for the whole install
+cannot be.
+
+A node that names none falls back to `OPENAI_BASE_URL` (or `OLLAMA_BASE_URL`
+for an Ollama id) and then to the provider's own default, which for the
+OpenAI-compatible provider is the hosted API. So a `vllm/…` node with neither
+`base_url` nor `OPENAI_BASE_URL` reaches `api.openai.com` rather than your
+server; name the address, or export one for the whole install:
 
 ```bash
 export OPENAI_BASE_URL=http://localhost:8000/v1
 python -m semagentic --backend subprocess
 ```
 
-```json
-{"kind": "agent", "prompt": "…", "config": {"model": "vllm/Qwen2.5-Coder-32B-Instruct"}}
-```
-
-If `OPENAI_BASE_URL` is unset, `vllm/` models default to `http://localhost:8000/v1`,
-so a server on that port needs no export at all.
-
-`OPENAI_BASE_URL` is read in the agent runtime process, and the container backend
-starts that process with a scrubbed environment, so an exported value reaches it
-only under `--backend subprocess` or `local`. A vLLM server on the default
-port works under every backend, because the URL then comes from the built-in
-default. Either way the request is made by the gateway on this machine, so
-`localhost` means this machine and not the container.
+`OPENAI_BASE_URL` is read in the agent runtime process, and the container
+backend starts that process with a scrubbed environment, so an exported value
+reaches it only under `--backend subprocess` or `local`. `base_url` travels in
+the node's config instead, so it works under every backend — which is the other
+reason to prefer it. Either way the request is made by the gateway on this
+machine, so `localhost` means this machine and not the container.
 
 `sh/serve_qwen3_6_35b.sh` is a worked example of the vLLM side: a `docker run` of
 `vllm/vllm-openai` serving an NVFP4 Qwen on port 8000, with the tool-call and
@@ -717,6 +780,7 @@ API keys are never read from these files.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `model` | `claude-sonnet-5` | Model id; routes the provider by prefix. |
+| `base_url` | *(unset)* | Where the server serving `model` listens, for a model served on this machine. Unset falls back to `OPENAI_BASE_URL` / `OLLAMA_BASE_URL` and then the provider's default. |
 | `max_tokens` | `8192` | Max output tokens per turn. |
 | `thinking` | `true` | Whether the model may reason before answering. `false` asks the provider for none, rather than leaving it to the model. |
 | `permissions` | `ask` | `ask`, `auto`, or `plan`. |
@@ -791,7 +855,7 @@ passes none of it on (see the notes).
 
 | Variable | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `OPENAI_BASE_URL` | base URL of an OpenAI-compatible API, including any `/v1` suffix | `https://api.openai.com/v1`, or `http://localhost:8000/v1` for `vllm/…` models | Where `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…` and `vllm/…` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
+| `OPENAI_BASE_URL` | base URL of an OpenAI-compatible API, including any `/v1` suffix | `https://api.openai.com/v1` | Where `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` and `sglang/…` requests are sent, for a node that names no `base_url` of its own. A trailing slash is stripped. Read in the agent runtime process. |
 | `ANTHROPIC_BASE_URL` | base URL of an Anthropic-compatible API | `https://api.anthropic.com` | Where `claude-*` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
 | `OLLAMA_BASE_URL` | base URL of an Ollama server | `http://localhost:11434` | Where Ollama models are reached. `localhost` is resolved by the gateway, which is the process that makes the request, so it means this machine and not the container. A trailing slash is stripped. Read in the agent runtime process. |
 

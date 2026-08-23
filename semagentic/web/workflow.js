@@ -24,17 +24,19 @@
 
 /* -- what a task may be made of ------------------------------------------ */
 
-/** Model ids offered by the picker, grouped by where the id routes to.
+/** The sections the model picker offers, in the order it shows them.
  *
- * A model id routes to a provider by prefix in the runtime, so this list is a
- * convenience and never a constraint — "Another id…" is how anything else is
- * typed, and the supervisor's answer is what the panel then reports.
+ * The ids themselves are the supervisor's — `list_known_models` for the curated
+ * ones and `recent_models` for what this install has run — because a model id
+ * belongs to the machine that runs it rather than to the tab that names one.
+ * This page holds only the shape: what ran here first, then a section per
+ * provider, then the way to name something neither list has.
  */
-const MODEL_GROUPS = [
-  { label: "Anthropic", ids: ["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5-20251001"] },
-  { label: "OpenAI-compatible", ids: ["gpt-5.6-luna"] },
-  { label: "On this machine", ids: ["vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "qwen3.5"] },
-];
+const USED_SECTION = "Recent";
+
+// How many remembered ids the picker shows. The supervisor keeps more, but
+// this section is the shortcut to the last few and not a history to read.
+const RECENT_SHOWN = 3;
 
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
@@ -61,6 +63,52 @@ const DEFAULT_CONTEXT = "compaction";
 // The picker's one entry that is not a model id.
 const OTHER_MODEL = "__other";
 
+/* -- where a locally served model is reached ------------------------------
+ *
+ * A model id says which model; it cannot say which port. An engine listens
+ * wherever it was started, so the address is asked for beside the id and
+ * written into the node's `base_url` — that is the authoritative copy, it goes
+ * into the graph, and it is what the runtime dials.
+ *
+ * What is kept here is only the value the boxes are *seeded* with, so the
+ * common case is a URL nobody has to type. It is in `localStorage` for the
+ * reason the theme is: it is what this person usually runs, and two tabs on
+ * two machines may honestly disagree without the supervisor arbitrating. It
+ * decides nothing on its own — a task that has not been given an address has
+ * none, whatever is stored here.
+ */
+const LOCAL_URL_KEY = "semagentic.localBaseUrl";
+const DEFAULT_LOCAL_BASE_URL = "http://localhost:8000/v1";
+
+function localBaseUrl() {
+  let stored = null;
+  try {
+    stored = window.localStorage.getItem(LOCAL_URL_KEY);
+  } catch (e) {
+    stored = null;
+  }
+  return (stored || "").trim() || DEFAULT_LOCAL_BASE_URL;
+}
+
+function setLocalBaseUrl(url) {
+  try {
+    window.localStorage.setItem(LOCAL_URL_KEY, String(url || "").trim());
+  } catch (e) {
+    // An address that cannot be remembered still seeds the boxes on this page.
+  }
+}
+
+// What the engine helper offers for "no prefix at all", which is how a bare
+// Ollama tag and anything the runtime routes by name are typed. Empty because
+// it is the prefix, and the prefix is nothing.
+const NO_ENGINE = "";
+const NO_ENGINE_LABEL = "<none>";
+
+// What the address box is asking, which depends on whether the engine chosen
+// has already said the model is served here.
+const URL_ASK_ENGINE = "where that engine is listening";
+const URL_ASK_NONE = "a URL, if this model is served here";
+
 /** The tools a task may be held to, as the runtime and the gateway name them.
  *
  * These are `allowed_tools` in `AgentConfig`: an empty list is every tool the
@@ -68,19 +116,29 @@ const OTHER_MODEL = "__other";
  * pair — a deep end and a pale end of one hue — written here as the dark theme
  * uses them: pale text on the deep colour. The light theme is the same two
  * values the other way round, which is what `toolSwatch` does.
+ *
+ * No two tools share a pair. Tools of a kind sit next to each other on the
+ * wheel — the six that touch files run from rust through gold to olive, the two
+ * that go out to the network are the blues — so the list still reads as groups,
+ * but a tool added to a task is a tag the eye can tell from the one beside it.
+ * Hue alone would not do it at these steps, so tone carries half the work: the
+ * deep ends alternate between the bottom of the ramp and a lighter, less
+ * saturated shade of the same hue, and the pale ends alternate the other way.
+ * That is also what keeps the light theme from being eleven near-black labels
+ * on eleven near-white tags. Every pair holds at least 5:1 either way round.
  */
 const TOOLS = {
   Bash:      { icon: "terminal-2",    bg: "#3c3489", fg: "#eeedfe" },
   Read:      { icon: "file-search",   bg: "#633806", fg: "#faeeda" },
-  Write:     { icon: "file-pencil",   bg: "#633806", fg: "#faeeda" },
-  Edit:      { icon: "file-pencil",   bg: "#633806", fg: "#faeeda" },
-  Ls:        { icon: "folder",        bg: "#633806", fg: "#faeeda" },
-  Glob:      { icon: "file-search",   bg: "#633806", fg: "#faeeda" },
-  Grep:      { icon: "search",        bg: "#633806", fg: "#faeeda" },
+  Write:     { icon: "file-pencil",   bg: "#6b1c0f", fg: "#fbe7e4" },
+  Edit:      { icon: "file-pencil",   bg: "#754229", fg: "#f2dcd2" },
+  Ls:        { icon: "folder",        bg: "#57550a", fg: "#fbfae2" },
+  Glob:      { icon: "file-search",   bg: "#735d21", fg: "#f9eccb" },
+  Grep:      { icon: "search",        bg: "#58692b", fg: "#eef3df" },
   TodoWrite: { icon: "align-left",    bg: "#72243e", fg: "#fbeaf0" },
   Emit:      { icon: "plug",          bg: "#085041", fg: "#e1f5ee" },
   WebSearch: { icon: "world-search",  bg: "#0c447c", fg: "#e6f1fb" },
-  WebFetch:  { icon: "plug",          bg: "#0c447c", fg: "#e6f1fb" },
+  WebFetch:  { icon: "plug",          bg: "#246b7b", fg: "#d8f0f5" },
 };
 
 // What a new task is given to look like. Cycled rather than chosen, so two
@@ -131,10 +189,17 @@ const workflow = {
   // this is what the Save button is held to.
   loaded: false,
   // Model ids this install has run before, as the supervisor remembers them.
-  // Offered in the picker beside the ids this page was built knowing, because
-  // the ones that matter on a machine running its own server are exactly the
-  // ones it could not have been built knowing.
+  // Offered above the curated ones because the ones that matter on a machine
+  // running its own server are exactly the ones nothing can be built knowing.
   recentModels: [],
+  // The curated ids, as `{ provider, model }`, in the order the supervisor
+  // gave them. Empty until a connection answers, and empty is a picker with
+  // fewer rows rather than one that fails.
+  knownModels: [],
+  // The local engine names a model id may be prefixed with, as the supervisor
+  // routes them. What a machine serves cannot be listed, so this is the part
+  // of a local id that can be offered.
+  engines: [],
 };
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
@@ -189,6 +254,8 @@ function addTask() {
     status: "ready",
     agent: {
       model: DEFAULT_MODEL,
+      // Empty until the model is one served here. See `syncBaseUrl`.
+      baseUrl: "",
       maxTokens: DEFAULT_MAX_TOKENS,
       thinking: true,
       thinkingBudget: undefined,
@@ -381,6 +448,10 @@ function nodeSpec(task) {
     max_tokens: task.agent.maxTokens,
     context_management: task.agent.context,
   };
+  // Only for a model served here. A hosted id carries no address, so the key is
+  // left out rather than sent empty — unset is what leaves the provider on its
+  // own default, and `""` would be an address the node claims to have.
+  if (task.agent.baseUrl) config.base_url = task.agent.baseUrl;
   // Thinking is one field, not two: `thinking_budget` unset leaves it to the
   // model's own default, `0` asks for none, and a positive number is a budget
   // to think within. Off has to be *said* as zero — saying nothing leaves the
@@ -452,6 +523,10 @@ function taskFromNode(node) {
     status: "ready",
     agent: {
       model: config.model || DEFAULT_MODEL,
+      // Taken as written rather than filled in from this page's default: a
+      // node authored against one port must not be moved to another by being
+      // opened in a tab that usually runs a different one.
+      baseUrl: config.base_url || "",
       maxTokens: config.max_tokens || DEFAULT_MAX_TOKENS,
       // Off is only ever an explicit zero. Absent means the model's own
       // default, which is thinking — so a node written before anyone thought
@@ -555,6 +630,11 @@ function closeDropdown() {
   document.getElementById("dropdownPortal").innerHTML = "";
 }
 
+// The least room a menu is drawn in, for one anchored so low that the window
+// leaves it almost none. Below this it scrolls rather than shrinking further:
+// a menu two rows tall is not one the eye can pick from.
+const MENU_MIN_HEIGHT = 160;
+
 /** A menu under `anchor`, one row per choice.
  *
  * Positioned against the viewport and appended to the portal, so the panel
@@ -575,9 +655,32 @@ function openDropdown(anchor, choices, chosen, remove) {
   menu.className = "dropdown";
   menu.style.left = box.left + "px";
   menu.style.top = box.bottom + 4 + "px";
+  // As tall as the room under the anchor, and no taller. The menu opens
+  // downward and does not flip, so anything past the bottom of the window is a
+  // row that cannot be reached — and the model menu is long enough to get
+  // there: three sections and the "Another id…" that ends it.
+  menu.style.maxHeight = Math.max(MENU_MIN_HEIGHT, window.innerHeight - box.bottom - 16) + "px";
+  // The heading the rows being added belong to, and how many are still under
+  // it. Removable rows are what makes this worth tracking: a heading whose
+  // last row has been dropped names a group of nothing.
+  let section = null;
   for (const choice of choices) {
+    // A section head names the rows under it and is not one of them, so it is
+    // not a button: there is nothing there to choose.
+    if (choice.heading) {
+      const head = document.createElement("div");
+      head.className = "dropdown-heading";
+      head.textContent = choice.heading;
+      menu.append(head);
+      section = { head: head, rows: 0 };
+      continue;
+    }
+    const owner = section;
+    if (owner) owner.rows += 1;
     const row = document.createElement("div");
-    row.className = "dropdown-row";
+    // `divided` sets a row apart from the ones above it, for one that ends a
+    // menu without belonging to the last section in it.
+    row.className = "dropdown-row" + (choice.divider ? " divided" : "");
     const item = document.createElement("button");
     item.type = "button";
     item.innerHTML = (choice.markup || "") + esc(choice.label);
@@ -596,6 +699,7 @@ function openDropdown(anchor, choices, chosen, remove) {
       drop.onclick = (e) => {
         e.stopPropagation();
         row.remove();
+        if (owner && --owner.rows === 0) owner.head.remove();
         remove(choice.value);
       };
       row.append(drop);
@@ -625,7 +729,7 @@ function renderSidebar() {
       taskBadge(task) +
       '<span class="label">' + esc(task.name) + "</span>" +
       (task.status === "gate"
-        ? '<span style="color:var(--text-warning);font-size:12px">' + icon("hand-stop") + "</span>"
+        ? '<span style="color:var(--text-warning);font-size:13px">' + icon("hand-stop") + "</span>"
         : "");
     row.onclick = () => selectTask(task.node);
     list.append(row);
@@ -740,7 +844,7 @@ function renderDetail() {
 function renderNoTaskPanel(panel) {
   panel.innerHTML =
     '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
-    'width:28px;height:28px;border-radius:6px;font-size:15px">' + icon("subtask") + "</span>" +
+    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("subtask") + "</span>" +
     '<span class="dt-title">No task selected</span></div>' +
     '<div class="dt-body"><p class="panel-note">A workflow is a graph of tasks, and one task is one agent: ' +
     "its own prompt, its own model, its own workspace. Add one to begin.</p>" +
@@ -750,19 +854,67 @@ function renderNoTaskPanel(panel) {
 
 /* -- Agent tab ----------------------------------------------------------- */
 
-/** The groups the model picker offers, this page's own and the install's.
+/** The sections the model picker offers: what ran here, then what is curated.
  *
- * A model id is typed, not picked: this page is built knowing a handful, and on
- * a machine running its own server the ids that matter are exactly the ones it
- * could not have been built knowing. The supervisor remembers what it has been
- * asked to run and hands that list over on connect, so an id typed once is
- * offered from then on — in any tab, because it is the machine's list and not
- * this page's.
+ * Recent comes first because it is the shortcut — on a machine running its own
+ * server the id that matters is one no build could have known, and having run
+ * it once is what puts it within reach. An id can appear twice, once here and
+ * once under its provider, which is what "recent" means in a picker: the top
+ * section is where the last few are, not a list of the ones nowhere else.
+ *
+ * Only Recent is removable. `forget_model` takes an id out of what the install
+ * noticed, and the curated rows are not that list — forgetting one would put it
+ * straight back the next time it ran.
  */
 function modelGroups() {
-  const built = new Set(MODEL_GROUPS.flatMap((group) => group.ids));
-  const used = workflow.recentModels.filter((id) => !built.has(id));
-  return used.length ? [{ label: "Used before", ids: used }, ...MODEL_GROUPS] : MODEL_GROUPS;
+  const groups = [];
+  const recent = workflow.recentModels.slice(0, RECENT_SHOWN);
+  if (recent.length) groups.push({ section: USED_SECTION, ids: recent, removable: true });
+  // One section per provider, in the order the supervisor gave them, which is
+  // already grouped — so a provider changing is a new section.
+  for (const known of workflow.knownModels) {
+    const open = groups[groups.length - 1];
+    if (open && !open.removable && open.section === known.provider) open.ids.push(known.model);
+    else groups.push({ section: known.provider, ids: [known.model] });
+  }
+  return groups;
+}
+
+/** Split a model id into the local engine that serves it and the bare name.
+ *
+ * The inverse of what the "Another id…" helper composes, so opening it on an id
+ * that already has a prefix puts the two halves back in the two controls rather
+ * than making the user retype one. Only a prefix the supervisor routes counts:
+ * a `/` in a name the runtime resolves on its own — `nvidia/Qwen3.6` under an
+ * engine that already took its own prefix — is part of the name.
+ */
+function splitModelId(id) {
+  const cut = id.indexOf("/");
+  const head = cut > 0 ? id.slice(0, cut) : "";
+  return workflow.engines.includes(head)
+    ? { engine: head, name: id.slice(cut + 1) }
+    : { engine: NO_ENGINE, name: id };
+}
+
+/** Settle the address when a ready-made id is picked out of the menu.
+ *
+ * For that path only. The rows in the menu are ids and nothing else — there is
+ * nowhere on one to say which port it is served on — so the address has to be
+ * derived from the id, and the two derivable cases are the two the menu holds:
+ * an id under an engine is served here and needs a port, so it keeps the one
+ * the task already had or takes the one this page offers; an id under none came
+ * from a provider section and is reached at that provider's own address, so it
+ * carries none.
+ *
+ * Which is what stops the two failures either way round: a `claude-…` node
+ * dialling localhost, and a `vllm/…` node sent to the hosted API because nobody
+ * typed a port. The "Another id…" helper does not come through here — it has a
+ * box for the address and takes what is in it, which is how a bare local tag on
+ * a port of its own gets one.
+ */
+function syncBaseUrl(task) {
+  const local = splitModelId(task.agent.model).engine !== NO_ENGINE;
+  task.agent.baseUrl = local ? task.agent.baseUrl || localBaseUrl() : "";
 }
 
 function renderAgentTab(task) {
@@ -802,8 +954,22 @@ function renderAgentTab(task) {
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
     '<button class="prop-input mono prop-picker" id="modelBtn" type="button">' +
     esc(task.agent.model) + "</button>" +
-    '<input class="prop-input mono" id="modelCustom" spellcheck="false" style="margin-top:6px" hidden ' +
-    'value="' + esc(task.agent.model) + '" placeholder="a model id"></div>' +
+    // The helper behind "Another id…": the engine that serves the model, and
+    // the name it is served under. Hidden until that row is chosen, because
+    // every other row in the menu is already a whole id.
+    '<div class="model-custom" id="modelCustom" hidden>' +
+    '<div class="model-custom-row">' +
+    '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
+    'title="The local engine serving it, which becomes the id\'s prefix"></button>' +
+    '<input class="prop-input mono" id="engineModel" spellcheck="false" placeholder="a model name">' +
+    "</div>" +
+    // Always here, because every way of naming a model in this helper can name
+    // a local one: an engine prefix says so outright, and a bare `ollama pull`
+    // tag under `<none>` is served here too. Empty is a real answer — it means
+    // the provider's own address, which is what a hosted id wants.
+    '<input class="prop-input mono model-custom-url" id="engineUrl" spellcheck="false" ' +
+    'title="Where this model is served, if it is served on this machine">' +
+    "</div></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
     '<input class="prop-input" id="maxTokensInput" type="number" min="1" step="256" ' +
     'value="' + esc(task.agent.maxTokens) + '"></div>' +
@@ -824,7 +990,7 @@ function renderAgentTab(task) {
 
     '<div class="field"><div class="field-label">' + icon("message-chatbot") + " System prompt</div>" +
     '<textarea class="field-textarea" id="promptInput" style="min-height:110px" spellcheck="false" ' +
-    'placeholder="What this task is for. It is the whole of the agent\'s system prompt, ' +
+    'placeholder="Describe what the task is for and what role the agent plays. This becomes the agent\'s entire system prompt, ' +
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
     '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
@@ -843,44 +1009,142 @@ function renderAgentTab(task) {
     '<div class="sect-hdr">' + icon("arrow-bar-right") + " Outputs</div>" +
     "<div>" + ioRows(task.outputs, "No outputs — nothing downstream reads this task") + "</div>";
 
-  const customField = document.getElementById("modelCustom");
-  document.getElementById("modelBtn").onclick = function (e) {
+  const modelBtn = document.getElementById("modelBtn");
+  const custom = document.getElementById("modelCustom");
+  const engineBtn = document.getElementById("engineBtn");
+  const engineModel = document.getElementById("engineModel");
+  const engineUrl = document.getElementById("engineUrl");
+  // The prefix the helper will put on whatever is typed beside it. It lives
+  // here rather than on the task because it is half of an id being composed,
+  // and only a whole id is a model.
+  let engine = NO_ENGINE;
+
+  /** Show the engine chosen, and what the address box is asking for under it.
+   *
+   * The box is the same under every engine and always filled in; what changes
+   * is what an empty one would mean, which is what the hint says. Under a
+   * prefix the model is served here and the address is simply wanted. Under
+   * `<none>` the id may be a local `ollama pull` tag or a hosted model this
+   * build does not list, so clearing the box is a real answer: it is how the
+   * second kind says it is reached at its provider's own address.
+   */
+  const showEngine = () => {
+    engineBtn.textContent = engine || NO_ENGINE_LABEL;
+    engineUrl.placeholder = engine === NO_ENGINE ? URL_ASK_NONE : URL_ASK_ENGINE;
+  };
+
+  // What this task's address box starts at. The page default under every
+  // engine, `<none>` included: a bare id is a local `ollama pull` tag often
+  // enough that starting it empty makes the common case the one that is typed
+  // out. Clearing the box is how a hosted id says it is reached at its
+  // provider's own address.
+  const seedUrl = () => localBaseUrl();
+
+  /** Write the id the two controls compose, and show it, without redrawing.
+   *
+   * Never redraws, and that is what makes the helper usable in either order.
+   * The two controls make one id between them, so moving from the name box to
+   * the engine button is still mid-edit — a redraw there would replace the
+   * button under the click that asked for it. So the id is composed as it is
+   * typed and shown on the button above, and the row closes only when the user
+   * says it is finished.
+   *
+   * An empty name composes nothing: a prefix on its own is not an id, and the
+   * task keeps the model it had.
+   */
+  const compose = () => {
+    const typed = engineModel.value.trim();
+    if (!typed) return;
+    task.agent.model = engine ? engine + "/" + typed : typed;
+    // Written together with the id, because they are one decision: the id says
+    // which model and the address says which of this machine's servers has it.
+    // Taken as given under every engine — one machine may serve several models
+    // on several ports, and which of them this is cannot be inferred from the
+    // name it is served under.
+    task.agent.baseUrl = engineUrl.value.trim();
+    modelBtn.textContent = task.agent.model;
+  };
+
+  engineBtn.onclick = function (e) {
     e.stopPropagation();
-    // The ids the install has run are the removable ones: they are there
-    // because something ran them, and this page did not choose to offer them.
-    const remembered = new Set(workflow.recentModels);
+    // `<none>` last, and always offered: it is what a bare Ollama tag and
+    // anything else the runtime routes by name are typed as.
+    const choices = workflow.engines.map((name) => ({ value: name, label: name }));
+    choices.push({ value: NO_ENGINE, label: NO_ENGINE_LABEL });
+    openDropdown(this, choices, (name) => {
+      if (name === engine) return;
+      engine = name;
+      // A model name belongs to the engine serving it, so it does not survive
+      // a move to another one: carrying it over would compose `vllm/gpt-5.6-luna`
+      // out of two halves that were each right once, and nothing about that id
+      // looks wrong until the run fails. Cleared rather than re-prefixed,
+      // because which model the other engine serves is the user's to say.
+      engineModel.value = "";
+      showEngine();
+      // The address goes with the name, and for the same reason: it is where
+      // the engine being left was listening. What replaces it is this page's
+      // usual address rather than that one — two engines on one machine are two
+      // servers on two ports, so carrying the old port over would leave exactly
+      // the stale value the cleared name would have been.
+      engineUrl.value = seedUrl();
+      engineModel.focus();
+    });
+  };
+  engineModel.oninput = compose;
+  engineUrl.oninput = compose;
+  engineModel.onkeydown = (e) => {
+    // Enter is the only thing that closes the helper. Anything else — a click
+    // on the engine button, a click away — leaves it open on an id that is
+    // already the task's, because `compose` has been writing it all along.
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    compose();
+    renderAgentTab(task);
+  };
+
+  modelBtn.onclick = function (e) {
+    e.stopPropagation();
     const choices = [];
     for (const group of modelGroups()) {
+      choices.push({ heading: group.section });
       for (const id of group.ids) {
-        choices.push({
-          value: id,
-          label: id,
-          markup: '<span class="dropdown-group">' + esc(group.label) + "</span>",
-          removable: remembered.has(id),
-        });
+        // Only what the install noticed can be forgotten. See `modelGroups`.
+        choices.push({ value: id, label: id, removable: Boolean(group.removable) });
       }
     }
-    choices.push({ value: OTHER_MODEL, label: "Another id…" });
+    // Last, and under no heading of its own: it is not a model but the way to
+    // name one no list here has. Ruled off for that reason — sitting flush
+    // under the last provider's ids reads as one of them.
+    choices.push({ value: OTHER_MODEL, label: "Another id…", divider: true });
     openDropdown(
       this,
       choices,
       (id) => {
         if (id === OTHER_MODEL) {
-          customField.hidden = false;
-          customField.focus();
-          customField.select();
+          // Opened on the id that is already set, split back into the two
+          // controls, so editing one of them is editing and not retyping.
+          const split = splitModelId(task.agent.model);
+          engine = split.engine;
+          engineModel.value = split.name;
+          showEngine();
+          // This task's own address, which for a local id it already has. The
+          // page default is only for one that has never been given one.
+          engineUrl.value = task.agent.baseUrl || seedUrl();
+          custom.hidden = false;
+          engineModel.focus();
+          engineModel.select();
           return;
         }
-        task.agent.model = id;
+        // Only on a real change. Picking the id already set is not a new
+        // answer to where it is served, and must not take an address away.
+        if (id !== task.agent.model) {
+          task.agent.model = id;
+          syncBaseUrl(task);
+        }
         renderAgentTab(task);
       },
       (id) => forgetModel(id)
     );
-  };
-  customField.onchange = () => {
-    const typed = customField.value.trim();
-    if (typed) task.agent.model = typed;
-    renderAgentTab(task);
   };
 
   const maxTokens = document.getElementById("maxTokensInput");
@@ -1071,14 +1335,14 @@ function renderGraph(current) {
     const label = task.name.length > 15 ? task.name.slice(0, 14) + "…" : task.name;
     markup +=
       `<text x="${p.x}" y="${p.y + 14}" text-anchor="middle" dominant-baseline="central" ` +
-      `style="font-size:11px;font-weight:500;font-family:var(--font-sans);` +
+      `style="font-size:12px;font-weight:500;font-family:var(--font-sans);` +
       `fill:${here ? task.color : "var(--text-primary)"}">` + esc(label) + "</text>";
     if (task.status === "gate") {
       markup +=
         `<circle cx="${p.x + nodeW / 2 - 5}" cy="${p.y - nodeH / 2 + 5}" r="6.5" ` +
         'style="fill:var(--bg-warning);stroke:var(--text-warning);stroke-width:0.5"/>' +
         `<text x="${p.x + nodeW / 2 - 5}" y="${p.y - nodeH / 2 + 5}" text-anchor="middle" ` +
-        'dominant-baseline="central" style="font-size:9px;font-weight:600;fill:var(--text-warning)">!</text>';
+        'dominant-baseline="central" style="font-size:10px;font-weight:600;fill:var(--text-warning)">!</text>';
     }
     markup += "</g>";
   }
@@ -1095,7 +1359,7 @@ function renderGraph(current) {
 function panelHeader(iconName, title) {
   return (
     '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
-    'width:28px;height:28px;border-radius:6px;font-size:15px">' + icon(iconName) + "</span>" +
+    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon(iconName) + "</span>" +
     '<span class="dt-title">' + esc(title) + "</span></div>"
   );
 }
@@ -1103,8 +1367,9 @@ function panelHeader(iconName, title) {
 /** What the whole workflow runs with, as opposed to what one task is.
  *
  * Every row here is a real knob: the permission mode goes into the config a
- * session starts with, and the two below it are facts about the install this
- * page is a client of. Nothing is shown that does nothing.
+ * session starts with, the local model URL is what a new local id is offered,
+ * and the two below them are facts about this device and about the install
+ * this page is a client of. Nothing is shown that does nothing.
  */
 function renderSettingsPanel(panel) {
   panel.innerHTML =
@@ -1125,9 +1390,28 @@ function renderSettingsPanel(panel) {
     '<option value="light">Light</option>' +
     '<option value="dark">Dark</option>' +
     "</select></span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("cpu") + " Local model URL</span>" +
+    '<span class="settings-val"><input class="settings-input mono" id="wfLocalUrl" spellcheck="false" ' +
+    'style="max-width:280px" placeholder="' + esc(DEFAULT_LOCAL_BASE_URL) + '" value="' +
+    esc(localBaseUrl()) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Workspace</span>" +
     '<span class="settings-val mono" id="wfWorkspace">—</span></div>' +
-    "</div></div>";
+    "</div>" +
+
+    // Everything that cannot be undone, in one place and named as such. There
+    // is one entry so far; the section exists because a control that empties
+    // the install must not sit in the same card as the one that renames the
+    // workflow.
+    '<div class="danger-hdr">' + icon("alert-triangle") + " Danger Zone</div>" +
+    '<div class="panel-card danger-card">' +
+    '<div class="danger-row"><div class="danger-what">' +
+    '<div class="danger-title">Reset workspace</div>' +
+    '<div class="danger-note">Deletes everything under <span class="danger-path" id="wfResetHome">' +
+    "the install folder</span> — the graph, every task's spec and prompt, what each task " +
+    "wrote in its workspace, the log, and this install's settings. There is no going back." +
+    "</div></div>" +
+    '<button class="danger-btn" id="wfResetBtn" type="button">Reset workspace</button>' +
+    "</div></div></div>";
 
   document.getElementById("wfPermissions").value = workflow.permissions;
   // The chosen setting, not the theme showing: "system" is a standing
@@ -1144,11 +1428,23 @@ function renderSettingsPanel(panel) {
     workflow.permissions = e.target.value;
     applyPermissions();      // in app.js: a live session takes it now
   };
+  // The address a local model is *offered* at, and only that. Every task that
+  // has one keeps the one it was given, so changing this changes what the next
+  // one is seeded with rather than where anything already authored is dialled.
+  document.getElementById("wfLocalUrl").onchange = (e) => {
+    setLocalBaseUrl(e.target.value);
+    e.target.value = localBaseUrl();
+  };
   // The one fact only the supervisor holds: where this install keeps its files
   // — the graph, every node's spec and prompt, and the per-node workspaces
   // under it. Reported when this page attached, so it is here whether or not a
   // session has ever started.
   document.getElementById("wfWorkspace").textContent = installHome() || "not connected";
+  // Named in the warning as well as in the row above it: the folder a button
+  // empties is the one thing the user has to recognise before pressing it.
+  const home = installHome();
+  if (home) document.getElementById("wfResetHome").textContent = home;
+  document.getElementById("wfResetBtn").onclick = resetWorkspace;   // in app.js
 }
 
 function renderVariablesPanel(panel) {
@@ -1157,7 +1453,7 @@ function renderVariablesPanel(panel) {
       '<div class="settings-row"><span class="settings-key mono" style="font-family:var(--font-mono)">' +
       esc(v.key) + "</span>" +
       '<span class="settings-val"><input class="settings-input" data-var="' + i + '" spellcheck="false" ' +
-      'style="font-family:var(--font-mono);font-size:12px" value="' + esc(v.value) + '"></span></div>'
+      'style="font-family:var(--font-mono);font-size:13px" value="' + esc(v.value) + '"></span></div>'
   ).join("");
 
   panel.innerHTML =

@@ -1,12 +1,12 @@
-"""The model ids this install has run, and the picker they are offered in.
+"""The model ids a picker is offered: the curated ones, and the ones that ran.
 
-A model id is typed, not picked: a client is built knowing a handful, and the
-ones that matter most on a machine running its own server are exactly the ones
-it cannot know. So the supervisor records what it was asked to run and hands the
-list to whichever client connects next — the ids belong to the machine the
-models run on, not to the tab that named one.
+A model id is typed, not picked. Both lists are the supervisor's: the curated
+one so every client offers the same ids, and the noticed one because the ids
+that matter most on a machine running its own server are exactly the ones no
+build can know. They belong to the machine the models run on, not to the tab
+that named one.
 
-Noticed rather than authored, which is what keeps it out of
+The noticed list is noticed rather than authored, which is what keeps it out of
 ``memory/supervisor.json``: nothing reads it to decide anything, and losing it
 costs a user one retyped id.
 """
@@ -20,9 +20,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from semagentic.runtime.providers import kind_from_model  # noqa: E402
+
 from semagentic.supervisor.models import (  # noqa: E402
     LIMIT,
     forget_model,
+    known_models,
     models_path,
     recent_models,
     remember_model,
@@ -48,6 +51,61 @@ def _through_supervisor(*requests) -> list:
         backend_factory=FakeBackend,
     ).serve()
     return transport.sent
+
+
+def test_the_curated_ids_carry_the_provider_that_serves_them():
+    """Grouped by provider, because that is what the choice turns on.
+
+    A client shows a section per provider, so the entries have to say which one
+    each id belongs to and arrive already in that order — a provider appearing
+    twice would be two sections with the same name.
+    """
+    known = known_models()
+
+    providers = [entry["provider"] for entry in known["models"]]
+    assert set(providers) == {"OpenAI", "Anthropic"}
+    # Contiguous: a run starts wherever the provider changes, and there are as
+    # many runs as providers only if none of them is split in two.
+    runs = sum(1 for i, name in enumerate(providers) if i == 0 or providers[i - 1] != name)
+    assert runs == len(set(providers))
+
+    by_provider = {}
+    for entry in known["models"]:
+        by_provider.setdefault(entry["provider"], []).append(entry["model"])
+    assert by_provider["OpenAI"] == ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"]
+    assert by_provider["Anthropic"] == [
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-4-5-20251001",
+    ]
+
+
+def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
+    """A curated id whose prefix routes elsewhere would name the wrong account."""
+    for entry in known_models()["models"]:
+        assert kind_from_model(entry["model"]).value == entry["provider"].lower()
+
+
+def test_the_engines_offered_are_the_prefixes_the_runtime_routes():
+    """No local ids are curated, so the engine names are what a client is given.
+
+    It builds ``<engine>/<model>`` from one of these and a typed name, which is
+    only an id the runtime can route if the prefix is one it knows.
+    """
+    engines = known_models()["engines"]
+
+    assert engines == ["vllm", "sglang", "ollama"]
+    for engine in engines:
+        assert kind_from_model(engine + "/anything-at-all") is not None
+
+
+def test_the_curated_ids_are_answered_without_a_session():
+    """A client fills in its picker at the door, before it has started anything."""
+    sent = _through_supervisor({"rid": 1, "method": "list_known_models", "params": {}})
+
+    assert sent[0]["ok"] is True, sent[0]
+    assert sent[0]["result"] == known_models()
 
 
 def test_an_install_that_has_run_nothing_offers_nothing():

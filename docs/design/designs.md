@@ -188,6 +188,8 @@ sends is not about a session at all**:
 | --- | --- | --- |
 | `needs_unlock`, `unlock` | the gateway's keychain | No — answered before any session exists |
 | `check_graph`, `load_graph`, `save_graph`, `delete_node` | the authored files | No — they outlive every session that runs them |
+| `reset_workspace` | the install itself | No — but it is refused while a session is running |
+| `list_known_models` | what this build knows | No — constants; the same answer on every install |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
 | `attach` | this connection's catching-up | No — the record is the seam's |
@@ -286,6 +288,29 @@ exist yet appears in the next `save_graph`, so adding one is already expressed,
 and a second verb that wrote a node would be a second place that knows what a
 node's two files are.
 
+**Emptying the install is the opposite act, and is not an edit to a graph.**
+`reset_workspace` deletes everything under `~/.semagentic` — the graph and every
+node's files, each node's workspace and what it wrote there, the log, and the
+install's own settings and the ids it noticed — leaving the folder itself, which
+is where every other path is resolved against and may be a mount point on the
+host. It is the user saying the install should be as it was before they ran
+anything, which is why it takes the workspaces `delete_node` deliberately keeps.
+A workspace root moved by `AGENT_WORKSPACE_ROOT` is somewhere the user chose and
+is left where it is.
+
+It is **refused while a session is running**: that node's workspace is
+bind-mounted into a live sandbox, and taking the files out from under it leaves
+a container writing into a folder nothing will read. Ending the session is the
+user's to do, so the refusal says so rather than doing it for them.
+
+The client asks the user to **type the word**, in **a dialog the page draws
+itself**. A browser is free to suppress its own `confirm` and `prompt` — a page
+in a sandboxed frame gets none at all, and one that has been told to stop making
+dialogs gets none after the first — and a suppressed prompt answers "no"
+silently, which from the user's side is a button that does nothing. The button
+that acts stays disabled until the field says the word, so nothing irreversible
+is one stray press away.
+
 **Saving writes the nodes first, then the file that names them, and checks every
 node before writing any of it.** `load_graph` refuses a graph naming a node with
 no spec beside it, so the order is what keeps the graph readable, and the
@@ -348,8 +373,8 @@ out of every save. Sending it would put a node in the graph the user never
 authored.
 
 **What the Agent tab sets is `AgentConfig`, spelled its way.** `nodeSpec` writes
-`model`, `max_tokens`, `thinking`, `context_management` and `allowed_tools` into
-the node's `config` block, which is the middle layer of the chain the supervisor
+`model`, `base_url`, `max_tokens`, `thinking`, `context_management` and
+`allowed_tools` into the node's `config` block, which is the middle layer of the chain the supervisor
 resolves before a session starts — so a key spelled differently here is a
 setting that silently does nothing, and the page uses the dataclass's names
 rather than its own.
@@ -370,16 +395,66 @@ rejects it on the models this is pointed at, so the control would offer a
 setting that fails the request; the field stays for Anthropic and Ollama, which
 take it, and a node that sets it by hand still gets it.
 
-**A model id is typed, not picked, so the supervisor remembers.** The page is
-built knowing a handful of ids, and on a machine running its own server the ones
-that matter are exactly the ones it could not have been built knowing. So
+**A model id is typed, not picked, so the supervisor remembers.**
 `Session._start_session` records the id the config chain ended on — what
 actually ran, not what a client asked for — in `memory/models.json`, and
 `recent_models` hands the list to whichever client connects next. It is the
 machine's list rather than a tab's, which is why it is not in browser storage:
 the ids belong to the host the models run on. Noticed rather than configured,
 which is what keeps it out of `supervisor.json`, and losing it costs one retyped
-id.
+id. The picker shows the last three: it is the shortcut to what was just used,
+not a history to read.
+
+**The curated ids are the supervisor's too, and for a different reason.**
+`list_known_models` answers `models.py`'s `KNOWN_MODELS` — a hosted id and the
+provider that serves it — plus the local engine names. It is answered from
+constants, with no session, no keychain and no provider behind it: it is what
+this build knows a provider serves, not what an account can reach. It is here
+rather than in the page because it is knowledge about the providers the runtime
+routes to, and every client that connects should offer the same list.
+
+**Local models are curated nowhere, so what is offered is the engines.** What a
+machine serves is whatever was pulled or loaded on it, which is thousands of
+names; the part that can be listed is the prefix. So `LOCAL_ENGINES` in
+`runtime/providers` is the same list twice over — the prefixes `kind_from_model`
+routes, and what the editor's **Another id…** helper offers — and the client
+composes `<engine>/<model>` from one of them and a typed name. `<none>` is that
+helper's fourth choice and adds no prefix, which is how a bare `ollama pull` tag
+and anything else the runtime routes by name are typed.
+
+**The helper also asks where, under every engine.** A model id says which model
+and cannot say which port, and one machine may serve several models on several
+of them — so the address is a third control beside the id, and the two are
+written to the node together: `model` and `base_url` are one decision. It is
+under `<none>` as well as under a prefix, because `<none>` is one of the local
+ways to name a model: a bare `ollama pull` tag is served here too. It is filled
+in from the page default under every engine, `<none>` included — a bare id is a
+local tag often enough that starting it empty would make the common case the one
+that is typed out. Clearing it is the other answer, and the one a hosted id
+typed under `<none>` needs: empty is unset, which is what leaves the provider on
+its own address.
+
+`syncBaseUrl` is the other path and covers only the menu. A row there is an id
+and nothing else, with nowhere to say a port, so the address has to be derived
+from the id — an engine prefix keeps or seeds one, a provider section's id
+carries none. That is what stops the two failures either way round: a `claude-…`
+node dialling localhost, or a `vllm/…` node sent to the hosted API because
+nobody typed a port. It runs only on a real change, since re-picking the id
+already set is not a new answer to where it is served.
+
+The default that seeds those boxes is the page's, in `localStorage`, and it
+decides nothing on its own: a task that has not been given an address has none,
+whatever is stored. It is client state for the reason the theme is — what this
+person usually runs — and the authoritative copy is the node's, in the graph.
+
+Three rules hold that helper together, and they are all the same rule: the
+controls make *one* node between them. **Changing the engine clears the name and
+resets the address**, because both belong to the engine being left — a carried
+name composes `vllm/gpt-5.6-luna`, a carried port sends the new engine's id to
+the old engine's server, and each is a value that looks typed and is wrong.
+**It composes without redrawing**: moving between the controls is still
+mid-edit, so a redraw would replace the one under the click that asked for it.
+The node is written as it is typed and `Enter` is what closes the row.
 
 **A client may forget an id and may not add one.** `forget_model` is the only
 write, because a list of what ran fills with things nobody meant to keep — a
@@ -913,10 +988,24 @@ into one canonical event set — `MessageStart`, `TextDelta`, `ThinkingDelta`,
 The agent loop never sees a backend-specific shape. `types.py` holds the canonical
 message types; a provider's job is to adapt to and from them and nothing else.
 
-`openai_base_url_for_model()` is the one place base-URL precedence lives: an
-explicit `OPENAI_BASE_URL`, then the vLLM local default for `vllm/` ids, then the
-provider's own default. Anything unrecognized routes to Ollama, which is what makes
-a bare `ollama pull` tag work without a prefix.
+`build_provider()` is the one place base-URL precedence lives, and it is short
+because most of it is the providers' own: the node's `AgentConfig.base_url`,
+then each provider's environment variable, then its compiled-in default.
+
+**No port is inferred from a prefix.** An engine listens wherever it was
+started, so a default this layer guessed would be right until the first user ran
+two of them — and a graph may hold a vLLM on one port and an SGLang on another,
+which one install-wide variable cannot be. That is why the address is a node's:
+it is asked for beside the id, in the same helper, and travels in the config
+rather than in the environment — which also makes it the only form that survives
+the container backend's scrubbed environment. The cost is that a `vllm/…` node
+naming neither reaches the hosted API, which is the honest failure: nothing here
+knows where that server is.
+
+An empty string is unset. A client clearing a box has named no address, not an
+address of `""`, and the difference decides whether the fallback runs at all.
+Anything unrecognized routes to Ollama, which is what makes a bare `ollama pull`
+tag work without a prefix.
 
 ## Egress
 
@@ -1324,7 +1413,7 @@ asserted in prose:
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
-| `tests/test_recent_models.py` | That the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |
+| `tests/test_recent_models.py` | That the curated ids carry the provider that serves them, arrive grouped by it, and route to that provider, and that the engine names offered are prefixes the runtime routes; that the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |
 | `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same `Supervisor.serve` a browser is served by, driven by the line client in `tests/supervisor_client.py` — and that a listening supervisor refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn leaves its session running for the next client to attach to, and that a failure which is *not* the client's stops the server. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
@@ -1342,7 +1431,7 @@ semagentic/
     backends.py     where a runtime runs: the three names, and the classes they build
     runner.py       scheduling a graph, and carrying data along its edges
     memory.py       supervisor.json: the settings this install runs with
-    models.py       models.json: the model ids this install has been asked to run
+    models.py       the curated model ids, and models.json: what this install ran
     workspace.py    the install's files, and the per-node workspaces
     transport.py    the client seam: a child's pipes, a socket, or a WebSocket
     websocket.py    the handshake and frame codec a browser client needs

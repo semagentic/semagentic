@@ -88,7 +88,7 @@ result. See [The graph](docs/user/users.md#the-graph).
 Models route to a provider by name prefix:
 
 - `claude-*` → Anthropic
-- `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API
+- `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` → OpenAI-compatible API
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
 The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).

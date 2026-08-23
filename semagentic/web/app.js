@@ -196,7 +196,7 @@ class Connection {
 
   _closed() {
     this.socket = null;
-    this._failAll("the supervisor closed the connection");
+    this._failAll("the server closed the connection");
     this.onClose();
   }
 
@@ -210,7 +210,7 @@ class Connection {
   }
 
   _send(payload) {
-    if (!this.isOpen()) throw new ProtocolError("the supervisor connection is not open", true);
+    if (!this.isOpen()) throw new ProtocolError("the server connection is not open", true);
     // Recorded before the frame it describes goes out, so the supervisor
     // writes the two in the order they happened.
     this._record("send", payload);
@@ -364,7 +364,7 @@ class Connection {
     this._record("receive", msg);
 
     if (msg.type === "shutdown") {
-      this.onShutdown(msg.reason || "the supervisor is stopping");
+      this.onShutdown(msg.reason || "the server is stopping");
       return;
     }
 
@@ -534,9 +534,9 @@ function askForPassphrase(error) {
     gateState({
       icon: "lock",
       title: "Unlock the keychain",
-      text: "The host stores secrets such as the agent's model key in the OS keychain. " +
-            "The passphrase is needed to unlock that keychain. " +
-            "It is not stored anywhere and needed just once until the server is restarted.",
+      text: "The server stores secrets such as the agent's model key in the OS keychain. " +
+            "The passphrase is needed here to unlock that keychain, " +
+            "but it is not stored anywhere and needed just once until the server is restarted.",
       error: error,
       ask: true,
       button: "Unlock",
@@ -563,8 +563,8 @@ async function enterApp() {
     gateState({
       icon: "alert-triangle",
       title: "This page has no token",
-      text: "The supervisor refuses a connection that does not carry one. Open the URL " +
-            "the supervisor printed when it started — it has ?token=… on the end.",
+      text: "The server refuses a connection that does not carry one. Open the URL " +
+            "the server printed when it started — it has ?token=… on the end.",
       bad: true,
     });
     return;
@@ -573,7 +573,7 @@ async function enterApp() {
   gateState({
     icon: "plug",
     title: "Connecting",
-    text: "Opening the connection back to the supervisor that served this page.",
+    text: "Opening the connection back to the server that served this page.",
     busy: true,
   });
   setState("working", "connecting");
@@ -601,7 +601,7 @@ async function enterApp() {
     setState("idle", "supervisor stopped");
     gateState({
       icon: "alert-triangle",
-      title: "The supervisor stopped",
+      title: "The server stopped",
       text: "Its next run mints a new token, so open the URL that one prints.",
       error: reason,
       bad: true,
@@ -615,7 +615,7 @@ async function enterApp() {
     gateState({
       icon: "alert-triangle",
       title: "The connection closed",
-      text: "The supervisor is no longer answering on this port.",
+      text: "The server is no longer answering on this port.",
       button: "Reconnect",
       bad: true,
       onSubmit: enterApp,
@@ -667,7 +667,7 @@ async function enterApp() {
     gateState({
       icon: "alert-triangle",
       title: "Cannot start",
-      text: "The supervisor did not let this page in.",
+      text: "The server did not let this page in.",
       error: String(e.message || e),
       button: "Try again",
       bad: true,
@@ -719,9 +719,9 @@ async function unlockIfNeeded(conn) {
     setState("idle", "keychain locked");
     const passphrase = await askForPassphrase(error);
     if (!conn.isOpen()) {
-      throw new ProtocolError("the supervisor closed the connection while it was waiting", true);
+      throw new ProtocolError("the server closed the connection while it was waiting", true);
     }
-    gateState({ icon: "lock", title: "Unlocking", text: "Opening the store on the supervisor's host.", busy: true });
+    gateState({ icon: "lock", title: "Unlocking", text: "Opening the store on the server's host.", busy: true });
     setState("working", "unlocking");
     try {
       await conn.request("unlock", { passphrase });
@@ -1143,6 +1143,12 @@ async function loadWorkflow(conn) {
     saveState("bad", "could not load the graph: " + (e.message || e));
   }
   try {
+    // Both halves of the picker, and neither is this page's to hold: the
+    // curated ids are what the build knows a provider serves, and the recent
+    // ones are what the machine has actually run.
+    const known = await conn.request("list_known_models", {});
+    workflow.knownModels = known.models || [];
+    workflow.engines = known.engines || [];
     workflow.recentModels = (await conn.request("recent_models", {})).models || [];
   } catch (e) {
     // A picker offering fewer ids is a smaller inconvenience than a page that
@@ -1205,6 +1211,128 @@ async function deleteTask(task) {
     }
   }
   removeTask(task.node);
+}
+
+/** Ask the user to type a word before something irreversible happens.
+
+ * The page's own dialog rather than `window.prompt`. A browser is free to
+ * suppress its built-in dialogs — a page in a sandboxed frame gets none at
+ * all, and a user who has ticked "prevent this page from creating more
+ * dialogs" gets none after the first — and a suppressed prompt is
+ * indistinguishable from a button that does nothing. A confirmation that
+ * silently answers "no" is a control the user cannot reach.
+ *
+ * Typing the word is the confirmation, not a click. A click is what got the
+ * user here, and the button that acts stays disabled until the field says the
+ * word, so nothing irreversible is one stray press away.
+ *
+ * Resolves true if they typed it and pressed the button, false for every other
+ * way out — cancelling, Escape, or clicking away from the card.
+ *
+ * `body` is markup, so the caller can name a path in it; the rest is text.
+ */
+function confirmByTyping({ title, body, word, action }) {
+  return new Promise((resolve) => {
+    const scrim = document.createElement("div");
+    scrim.className = "confirm";
+    scrim.innerHTML =
+      '<div class="confirm-card" role="dialog" aria-modal="true">' +
+      '<div class="confirm-title">' + esc(title) + "</div>" +
+      '<p class="confirm-body">' + body + "</p>" +
+      '<label class="confirm-ask" for="confirmWord">Type <b>' + esc(word) +
+      "</b> to confirm</label>" +
+      '<input class="confirm-input" id="confirmWord" spellcheck="false" autocomplete="off">' +
+      '<div class="confirm-actions">' +
+      '<button class="btn" data-answer="no" type="button">Cancel</button>' +
+      '<button class="btn danger" data-answer="yes" type="button" disabled>' +
+      esc(action) + "</button></div></div>";
+
+    const done = (answer) => {
+      document.removeEventListener("keydown", onKey, true);
+      scrim.remove();
+      resolve(answer);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        done(false);
+      }
+    };
+
+    const field = scrim.querySelector(".confirm-input");
+    const act = scrim.querySelector('[data-answer="yes"]');
+    field.oninput = () => {
+      act.disabled = field.value.trim().toLowerCase() !== word.toLowerCase();
+    };
+    field.onkeydown = (e) => {
+      if (e.key === "Enter" && !act.disabled) {
+        e.preventDefault();
+        done(true);
+      }
+    };
+    scrim.onclick = (e) => {
+      // Outside the card is a way out, and the same one Cancel is: this dialog
+      // is in front of something that cannot be undone, so the answer a stray
+      // click gives has to be no.
+      if (e.target === scrim) done(false);
+      const button = e.target.closest("[data-answer]");
+      if (button) done(button.dataset.answer === "yes");
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(scrim);
+    field.focus();
+  });
+}
+
+/** Empty this install: delete everything under its home folder.
+
+ * The Danger Zone's one entry, and the only control on the page that throws
+ * away files it never wrote — the graph, every node's spec and prompt, what
+ * each node wrote in its workspace, the log, and the install's settings. It is
+ * the supervisor that does it, because the folder is the supervisor's and this
+ * page only ever knew its name.
+ *
+ * Typing the word is the confirmation, not a click. A click is what the user
+ * has already done to get here, and every other destructive control on this
+ * page asks with a dialog that a second click dismisses — this one cannot be
+ * pressed by mistake.
+ *
+ * What is on screen is cleared with it. The page held the graph that has just
+ * been deleted, and leaving those tasks on screen would leave the Save button
+ * offering to write the install straight back.
+ */
+async function resetWorkspace() {
+  if (!session.conn) {
+    saveState("bad", "not connected to a supervisor");
+    return;
+  }
+  const home = installHome() || "the install folder";
+  const sure = await confirmByTyping({
+    title: "Reset workspace",
+    body: "Everything under <span class=\"danger-path\">" + esc(home) + "</span> is deleted: " +
+          "the graph, every task's spec and prompt, what each task wrote in its workspace, " +
+          "the log, and this install's settings. There is no going back.",
+    word: "yes",
+    action: "Reset workspace",
+  });
+  if (!sure) return;
+
+  saveState("", "resetting…");
+  try {
+    const gone = await session.conn.request("reset_workspace", {});
+    // The install is empty, so this is now a page that has read the graph on
+    // disk and found none — not one that never read it. `loaded` stays true,
+    // and saving from here writes the workflow out fresh.
+    graphIntoWorkflow({});
+    workflow.recentModels = [];
+    render();
+    // The folder is named on the panel the button is on, so the line that
+    // reports the click says what happened rather than repeating the path.
+    const count = (gone.removed || []).length;
+    saveState("ok", `workspace reset · ${count} entr${count === 1 ? "y" : "ies"} · ${clockTime()}`);
+  } catch (e) {
+    saveState("bad", "could not reset the workspace: " + (e.message || e));
+  }
 }
 
 /** Write the workflow this page holds, as the one graph it is.

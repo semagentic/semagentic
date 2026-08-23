@@ -17,7 +17,6 @@ back. The agent loop never sees provider-specific shapes.
 from __future__ import annotations
 
 import enum
-import os
 from dataclasses import dataclass, field
 from typing import Iterator, List, Optional
 
@@ -25,7 +24,18 @@ from ..errors import ProviderError
 from ..types import Message, ToolDef
 
 
-VLLM_DEFAULT_OPENAI_BASE_URL = "http://localhost:8000/v1"
+# The local inference servers a model id may name, as the prefix that selects
+# one: ``<engine>/<model>``. What is served on a machine is whatever was pulled
+# or loaded there, so there is no list of local model ids to offer a client —
+# the engine names are the part that can be offered, and the client builds an
+# id from one of these and a name the user types. Ordered as a picker shows
+# them, and each has a routing rule below.
+#
+# No address is kept beside them. An engine listens wherever it was started,
+# and a port this file guessed would be right until the first user ran two of
+# them — so the address is a node's own ``AgentConfig.base_url``, asked for
+# where the id is, and this layer only routes.
+LOCAL_ENGINES = ("vllm", "sglang", "ollama")
 
 
 # --------------------------------------------------------------------------
@@ -185,9 +195,10 @@ class ProviderKind(enum.Enum):
 def kind_from_model(model: str) -> ProviderKind:
     """Route a model id to a provider by name prefix.
 
-    Only the three in-scope backends are recognised. ``vllm/`` opts into the
-    OpenAI-compatible provider path for locally hosted models such as Qwen on
-    vLLM; bare ``qwen`` family names still route to the local Ollama provider.
+    Only the three in-scope backends are recognised. ``vllm/`` and ``sglang/``
+    opt into the OpenAI-compatible provider path for locally hosted models such
+    as Qwen served by either; bare ``qwen`` family names still route to the
+    local Ollama provider.
     """
     m = model.strip()
     if m.startswith("claude-"):
@@ -200,6 +211,7 @@ def kind_from_model(model: str) -> ProviderKind:
         or m.startswith("o4-")
         or m.startswith("oai/")
         or m.startswith("vllm/")
+        or m.startswith("sglang/")
     ):
         return ProviderKind.OPENAI
     if (
@@ -219,41 +231,37 @@ def kind_from_model(model: str) -> ProviderKind:
 
 
 def strip_prefix(model: str) -> str:
-    """Strip a routing prefix like ``ollama/``, ``oai/``, or ``vllm/`` from a model id
-    so the bare tag reaches the backend."""
-    for pfx in ("ollama/", "oai/", "vllm/"):
+    """Strip a routing prefix like ``ollama/``, ``oai/``, ``vllm/`` or ``sglang/``
+    from a model id so the bare tag reaches the backend."""
+    for pfx in ("ollama/", "oai/", "vllm/", "sglang/"):
         if model.startswith(pfx):
             return model[len(pfx):]
     return model
 
 
-def openai_base_url_for_model(model: str) -> Optional[str]:
-    """Resolve OpenAI-compatible base URL for a routed model.
-
-    Priority:
-    1) Explicit ``OPENAI_BASE_URL`` environment variable.
-    2) Local default for ``vllm/``-prefixed models.
-    3) ``None`` (provider falls back to its global default).
-    """
-    explicit = os.environ.get("OPENAI_BASE_URL")
-    if explicit:
-        return explicit
-    if model.strip().startswith("vllm/"):
-        return VLLM_DEFAULT_OPENAI_BASE_URL
-    return None
-
-
 def build_provider(model: str, cfg=None) -> Provider:
-    """Construct the right provider for ``model``."""
+    """Construct the right provider for ``model``, at the address it names.
+
+    ``cfg.base_url`` is the node's own answer to *where*, and it is the first
+    word because it is the most specific one: a graph may hold two nodes on two
+    engines on two ports, and an install-wide variable cannot be both. A node
+    that names no address passes ``None``, which leaves each provider on the
+    environment variable and then the default it has always used — so nothing
+    changes for a node that never had one to name.
+    """
     from .anthropic import AnthropicProvider
     from .openai import OpenAIProvider
     from .ollama import OllamaProvider
 
+    # Empty string and unset are the same answer: nothing was named. A client
+    # clearing a box must not resolve to an address of "".
+    base_url = (getattr(cfg, "base_url", None) or "").strip() or None
+
     kind = kind_from_model(model)
     if kind is ProviderKind.ANTHROPIC:
+        # Nothing to point anywhere: this provider is one hosted service, and a
+        # node naming a local address has not named an Anthropic model.
         return AnthropicProvider()
     if kind is ProviderKind.OPENAI:
-        return OpenAIProvider(base_url=openai_base_url_for_model(model))
-    # Its base URL is an install setting, read by the provider from the
-    # environment like the other two, so there is nothing to pass from here.
-    return OllamaProvider()
+        return OpenAIProvider(base_url=base_url)
+    return OllamaProvider(base_url=base_url)

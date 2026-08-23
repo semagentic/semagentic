@@ -26,6 +26,7 @@ so editing the copy achieves nothing.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -37,7 +38,7 @@ from ..graph.spec import (
     load_graph,
     write_graph,
 )
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, GraphError
 from .memory import semagentic_home
 
 WORKSPACE_ROOT_ENV = "AGENT_WORKSPACE_ROOT"
@@ -176,6 +177,44 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     result = delete_node(name, path, nodes, prompts)
     result["workspace"] = str(node_workspace(name))
     return result
+
+
+def reset_workspace() -> dict:
+    """Empty the install: delete everything under ``~/.semagentic``.
+
+    Everything, not the authored files alone — the graph and every node's spec
+    and prompt, each node's workspace and what it wrote there, the log, and the
+    install's own settings and the ids it noticed. What is left is the folder
+    itself, empty, which is the state a machine that has never run this is in.
+    A caller that only wants one node gone has :func:`remove_node`.
+
+    The folder is kept rather than removed with its contents because it is
+    where every other path in this module is resolved against, and it may be a
+    mount point on the host: deleting it would be a different act from emptying
+    it. For the same reason this empties the install folder and not wherever a
+    setting points away from it: a workspace root moved by
+    ``AGENT_WORKSPACE_ROOT`` is somewhere the user chose, and is left.
+
+    Names go back, not paths. What the caller reports is that the install was
+    emptied, and the full paths are the ones it was already told at the door.
+    """
+    home = semagentic_home()
+    if not home.is_dir():
+        return {"home": str(home), "removed": []}
+    removed = []
+    for entry in sorted(home.iterdir()):
+        try:
+            # A symlinked directory is unlinked rather than walked: what is
+            # under this folder is what goes, and following one out of the
+            # install would delete files the install does not own.
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+        except OSError as e:
+            raise GraphError(f"could not empty {home}: {entry.name}: {e}")
+        removed.append(entry.name)
+    return {"home": str(home), "removed": removed}
 
 
 def prepare_node_workspace(spec: NodeSpec) -> Path:

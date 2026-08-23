@@ -380,7 +380,12 @@ def test_the_dashboard_is_served_on_the_client_port():
             font = _http_get(listener.port, face)
             assert font.startswith("HTTP/1.1 200"), face
             assert "font/woff2" in font, face
-        assert "http://" not in editor and "https://" not in editor
+        # And nothing in the editor reaches off this host for one. Loopback is
+        # not an exception to that rule: `http://localhost:…` is in there as the
+        # address the page *offers* for a model served on this machine, which
+        # the runtime dials and this page never fetches.
+        offsite = editor.replace("http://localhost", "").replace("http://127.0.0.1", "")
+        assert "http://" not in offsite and "https://" not in offsite
     finally:
         listener.close()
         thread.join(timeout=30)

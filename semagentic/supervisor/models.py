@@ -1,16 +1,27 @@
-"""The model ids this install has run, and the file they are kept in.
+"""The model ids a client may offer: the curated ones, and the ones this ran.
 
-``~/.semagentic/memory/models.json``, beside the supervisor's settings and
+Two lists, and they are different kinds of thing.
+
+The **curated** list is what this build knows a hosted provider serves. It is
+here rather than in the client because it is knowledge about the providers the
+runtime routes to, and every client that connects should offer the same one —
+a browser tab, and whatever speaks these verbs next.
+
+The **noticed** list is what this install has actually been asked to run, kept
+in ``~/.semagentic/memory/models.json`` beside the supervisor's settings and
 deliberately not in them: a setting is something the user chose and the install
-obeys, while this is something the install *noticed*. Nobody edits it, nothing
-reads it to decide anything, and losing it costs a user one retyped id.
+obeys, while this is something the install noticed. Nobody edits it, nothing
+reads it to decide anything, and losing it costs a user one retyped id. It
+exists because the ids that matter most on a machine running its own server are
+exactly the ones nothing can be built knowing — so the supervisor remembers what
+it has run and hands the list back to whichever client connects next. That is
+also why it is kept here rather than in the browser: the ids belong to the
+machine the models run on, not to the tab that named one.
 
-It exists because a model id is typed, not picked. A client offers the ids it
-was built knowing about, and the ones that matter most on a machine running its
-own server are exactly the ones it cannot know — so the supervisor remembers
-what it has been asked to run and hands the list back to whichever client
-connects next. That is also why it is kept here rather than in the browser: the
-ids belong to the machine the models run on, not to the tab that named one.
+Local models are in neither. What a machine serves is whatever was pulled or
+loaded there, which is thousands of names and no list worth curating; what a
+client is offered instead is the engine names, and it builds
+``<engine>/<model>`` from one of those and a name the user types.
 """
 
 from __future__ import annotations
@@ -19,9 +30,26 @@ import json
 from pathlib import Path
 from typing import List
 
+from ..runtime.providers import LOCAL_ENGINES
 from .memory import memory_dir
 
 MODELS_FILE = "models.json"
+
+# The hosted model ids this build knows, in the order a picker shows them:
+# grouped by the provider that serves them, newest family first within a
+# provider. A picker is a convenience and never a constraint — the runtime
+# routes whatever id it is given, and a client can always send one that is not
+# here — so an id going stale costs a user one typed name rather than a failed
+# run.
+KNOWN_MODELS = (
+    ("OpenAI", "gpt-5.6-luna"),
+    ("OpenAI", "gpt-5.6-terra"),
+    ("OpenAI", "gpt-5.6-sol"),
+    ("Anthropic", "claude-fable-5"),
+    ("Anthropic", "claude-opus-5"),
+    ("Anthropic", "claude-sonnet-5"),
+    ("Anthropic", "claude-haiku-4-5-20251001"),
+)
 
 # How many ids are kept. A picker is a convenience, and a list longer than this
 # is one the user scrolls rather than reads.
@@ -30,6 +58,22 @@ LIMIT = 20
 
 def models_path() -> Path:
     return memory_dir() / MODELS_FILE
+
+
+def known_models() -> dict:
+    """The ids this build knows, and the engine names a local one is built from.
+
+    Both halves of what a picker offers besides what the install has run. The
+    models carry the provider that serves them, because that is what the choice
+    turns on — an account and a key — and it is what a client groups by.
+
+    Answered from constants, so it needs no session, no keychain and no
+    provider: it is what this build knows, not what any account can reach.
+    """
+    return {
+        "models": [{"provider": provider, "model": model} for provider, model in KNOWN_MODELS],
+        "engines": list(LOCAL_ENGINES),
+    }
 
 
 def recent_models() -> dict:
