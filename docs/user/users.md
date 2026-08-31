@@ -23,8 +23,8 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 | --- | --- |
 | Python | 3.9 or newer |
 | Packages | `keyring`, plus `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
-| Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Required for the agent runtime and the managed egress proxy. |
-| Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution — see [Windows](#windows). |
+| Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Required for the agent runtime and the managed egress proxy. On macOS and Windows, Docker Desktop is the tested path. |
+| Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](#windows). |
 | A model to talk to | An Anthropic or OpenAI API key, an [Ollama](https://ollama.com) install, or an OpenAI-compatible server such as vLLM. |
 
 The agent runtime itself imports nothing outside the standard library, which is
@@ -61,14 +61,25 @@ The proxy is started once per install, not per session, and is what decides
 whether an agent's outbound request leaves this machine — see
 [Gateway and egress](#gateway-and-egress).
 
+### macOS
+
+Install Docker Desktop for Mac before building the images. macOS does not run
+Linux containers directly; Docker Desktop provides the Linux container runtime
+Semagentic uses for both the agent runtime and the managed egress proxy. Other
+Docker-compatible runtimes may work if they support user-defined networks,
+`--internal` networks, DNS aliases and loopback port publishing, but Docker
+Desktop is the tested path.
+
 ### Windows
 
 Everything above runs inside a WSL2 distribution rather than on Windows itself.
 The supervisor, the gateway and the agent containers are the server side of this
-install, and that side needs a Linux container runtime — so open your
-distribution, clone there, and follow the steps above unchanged. Docker inside
-the distribution is the container runtime, and the keychain is the Linux one
-below, not Credential Manager.
+install, and that side needs a Linux container runtime. Install Docker Desktop
+for Windows, enable its WSL2 backend and integration for the distribution, then
+open that distribution, clone there, and follow the steps above unchanged. Docker
+inside the distribution is the container runtime, and the keychain is the Linux
+one below, not Credential Manager. Native Windows Python is not a supported
+runtime path.
 
 Keep the clone on the distribution's own filesystem (`~/…`, not `/mnt/c/…`).
 A workspace on the Windows drive goes through a translation layer that makes
@@ -727,7 +738,9 @@ python -m semagentic
 layer. `base_url` travels in the node's config instead, so it is the better
 choice when only one node should use a local server. Either way the request is
 made by the gateway on this machine, so `localhost` means this machine and not
-the container.
+the container. Gateway requests to `localhost` and literal loopback addresses
+bypass the egress proxy; all other model hosts, including cloud providers, use
+the session proxy and its allowlist.
 
 `sh/serve_qwen3_6_35b.sh` is a worked example of the vLLM side: a `docker run` of
 `vllm/vllm-openai` serving an NVFP4 Qwen on port 8000, with the tool-call and
@@ -851,7 +864,7 @@ the notes).
 
 | Variable | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `EGRESS_PROXY_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty, which allows every host | The install-level allowlist enforced by Semagentic's managed Squid proxy. Provider API calls are outbound requests too, so a non-empty list must name the provider hosts (`api.anthropic.com`, `api.openai.com`, a vLLM host) or the model becomes unreachable. Blank entries are ignored. Ignored when `EGRESS_PROXY_URL` points at an org proxy; that proxy owns destination policy. |
+| `EGRESS_PROXY_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty | Additional hosts the managed Squid proxy may reach. Semagentic always allows its hosted-provider and built-in WebSearch hosts, plus each configured non-loopback model endpoint; this setting adds destinations such as a site the `WebFetch` tool may visit. Gateway requests to `localhost` and literal loopback addresses are direct so locally served models do not need an entry. Blank entries are ignored. Ignored when `EGRESS_PROXY_URL` points at an org proxy; that proxy owns destination policy. |
 | `EGRESS_PROXY_URL` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no Semagentic-managed allowlist enforcement. Nodes are pointed at this address and what they may reach is whatever that proxy allows. |
 | `EGRESS_PROXY_IMAGE` | a container image reference | `semagentic/proxy:dev` | The image the managed egress proxy runs. Like the runtime image it must already exist locally, and the supervisor reports the `build` command rather than letting `docker` pull into the middle of a session. |
 

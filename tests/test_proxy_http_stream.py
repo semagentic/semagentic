@@ -136,6 +136,24 @@ def test_a_stream_that_fails_before_its_first_chunk_raises():
         gw.close()
 
 
+def test_a_failed_request_does_not_poison_the_next_stream():
+    def respond(req):
+        rid = req.get("rid")
+        if req.get("method") == "proxy_http":
+            return [{"rid": rid, "ok": False, "error": "egress proxy blocked it"}]
+        return _chunks(rid, ["data: recovered\n"])
+
+    gw = FakeGatewaySocket(respond)
+    try:
+        link = gw.link()
+        with pytest.raises(RequesterError, match="egress proxy blocked it"):
+            link.http_request(method="GET", url="https://blocked.example", headers={}, rid=1)
+
+        assert list(_stream(link, rid=2)) == ["data: recovered\n"]
+    finally:
+        gw.close()
+
+
 def test_a_stream_that_fails_after_chunks_reports_it_on_the_terminating_frame():
     """The stream is closed by exactly one frame, whichever way it ended."""
     gw = FakeGatewaySocket(

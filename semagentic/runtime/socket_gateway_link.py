@@ -122,8 +122,9 @@ class SocketGatewayLink(GatewayLink):
     # -- connection --------------------------------------------------------
 
     def _connect(self) -> None:
-        if self._sock is not None:
+        if self._sock is not None and self._reader is not None and self._writer is not None:
             return
+        self.close()
         if self._proxy:
             sock = self._tunnel()
         else:
@@ -370,7 +371,8 @@ class SocketGatewayLink(GatewayLink):
     def _send(self, payload: dict) -> None:
         """Write one request. The caller holds the lock and has connected."""
         frame = {**payload, "session_id": self._session_id, "token": self._token}
-        assert self._writer is not None
+        if self._writer is None:
+            raise GatewayClientError("the tool gateway connection is not open for writing")
         try:
             log_message(_AGENT, _GATEWAY, frame, "send")
             self._writer.write(json.dumps(frame, ensure_ascii=True) + "\n")
@@ -381,7 +383,8 @@ class SocketGatewayLink(GatewayLink):
 
     def _receive(self) -> dict:
         """Read the next frame off the link. The caller holds the lock."""
-        assert self._reader is not None
+        if self._reader is None:
+            raise GatewayClientError("the tool gateway connection is not open for reading")
         try:
             line = self._reader.readline()
         except OSError as e:

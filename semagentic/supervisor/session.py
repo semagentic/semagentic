@@ -30,6 +30,7 @@ from typing import Callable, Iterator, List, Optional
 from ..config import AgentConfig
 from ..graph.spec import NodeKind, NodeSpec, load_node
 from ..runtime.errors import GraphError
+from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
@@ -224,6 +225,8 @@ class Session:
         # Before either, because the mount, the runtime's file tools and the
         # node's own copy of its spec all need the folder to be there already.
         cfg = self._cfg_for(spec)
+        if self.proxy is not None:
+            self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
         # Recorded here because this is where the chain ends: what a client
         # asked for, what the node's spec says and what the install defaults to
         # have all been applied, so this is the id the session will run with.
@@ -234,7 +237,7 @@ class Session:
         token = mint_session_token()
         proxy_token = mint_session_token()
         gateway_proxy = (
-            self.proxy.proxy_url(session_id, proxy_token)
+            self.proxy.gateway_proxy_url(session_id, proxy_token)
             if self.proxy is not None
             else ""
         )

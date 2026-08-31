@@ -20,6 +20,16 @@ import os
 from fnmatch import fnmatch
 from typing import Iterable, List
 
+KNOWN_EGRESS_HOSTS = (
+    "api.anthropic.com",
+    "api.openai.com",
+    "api.tavily.com",
+    "api.search.brave.com",
+    "serpapi.com",
+    "html.duckduckgo.com",
+    "lite.duckduckgo.com",
+)
+
 
 def host_matches(host: str, pattern: str) -> bool:
     """Whether one allowlist entry covers ``host``.
@@ -55,10 +65,15 @@ ALLOWLIST_ENV = "EGRESS_PROXY_ALLOWLIST"
 
 
 def install_allowlist() -> List[str]:
-    """The hosts the managed egress proxy allows.
+    """The user-configured additions to the managed proxy allowlist.
 
-    Empty is the default and allows everything. Under an org proxy this value is
-    not used for enforcement; the supplied proxy's policy owns the allowlist.
+    Under an org proxy this value is not used for enforcement; the supplied
+    proxy's policy owns the allowlist.
     """
     raw = os.environ.get(ALLOWLIST_ENV, "")
     return [entry.strip().lower() for entry in raw.split(",") if entry.strip()]
+
+
+def effective_allowlist(entries: Iterable[str] | None = None) -> List[str]:
+    """The managed proxy policy: Semagentic's hosts plus user additions."""
+    return list(dict.fromkeys([*KNOWN_EGRESS_HOSTS, *(entries or ())]))

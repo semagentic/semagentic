@@ -43,6 +43,7 @@ from ..graph.mailbox import Mailbox
 from ..graph.spec import GraphSpec, NodeSpec
 from ..runtime.agent import Approver
 from ..runtime.errors import EigenError, GraphError
+from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .workspace import node_workspace, prepare_node_workspace
@@ -264,6 +265,8 @@ class GraphRunner:
 
         cfg = self.config_for(spec)
         cfg.working_dir = str(workspace)
+        if self.proxy is not None:
+            self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
 
         session_id = mint_session_id()
         token = mint_session_token()
@@ -274,9 +277,9 @@ class GraphRunner:
         backend = self.backend_factory()
 
         # The gateway makes this session's outbound requests through the proxy
-        # as this session, using the DNS name the container knows the proxy by.
+        # as this session, using the host-published address.
         gateway_proxy = (
-            self.proxy.proxy_url(session_id, proxy_token)
+            self.proxy.gateway_proxy_url(session_id, proxy_token)
             if self.proxy is not None
             else ""
         )

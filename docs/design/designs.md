@@ -1037,6 +1037,12 @@ Semagentic runs its bundled Squid proxy, Semagentic writes the proxy's install
 allowlist. When `EGRESS_PROXY_URL` points at an org proxy, that proxy's external
 policy is authoritative.
 
+The managed policy always starts with Semagentic's curated hosted-provider and
+built-in search-backend hosts. User `EGRESS_PROXY_ALLOWLIST` entries extend that
+baseline rather than replacing it. A session also adds its configured
+non-loopback model endpoint, which comes from supervisor-resolved configuration
+and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
+
 ### Squid, and what it is allowed to see
 
 `semagentic/proxy/` is the proxy's side: a `squid.conf` template and two helper
@@ -1051,12 +1057,22 @@ Injecting a provider key would make it a man in the middle; that stays in the
 gateway, because an org-supplied proxy could never do it and §4.1 argues against
 growing the key's blast radius to include a network-facing C proxy.
 
+The host-side gateway sends requests to `localhost` and literal loopback
+addresses directly, so a local model server is reached in the gateway's network
+namespace rather than in Squid's container namespace. Every other destination
+uses the session's proxy credential and is subject to its policy. This exception
+belongs only at the trusted gateway: a sandbox still has no direct egress route.
+
 ### Identity is a credential, not an address
 
 Each node run is minted a **proxy token, separate from its gateway session
 token** — one credential per boundary, so a sandbox reading its own `HTTPS_PROXY`
 out of the environment learns nothing it can spend on the gateway. It reaches the
 proxy as `http://<session_id>:<proxy_token>@semagentic-proxy:3128`.
+
+The gateway uses the same credential at `127.0.0.1:3128`, the proxy's
+host-published listener. `semagentic-proxy` is an alias on a sandbox's session
+network and cannot be resolved by the host process that runs the gateway.
 
 Proxy authentication rather than source address, because the credential names
 the session independently of Docker's network addressing.

@@ -14,8 +14,8 @@ The adversary is not another customer — it is the agent itself, behaving badly
 
 - **Python 3.9+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
-- **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy.
-- **Linux or macOS.** On Windows, install inside a WSL2 distribution — see [Windows](docs/user/users.md#windows).
+- **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy. On macOS and Windows, Docker Desktop is the tested path.
+- **Linux or macOS.** On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](docs/user/users.md#windows).
 - **A model to talk to** — an Anthropic or OpenAI API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
 The agent runtime itself imports only the standard library, which is why its container image has no `pip install` step. The dependencies above belong to the processes that stay on your machine.
@@ -23,36 +23,37 @@ The agent runtime itself imports only the standard library, which is why its con
 ## Install
 
 ```bash
-pip install -e .        # provides a `semagentic` command
+pip install semagentic
 ```
+Credential setup is described in the [user guide](docs/user/users.md#api-keys).
 
-Or install just the dependencies and run from the source tree:
+### Development from source
+
+Until a PyPI release is available, or when contributing, clone the repository
+and install it in editable mode:
 
 ```bash
-pip install -r requirements.txt
-python -m semagentic
+git clone <repository URL>
+cd semagentic
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-Build the two images once, for the default backend — the agent runtime, and the
-egress proxy that decides what an agent may reach:
+The source checkout contains the Dockerfiles required to build the development
+images:
 
 ```bash
 docker build -t semagentic/runtime:dev .
 docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 ```
 
-API keys are read from the OS keychain — never from config files, `.env` files, or environment variables. To put them there, copy `.secrets.local.example` to `.secrets.local`, fill in the keys you have, and import them:
-
-```bash
-python tools/import_secrets_to_os_keychain.py --dry-run   # preview
-python tools/import_secrets_to_os_keychain.py             # write
-```
-
-Then clear the values out of `.secrets.local`; nothing reads that file again. See [API keys](docs/user/users.md#api-keys) and [Where secrets are stored](docs/user/users.md#where-secrets-are-stored) for the per-platform details, including the passphrase prompt on Linux.
+`requirements.txt` mirrors the runtime dependencies in `pyproject.toml`. Use
+`python -m pip install -r requirements.txt` only when running directly from a
+source checkout without installing the package. See the [user guide](docs/user/users.md)
+for source keychain setup and platform details.
 
 ## Usage
-
-Start the supervisor and open the URL it prints:
 
 ```bash
 python -m semagentic

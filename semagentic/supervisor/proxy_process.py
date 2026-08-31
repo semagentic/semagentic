@@ -27,6 +27,7 @@ belong to somebody else.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -35,6 +36,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
 
 from ..home import semagentic_home
 from ..runtime.errors import EigenError
@@ -171,6 +173,25 @@ class EgressProxy:
         entries = [str(a) for a in (allowlist or [])]
         self._rewrite(lambda state: state.__setitem__("allow", entries))
 
+    def allow_provider_url(self, url: str) -> None:
+        """Allow one configured non-loopback model endpoint for this install."""
+        if not self.managed:
+            return
+        host = (urlsplit(url).hostname or "").lower()
+        if not host or host == "localhost":
+            return
+        try:
+            if ipaddress.ip_address(host).is_loopback:
+                return
+        except ValueError:
+            pass
+
+        def add(state):
+            if host not in state["allow"]:
+                state["allow"].append(host)
+
+        self._rewrite(add)
+
     def register_session(self, session_id: str, token: str, node: str = "") -> None:
         """Let one session use the managed proxy under the install policy.
 
@@ -204,6 +225,12 @@ class EgressProxy:
             return self.url
         host = f"{PROXY_ALIAS}:{PROXY_PORT}"
         return f"http://{session_id}:{token}@{host}"
+
+    def gateway_proxy_url(self, session_id: str, token: str) -> str:
+        """What the host-side gateway uses for this session's egress."""
+        if not self.managed:
+            return self.url
+        return f"http://{session_id}:{token}@127.0.0.1:{PROXY_PORT}"
 
     # -- one session's network --------------------------------------------
 

@@ -18,10 +18,12 @@ as it did before there was one.
 
 from __future__ import annotations
 
+import ipaddress
 import threading
 import urllib.request
 from contextlib import contextmanager
 from typing import Optional
+from urllib.parse import urlsplit
 
 _local = threading.local()
 
@@ -41,10 +43,22 @@ def current_proxy() -> Optional[str]:
     return getattr(_local, "proxy", None)
 
 
-def opener() -> urllib.request.OpenerDirector:
+def _is_loopback_url(url: str) -> bool:
+    host = urlsplit(url).hostname
+    if host is None:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def opener(url: str = "") -> urllib.request.OpenerDirector:
     """An opener bound to the caller this thread is serving."""
     proxy = current_proxy()
-    if not proxy:
+    if not proxy or _is_loopback_url(url):
         # Explicitly no proxy, rather than urllib's default of reading the
         # environment. A gateway that fell back to a variable in its own
         # environment would egress as itself, which is the thing this module
@@ -57,4 +71,4 @@ def opener() -> urllib.request.OpenerDirector:
 
 def urlopen(req, timeout: float = 60.0):
     """``urllib.request.urlopen``, as the caller this thread is serving."""
-    return opener().open(req, timeout=timeout)
+    return opener(req.full_url).open(req, timeout=timeout)

@@ -20,12 +20,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest  # noqa: E402
 
 from semagentic.egress import (  # noqa: E402
+    KNOWN_EGRESS_HOSTS,
+    effective_allowlist,
     host_allowed,
     host_matches,
     install_allowlist,
 )
 from semagentic.proxy import session_acl, session_auth  # noqa: E402
 from semagentic.proxy.sessions import SessionFile  # noqa: E402
+from semagentic.supervisor.proxy_process import EgressProxy, sessions_path  # noqa: E402
 
 
 # -- the matcher the managed proxy uses -------------------------------------
@@ -59,6 +62,41 @@ def test_install_allowlist_comes_from_the_proxy_setting(monkeypatch):
     monkeypatch.setenv("EGRESS_PROXY_ALLOWLIST", "API.Example.com, *.wikipedia.org")
 
     assert install_allowlist() == ["api.example.com", "*.wikipedia.org"]
+
+
+def test_effective_allowlist_keeps_known_hosts_and_adds_user_entries():
+    allowed = effective_allowlist(["docs.example.com", "api.openai.com"])
+
+    assert set(KNOWN_EGRESS_HOSTS).issubset(allowed)
+    assert allowed.count("api.openai.com") == 1
+    assert "docs.example.com" in allowed
+
+
+def test_gateway_and_sandbox_reach_a_managed_proxy_at_their_own_addresses():
+    proxy = EgressProxy(url="")
+
+    assert proxy.proxy_url("sid", "token") == "http://sid:token@semagentic-proxy:3128"
+    assert proxy.gateway_proxy_url("sid", "token") == "http://sid:token@127.0.0.1:3128"
+
+
+def test_an_org_proxy_has_one_address_for_gateway_and_sandbox():
+    proxy = EgressProxy(url="http://proxy.example:8080")
+
+    assert proxy.proxy_url("sid", "token") == "http://proxy.example:8080"
+    assert proxy.gateway_proxy_url("sid", "token") == "http://proxy.example:8080"
+
+
+def test_a_configured_provider_host_is_added_but_loopback_is_not(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEMAGENTIC_HOME", str(tmp_path))
+    proxy = EgressProxy(url="")
+    proxy.set_allowlist(["api.openai.com"])
+    proxy.allow_provider_url("https://models.example.com/v1")
+    proxy.allow_provider_url("http://localhost:8000/v1")
+    proxy.allow_provider_url("http://127.0.0.1:8000/v1")
+    proxy.allow_provider_url("http://[::1]:8000/v1")
+
+    allowed = json.loads(sessions_path().read_text(encoding="utf-8"))["allow"]
+    assert allowed == ["api.openai.com", "models.example.com"]
 
 
 # -- the file squid's helpers read ------------------------------------------

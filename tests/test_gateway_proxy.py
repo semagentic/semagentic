@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
 
-from semagentic.gateway.request_preparer import GatewayRequestPreparer  # noqa: E402
+from semagentic.gateway.request_preparer import GatewayRequest  # noqa: E402
 from semagentic.gateway import worker as worker_mod  # noqa: E402
 from semagentic.runtime import gateway_link  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
@@ -27,7 +27,7 @@ from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 
 
 def test_injects_provider_auth_header_for_matching_hosts():
-    preparer = GatewayRequestPreparer(
+    preparer = GatewayRequest(
         provider_headers={"api.anthropic.com": {"x-api-key": "anthropic-key"}},
     )
 
@@ -39,7 +39,7 @@ def test_injects_provider_auth_header_for_matching_hosts():
 
 
 def test_supports_wildcard_entries_for_provider_headers():
-    preparer = GatewayRequestPreparer(provider_headers={"*.example.com": {"x-api-key": "key"}})
+    preparer = GatewayRequest(provider_headers={"*.example.com": {"x-api-key": "key"}})
 
     prepared = preparer.prepare("https://foo.example.com/resource")
 

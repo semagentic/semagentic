@@ -54,7 +54,7 @@ from ..runtime.errors import (
     EigenError,
     PeerGoneError,
 )
-from ..egress import install_allowlist
+from ..egress import effective_allowlist, install_allowlist
 from .backends import (
     SandboxBackend,
     CONTAINER,
@@ -113,7 +113,7 @@ def start_proxy(proxy: Optional[EgressProxy], gateway: GatewayProcess, rid: int 
     if proxy is None or not proxy.managed:
         return
     host, port = gateway.get_endpoint(rid)
-    proxy.start(host, port, allowlist=install_allowlist())
+    proxy.start(host, port, allowlist=effective_allowlist(install_allowlist()))
 
 
 
