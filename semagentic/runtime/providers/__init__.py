@@ -145,6 +145,11 @@ class StreamRequest:
     # allowed thinking and set it to none would be two answers to one question.
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
+    # How long to wait for the *next* chunk of a streamed response, not for the
+    # whole of one. A turn that runs for ten minutes while tokens keep arriving
+    # is healthy; one that goes quiet for two is not, and the difference is only
+    # expressible against a stream that arrives in pieces.
+    chunk_timeout: Optional[float] = None
 
 
 class Provider:

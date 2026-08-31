@@ -1,0 +1,30 @@
+# The egress proxy: squid, plus the two helpers that answer for it.
+#
+# Squid enforces and Python decides. The helpers are handed a session id and a
+# destination and answer OK or ERR out of a file the supervisor writes, which is
+# what lets the install allowlist use Semagentic's host syntax and keeps
+# `squid -k reconfigure` out of the node start path.
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends squid python3 \
+ && rm -rf /var/lib/apt/lists/*
+
+# The helpers import `semagentic.egress`, the matcher for proxy policy, so
+# the package root is on the path rather than the scripts being copied flat.
+ENV PYTHONPATH=/opt/semagentic
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+COPY semagentic/__init__.py /opt/semagentic/semagentic/__init__.py
+COPY semagentic/egress.py   /opt/semagentic/semagentic/egress.py
+COPY semagentic/proxy/      /opt/semagentic/semagentic/proxy/
+
+# Squid runs as the uid that invoked the supervisor, not as root and not as the
+# `proxy` user the package expects, so the directories it writes have to be
+# reachable by any uid. The log directory is bind-mounted over at run time.
+RUN mkdir -p /var/log/squid /var/spool/squid /etc/squid \
+ && chmod 0777 /var/log/squid /var/spool/squid
+
+EXPOSE 3128
+CMD ["squid", "-N", "-f", "/etc/squid/squid.conf"]

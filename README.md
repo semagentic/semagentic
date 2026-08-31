@@ -14,7 +14,7 @@ The adversary is not another customer — it is the agent itself, behaving badly
 
 - **Python 3.9+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
-- **Docker**, or another Docker-compatible CLI, for the default `container` runtime backend. `--backend subprocess` needs none.
+- **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy.
 - **Linux or macOS.** On Windows, install inside a WSL2 distribution — see [Windows](docs/user/users.md#windows).
 - **A model to talk to** — an Anthropic or OpenAI API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
@@ -33,10 +33,12 @@ pip install -r requirements.txt
 python -m semagentic
 ```
 
-Build the agent runtime image once, for the default backend:
+Build the two images once, for the default backend — the agent runtime, and the
+egress proxy that decides what an agent may reach:
 
 ```bash
 docker build -t semagentic/runtime:dev .
+docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 ```
 
 API keys are read from the OS keychain — never from config files, `.env` files, or environment variables. To put them there, copy `.secrets.local.example` to `.secrets.local`, fill in the keys you have, and import them:

@@ -1,19 +1,10 @@
-"""How a runtime process gets started.
-
-The backend above this decides *what* to say to a runtime; a launcher decides
-*where* that runtime runs. Both forms hand back a process with stdin, stdout
-and stderr, so the protocol above is identical whether the runtime is a child
-python process on this machine or a container — which is the whole point of the
-seam, and why containerizing is meant to be a change of launcher rather than a
-change of backend.
-"""
+"""How the containerized runtime process gets started."""
 
 from __future__ import annotations
 
 import os
 import re
 import subprocess
-import sys
 from abc import ABC, abstractmethod
 from dataclasses import replace
 from typing import List, Optional, Tuple
@@ -37,6 +28,11 @@ _HOST_ALIAS = "host.docker.internal"
 
 _DEFAULT_IMAGE = "semagentic/runtime:dev"
 
+# What marks a container or a network as this session's, so a supervisor that
+# crashed can find what it orphaned and remove it on the next start (§3.6).
+# Shared with the egress proxy, which labels a session's network with it.
+SESSION_LABEL = "semagentic.session"
+
 # The dev override: bind a working tree over the source baked into the image so
 # a runtime edit is testable without a rebuild. Named here so the settings
 # layer can recognize it and clear it when no file asks for it.
@@ -48,18 +44,30 @@ class Launcher(ABC):
     """Starts and stops the process a runtime runs in."""
 
     @abstractmethod
-    def spawn(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
-        """Start a runtime and return the process serving it over stdio."""
+    def spawn(
+        self,
+        cfg: AgentConfig,
+        endpoint: GatewayEndpoint,
+        network: Optional[str] = None,
+    ) -> subprocess.Popen:
+        """Start a runtime and return the process serving it over stdio.
+
+        ``network`` is the session's own network when the egress proxy is one
+        this install runs, and ``None`` when the install points at an org's
+        proxy. It decides how the runtime reaches the gateway.
+        """
         raise NotImplementedError
 
     def as_seen_by_runtime(
-        self, cfg: AgentConfig, endpoint: GatewayEndpoint
+        self,
+        cfg: AgentConfig,
+        endpoint: GatewayEndpoint,
+        network: Optional[str] = None,
     ) -> Tuple[AgentConfig, GatewayEndpoint]:
         """Adjust the workspace path and gateway address for where the runtime runs.
 
-        A runtime on this machine can use both as they are. One in a container
-        sees a different workspace path and needs a different gateway address,
-        so the container launcher overrides this.
+        The container sees a different workspace path and sometimes needs a
+        different gateway address, so the container launcher overrides this.
         """
         return cfg, endpoint
 
@@ -81,57 +89,20 @@ class Launcher(ABC):
                 pass
 
 
-class LocalProcessLauncher(Launcher):
-    """A runtime as a child python process on this machine.
-
-    No isolation: the process runs with the user's own privileges, held to the
-    agent's workspace by the path guard inside it and nothing more. What it
-    buys is the process boundary — the runtime holds no secret and reaches the
-    gateway only over a socket it must present a token to — and a runtime
-    driven exactly as a containerized one will be.
-    """
-
-    def __init__(self, command: Optional[List[str]] = None):
-        self.command = command or [sys.executable, "-m", "semagentic.runtime", "--stdio"]
-
-    def spawn(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
-        # The working directory is not this process's cwd. The runtime is told
-        # its workspace in the config and roots ``WorkspacePath`` there, so cwd
-        # is free to stay where the package can be imported from — which in a
-        # source tree is the only place it can.
-        try:
-            return subprocess.Popen(
-                self.command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                # Captured, not inherited: this is the runtime's log channel,
-                # and its parent is the only process that writes the log.
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                # setsid, so a terminal's Ctrl-C reaches the supervisor and not
-                # this process. When it stops is the supervisor's to sequence.
-                start_new_session=True,
-            )
-        except OSError as e:
-            raise EigenError(f"failed to start the agent runtime: {e}")
-
-
 def _container_name(session_id: str) -> str:
     """A name the launcher can later hand to ``docker stop``."""
     return "semagentic-" + (_UNSAFE_NAME.sub("-", session_id)[:48] or "session")
 
 
-def _no_docker(docker: str) -> EigenError:
-    """The error for a machine that has no container runtime installed.
+def container_cli() -> str:
+    """The container command this install drives, ``docker`` unless told otherwise."""
+    return os.environ.get("CONTAINER_CLI", "docker")
 
-    Names the way forward, because the architecture treats the container as an
-    upgrade tier rather than a requirement (§1.4): the subprocess backend still
-    gives the process boundary and needs nothing installed.
-    """
+
+def no_docker(docker: str) -> EigenError:
+    """The error for a machine that has no container runtime installed."""
     return EigenError(
-        f"'{docker}' is not installed, so the container backend cannot start. "
-        "Use --backend subprocess to run without one."
+        f"'{docker}' is not installed. Install Docker or another container runtime to run the agent."
     )
 
 
@@ -162,23 +133,36 @@ class ContainerLauncher(Launcher):
         source: Optional[str] = None,
     ):
         self.image = image or os.environ.get("AGENT_RUNTIME_IMAGE", _DEFAULT_IMAGE)
-        self.docker = docker or os.environ.get("CONTAINER_CLI", "docker")
+        self.docker = docker or container_cli()
         self.source = source if source is not None else os.environ.get(RUNTIME_SOURCE_ENV)
         self._name: Optional[str] = None
 
     # -- what the runtime is told ------------------------------------------
 
     def as_seen_by_runtime(
-        self, cfg: AgentConfig, endpoint: GatewayEndpoint
+        self,
+        cfg: AgentConfig,
+        endpoint: GatewayEndpoint,
+        network: Optional[str] = None,
     ) -> Tuple[AgentConfig, GatewayEndpoint]:
-        return (
-            replace(cfg, working_dir=_WORKSPACE),
-            replace(endpoint, host=_HOST_ALIAS),
-        )
+        cfg = replace(cfg, working_dir=_WORKSPACE)
+        if network is not None:
+            # The gateway's address is left as it is. On a session network the
+            # runtime never resolves or routes to it: it hands that address to
+            # the proxy in a CONNECT, and the proxy is what reaches it. Naming
+            # the container's own alias for this machine here would be naming a
+            # route the sandbox does not have.
+            return cfg, endpoint
+        return cfg, replace(endpoint, host=_HOST_ALIAS)
 
     # -- lifecycle ---------------------------------------------------------
 
-    def spawn(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> subprocess.Popen:
+    def spawn(
+        self,
+        cfg: AgentConfig,
+        endpoint: GatewayEndpoint,
+        network: Optional[str] = None,
+    ) -> subprocess.Popen:
         self._require_image()
         # stop() needs the container's name, so keep it here. _argv computes
         # the same name from the session id rather than reading this attribute,
@@ -186,7 +170,11 @@ class ContainerLauncher(Launcher):
         self._name = _container_name(endpoint.session_id)
         try:
             return subprocess.Popen(
-                self._argv(cfg, endpoint),
+                self._argv(cfg, endpoint, network),
+                # The proxy address reaches the container through docker's own
+                # environment, not through argv, so the credential in it stays
+                # out of `ps` and out of `docker inspect`'s command.
+                env=_with_proxy(os.environ, endpoint.proxy),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -222,7 +210,12 @@ class ContainerLauncher(Launcher):
 
     # -- assembly ----------------------------------------------------------
 
-    def _argv(self, cfg: AgentConfig, endpoint: GatewayEndpoint) -> List[str]:
+    def _argv(
+        self,
+        cfg: AgentConfig,
+        endpoint: GatewayEndpoint,
+        network: Optional[str] = None,
+    ) -> List[str]:
         argv = [
             self.docker, "run",
             "-i",                       # never -t: TTY framing corrupts JSONL
@@ -230,8 +223,7 @@ class ContainerLauncher(Launcher):
             "--name", _container_name(endpoint.session_id),
             # The label lets a supervisor that crashed find the containers it
             # orphaned and remove them the next time it starts (§3.6).
-            "--label", f"semagentic.session={endpoint.session_id}",
-            "--add-host", f"{_HOST_ALIAS}:host-gateway",
+            "--label", f"{SESSION_LABEL}={endpoint.session_id}",
             "--read-only",
             "--tmpfs", "/tmp",
             "--cap-drop", "ALL",
@@ -241,6 +233,25 @@ class ContainerLauncher(Launcher):
             "-v", f"{os.path.abspath(cfg.working_dir)}:{_WORKSPACE}",
             "-w", _APP,
         ]
+
+        if network is not None:
+            # This session's own network, and nothing else on it but the proxy.
+            # Internal, so there is no route off it: the sandbox reaches the
+            # internet and the tool gateway alike by asking the proxy, which is
+            # what puts both in one place to be allowed, refused and logged.
+            argv += ["--network", network]
+        else:
+            # No session network, so the runtime reaches the gateway directly
+            # and needs a name for this machine to reach it by.
+            argv += ["--add-host", f"{_HOST_ALIAS}:host-gateway"]
+
+        # Named without values, so docker copies them from this process's own
+        # environment. The credential in the proxy address is a per-run secret;
+        # written as `-e NAME=value` it would sit in `ps` output and in
+        # `docker inspect`'s command for as long as the node ran.
+        if endpoint.proxy:
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+                argv += ["-e", name]
 
         user = _invoking_user()
         if user is not None:
@@ -267,7 +278,7 @@ class ContainerLauncher(Launcher):
                 timeout=30,
             )
         except FileNotFoundError:
-            raise _no_docker(self.docker)
+            raise no_docker(self.docker)
         except (OSError, subprocess.SubprocessError) as e:
             raise EigenError(f"could not ask {self.docker} about the runtime image: {e}")
 
@@ -276,6 +287,23 @@ class ContainerLauncher(Launcher):
                 f"the agent runtime image '{self.image}' is not built. "
                 f"Build it with: {self.docker} build -t {self.image} ."
             )
+
+
+def _with_proxy(env, proxy: str) -> dict:
+    """``env`` with the proxy variables set, or cleared when there is no proxy.
+
+    Cleared rather than left alone: a variable still standing is one this
+    process inherited from a shell, and a runtime that egressed through
+    somewhere the supervisor did not choose would be outside the only record of
+    what it reached.
+    """
+    out = dict(env)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        if proxy:
+            out[name] = proxy
+        else:
+            out.pop(name, None)
+    return out
 
 
 def _invoking_user() -> Optional[str]:
@@ -307,7 +335,7 @@ def docker_host_address(docker: str = "docker") -> str:
             timeout=30,
         )
     except FileNotFoundError:
-        raise _no_docker(docker)
+        raise no_docker(docker)
     except (OSError, subprocess.SubprocessError) as e:
         raise EigenError(f"could not ask {docker} for the bridge network address: {e}")
 
@@ -316,6 +344,6 @@ def docker_host_address(docker: str = "docker") -> str:
         raise EigenError(
             f"{docker} did not report an address for the bridge network, so the "
             "gateway has no address a container could reach. Is the daemon running? "
-            "Use --backend subprocess to run without one."
+            "Install Docker or another container runtime to run the agent."
         )
     return address

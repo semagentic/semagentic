@@ -25,7 +25,7 @@ grant with it and revokes that on the way out, and nothing more.
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig
 from ..graph.spec import NodeKind, NodeSpec, load_node
@@ -93,6 +93,7 @@ class Session:
         gateway: Optional[GatewayProcess] = None,
         backend_factory: Optional[Callable[[], SandboxBackend]] = None,
         graph_path: Optional[str] = None,
+        proxy=None,
     ):
         self.backend = backend
         # How a graph run gets a backend per node. A backend hosts one session,
@@ -106,7 +107,14 @@ class Session:
         # seam is given the same value, to answer the verbs about the files.
         self.graph_path = graph_path
         self.gateway = gateway or GatewayProcess()
+        # The other enforcer, when this install runs one. ``None`` leaves every
+        # sandbox on the arrangement that predates it: no session network, and
+        # no proxy address in its environment.
+        self.proxy = proxy
         self.session_id: Optional[str] = None
+        # This session's credential for the proxy, which is not the one it
+        # presents to the gateway.
+        self._proxy_token: Optional[str] = None
         # Which node this session is for, when there is one. A graph run has no
         # single answer to this and does not set it: every node it starts
         # carries its own name on every event it sends.
@@ -224,17 +232,36 @@ class Session:
         self.node_name = spec.name
         session_id = mint_session_id()
         token = mint_session_token()
-        self.gateway.register_session(session_id, token, rid)
+        proxy_token = mint_session_token()
+        gateway_proxy = (
+            self.proxy.proxy_url(session_id, proxy_token)
+            if self.proxy is not None
+            else ""
+        )
+        self.gateway.register_session(session_id, token, rid, proxy=gateway_proxy)
         self.session_id = session_id
+        self._proxy_token = proxy_token
+        network = None
         try:
+            if self.proxy is not None:
+                self.proxy.register_session(session_id, proxy_token, node=spec.name)
+                # Allocate a session network for the containerized runtime.
+                network = self.proxy.network_for(session_id)
             # Where the gateway listens and which session this is: the two
             # halves only the supervisor knows. Handed over as coordinates so
             # the backend can connect, pass them down a pipe, or put them in a
             # container's environment, depending on where its runtime lives.
             host, port = self.gateway.get_endpoint(rid)
-            endpoint = GatewayEndpoint(host, port, session_id, token)
+            proxy_url = (
+                self.proxy.proxy_url(session_id, proxy_token)
+                if self.proxy is not None
+                else ""
+            )
+            endpoint = GatewayEndpoint(
+                host, port, session_id, token, proxy=proxy_url, tunnel=network is not None
+            )
             self.backend.start_session(
-                cfg, lambda _rid, n, i: approver(_rid, n, i), endpoint, rid
+                cfg, lambda _rid, n, i: approver(_rid, n, i), endpoint, rid, network
             )
         except Exception:
             # A session that never started must leave nothing behind: no live
@@ -293,6 +320,7 @@ class Session:
             send=send,
             approver=approver,
             max_parallel=max_parallel,
+            proxy=self.proxy,
         )
         return runner.run(rid, seeds)
 
@@ -310,6 +338,7 @@ class Session:
 
     def _end_session(self, rid: int) -> None:
         session_id, self.session_id = self.session_id, None
+        self._proxy_token = None
         if session_id is None:
             return
         try:
@@ -317,6 +346,12 @@ class Session:
         except Exception:
             # Teardown is best-effort and must never mask the root failure.
             pass
+        if self.proxy is not None:
+            try:
+                self.proxy.end_session(session_id)
+                self.proxy.release_network(session_id)
+            except Exception:
+                pass
 
     def teardown(self, rid: Optional[int]) -> None:
         try:

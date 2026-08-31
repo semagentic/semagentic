@@ -43,7 +43,8 @@ from ..secrets import (
 )
 from . import default as gateway_default
 from .bind import resolve_bind_host
-from .proxy import GatewayProxy
+from .egress_opener import egress_as, urlopen as egress_urlopen
+from .request_preparer import GatewayRequest
 
 
 # Who is on the other end of each channel, and the labels ``logger`` uses for
@@ -55,7 +56,7 @@ _AGENT = "agent"
 # What the socket will answer to. Everything else — registering a session,
 # ending one, stopping this process — is the supervisor's, and reaches this
 # process only over the pipe it owns.
-_TOOL_METHODS = {"describe", "invoke", "proxy_http"}
+_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream"}
 
 
 def _emit(payload: dict, peer: str, writer: Optional[IO[str]] = None) -> None:
@@ -70,10 +71,7 @@ def _emit(payload: dict, peer: str, writer: Optional[IO[str]] = None) -> None:
     out.flush()
 
 
-def _build_gateway_proxy() -> GatewayProxy:
-    allowlist = set(os.environ.get("GATEWAY_EGRESS_ALLOWLIST", "").split(","))
-    allowlist = {item.strip().lower() for item in allowlist if item.strip()}
-
+def _build_gateway_request() -> GatewayRequest:
     provider_headers = {}
     anthropic_key = get_secret(secret_name_from_env("ANTHROPIC_API_KEY")) or ""
     if anthropic_key:
@@ -83,7 +81,7 @@ def _build_gateway_proxy() -> GatewayProxy:
     if openai_key:
         provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
 
-    return GatewayProxy(allowlist=allowlist or None, provider_headers=provider_headers)
+    return GatewayRequest(provider_headers=provider_headers)
 
 
 def _describe(registry: ToolRegistry) -> list[dict]:
@@ -117,6 +115,22 @@ def _describe(registry: ToolRegistry) -> list[dict]:
 
 
 def _handle_http_request(payload: dict) -> dict:
+    """One request, answered whole. What a caller wanting a document uses."""
+    req, timeout, url = _open_upstream(payload)
+
+    try:
+        with egress_urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            return {"ok": True, "headers": dict(resp.headers.items()), "body": raw.decode("utf-8", "replace")}
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
+        raise ProviderError(f"HTTP {e.code} from {url}: {detail[:2000]}") from e
+    except urllib.error.URLError as e:
+        raise ProviderError(f"cannot reach {url}: {e.reason}") from e
+
+
+def _open_upstream(payload: dict):
+    """The parts of an outbound request both the buffered and streamed paths need."""
     method = payload.get("method")
     url = payload.get("url")
     headers = payload.get("headers") or {}
@@ -128,28 +142,63 @@ def _handle_http_request(payload: dict) -> dict:
     if method not in ("GET", "POST"):
         raise ProviderError(f"unsupported method: {method}")
 
-    proxy = _build_gateway_proxy()
-    decision = proxy.enforce(url, headers=headers)
-    if not decision.allowed:
-        raise ProviderError(f"egress proxy blocked {url}: {decision.reason}")
+    gateway_request = _build_gateway_request()
+    prepared = gateway_request.prepare(url, headers=headers)
+    if not prepared.valid:
+        raise ProviderError(f"invalid outbound URL {url}: {prepared.reason}")
 
-    effective_headers = dict(decision.headers)
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    for k, v in effective_headers.items():
+    for k, v in prepared.headers.items():
         req.add_header(k, v)
+    return req, timeout, url
 
+
+def _stream_http_request(payload: dict, rid, writer: IO[str]) -> None:
+    """Proxy one response to the runtime as it arrives, a line at a time.
+
+    The buffered path reads the whole body before it answers, which for a model
+    that streams means every token of a turn lands on the runtime at once, when
+    the turn is already over. This one writes a frame per line as the line is
+    read, so a token reaches the agent loop — and the page watching it — while
+    the model is still producing the next.
+
+    Lines rather than byte blocks. Both formats this carries are line-oriented
+    (server-sent events, and Ollama's newline-delimited JSON), and a block
+    boundary can fall inside a UTF-8 sequence, which would corrupt a character
+    for no gain.
+
+    Failure has two shapes here, and they are not the same to the caller. Before
+    the first chunk nothing has been promised, so it is an ordinary error frame.
+    After one, the runtime is already consuming a stream, so the terminal frame
+    carries the failure instead — the stream is always closed by exactly one
+    frame saying how it ended.
+    """
+    req, timeout, url = _open_upstream(payload)
+    started = False
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-            return {"ok": True, "headers": dict(resp.headers.items()), "body": raw.decode("utf-8", "replace")}
+        with egress_urlopen(req, timeout=timeout) as resp:
+            headers = dict(resp.headers.items())
+            for raw in resp:
+                started = True
+                _emit({"rid": rid, "chunk": raw.decode("utf-8", "replace")}, _AGENT, writer)
+            _emit({"rid": rid, "ok": True, "done": True, "headers": headers}, _AGENT, writer)
+            return
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
-        raise ProviderError(f"HTTP {e.code} from {url}: {detail[:2000]}") from e
+        error = f"HTTP {e.code} from {url}: {detail[:2000]}"
     except urllib.error.URLError as e:
-        raise ProviderError(f"cannot reach {url}: {e.reason}") from e
+        error = f"cannot reach {url}: {e.reason}"
+    # Anything else is left to the fatal boundary in _serve_tool_frame. The
+    # frame it emits carries no chunk, so a runtime part-way through this stream
+    # reads it as the one that ends it, which is what the drain is looking for.
+
+    if started:
+        _emit({"rid": rid, "ok": False, "done": True, "error": error}, _AGENT, writer)
+    else:
+        raise ProviderError(error)
 
 
 class _Sessions:
@@ -198,28 +247,39 @@ class _Sessions:
 
     def __init__(self):
         self._tokens: Dict[str, str] = {}
+        # Each session's own proxy address, so a request made for it goes out
+        # as it rather than as this process. Held here because this is already
+        # the place that knows which session a frame belongs to.
+        self._proxies: Dict[str, str] = {}
         # The pipe and every socket connection touch this from their own
         # threads, and a half-applied registration would authorize the wrong
         # caller.
         self._lock = threading.Lock()
 
-    def register(self, session_id, token) -> None:
+    def register(self, session_id, token, proxy: str = "") -> None:
         if not isinstance(session_id, str) or not session_id:
             raise GatewaySessionError("register_session requires a session id")
         if not isinstance(token, str) or not token:
             raise GatewaySessionError("register_session requires a token")
         with self._lock:
             self._tokens[session_id] = token
+            self._proxies[session_id] = proxy if isinstance(proxy, str) else ""
 
     def end(self, session_id) -> None:
         with self._lock:
             if not isinstance(session_id, str) or session_id not in self._tokens:
                 raise GatewaySessionError("end_session for a session that is not registered")
             del self._tokens[session_id]
+            self._proxies.pop(session_id, None)
 
     def live(self) -> int:
         with self._lock:
             return len(self._tokens)
+
+    def proxy_for(self, session_id) -> str:
+        """The egress address to make this session's requests through."""
+        with self._lock:
+            return self._proxies.get(session_id, "") or ""
 
     def authorize(self, req: dict) -> None:
         """Raise unless this frame carries a live session's own token.
@@ -273,14 +333,27 @@ def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[st
         _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
         return
 
+    # Everything below this line egresses as the session that asked, not as
+    # this process. One connection is served on one thread, so the binding
+    # covers the whole of this frame's handling and nothing else's.
+    with egress_as(sessions.proxy_for(req.get("session_id"))):
+        _serve_tool_frame(registry, req, rid, method, writer)
+
+
+def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str]) -> None:
+    """The work of one authorized frame, with its caller's egress in force."""
+
     if method == "describe":
         _emit({"rid": rid, "ok": True, "tools": _describe(registry)}, _AGENT, writer)
         return
 
-    if method == "proxy_http":
+    if method in ("proxy_http", "proxy_http_stream"):
         try:
-            result = _handle_http_request(req.get("payload", {}))
-            _emit({"rid": rid, "ok": True, **result}, _AGENT, writer)
+            if method == "proxy_http_stream":
+                _stream_http_request(req.get("payload", {}), rid, writer)
+            else:
+                result = _handle_http_request(req.get("payload", {}))
+                _emit({"rid": rid, "ok": True, **result}, _AGENT, writer)
         except EigenError as e:
             if e.recoverable:
                 _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
@@ -467,7 +540,9 @@ def main() -> int:
 
         if method == "register_session":
             try:
-                sessions.register(req.get("session_id"), req.get("token"))
+                sessions.register(
+                    req.get("session_id"), req.get("token"), req.get("proxy") or ""
+                )
                 _emit({"rid": rid, "ok": True, "result": "registered"}, _SUPERVISOR)
             except EigenError as e:
                 _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)

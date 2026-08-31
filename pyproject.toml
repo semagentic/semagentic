@@ -29,6 +29,7 @@ packages = [
 	"semagentic",
 	"semagentic.gateway",
 	"semagentic.graph",
+	"semagentic.proxy",
 	"semagentic.runtime",
 	"semagentic.runtime.providers",
 	"semagentic.runtime.tools",
@@ -42,3 +43,6 @@ packages = [
 # instead of a page. The fonts are in that list because the page is served
 # from loopback and must not need a CDN to finish drawing itself.
 "semagentic.web" = ["*.html", "*.css", "*.js", "*.ico", "*.woff2"]
+# The squid configuration the supervisor renders into ~/.semagentic/proxy/.
+# Not optional either: without it the egress proxy has nothing to start from.
+"semagentic.proxy" = ["*.in"]

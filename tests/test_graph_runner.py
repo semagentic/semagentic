@@ -80,7 +80,7 @@ class ScriptedBackend(SandboxBackend):
         self.node = None
         self.workspace = None
 
-    def start_session(self, cfg, approver, endpoint, rid: int) -> None:
+    def start_session(self, cfg, approver, endpoint, rid: int, network=None) -> None:
         self.workspace = Path(cfg.working_dir)
         self.node = self.workspace.name
         self.recorder.sessions.append((self.node, endpoint.session_id, endpoint.token))
@@ -151,7 +151,7 @@ class FakeGateway:
     def get_endpoint(self, rid: int):
         return ("127.0.0.1", 0)
 
-    def register_session(self, session_id: str, token: str, rid: int) -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         with self.lock:
             self.registered.append(session_id)
             self.live.add(session_id)

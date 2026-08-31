@@ -24,8 +24,10 @@ from __future__ import annotations
 import json
 import socket
 import threading
+from base64 import b64encode
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 from ..logger import log_message
 from .errors import FatalError, GatewayClientError, RequesterError
@@ -41,17 +43,33 @@ class GatewayEndpoint:
     """Everything a runtime needs to reach its gateway, and nothing more.
 
     Passed to a backend rather than a live link, because a runtime in a
-    container cannot be handed an object — it gets these four values over its
-    stdin and builds its own link from them.
+    container cannot be handed an object — it gets these values over its stdin
+    and builds its own link from them.
+
+    ``proxy`` is the egress proxy's address, which the runtime also puts in the
+    environment so that what runs under ``Bash`` uses it. ``tunnel`` says
+    whether it is the only way to this gateway too: true for a sandbox on an
+    internal network, where the proxy is the one address it can reach, and
+    false for a runtime sharing this machine, which connects to the gateway
+    directly and uses the proxy only on its way out. Tunneling the second kind
+    would send it through a container that cannot see this machine's loopback.
     """
 
     host: str
     port: int
     session_id: str
     token: str
+    proxy: str = ""
+    tunnel: bool = False
 
     def link(self) -> "SocketGatewayLink":
-        return SocketGatewayLink(self.host, self.port, self.session_id, self.token)
+        return SocketGatewayLink(
+            self.host,
+            self.port,
+            self.session_id,
+            self.token,
+            proxy=self.proxy if self.tunnel else "",
+        )
 
     def to_wire(self) -> dict:
         return {
@@ -59,6 +77,8 @@ class GatewayEndpoint:
             "port": self.port,
             "session_id": self.session_id,
             "token": self.token,
+            "proxy": self.proxy,
+            "tunnel": self.tunnel,
         }
 
     @classmethod
@@ -68,18 +88,29 @@ class GatewayEndpoint:
             port=int(data.get("port", 0)),
             session_id=str(data.get("session_id", "")),
             token=str(data.get("token", "")),
+            proxy=str(data.get("proxy", "")),
+            tunnel=bool(data.get("tunnel", False)),
         )
 
 
 class SocketGatewayLink(GatewayLink):
     """One connection to the tool gateway, opened on first use."""
 
-    def __init__(self, host: str, port: int, session_id: str, token: str, timeout: float = 300.0):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        session_id: str,
+        token: str,
+        timeout: float = 300.0,
+        proxy: str = "",
+    ):
         self.host = host
         self.port = port
         self._session_id = session_id
         self._token = token
         self._timeout = timeout
+        self._proxy = proxy
         self._sock: Optional[socket.socket] = None
         self._reader = None
         self._writer = None
@@ -93,13 +124,79 @@ class SocketGatewayLink(GatewayLink):
     def _connect(self) -> None:
         if self._sock is not None:
             return
-        try:
-            sock = socket.create_connection((self.host, self.port), timeout=self._timeout)
-        except OSError as e:
-            raise GatewayClientError(f"cannot reach the tool gateway at {self.host}:{self.port}: {e}")
+        if self._proxy:
+            sock = self._tunnel()
+        else:
+            try:
+                sock = socket.create_connection((self.host, self.port), timeout=self._timeout)
+            except OSError as e:
+                raise GatewayClientError(
+                    f"cannot reach the tool gateway at {self.host}:{self.port}: {e}"
+                )
         self._sock = sock
         self._reader = sock.makefile("r", encoding="utf-8")
         self._writer = sock.makefile("w", encoding="utf-8")
+
+    def _tunnel(self) -> socket.socket:
+        """Reach the gateway through the egress proxy, with ``CONNECT``.
+
+        A containerized runtime sits on a network with no route off it but the
+        proxy, so this is not an optimization — it is the only way the link
+        gets made. It is also the point of the arrangement: with no second
+        route, every socket the sandbox opens passes one enforcer and is
+        written to one access log (§1.3), the tool channel included.
+
+        Only the headers are read here, one byte at a time. Reading in blocks
+        would risk pulling the gateway's first bytes out of the kernel buffer
+        and into a string this method throws away, which would present much
+        later as a protocol desync rather than as a read of the wrong length.
+        """
+        parsed = urlparse(self._proxy)
+        host, port = parsed.hostname, parsed.port or 3128
+        if not host:
+            raise GatewayClientError(f"the egress proxy address is not a URL: {self._proxy}")
+
+        try:
+            sock = socket.create_connection((host, port), timeout=self._timeout)
+        except OSError as e:
+            raise GatewayClientError(f"cannot reach the egress proxy at {host}:{port}: {e}")
+
+        target = f"{self.host}:{self.port}"
+        request = [f"CONNECT {target} HTTP/1.1", f"Host: {target}"]
+        if parsed.username is not None:
+            credential = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}"
+            encoded = b64encode(credential.encode("utf-8")).decode("ascii")
+            request.append(f"Proxy-Authorization: Basic {encoded}")
+        request.append("\r\n")
+
+        try:
+            sock.sendall("\r\n".join(request).encode("utf-8"))
+            head = self._read_head(sock)
+        except OSError as e:
+            sock.close()
+            raise GatewayClientError(f"the egress proxy did not complete the tunnel: {e}")
+
+        status = head.split("\r\n", 1)[0]
+        if " 200 " not in f" {status} ":
+            sock.close()
+            # The proxy's own refusal, not the gateway's: a session whose run has
+            # ended is refused here, and says so, rather than timing out.
+            raise GatewayClientError(
+                f"the egress proxy refused a tunnel to the tool gateway: {status.strip()}"
+            )
+        return sock
+
+    def _read_head(self, sock: socket.socket) -> str:
+        """Read up to the blank line ending the proxy's response, and no further."""
+        head = b""
+        while b"\r\n\r\n" not in head:
+            byte = sock.recv(1)
+            if not byte:
+                raise OSError("the connection closed before the response was complete")
+            head += byte
+            if len(head) > 8192:
+                raise OSError("the response header did not end")
+        return head.decode("latin-1")
 
     def close(self) -> None:
         """Drop this runtime's connection.
@@ -168,6 +265,98 @@ class SocketGatewayLink(GatewayLink):
             raise RequesterError(str(resp.get("error", "gateway provider proxy failed")))
         return resp.get("headers", {}), resp.get("body", "")
 
+    def http_stream(
+        self,
+        *,
+        method: str,
+        url: str,
+        headers: Dict[str, str],
+        body: Optional[dict] = None,
+        timeout: float = 600.0,
+        chunk_timeout: Optional[float] = None,
+        rid: int,
+    ) -> Iterator[str]:
+        """One outbound request, yielding the response as the gateway reads it.
+
+        The connection carries one exchange at a time and a reply is whatever
+        comes next on it, so a stream is simply the next *N* lines followed by
+        one that ends it. That is why the lock is held across the whole
+        iteration rather than per frame: a second caller writing a request into
+        the middle of this stream would read these chunks as its own answer.
+
+        **The stream is always drained.** A consumer that stops early — an agent
+        loop abandoning a turn — leaves the remaining chunks in the socket, and
+        the next call on this link would read them instead of its own reply.
+        Draining in ``finally`` is what keeps that from becoming a desync
+        diagnosed three calls later, and it is the reason this must not be
+        rewritten as a plain generator over ``_frames``.
+
+        ``chunk_timeout`` bounds the wait for *each* chunk rather than for the
+        whole response, which is the only form of the question that makes sense
+        for a stream: a model still producing tokens is healthy however long the
+        turn runs, and one that has stopped producing them is not.
+        """
+        payload = {
+            "rid": rid,
+            "method": "proxy_http_stream",
+            "payload": {
+                "method": method,
+                "url": url,
+                "headers": headers,
+                "body": body,
+                "timeout": timeout,
+            },
+        }
+
+        self._lock.acquire()
+        drained = False
+        previous: Optional[float] = None
+        try:
+            try:
+                self._connect()
+                if chunk_timeout and self._sock is not None:
+                    previous = self._sock.gettimeout()
+                    self._sock.settimeout(chunk_timeout)
+                self._send(payload)
+            except GatewayClientError as e:
+                raise RequesterError(str(e)) from e
+
+            while True:
+                frame = self._receive()
+                if "chunk" in frame:
+                    yield str(frame.get("chunk", ""))
+                    continue
+                drained = True
+                if not frame.get("ok", False):
+                    if frame.get("fatal") is True:
+                        raise FatalError(str(frame.get("error", "gateway reported a fatal error")))
+                    raise RequesterError(str(frame.get("error", "gateway provider proxy failed")))
+                return
+        finally:
+            if not drained:
+                self._drain(rid)
+            if previous is not None and self._sock is not None:
+                try:
+                    self._sock.settimeout(previous)
+                except OSError:
+                    pass
+            self._lock.release()
+
+    def _drain(self, rid: int) -> None:
+        """Read to the end of an abandoned stream, so the link stays usable.
+
+        A link that cannot be resynchronised is dropped instead. Closing it
+        costs the next call a reconnection; leaving it half-read costs that call
+        somebody else's answer.
+        """
+        try:
+            while True:
+                frame = self._receive()
+                if "chunk" not in frame:
+                    return
+        except (GatewayClientError, OSError):
+            self.close()
+
     # -- wire --------------------------------------------------------------
 
     @staticmethod
@@ -178,26 +367,26 @@ class SocketGatewayLink(GatewayLink):
             raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
         raise GatewayClientError(str(resp.get("error", default)))
 
-    def _call(self, payload: dict) -> dict:
+    def _send(self, payload: dict) -> None:
+        """Write one request. The caller holds the lock and has connected."""
         frame = {**payload, "session_id": self._session_id, "token": self._token}
+        assert self._writer is not None
+        try:
+            log_message(_AGENT, _GATEWAY, frame, "send")
+            self._writer.write(json.dumps(frame, ensure_ascii=True) + "\n")
+            self._writer.flush()
+        except OSError as e:
+            self.close()
+            raise GatewayClientError(f"failed to write gateway request: {e}")
 
-        with self._lock:
-            self._connect()
-            assert self._writer is not None and self._reader is not None
-            try:
-                log_message(_AGENT, _GATEWAY, frame, "send")
-                self._writer.write(json.dumps(frame, ensure_ascii=True) + "\n")
-                self._writer.flush()
-            except OSError as e:
-                self.close()
-                raise GatewayClientError(f"failed to write gateway request: {e}")
-
-            try:
-                line = self._reader.readline()
-            except OSError as e:
-                self.close()
-                raise GatewayClientError(f"failed to read gateway response: {e}")
-
+    def _receive(self) -> dict:
+        """Read the next frame off the link. The caller holds the lock."""
+        assert self._reader is not None
+        try:
+            line = self._reader.readline()
+        except OSError as e:
+            self.close()
+            raise GatewayClientError(f"failed to read gateway response: {e}")
         if not line:
             self.close()
             raise GatewayClientError("the tool gateway closed the connection")
@@ -205,9 +394,15 @@ class SocketGatewayLink(GatewayLink):
             resp = json.loads(line)
         except json.JSONDecodeError:
             raise GatewayClientError("gateway returned invalid JSON")
-
         log_message(_GATEWAY, _AGENT, resp, "receive")
+        return resp
 
-        if resp.get("rid") != frame.get("rid"):
+    def _call(self, payload: dict) -> dict:
+        with self._lock:
+            self._connect()
+            self._send(payload)
+            resp = self._receive()
+
+        if resp.get("rid") != payload.get("rid"):
             raise GatewayClientError("gateway response id mismatch")
         return resp

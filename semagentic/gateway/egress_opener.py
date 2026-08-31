@@ -1,0 +1,60 @@
+"""The opener the gateway makes its outbound requests with.
+
+Everything this process sends on a runtime's behalf goes through the egress
+proxy, and through it *as that runtime* — with the calling session's proxy
+credential rather than one belonging to the gateway. That is what makes the
+proxy's access log name the agent rather than naming this process for everything
+(§7.6).
+
+It is a thread-local because the caller is a property of the frame being served,
+not of this module: one connection is served on one thread (``ToolChannel._serve``),
+so the session that frame carries is the session for the whole of its handling.
+The alternative is threading an opener through every tool's call signature, which
+would put an egress concern in the shape of every tool.
+
+With no proxy configured this hands back a plain opener, and everything behaves
+as it did before there was one.
+"""
+
+from __future__ import annotations
+
+import threading
+import urllib.request
+from contextlib import contextmanager
+from typing import Optional
+
+_local = threading.local()
+
+
+@contextmanager
+def egress_as(proxy: str):
+    """Serve this block's outbound requests as the session that owns ``proxy``."""
+    previous = getattr(_local, "proxy", None)
+    _local.proxy = proxy or None
+    try:
+        yield
+    finally:
+        _local.proxy = previous
+
+
+def current_proxy() -> Optional[str]:
+    return getattr(_local, "proxy", None)
+
+
+def opener() -> urllib.request.OpenerDirector:
+    """An opener bound to the caller this thread is serving."""
+    proxy = current_proxy()
+    if not proxy:
+        # Explicitly no proxy, rather than urllib's default of reading the
+        # environment. A gateway that fell back to a variable in its own
+        # environment would egress as itself, which is the thing this module
+        # exists to stop.
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    )
+
+
+def urlopen(req, timeout: float = 60.0):
+    """``urllib.request.urlopen``, as the caller this thread is serving."""
+    return opener().open(req, timeout=timeout)

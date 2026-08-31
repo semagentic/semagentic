@@ -47,13 +47,30 @@ from semagentic.runtime.errors import (  # noqa: E402
 from semagentic.runtime.gateway_link import GatewayLink  # noqa: E402
 from semagentic.runtime.server import RuntimeServer, SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
-from semagentic.supervisor.backends import ContainerSandboxBackend, LocalSandboxBackend  # noqa: E402
+from semagentic.supervisor.backends import ContainerSandboxBackend  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from support import declare_one_node  # noqa: E402
 
 RUNTIME_PACKAGE = REPO_ROOT / "semagentic" / "runtime"
 
 START_SESSION = '{"rid": 1, "method": "start_session", "params": {"node": "solo", "config": {}}}\n'
+IMAGE = os.environ.get("AGENT_RUNTIME_IMAGE", "semagentic/runtime:dev")
+
+
+def _image_is_built() -> bool:
+    try:
+        done = subprocess.run(
+            ["docker", "image", "inspect", IMAGE], capture_output=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+needs_image = pytest.mark.skipif(
+    not _image_is_built(),
+    reason=f"no {IMAGE} image; build it with: docker build -t {IMAGE} .",
+)
 
 # What must not exist inside the sandbox image. The gateway holds the user's
 # secrets and the supervisor holds the power to create sandboxes. The runtime
@@ -169,7 +186,10 @@ def test_the_runtime_view_of_the_gateway_carries_no_lifecycle():
         for name, value in vars(GatewayLink).items()
         if not name.startswith("_") and callable(value)
     }
-    assert declared == {"describe", "invoke", "http_request"}
+    # ``http_stream`` is the same outbound request as ``http_request`` in the
+    # shape a streaming provider needs. Both are calls; neither is lifecycle,
+    # which is the property this test exists to hold.
+    assert declared == {"describe", "invoke", "http_request", "http_stream"}
 
     for verb in ("close", "start", "stop", "register_session", "end_session"):
         assert not hasattr(GatewayLink, verb), (
@@ -222,7 +242,7 @@ class RecordingGateway:
     def get_endpoint(self, rid: int):
         return ("127.0.0.1", 0)
 
-    def register_session(self, session_id: str, token: str, rid: int) -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         self.events.append("register")
 
     def end_session(self, session_id, rid: int) -> None:
@@ -237,7 +257,7 @@ class RecordingBackend(SandboxBackend):
         self.events = []
         self.start_error = start_error
 
-    def start_session(self, cfg, approver, gateway, rid: int):
+    def start_session(self, cfg, approver, gateway, rid: int, network=None):
         self.events.append("start_session")
         if self.start_error is not None:
             raise self.start_error
@@ -348,6 +368,7 @@ def _supervisor_log(path: Path) -> list[tuple]:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process groups are a POSIX thing")
+@needs_image
 def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     """Ctrl-C must reach the supervisor, and its children must hear it from it.
 
@@ -377,8 +398,7 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     declare_one_node()
 
     supervisor = subprocess.Popen(
-        [sys.executable, "-m", "semagentic.supervisor", "--listen", "127.0.0.1:0",
-         "--backend", "subprocess"],
+        [sys.executable, "-m", "semagentic.supervisor", "--listen", "127.0.0.1:0"],
         stderr=subprocess.PIPE,
         text=True,
         cwd=str(REPO_ROOT),
@@ -559,12 +579,12 @@ def test_every_session_gets_its_own_identity():
 
 # -- the seam itself --------------------------------------------------------
 
-def test_the_backends_and_the_runtime_agree_on_one_verb_set():
-    """The seam the container stage swaps a transport into.
+def test_the_backend_and_the_runtime_agree_on_one_verb_set():
+    """The supervisor/runtime seam has one method set.
 
-    Every backend, and the runtime behind them, speak the same method set. When
-    that stops being true the container backend is no longer a transport change
-    — it is a second implementation of session logic, and the golden transcript
+    The backend and the runtime behind it speak the same method set. When that
+    stops being true the container backend is no longer a transport boundary —
+    it is a second implementation of session logic, and the golden transcript
     stops proving anything about it.
 
     The verbs are the abstract methods specifically. A backend may also carry
@@ -583,20 +603,14 @@ def test_the_backends_and_the_runtime_agree_on_one_verb_set():
         "list_models",
     }
 
-    for owner in (LocalSandboxBackend, ContainerSandboxBackend, RuntimeServer):
+    for owner in (ContainerSandboxBackend, RuntimeServer):
         missing = [v for v in verbs if not callable(getattr(owner, v, None))]
         assert missing == [], f"{owner.__name__} is missing {missing}"
 
-    # Same shape, not just the same names: the container backend has to accept
-    # the gateway it is handed exactly as the local one does.
+    # Same shape, not just the same names: the concrete backend has to satisfy
+    # the abstract contract the supervisor calls.
     for verb in verbs:
         assert (
-            inspect.signature(getattr(LocalSandboxBackend, verb)).parameters.keys()
+            inspect.signature(getattr(SandboxBackend, verb)).parameters.keys()
             == inspect.signature(getattr(ContainerSandboxBackend, verb)).parameters.keys()
-        ), f"backends disagree on the signature of {verb}"
-
-
-def test_the_local_backend_holds_no_session_logic_of_its_own():
-    # Session logic lives in the runtime so the containerized backend inherits
-    # it rather than reimplementing it.
-    assert isinstance(LocalSandboxBackend().runtime, RuntimeServer)
+        ), f"backend contract and implementation disagree on the signature of {verb}"

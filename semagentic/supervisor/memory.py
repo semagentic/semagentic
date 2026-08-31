@@ -20,8 +20,8 @@ Written, and also **unwritten**. A recognized variable the files do not set is
 removed from the environment, so the reader falls back to its compiled default
 rather than to whatever the shell that launched us happened to hold. This is the
 point of the mechanism, not a detail of it: a value inherited from a shell is an
-input nobody declared, and one of these decides whether a node runs in a
-container at all. Only two files may speak — this one, and ``.env.local`` in the
+input nobody declared, and one of these decides how a node starts in its
+container. Only two files may speak — this one, and ``.env.local`` in the
 directory the command was run from, which fills in what this one leaves unset.
 """
 
@@ -36,7 +36,6 @@ from ..gateway.bind import GATEWAY_BIND_ENV
 from ..home import HOME_ENV, semagentic_home  # noqa: F401  (re-exported)
 from ..runtime.errors import EigenError
 from ..startup_env import parse_env_file
-from .backends import BACKEND_ENV
 from .launcher import RUNTIME_SOURCE_ENV
 
 _MEMORY_DIR = "memory"
@@ -60,7 +59,9 @@ SETTINGS: Dict[str, str] = {
     "workspace_root": "AGENT_WORKSPACE_ROOT",
     "runtime_image": "AGENT_RUNTIME_IMAGE",
     "container_cli": "CONTAINER_CLI",
-    "egress_allowlist": "GATEWAY_EGRESS_ALLOWLIST",
+    "egress_allowlist": "EGRESS_PROXY_ALLOWLIST",
+    "egress_proxy_url": "EGRESS_PROXY_URL",
+    "egress_proxy_image": "EGRESS_PROXY_IMAGE",
     "openai_base_url": "OPENAI_BASE_URL",
     "anthropic_base_url": "ANTHROPIC_BASE_URL",
     "ollama_base_url": "OLLAMA_BASE_URL",
@@ -76,7 +77,6 @@ SETTINGS: Dict[str, str] = {
 # does. ``HOME_ENV`` is absent because it locates the files themselves, and
 # clearing it would be sawing the branch off.
 RECOGNIZED = tuple(SETTINGS.values()) + (
-    BACKEND_ENV,
     RUNTIME_SOURCE_ENV,
     GATEWAY_BIND_ENV,
 )

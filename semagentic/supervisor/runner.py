@@ -98,10 +98,12 @@ class GraphRunner:
         send: Callable[[str, dict], None],
         approver: Optional[Callable[[str], Approver]] = None,
         max_parallel: Optional[int] = None,
+        proxy=None,
     ):
         self.graph = graph
         self.backend_factory = backend_factory
         self.gateway = gateway
+        self.proxy = proxy
         self.config_for = config_for
         self.send = send
         self.approver = approver
@@ -265,14 +267,40 @@ class GraphRunner:
 
         session_id = mint_session_id()
         token = mint_session_token()
+        # A second credential, for the other enforcer. One per boundary, so a
+        # sandbox reading its own proxy address out of the environment learns
+        # nothing it could spend on the gateway.
+        proxy_token = mint_session_token()
         backend = self.backend_factory()
 
-        self.gateway.register_session(session_id, token, rid)
+        # The gateway makes this session's outbound requests through the proxy
+        # as this session, using the DNS name the container knows the proxy by.
+        gateway_proxy = (
+            self.proxy.proxy_url(session_id, proxy_token)
+            if self.proxy is not None
+            else ""
+        )
+        self.gateway.register_session(session_id, token, rid, proxy=gateway_proxy)
+        network = None
         try:
+            if self.proxy is not None:
+                # Before the sandbox, and in this order for the reason above:
+                # a runtime whose first request reaches a proxy that has never
+                # heard of it gets a refusal that reads like a network fault.
+                self.proxy.register_session(session_id, proxy_token, node=spec.name)
+                # Allocate a session network for the containerized runtime.
+                network = self.proxy.network_for(session_id)
             host, port = self.gateway.get_endpoint(rid)
-            endpoint = GatewayEndpoint(host, port, session_id, token)
+            proxy_url = (
+                self.proxy.proxy_url(session_id, proxy_token)
+                if self.proxy is not None
+                else ""
+            )
+            endpoint = GatewayEndpoint(
+                host, port, session_id, token, proxy=proxy_url, tunnel=network is not None
+            )
             approver = self.approver(spec.name) if self.approver else None
-            backend.start_session(cfg, approver, endpoint, rid)
+            backend.start_session(cfg, approver, endpoint, rid, network)
             for event in backend.run_turn(rid, ""):
                 self.send(spec.name, event)
         finally:
@@ -285,6 +313,11 @@ class GraphRunner:
             # Revoked after the sandbox has stopped calling, but unconditionally:
             # a backend that failed to stop must not keep a usable grant.
             self.gateway.end_session(session_id, rid)
+            if self.proxy is not None:
+                self.proxy.end_session(session_id)
+                # After the grant, because the network is what the sandbox would
+                # have been reaching the proxy over.
+                self.proxy.release_network(session_id)
 
         return mailbox.harvest(spec.output_names())
 

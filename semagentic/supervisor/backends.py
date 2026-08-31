@@ -1,22 +1,9 @@
-"""Where an agent runtime runs: the names, and the backends behind them.
+"""The container sandbox where an agent runtime runs.
 
-Both halves belong together because they are two views of one choice. The
-names are what a user types and what two processes agree on — the client
-accepts one on its command line and passes it through, the supervisor builds a
-backend from it, and a name one end knows and the other does not becomes a
-startup failure the user reads as a typo they did not make.
-
-* ``container`` — its own container, the isolation the architecture targets.
-* ``subprocess`` — its own process on this machine. No isolation; what it buys
-  is the boundary being real and a runtime driven exactly as a container's is.
-* ``local`` — in the supervisor's own process. Debugging and parity tests.
-
-The classes those names build sit here with them, because what a name *means*
-is which class it builds, and ``build_backend`` is where the two meet. What
-does not live here is any part of a session: every line of that is in the
-runtime, and a backend is a way of reaching one rather than a second
-implementation of one — which is what lets a single golden transcript hold all
-three to the same result.
+The container is the isolation the architecture targets. It starts and stops
+the runtime process, forwards messages over stdio, and drains its logs.
+Every line of session logic lives in the runtime itself; this backend is
+simply how the supervisor reaches it.
 """
 
 from __future__ import annotations
@@ -34,63 +21,41 @@ from ..runtime.errors import EigenError, FatalError, ReportedError
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
 from .gateway_process import SHUTDOWN_REPLY_TIMEOUT
-from .launcher import (
-    ContainerLauncher,
-    Launcher,
-    LocalProcessLauncher,
-    docker_host_address,
-)
+from .launcher import ContainerLauncher, docker_host_address
 from .log_drain import LogDrain
 
 # The labels ``logger`` uses for the hops between this process and the runtime.
 _SUPERVISOR = "super"
 _AGENT = "agent"
 
+# The only supported backend.
 CONTAINER = "container"
-SUBPROCESS = "subprocess"
-LOCAL = "local"
-
-# Ordered as they are reached for: the one the design targets first.
-BACKEND_NAMES = (CONTAINER, SUBPROCESS, LOCAL)
-
-DEFAULT_BACKEND = CONTAINER
-
-# The variable both ends read when no flag was given, named here for the same
-# reason the names above are: two processes refer to it.
-#
-# ``DEBUG_`` marks it as outside the configuration surface. Where the runtime
-# runs is not a preference — ``container`` is the isolation the design is for,
-# and the other two exist to be debugged against, so a variable that moves a
-# session off the container tier should read as one.
-BACKEND_ENV = "DEBUG_AGENT_RUNTIME_BACKEND"
 
 
 class SandboxBackend(ABC):
     """Where an agent runtime runs.
 
-    The backends differ in one thing only: how far away the runtime is. Each is
-    told where the gateway is rather than making one, so no backend has the
-    option of giving the runtime a gateway of its own — and coordinates rather
-    than a live link, because a runtime in a container cannot be handed an
-    object.
+    The container is the only supported backend. It starts and stops the runtime
+    process, forwards messages over stdio, and drains its logs.
     """
 
     def gateway_bind_host(self) -> str:
         """The address the gateway should listen on for this backend's runtime.
 
-        A runtime running on this machine reaches the gateway at 127.0.0.1. One
-        running in a container cannot, because a container's 127.0.0.1 is the
-        container itself, so the container backend overrides this.
-
         The supervisor calls this before it starts the gateway. The gateway
         binds its socket once at startup, so the address has to be chosen
         before any runtime is started.
         """
-        return "127.0.0.1"
+        raise NotImplementedError
 
     @abstractmethod
     def start_session(
-        self, cfg: AgentConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+        self,
+        cfg: AgentConfig,
+        approver: Approver,
+        endpoint: GatewayEndpoint,
+        rid: int,
+        network: Optional[str] = None,
     ) -> None:
         raise NotImplementedError
 
@@ -125,58 +90,16 @@ class SandboxBackend(ABC):
         raise NotImplementedError
 
 
-class LocalSandboxBackend(SandboxBackend):
-    """Runtime in this process. Used for debugging and parity tests.
+class ContainerSandboxBackend(SandboxBackend):
+    """Runtime in a container, driven over stdio.
 
-    A thin adapter over :class:`~semagentic.runtime.server.RuntimeServer` and
-    nothing more. Every line of session logic lives in the runtime, so the
-    containerized backend inherits behaviour instead of reimplementing it —
-    which is what lets one golden transcript hold both backends to the same
-    result.
+    Starts the runtime in a container via the launcher and forwards each verb
+    over stdio. The launcher handles all container-specific concerns; this
+    backend simply manages the process lifecycle and message flow.
     """
 
     def __init__(self):
-        self.runtime = RuntimeServer()
-        self._link: Optional[SocketGatewayLink] = None
-
-    def start_session(
-        self, cfg: AgentConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
-    ) -> None:
-        self._link = endpoint.link()
-        self.runtime.start_session(cfg, approver, self._link, rid)
-
-    def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
-        return self.runtime.run_turn(rid, prompt)
-
-    def stop_session(self, rid: Optional[int]) -> None:
-        self.runtime.stop_session()
-        link, self._link = self._link, None
-        if link is not None:
-            link.close()
-
-    def clear_history(self, rid: int) -> None:
-        self.runtime.clear_history()
-
-    def update_config(self, cfg: AgentConfig, rid: int) -> None:
-        self.runtime.update_config(cfg)
-
-    def status(self, rid: int) -> SessionStatus:
-        return self.runtime.status()
-
-    def list_models(self, rid: int) -> list[str]:
-        return self.runtime.list_models(rid)
-
-
-class SubprocessSandboxBackend(SandboxBackend):
-    """Runtime in its own process, driven over stdio.
-
-    Holds no session logic of its own — it forwards each verb and reads the
-    reply, so the runtime behaves the same here as it does in this process.
-    Which launcher started that process is the only thing a container changes.
-    """
-
-    def __init__(self, launcher: Optional[Launcher] = None):
-        self.launcher = launcher or LocalProcessLauncher()
+        self.launcher = ContainerLauncher()
         self._proc: Optional[subprocess.Popen] = None
         self._approver: Optional[Approver] = None
         self._log_drain: Optional[LogDrain] = None
@@ -188,18 +111,23 @@ class SubprocessSandboxBackend(SandboxBackend):
     # -- lifecycle ---------------------------------------------------------
 
     def start_session(
-        self, cfg: AgentConfig, approver: Approver, endpoint: GatewayEndpoint, rid: int
+        self,
+        cfg: AgentConfig,
+        approver: Approver,
+        endpoint: GatewayEndpoint,
+        rid: int,
+        network: Optional[str] = None,
     ) -> None:
         self._approver = approver
         self._runtime_ended = False
-        self._proc = self.launcher.spawn(cfg, endpoint)
+        self._proc = self.launcher.spawn(cfg, endpoint, network)
         self._log_drain = LogDrain(self._proc.stderr, name=_AGENT)
         self._log_drain.start()
 
         # The launcher decides what these should be. A runtime in a container
         # reaches its workspace and the gateway at different addresses than the
-        # ones this process holds; one started here uses them unchanged.
-        inner_cfg, inner_endpoint = self.launcher.as_seen_by_runtime(cfg, endpoint)
+        # ones this process holds.
+        inner_cfg, inner_endpoint = self.launcher.as_seen_by_runtime(cfg, endpoint, network)
         self._request(
             rid,
             "start_session",
@@ -256,6 +184,12 @@ class SubprocessSandboxBackend(SandboxBackend):
 
     def list_models(self, rid: int) -> list[str]:
         return list(self._request(rid, "models", {}))
+
+    # -- gateway -----------------------------------------------------------
+
+    def gateway_bind_host(self) -> str:
+        docker = getattr(self.launcher, "docker", "docker")
+        return docker_host_address(docker)
 
     # -- wire --------------------------------------------------------------
 
@@ -351,30 +285,6 @@ class SubprocessSandboxBackend(SandboxBackend):
         raise ReportedError(error)
 
 
-class ContainerSandboxBackend(SubprocessSandboxBackend):
-    """The same runtime as above, started in a container instead of a process.
-
-    It inherits every verb, frame and failure path from
-    :class:`SubprocessSandboxBackend` and changes two things: the launcher it
-    defaults to, and the address it asks the gateway to listen on. Everything
-    that differs about running in a container lives in the launcher.
-    """
-
-    def __init__(self, launcher: Optional[Launcher] = None):
-        super().__init__(launcher or ContainerLauncher())
-
-    def gateway_bind_host(self) -> str:
-        docker = getattr(self.launcher, "docker", "docker")
-        return docker_host_address(docker)
-
-
-_BACKENDS = {
-    LOCAL: LocalSandboxBackend,
-    SUBPROCESS: SubprocessSandboxBackend,
-    CONTAINER: ContainerSandboxBackend,
-}
-
-
 def build_backend(name: str) -> SandboxBackend:
     """The backend a name asks for.
 
@@ -382,10 +292,9 @@ def build_backend(name: str) -> SandboxBackend:
     from outside — a flag, or the environment — and this is the one place that
     turns it into something that can run a session.
     """
-    backend = _BACKENDS.get(name)
-    if backend is None:
+    if name != CONTAINER:
         raise EigenError(f"unknown supervisor backend: {name}")
-    return backend()
+    return ContainerSandboxBackend()
 
 
 def gateway_bind_host_for(name: str) -> str:

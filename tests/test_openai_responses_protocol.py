@@ -49,7 +49,7 @@ def test_openai_defaults_to_responses_api(monkeypatch):
 
     captured = {}
 
-    def fake_post_stream(url, headers, body, *, rid):
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
         captured["url"] = url
         captured["body"] = body
         captured["rid"] = rid
@@ -78,7 +78,7 @@ def test_vllm_model_defaults_to_responses_api(monkeypatch):
 
     captured = {}
 
-    def fake_post_stream(url, headers, body, *, rid):
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
         captured["url"] = url
         captured["body"] = body
         captured["rid"] = rid
@@ -101,7 +101,7 @@ def test_responses_stream_function_call_becomes_tool_use(monkeypatch):
     provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
     provider.api_key = "test-key"
 
-    def fake_post_stream(url, headers, body, *, rid):
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
         yield (
             'data: {"type":"response.output_item.added","item":{'
             '"type":"function_call","id":"fc_1","call_id":"call_1",'
@@ -135,7 +135,7 @@ def test_responses_stream_dedupes_same_call_id_across_done_and_completed(monkeyp
     provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
     provider.api_key = "test-key"
 
-    def fake_post_stream(url, headers, body, *, rid):
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
         yield (
             'data: {"type":"response.output_item.added","item":{'
             '"type":"function_call","id":"fc_1","call_id":"call_1",'
@@ -183,7 +183,7 @@ if __name__ == "__main__":
 def _capture_body(provider, req, monkeypatch) -> dict:
     captured = {}
 
-    def fake_post_stream(url, headers, body, *, rid):
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
         captured["body"] = body
         yield 'data: {"type":"response.completed","response":{"status":"completed"}}'
         yield "data: [DONE]"

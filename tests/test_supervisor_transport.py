@@ -76,7 +76,7 @@ class FakeGateway:
         # so a suite run with one attached takes the same path as one without.
         return False
 
-    def register_session(self, session_id: str, token: str, rid: int) -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         self.sessions.append((session_id, token))
 
     def end_session(self, session_id, rid: int) -> None:
@@ -124,7 +124,7 @@ class FakeBackend(SandboxBackend):
         self.gateway = None
         self.hold: threading.Event | None = None
 
-    def start_session(self, cfg: AgentConfig, approver, gateway, rid: int):
+    def start_session(self, cfg: AgentConfig, approver, gateway, rid: int, network=None):
         self.started = True
         self.gateway = gateway
 
@@ -479,7 +479,7 @@ def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
     served = {}
 
     def run() -> None:
-        served["code"] = server.serve_clients("127.0.0.1:0", "local")
+        served["code"] = server.serve_clients("127.0.0.1:0")
 
     loop = threading.Thread(target=run, name="serve_clients", daemon=True)
     loop.start()
@@ -537,11 +537,13 @@ def _serving_loop(monkeypatch, gateway_factory):
     monkeypatch.setattr(server, "build_backend", lambda name: FakeBackend())
     monkeypatch.setattr(server, "GatewayProcess", build_gateway)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+    monkeypatch.setattr(server, "egress_proxy_for", lambda: None)
+    monkeypatch.setattr(server, "gateway_bind_host_for_name", lambda name, proxy: "127.0.0.1")
 
     served: dict = {}
 
     def run() -> None:
-        served["code"] = server.serve_clients("127.0.0.1:0", "local")
+        served["code"] = server.serve_clients("127.0.0.1:0")
 
     loop = threading.Thread(target=run, name="serve_clients", daemon=True)
     loop.start()
@@ -821,7 +823,7 @@ def test_a_client_that_dies_mid_turn_leaves_its_session_running(monkeypatch):
     served = {}
 
     def run() -> None:
-        served["code"] = server.serve_clients("127.0.0.1:0", "local")
+        served["code"] = server.serve_clients("127.0.0.1:0")
 
     loop = threading.Thread(target=run, name="serve_clients", daemon=True)
     loop.start()
@@ -966,7 +968,7 @@ def test_a_gateway_that_will_not_start_stops_the_server_before_it_serves(monkeyp
 
     def run() -> None:
         try:
-            outcome["code"] = server.serve_clients("127.0.0.1:0", "local")
+            outcome["code"] = server.serve_clients("127.0.0.1:0")
         except EigenError as e:
             outcome["raised"] = str(e)
 

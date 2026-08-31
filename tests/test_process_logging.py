@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import socket
 import subprocess
@@ -20,6 +21,24 @@ from support import declare_settings  # noqa: E402
 
 import semagentic.logger as logger_mod  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
+
+IMAGE = os.environ.get("AGENT_RUNTIME_IMAGE", "semagentic/runtime:dev")
+
+
+def _image_is_built() -> bool:
+    try:
+        done = subprocess.run(
+            ["docker", "image", "inspect", IMAGE], capture_output=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+needs_image = pytest.mark.skipif(
+    not _image_is_built(),
+    reason=f"no {IMAGE} image; build it with: docker build -t {IMAGE} .",
+)
 
 
 def assert_hops_read_forwards(entries: list[dict]) -> None:
@@ -474,7 +493,7 @@ def test_an_approval_decision_is_logged_when_the_runtime_reads_it(monkeypatch, t
     assert answered[0]["message"]["params"]["approval_id"] == asked[0]["message"]["approval_id"]
 
 
-def _one_client_supervisor(backend: str = "subprocess"):
+def _one_client_supervisor():
     """Start :mod:`serve_one_client` and connect a real client to it.
 
     Yields the client. The supervisor is a process of its own because the sink
@@ -483,7 +502,7 @@ def _one_client_supervisor(backend: str = "subprocess"):
     boundary at all.
     """
     proc = subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve().parent / "serve_one_client.py"), backend],
+        [sys.executable, str(Path(__file__).resolve().parent / "serve_one_client.py")],
         stdout=subprocess.PIPE,
         text=True,
         bufsize=1,
@@ -505,6 +524,7 @@ def _one_client_supervisor(backend: str = "subprocess"):
         logger_mod.set_sink(None)
 
 
+@needs_image
 def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     """Every hop of a shutdown is a pair, including the last one.
 
@@ -588,7 +608,7 @@ def test_the_clients_own_entries_reach_the_log(monkeypatch, tmp_path):
     monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
     declare_settings(log_output_type="file", log_path=str(tmp_path))
 
-    served = _one_client_supervisor("local")
+    served = _one_client_supervisor()
     client, proc = next(served)
     for _ in range(2):
         # Unknown methods are refused and the supervisor keeps serving, so
