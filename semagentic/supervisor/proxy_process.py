@@ -1,0 +1,483 @@
+"""The egress proxy as a container the supervisor manages.
+
+A handle on squid, mirroring :class:`~semagentic.supervisor.gateway_process.GatewayProcess`
+in shape and lifetime: started once per install, shared by every session,
+granting and revoking one session at a time. The two are the pair the
+architecture calls for (§1.3) — the gateway decides *may I use this capability?*
+and this decides *may this leave?* — and neither can answer the other's
+question.
+
+**Why a container and not a Compose project.** §3.4 makes the install-lifetime
+group a manifest. The supervisor starts this imperatively instead, because
+bringing the gateway into that group would take the OS keychain away from the
+one process that is supposed to read it, and a manifest holding only the proxy
+would be a second thing to install for no boundary it does not already hold.
+
+**Why the sandbox has no other route.** The runtime's network is ``--internal``
+and squid is the one address on it, so this process is not merely on the path to
+the internet — it is on the path to the tool gateway as well, reached by
+``CONNECT`` through the same ACL. That is what makes the access log a complete
+record of what a sandbox did rather than a record of what it did over HTTP.
+
+**When the install points at an org proxy.** ``EGRESS_PROXY_URL`` names a proxy
+this install did not start and cannot configure. Nothing here runs in that case:
+no proxy container, no session networks, no install allowlist, because the ACLs
+belong to somebody else.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+import time
+from pathlib import Path
+from typing import Dict, List, Optional
+from urllib.parse import urlsplit
+
+from ..home import semagentic_home
+from ..runtime.errors import EigenError
+from .launcher import SESSION_LABEL, container_cli, no_docker
+
+PROXY_URL_ENV = "EGRESS_PROXY_URL"
+PROXY_IMAGE_ENV = "EGRESS_PROXY_IMAGE"
+
+DEFAULT_IMAGE = "semagentic/proxy:dev"
+
+# The proxy's own names. Fixed rather than per-run: one proxy serves every
+# session, and a name the next supervisor can find is what lets it adopt or
+# replace the one a crash left behind.
+CONTAINER_NAME = "semagentic-proxy"
+UPLINK_NETWORK = "semagentic-uplink"
+
+# The alias a sandbox reaches it by. The same on every session network, so the
+# address in HTTPS_PROXY does not change from one node to the next.
+PROXY_ALIAS = "semagentic-proxy"
+PROXY_PORT = 3128
+
+_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def proxy_dir() -> Path:
+    """Where the rendered config and the session file live."""
+    return semagentic_home() / "proxy"
+
+
+def state_dir() -> Path:
+    """The directory holding ``sessions.json``.
+
+    Mounted into the container as a directory, never as a file. The supervisor
+    replaces the session file atomically, which swaps the inode, and a bind
+    mount of a single file follows the inode it was made with — so a file mount
+    would leave squid reading the copy that existed when it started and
+    revocation would silently not happen.
+    """
+    return proxy_dir() / "state"
+
+
+def sessions_path() -> Path:
+    return state_dir() / "sessions.json"
+
+
+def config_path() -> Path:
+    return proxy_dir() / "squid.conf"
+
+
+def log_dir() -> Path:
+    """The access log's home, outside the container so it outlives it (§7.6)."""
+    return semagentic_home() / "logs" / "proxy"
+
+
+def session_network(session_id: str) -> str:
+    return "semagentic-s-" + (_UNSAFE.sub("-", session_id)[:48] or "session")
+
+
+class EgressProxy:
+    """Squid, running for as long as this install is up."""
+
+    def __init__(
+        self,
+        docker: Optional[str] = None,
+        image: Optional[str] = None,
+        url: Optional[str] = None,
+    ):
+        self.docker = docker or container_cli()
+        self.image = image or os.environ.get(PROXY_IMAGE_ENV, DEFAULT_IMAGE)
+        # An address this install did not start. Its presence is the whole of
+        # the decision: everything below is skipped.
+        self.url = (url if url is not None else os.environ.get(PROXY_URL_ENV, "")).strip()
+        # What the running squid was configured against. A gateway that has
+        # restarted is listening on another port, and a proxy still holding an
+        # ACL for the old one refuses every tunnel — which presents as every
+        # tool call failing at once, with nothing about a port in the message.
+        self._endpoint: Optional[tuple] = None
+        self._networks: Dict[str, str] = {}
+
+    @property
+    def managed(self) -> bool:
+        """Whether this install runs the proxy it points sandboxes at."""
+        return not self.url
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def start(self, gateway_host: str, gateway_port: int, allowlist=None) -> None:
+        """Bring the proxy up. Idempotent.
+
+        Takes the gateway's address because the ACL that lets a sandbox reach it
+        names that address and port, and the port is chosen by the OS when the
+        gateway binds. So the order is fixed: the gateway starts, then this is
+        rendered against it, then squid starts. A proxy configured against a
+        gateway that has since been restarted on another port would refuse the
+        tunnel, which presents as every tool call failing at once.
+        """
+        if not self.managed:
+            return
+        self.set_allowlist(allowlist)
+        if self._endpoint == (gateway_host, gateway_port) and self._alive():
+            return
+        if self._endpoint is None:
+            # Only on the first start: a reconcile mid-run would remove the
+            # networks the sandboxes running right now are sitting on.
+            self.reconcile()
+        self._network(UPLINK_NETWORK, internal=False)
+        self._render(gateway_host, gateway_port)
+        self._run_container()
+        self._await_ready()
+        self._endpoint = (gateway_host, gateway_port)
+
+    def close(self) -> None:
+        """Stop the proxy and drop every network it was left holding."""
+        if not self.managed:
+            return
+        for session_id in list(self._networks):
+            self.release_network(session_id)
+        self._docker(["rm", "-f", CONTAINER_NAME], check=False)
+        self._endpoint = None
+
+    def _alive(self) -> bool:
+        found = self._docker(
+            ["ps", "--filter", f"name=^{CONTAINER_NAME}$", "--format", "{{.Names}}"],
+            check=False,
+        )
+        return CONTAINER_NAME in (found.stdout or "").split()
+
+    # -- policy and one session's grant -----------------------------------
+
+    def set_allowlist(self, allowlist) -> None:
+        """Install the managed proxy's destination policy."""
+        if not self.managed:
+            return
+        entries = [str(a) for a in (allowlist or [])]
+        self._rewrite(lambda state: state.__setitem__("allow", entries))
+
+    def allow_provider_url(self, url: str) -> None:
+        """Allow one configured non-loopback model endpoint for this install."""
+        if not self.managed:
+            return
+        host = (urlsplit(url).hostname or "").lower()
+        if not host or host == "localhost":
+            return
+        try:
+            if ipaddress.ip_address(host).is_loopback:
+                return
+        except ValueError:
+            pass
+
+        def add(state):
+            if host not in state["allow"]:
+                state["allow"].append(host)
+
+        self._rewrite(add)
+
+    def register_session(self, session_id: str, token: str, node: str = "") -> None:
+        """Let one session use the managed proxy under the install policy.
+
+        Written before the sandbox starts, for the same reason the gateway's
+        grant is: a runtime whose first request reaches a proxy that has never
+        heard of it gets a refusal that reads like a network fault.
+        """
+        if not self.managed:
+            return
+        entry = {"token": token}
+        if node:
+            entry["node"] = node
+        self._rewrite(lambda state: state["sessions"].__setitem__(session_id, entry))
+
+    def end_session(self, session_id: str) -> None:
+        """Revoke it. The next request on that credential is refused."""
+        if not self.managed:
+            return
+        self._rewrite(lambda state: state["sessions"].pop(session_id, None))
+
+    def proxy_url(self, session_id: str, token: str) -> str:
+        """What the sandbox puts in ``HTTPS_PROXY``.
+
+        The runtime reaches the proxy by a DNS name on the session network.
+
+        The org-proxy form carries no credential: that proxy has never heard of
+        this session, and anything it wants would have been configured by
+        whoever runs it.
+        """
+        if not self.managed:
+            return self.url
+        host = f"{PROXY_ALIAS}:{PROXY_PORT}"
+        return f"http://{session_id}:{token}@{host}"
+
+    def gateway_proxy_url(self, session_id: str, token: str) -> str:
+        """What the host-side gateway uses for this session's egress."""
+        if not self.managed:
+            return self.url
+        return f"http://{session_id}:{token}@127.0.0.1:{PROXY_PORT}"
+
+    # -- one session's network --------------------------------------------
+
+    def network_for(self, session_id: str) -> Optional[str]:
+        """This session's own network, with the proxy joined to it.
+
+        Its own, because two sandboxes on one network can reach each other and
+        the grant boundary is the agent (§1.5). Internal, because a sandbox with
+        a route to the internet has no reason to use the proxy at all.
+        """
+        if not self.managed:
+            return None
+        name = session_network(session_id)
+        self._network(name, internal=True, label=f"{SESSION_LABEL}={session_id}")
+        self._docker(
+            ["network", "connect", "--alias", PROXY_ALIAS, name, CONTAINER_NAME],
+            check=False,  # already attached is not a failure
+        )
+        self._networks[session_id] = name
+        return name
+
+    def release_network(self, session_id: str) -> None:
+        name = self._networks.pop(session_id, None)
+        if name is None:
+            return
+        self._docker(["network", "disconnect", "-f", name, CONTAINER_NAME], check=False)
+        self._docker(["network", "rm", name], check=False)
+
+    def gateway_address(self) -> str:
+        """The address the tool gateway should bind for the proxy to reach it.
+
+        The uplink network's gateway, which is this machine as seen from the
+        container squid runs in. One address for the install, because only squid
+        ever connects to it — the sandboxes reach it through squid.
+        """
+        self._network(UPLINK_NETWORK, internal=False)
+        out = self._docker(
+            ["network", "inspect", UPLINK_NETWORK,
+             "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}"],
+        )
+        address = (out.stdout or "").strip()
+        if not address:
+            raise EigenError(
+                f"{self.docker} reported no gateway address for the {UPLINK_NETWORK} "
+                "network, so the egress proxy has no address it could reach the tool "
+                "gateway on."
+            )
+        return address
+
+    # -- housekeeping ------------------------------------------------------
+
+    def reconcile(self) -> None:
+        """Remove what a supervisor that did not shut down cleanly left behind.
+
+        Session networks matter more here than containers do. Docker allocates
+        each one a subnet from a finite pool, so leaked networks do not merely
+        accumulate — past a few dozen they exhaust the pool and every later run
+        fails to create one, a long way from the crash that caused it.
+        """
+        if not self.managed:
+            return
+        found = self._docker(
+            ["network", "ls", "--filter", f"label={SESSION_LABEL}", "--format", "{{.Name}}"],
+            check=False,
+        )
+        for name in (found.stdout or "").split():
+            self._docker(["network", "disconnect", "-f", name, CONTAINER_NAME], check=False)
+            self._docker(["network", "rm", name], check=False)
+
+    # -- the container itself ---------------------------------------------
+
+    def _render(self, gateway_host: str, gateway_port: int) -> None:
+        template = Path(__file__).resolve().parent.parent / "proxy" / "squid.conf.in"
+        try:
+            text = template.read_text(encoding="utf-8")
+        except OSError as e:
+            raise EigenError(f"the egress proxy configuration template is missing: {e}")
+
+        rendered = (
+            text.replace("@PORT@", str(PROXY_PORT))
+            .replace("@SESSIONS@", "/etc/squid/state/sessions.json")
+            .replace("@GATEWAY_HOST@", gateway_host)
+            .replace("@GATEWAY_PORT@", str(gateway_port))
+        )
+
+        state_dir().mkdir(parents=True, exist_ok=True)
+        log_dir().mkdir(parents=True, exist_ok=True)
+        # The session file holds one credential per live run. Readable by this
+        # user and by squid, which runs as this user, and by nobody else.
+        try:
+            os.chmod(proxy_dir(), 0o700)
+            os.chmod(state_dir(), 0o700)
+        except OSError:
+            pass  # a filesystem without modes; the mount is still this user's
+        if not sessions_path().exists():
+            self._write_state({"allow": [], "sessions": {}})
+        _write_text(config_path(), rendered)
+
+    def _run_container(self) -> None:
+        self._require_image()
+        self._docker(["rm", "-f", CONTAINER_NAME], check=False)
+        argv = [
+            self.docker, "run", "-d", "--rm",
+            "--name", CONTAINER_NAME,
+            "--network", UPLINK_NETWORK,
+            "--network-alias", PROXY_ALIAS,
+            # Loopback only, and only so a runtime running as a plain process on
+            # this machine can reach it. Sandboxes in containers never use this;
+            # they have the alias above on their own network.
+            "-p", f"127.0.0.1:{PROXY_PORT}:{PROXY_PORT}",
+            "--read-only",
+            "--tmpfs", "/var/spool/squid",
+            "--tmpfs", "/tmp",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "-v", f"{config_path()}:/etc/squid/squid.conf:ro",
+            # A directory, not the file inside it. See state_dir().
+            "-v", f"{state_dir()}:/etc/squid/state:ro",
+            "-v", f"{log_dir()}:/var/log/squid",
+        ]
+        user = _invoking_user()
+        if user is not None:
+            argv += ["--user", user]
+        argv.append(self.image)
+        run = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        if run.returncode != 0:
+            raise EigenError(
+                "the egress proxy did not start: "
+                + (run.stderr or run.stdout or "").strip()[:400]
+            )
+
+    def _await_ready(self, timeout: float = 20.0) -> None:
+        """Wait until squid answers on its port, from the network it serves.
+
+        A proxy that is still binding when the first sandbox starts refuses that
+        sandbox's first call, and the node fails for a reason that has nothing
+        to do with the node.
+        """
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            probe = self._docker(
+                ["exec", CONTAINER_NAME, "python3", "-c",
+                 "import socket;socket.create_connection(('127.0.0.1',%d),2).close()" % PROXY_PORT],
+                check=False,
+            )
+            if probe.returncode == 0:
+                return
+            last = (probe.stderr or "").strip()
+            time.sleep(0.5)
+        raise EigenError(
+            "the egress proxy did not become ready. Its log is "
+            f"{log_dir() / 'cache.log'}. {last[:200]}"
+        )
+
+    def _require_image(self) -> None:
+        found = self._docker(["image", "inspect", self.image], check=False)
+        if found.returncode != 0:
+            raise EigenError(
+                f"the egress proxy image '{self.image}' is not built. "
+                f"Build it with: {self.docker} build -f Dockerfile.proxy -t {self.image} ."
+            )
+
+    def _network(self, name: str, *, internal: bool, label: str = "") -> None:
+        """Create a network unless it is already there."""
+        found = self._docker(
+            ["network", "ls", "--filter", f"name=^{name}$", "--format", "{{.Name}}"],
+            check=False,
+        )
+        if name in (found.stdout or "").split():
+            return
+        argv = ["network", "create", name]
+        if internal:
+            argv.insert(2, "--internal")
+        if label:
+            argv[2:2] = ["--label", label]
+        self._docker(argv, check=False)
+
+    # -- the session file --------------------------------------------------
+
+    def _read_state(self) -> dict:
+        try:
+            with open(sessions_path(), "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = {}
+        allow = data.get("allow") if isinstance(data, dict) else None
+        sessions = data.get("sessions") if isinstance(data, dict) else None
+        return {
+            "allow": [str(a) for a in allow] if isinstance(allow, list) else [],
+            "sessions": sessions if isinstance(sessions, dict) else {},
+        }
+
+    def _write_state(self, state: dict) -> None:
+        """Replace the file atomically, so squid never reads a half-written one."""
+        state_dir().mkdir(parents=True, exist_ok=True)
+        target = sessions_path()
+        tmp = target.with_suffix(".json.tmp")
+        _write_text(tmp, json.dumps(state, indent=2) + "\n")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, target)
+
+    def _rewrite(self, change) -> None:
+        state = self._read_state()
+        change(state)
+        self._write_state(state)
+
+    # -- talking to docker -------------------------------------------------
+
+    def _docker(self, args: List[str], check: bool = True) -> subprocess.CompletedProcess:
+        try:
+            run = subprocess.run(
+                [self.docker] + args, capture_output=True, text=True, timeout=60
+            )
+        except FileNotFoundError:
+            raise no_docker(self.docker)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise EigenError(f"could not ask {self.docker} to {' '.join(args[:2])}: {e}")
+        if check and run.returncode != 0:
+            raise EigenError(
+                f"{self.docker} {' '.join(args[:2])} failed: "
+                + (run.stderr or run.stdout or "").strip()[:300]
+            )
+        return run
+
+
+def egress_proxy_for() -> Optional[EgressProxy]:
+    """The proxy this backend should run behind, or ``None`` for no proxy.
+
+    The runtime is always containerized, so a managed proxy can enforce by
+    controlling the session network. An org proxy is an address, starts
+    nothing, and pointing a runtime at it costs nothing.
+    """
+    return EgressProxy()
+
+
+def _invoking_user() -> Optional[str]:
+    if not hasattr(os, "getuid"):
+        return None
+    return f"{os.getuid()}:{os.getgid()}"
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Write LF-terminated text, whatever platform this is running on."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)

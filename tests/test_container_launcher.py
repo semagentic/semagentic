@@ -31,6 +31,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from support import RunningGateway, declare_workspace  # noqa: E402
 
+from dataclasses import replace  # noqa: E402
+
 from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
@@ -166,13 +168,13 @@ def test_a_missing_image_is_reported_before_the_protocol_starts(session):
 
 
 def test_a_backend_with_no_container_says_so(session):
-    """A machine without Docker gets a way forward, not a stack trace."""
+    """A machine without Docker gets a direct setup error, not a stack trace."""
     cfg, endpoint, _, _ = session
     launcher = ContainerLauncher(image=IMAGE, docker="definitely-not-a-docker")
 
     with pytest.raises(EigenError) as caught:
         launcher.spawn(cfg, endpoint)
-    assert "--backend subprocess" in str(caught.value)
+    assert "Install Docker or another container runtime" in str(caught.value)
 
 
 # -- the gateway has to be reachable from inside ---------------------------
@@ -186,7 +188,7 @@ def test_the_bridge_address_is_never_guessed():
     """
     with pytest.raises(EigenError) as caught:
         docker_host_address("definitely-not-a-docker")
-    assert "--backend subprocess" in str(caught.value)
+    assert "Install Docker or another container runtime" in str(caught.value)
 
 
 @needs_image
@@ -373,3 +375,68 @@ def test_closing_the_pipe_ends_the_container(session):
         assert _wait_until(lambda: not _containers_for(endpoint.session_id))
     finally:
         launcher.stop(proc)
+
+
+# -- the session network, and the credential that must not reach argv --------
+
+PROXY_TOKEN = "proxy-token-the-command-line-must-not-carry"
+
+
+def _proxied(endpoint: GatewayEndpoint) -> GatewayEndpoint:
+    return replace(
+        endpoint,
+        proxy=f"http://{endpoint.session_id}:{PROXY_TOKEN}@semagentic-proxy:3128",
+        tunnel=True,
+    )
+
+
+def test_a_session_network_replaces_the_route_to_this_machine(session):
+    """On its own network the sandbox has no route off it but the proxy.
+
+    So there is nothing for `--add-host` to name: the runtime does not resolve
+    or reach the gateway itself, it asks the proxy to open a tunnel to it. An
+    alias here would be an address the sandbox cannot use.
+    """
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, _proxied(endpoint), "semagentic-s-abc")
+
+    assert "--network" in argv
+    assert argv[argv.index("--network") + 1] == "semagentic-s-abc"
+    assert "--add-host" not in argv
+
+
+def test_without_a_session_network_the_runtime_still_reaches_this_machine(session):
+    """The arrangement that predates the proxy, and the one an org proxy uses."""
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint, None)
+
+    assert "--network" not in argv
+    assert "--add-host" in argv
+
+
+def test_the_proxy_credential_never_reaches_the_command_line(session):
+    """A per-run secret written as `-e NAME=value` would sit in `ps` output.
+
+    Named without a value, docker copies it from the launcher's environment
+    instead, which is where `spawn` puts it. This is the same property
+    ``test_the_session_token_never_reaches_the_command_line`` holds for the
+    gateway token, for the same reason.
+    """
+    cfg, endpoint, _, _ = session
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, _proxied(endpoint), "semagentic-s-abc")
+    rendered = " ".join(argv)
+
+    assert PROXY_TOKEN not in rendered
+    assert "-e" in argv and "HTTPS_PROXY" in argv
+    assert not [a for a in argv if a.startswith("HTTPS_PROXY=")]
+
+
+def test_the_runtime_is_told_the_gateways_real_address_on_a_session_network(session):
+    """The proxy is what resolves it, so rewriting it to an alias would break it."""
+    cfg, endpoint, _, _ = session
+    launcher = ContainerLauncher(image=IMAGE)
+
+    _, inner = launcher.as_seen_by_runtime(cfg, _proxied(endpoint), "semagentic-s-abc")
+
+    assert inner.host == endpoint.host
+    assert inner.tunnel is True

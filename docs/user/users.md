@@ -23,8 +23,8 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 | --- | --- |
 | Python | 3.9 or newer |
 | Packages | `keyring`, plus `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
-| Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Needed only for the default `container` runtime backend; `--backend subprocess` needs none. |
-| Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution — see [Windows](#windows). |
+| Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Required for the agent runtime and the managed egress proxy. On macOS and Windows, Docker Desktop is the tested path. |
+| Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](#windows). |
 | A model to talk to | An Anthropic or OpenAI API key, an [Ollama](https://ollama.com) install, or an OpenAI-compatible server such as vLLM. |
 
 The agent runtime itself imports nothing outside the standard library, which is
@@ -44,25 +44,42 @@ pip install -e .        # provides a `semagentic` command
 installing the package itself; `python -m semagentic` then runs it from the source
 tree.
 
-The default runtime backend needs the agent runtime image built once:
+The runtime needs two images built once — the agent runtime, and the egress
+proxy that stands in front of it:
 
 ```bash
 docker build -t semagentic/runtime:dev .
+docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 ```
 
-The image is not pulled from a registry. If it is missing, the session fails at
-startup with the `docker build` command to run — the supervisor checks for the
-image before starting the container, so a missing image is a plain error message
-rather than pull progress written into the runtime's protocol stream.
+Neither is pulled from a registry. If one is missing, the session fails at startup
+with the `docker build` command to run — the supervisor checks for both before
+starting anything, so a missing image is a plain error message rather than pull
+progress written into the runtime's protocol stream.
+
+The proxy is started once per install, not per session, and is what decides
+whether an agent's outbound request leaves this machine — see
+[Gateway and egress](#gateway-and-egress).
+
+### macOS
+
+Install Docker Desktop for Mac before building the images. macOS does not run
+Linux containers directly; Docker Desktop provides the Linux container runtime
+Semagentic uses for both the agent runtime and the managed egress proxy. Other
+Docker-compatible runtimes may work if they support user-defined networks,
+`--internal` networks, DNS aliases and loopback port publishing, but Docker
+Desktop is the tested path.
 
 ### Windows
 
 Everything above runs inside a WSL2 distribution rather than on Windows itself.
 The supervisor, the gateway and the agent containers are the server side of this
-install, and that side needs a Linux container runtime — so open your
-distribution, clone there, and follow the steps above unchanged. Docker inside
-the distribution is the container runtime, and the keychain is the Linux one
-below, not Credential Manager.
+install, and that side needs a Linux container runtime. Install Docker Desktop
+for Windows, enable its WSL2 backend and integration for the distribution, then
+open that distribution, clone there, and follow the steps above unchanged. Docker
+inside the distribution is the container runtime, and the keychain is the Linux
+one below, not Credential Manager. Native Windows Python is not a supported
+runtime path.
 
 Keep the clone on the distribution's own filesystem (`~/…`, not `/mnt/c/…`).
 A workspace on the Windows drive goes through a translation layer that makes
@@ -152,7 +169,6 @@ own client port, and every session and graph run happens behind it.
 ```bash
 python -m semagentic                          # 127.0.0.1:8080
 python -m semagentic --listen 127.0.0.1:9000  # somewhere else
-python -m semagentic --backend subprocess     # no container runtime installed
 ```
 
 Installed as a package, `semagentic` is the same entry point. It prints a
@@ -162,7 +178,6 @@ tokenized URL — open that, and the page is the client; see
 | Flag | Meaning |
 | --- | --- |
 | `--listen [ADDRESS]` | Serve clients on a socket. Default `127.0.0.1:8080`, and loopback only: a client elsewhere reaches it through an SSH tunnel. |
-| `--backend {container,subprocess,local}` | Where each node's runtime runs. `container` is the default and the isolation the design targets; the others are for a machine with no container runtime, and for working on the code. |
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab
@@ -384,8 +399,7 @@ for a new page to work.
 Since leaving no longer ends a session, ending one is something you ask for:
 `/exit` in the chat, or Stop. That stops the agent, releases its container and
 revokes its credentials; the next page starts a fresh session. Stopping the
-supervisor ends the running session too. `--backend` is chosen once, for every
-client it serves.
+supervisor ends the running session too.
 
 **q** stops it, as does Ctrl-C and the SIGTERM a service manager sends. The key
 is offered only when the supervisor was started in a terminal — with its input
@@ -717,15 +731,16 @@ server; name the address, or export one for the whole install:
 
 ```bash
 export OPENAI_BASE_URL=http://localhost:8000/v1
-python -m semagentic --backend subprocess
+python -m semagentic
 ```
 
-`OPENAI_BASE_URL` is read in the agent runtime process, and the container
-backend starts that process with a scrubbed environment, so an exported value
-reaches it only under `--backend subprocess` or `local`. `base_url` travels in
-the node's config instead, so it works under every backend — which is the other
-reason to prefer it. Either way the request is made by the gateway on this
-machine, so `localhost` means this machine and not the container.
+`OPENAI_BASE_URL` is a startup variable applied by the supervisor settings
+layer. `base_url` travels in the node's config instead, so it is the better
+choice when only one node should use a local server. Either way the request is
+made by the gateway on this machine, so `localhost` means this machine and not
+the container. Gateway requests to `localhost` and literal loopback addresses
+bypass the egress proxy; all other model hosts, including cloud providers, use
+the session proxy and its allowlist.
 
 `sh/serve_qwen3_6_35b.sh` is a worked example of the vLLM side: a `docker run` of
 `vllm/vllm-openai` serving an NVFP4 Qwen on port 8000, with the tool-call and
@@ -833,8 +848,8 @@ so it is read before them and only from the environment.
 
 Each variable below names the process that reads it: the client CLI starts the
 supervisor, which starts the gateway and the agent runtime, and all three inherit
-what the entry point composed. The exception is the container backend, which
-passes none of it on (see the notes).
+what the entry point composed. The runtime container passes none of it on (see
+the notes).
 
 ### The container and the workspaces
 
@@ -845,11 +860,13 @@ passes none of it on (see the notes).
 | `AGENT_WORKSPACE_ROOT` | a directory path | `<SEMAGENTIC_HOME>/workspace` | The folder the per-node workspaces are created under. Each node gets `<root>/<name>`, and the `container` backend mounts that at `/workspace`. Read in the supervisor process, which is what makes it a per-install setting rather than something a session can move. |
 | `SEMAGENTIC_HOME` | a directory path | `~/.semagentic` | Where this install keeps everything: the agents' workspaces in `workspace/`, and what the supervisor remembers between runs in `memory/`. Moving it moves both. |
 
-### Gateway
+### Gateway and egress
 
 | Variable | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `GATEWAY_EGRESS_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty, which allows every host | The hosts the gateway will make outbound requests to. Every HTTP request the runtime makes goes through the gateway, provider API calls included, so a non-empty list must also name the provider hosts (`api.anthropic.com`, `api.openai.com`, a vLLM host) or the model becomes unreachable. Blank entries are ignored. |
+| `EGRESS_PROXY_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty | Additional hosts the managed Squid proxy may reach. Semagentic always allows its hosted-provider and built-in WebSearch hosts, plus each configured non-loopback model endpoint; this setting adds destinations such as a site the `WebFetch` tool may visit. Gateway requests to `localhost` and literal loopback addresses are direct so locally served models do not need an entry. Blank entries are ignored. Ignored when `EGRESS_PROXY_URL` points at an org proxy; that proxy owns destination policy. |
+| `EGRESS_PROXY_URL` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no Semagentic-managed allowlist enforcement. Nodes are pointed at this address and what they may reach is whatever that proxy allows. |
+| `EGRESS_PROXY_IMAGE` | a container image reference | `semagentic/proxy:dev` | The image the managed egress proxy runs. Like the runtime image it must already exist locally, and the supervisor reports the `build` command rather than letting `docker` pull into the middle of a session. |
 
 ### Providers
 
@@ -870,13 +887,13 @@ passes none of it on (see the notes).
 
 ### Notes
 
-The container backend passes none of the host environment to the runtime. The only
-variables set inside the container are `PYTHONUNBUFFERED=1` and
-`PYTHONDONTWRITEBYTECODE=1`, and neither is read by this code — they are Python's
+The runtime container passes none of the host environment to the runtime. The only
+variables set inside the container are `PYTHONUNBUFFERED=1`,
+`PYTHONDONTWRITEBYTECODE=1` and the proxy address in `HTTP_PROXY`/`HTTPS_PROXY`,
+and none of the first two is read by this code — they are Python's
 own, for a process whose stdout the supervisor reads a line at a time and whose
 root filesystem is read-only. The session token is not there either; it arrives in
-the `start_session` frame. This is what makes the provider base URLs above a
-`subprocess`/`local` setting in practice.
+the `start_session` frame.
 
 API keys are not environment variables. The names in `.secrets.local` are read
 from that file by `tools/import_secrets_to_os_keychain.py` and stored in the OS
@@ -951,10 +968,23 @@ terminal, and when the keyring file does not exist yet. Run the import script
 first; it is what creates the store.
 
 **`the agent runtime image 'semagentic/runtime:dev' is not built`** — run the
-`docker build` command in the error, or use `--backend subprocess`.
+`docker build` command in the error.
 
-**`'docker' is not installed`** — install a container runtime, name a different
-one with `CONTAINER_CLI`, or run with `--backend subprocess`.
+**A node cannot reach a host it should be able to.** With the managed proxy,
+`EGRESS_PROXY_ALLOWLIST` is the whole of what the install may reach. The proxy writes every allowed and refused request to
+`~/.semagentic/logs/proxy/access.log`, one line each, naming the node — a refusal
+appears there as `TCP_DENIED/403` against the host that was asked for. Remember
+that the model's own provider is an outbound host like any other: an install
+allowlist that names no provider makes every node unable to think.
 
-**The model is unreachable with an allowlist set** — `GATEWAY_EGRESS_ALLOWLIST`
+**Everything a node does fails at once, with a proxy error.** The proxy is
+configured against the tool gateway's address, and the gateway takes a fresh port
+each time it starts. A proxy left over from an earlier run is re-pointed
+automatically when the supervisor restarts the gateway; if one is somehow
+stranded, `docker rm -f semagentic-proxy` and restart the supervisor.
+
+**`'docker' is not installed`** — install a container runtime, or name a
+different one with `CONTAINER_CLI`.
+
+**The model is unreachable with an allowlist set** — `EGRESS_PROXY_ALLOWLIST`
 covers provider traffic too. Add the provider host to it.

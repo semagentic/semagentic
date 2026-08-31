@@ -111,6 +111,7 @@ class Agent:
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
     max_iterations: int = 200
+    stream_chunk_timeout_secs: int = 120
     permissions: str = "ask"
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
@@ -168,6 +169,7 @@ class Agent:
             thinking_budget=cfg.thinking_budget,
             temperature=cfg.temperature,
             max_iterations=cfg.max_iterations,
+            stream_chunk_timeout_secs=getattr(cfg, "stream_chunk_timeout_secs", 120),
             permissions=cfg.permissions,
             allowed_tools=cfg.allowed_tools,
             disallowed_tools=cfg.disallowed_tools,
@@ -216,6 +218,7 @@ class Agent:
                 max_tokens=self.max_tokens,
                 thinking_budget=self.thinking_budget,
                 temperature=self.temperature,
+                chunk_timeout=self.stream_chunk_timeout_secs or None,
             )
 
             try:

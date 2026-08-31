@@ -55,7 +55,7 @@ class CapturingBackend(SandboxBackend):
         self.updated = None
         self.workspace_existed = None
 
-    def start_session(self, cfg, approver, endpoint, rid: int) -> None:
+    def start_session(self, cfg, approver, endpoint, rid: int, network=None) -> None:
         self.started = cfg
         # Read here rather than after serve(): the claim is that the folder is
         # there *before* the runtime is started, since the container backend
@@ -96,7 +96,7 @@ class StubGateway:
     def get_endpoint(self, rid: int):
         return ("127.0.0.1", 0)
 
-    def register_session(self, session_id: str, token: str, rid: int) -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         return None
 
     def end_session(self, session_id: str, rid: int) -> None:

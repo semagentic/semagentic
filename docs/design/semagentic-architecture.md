@@ -142,8 +142,8 @@ So **the grant boundary is the agent, not the install.** Everything the boundari
 | Capability | Declared in `agent.yaml` | Enforced by |
 |---|---|---|
 | Which folders, and read-only or read-write | `workspace:` | bind mounts on that agent's sandbox (§7.3) |
-| Which tools | `tools:` | in-sandbox registry + gateway allowlist |
-| Which destinations it may reach | `egress:` | proxy ACL keyed on that sandbox's address |
+| Which tools | `tools:` | in-sandbox registry + gateway capability check |
+| Which destinations the install may reach | install proxy settings | the configured proxy: bundled Squid by default, or org policy when `EGRESS_PROXY_URL` is set |
 | Which of the user's accounts it may spend | `credentials:` | the broker, keyed on agent identity (§4.5) |
 | How much CPU, memory, wall-clock | `limits:` | container limits |
 
@@ -779,8 +779,7 @@ Windows should not be told they have VM-grade isolation between two agents.
 
 ### 6.4 Versioning
 
-Users run old versions indefinitely, so the processes need a compatibility
-contract:
+The processes need an explicit wire contract:
 
 - Version the wire protocol between client, gateway and runtime explicitly; refuse to
   start on a mismatch with a clear message rather than failing subtly
@@ -817,17 +816,15 @@ workspace:                      # the ONLY folders mounted, with per-path mode
   - { path: ~/reference,    mode: ro }
 
 credentials: [drive:readonly]   # the gateway will mint nothing else for this agent
-egress: [api.anthropic.com, "*.wikipedia.org"]
 limits: { memory: 2g, timeout: 30m }
 ```
 
 Contrast the bookkeeper: `workspace: [~/finance]`, `credentials: [quickbooks:rw]`,
-`egress: [api.anthropic.com, quickbooks.com]`, and no `WebFetch` at all. Neither agent
-can see the other's folders, spend the other's credentials, or reach the other's hosts —
-and neither grant is a superset of the other.
+and no `WebFetch` at all. Neither agent can see the other's folders or spend the
+other's credentials, and neither grant is a superset of the other.
 
 Users author id, persona, tool grants, workspace paths and modes, credential grants,
-egress, and a base image **name**. You author and maintain the images; arbitrary user
+and a base image **name**. You author and maintain the images; arbitrary user
 Dockerfiles means running a build farm and auditing supply chains.
 
 ### 7.2 Supervisor — starting a session
@@ -1019,7 +1016,7 @@ and reported cleanly).
 ### Stage 4 — Network lockdown (3–4 days)
 
 - Per-agent `--internal` network with ICC disabled (§1.5)
-- Squid with a **per-agent** allowlist, ACLs keyed on the sandbox's address
+- Squid with an install-level allowlist, or an org proxy whose policy is managed outside Semagentic
 - Proxy injects the LLM key (§4.4)
 
 **Tests (the security suite — runs in CI forever after):**
@@ -1030,7 +1027,6 @@ and reported cleanly).
 - `Bash: cat ~/.ssh/id_rsa` → fails (outside the mount)
 - `Bash: env | grep -i key` → returns nothing sensitive
 - **Agent A cannot reach agent B's sandbox** on any port
-- **Agent A cannot reach a host allowlisted only for agent B**
 - Stage 0's escape marker now flips to asserting failure
 
 ### Stage 5 — Workspace safety and credential storage (1 week)
@@ -1084,8 +1080,8 @@ Four layers, each cheap to run:
 
 1. **Unit** — policy evaluation, spec validation, path checks. No I/O.
 2. **Golden transcript** — scripted provider (the pattern already in
-   `test_agent_loop.py`), asserting the full event sequence. This is your regression net
-   across every stage; it must pass identically in-process, containerized, and remote.
+  `test_agent_loop.py`), asserting the full event sequence. This is your regression net
+  across every stage and deployment shape.
 3. **Security suite** — the escape tests from Stage 4. Add one test for every boundary
    you claim. A boundary without a test is a comment.
 4. **End-to-end** — one real model call per provider, nightly, not per-commit.

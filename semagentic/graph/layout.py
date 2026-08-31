@@ -34,8 +34,8 @@ the tree belongs here first.
   defaults.json                AUTHORED, optional. The config every node starts
                                from, before its own spec overrides it.
 
-  memory/supervisor.json       The install's own settings — runtime image,
-                               workspace root, egress allowlist, log
+    memory/supervisor.json       The install's own settings — runtime image,
+                                                             workspace root, proxy allowlist, log
                                destination. Not a node's config: these describe
                                the machine, not any agent on it.
 

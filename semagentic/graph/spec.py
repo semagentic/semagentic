@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from ..runtime.errors import GraphError
 
@@ -268,6 +268,7 @@ class NodeSpec:
                     f"node '{self.name}': entrypoint '{self.entrypoint}' names no callable "
                     "(expected '<path>:<callable>')"
                 )
+
         return found
 
 

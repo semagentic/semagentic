@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from ..runtime.tools import ToolRegistry
 
-from .proxy import GatewayProxy, ProxyDecision
+from .request_preparer import GatewayRequest, PreparedRequest
 
-__all__ = ["GatewayProxy", "ProxyDecision", "default"]
+__all__ = ["GatewayRequest", "PreparedRequest", "default"]
 
 
 def default() -> ToolRegistry:

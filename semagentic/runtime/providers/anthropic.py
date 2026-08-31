@@ -114,7 +114,9 @@ class AnthropicProvider(Provider):
         usage = Usage()
         stop_reason = None
 
-        for line in _requester.post_stream(url, self._headers(), body, rid=rid):
+        for line in _requester.post_stream(
+            url, self._headers(), body, chunk_timeout=req.chunk_timeout, rid=rid
+        ):
             if not line.startswith("data:"):
                 continue
             payload = line[len("data:"):].strip()

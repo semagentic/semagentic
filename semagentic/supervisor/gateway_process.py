@@ -172,7 +172,7 @@ class GatewayProcess:
         resp = self._call({"rid": rid, "method": "unlock", "passphrase": passphrase})
         self._raise_for_status(resp, "gateway could not unlock the keychain")
 
-    def register_session(self, session_id: str, token: str, rid: int) -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         """Tell the gateway a session exists, and what will prove it.
 
         Called before the runtime can make its first call. The token is the
@@ -185,7 +185,16 @@ class GatewayProcess:
         second place to leak it from and no use to anybody.
         """
         resp = self._call(
-            {"rid": rid, "method": "register_session", "session_id": session_id, "token": token},
+            {
+                "rid": rid,
+                "method": "register_session",
+                "session_id": session_id,
+                "token": token,
+                # Where this session's outbound requests should go. The gateway
+                # makes them as the caller, so the proxy's access log names the
+                # node that caused the request.
+                "proxy": proxy,
+            },
         )
         self._raise_for_status(resp, "gateway refused the session registration")
         self._sessions.add(session_id)

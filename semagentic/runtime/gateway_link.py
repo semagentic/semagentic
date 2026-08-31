@@ -31,7 +31,7 @@ Three properties here are load-bearing:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from .errors import GatewayLinkError
 from .types import ToolResultContent
@@ -40,10 +40,15 @@ from .types import ToolResultContent
 class GatewayLink(ABC):
     """How the runtime reaches the tool gateway.
 
-    Exactly three capabilities, because the runtime needs exactly three things
+    Exactly four capabilities, because the runtime needs exactly four things
     from the gateway: the catalog to show the model, a way to invoke one
     credentialed tool, and a way to make an outbound HTTP request without
-    holding the key that authorizes it.
+    holding the key that authorizes it — whole, or as it arrives.
+
+    The last two are one request in two shapes. A provider streaming a turn
+    wants the second: it has something to do with each line, and waiting for the
+    last one before seeing the first is the difference between a model that
+    types and a model that pauses.
     """
 
     @abstractmethod
@@ -77,11 +82,30 @@ class GatewayLink(ABC):
         timeout: float = 60.0,
         rid: int,
     ) -> Tuple[Dict[str, str], str]:
-        """Make one outbound HTTP request through the gateway's egress policy.
+        """Ask the gateway to make one outbound HTTP request.
 
         Returns ``(response_headers, response_body)``. The provider API key is
         injected on the far side (architecture §4.4), so it never exists in
         this process.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def http_stream(
+        self,
+        *,
+        method: str,
+        url: str,
+        headers: Dict[str, str],
+        body: Optional[dict] = None,
+        timeout: float = 600.0,
+        chunk_timeout: Optional[float] = None,
+        rid: int,
+    ) -> Iterator[str]:
+        """The same request, yielding the response body a line at a time.
+
+        A consumer that stops early must leave the link usable, so every
+        implementation has to read the rest of the stream before it returns.
         """
         raise NotImplementedError
 

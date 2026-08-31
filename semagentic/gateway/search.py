@@ -25,6 +25,7 @@ from typing import List
 from ..runtime.errors import SecretStoreError, ToolError
 from ..secrets import get_secret, secret_name_from_env
 from ..runtime.tools import Tool, opt_int, req_str
+from .egress_opener import urlopen as egress_urlopen
 
 # The engines that spend a credential, in the order ``auto`` tries them, with
 # the secret each one needs. DuckDuckGo is not here: it is the floor of every
@@ -247,7 +248,7 @@ class WebSearchTool(Tool):
             headers={"User-Agent": _DDG_UA},
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with egress_urlopen(req, timeout=20) as resp:
                 return resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
@@ -316,7 +317,7 @@ class WebSearchTool(Tool):
 
     def _load_json(self, req: urllib.request.Request, backend: str) -> dict:
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with egress_urlopen(req, timeout=20) as resp:
                 raw = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""

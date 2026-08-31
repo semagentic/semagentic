@@ -827,7 +827,7 @@ class TurnView {
       case "tool_call":      return this._toolCall(ev);
       case "tool_result":    return this._toolResult(ev);
       case "prompt":         return this._plain(ev.text || "", "user");
-      case "notice":         return this._plain("! " + (ev.text || ""), "system note");
+      case "notice":         return;
       case "turn_done":      return this._done(ev);
       case "approval_request": return this._approval(ev);
       default:               return this._plain(JSON.stringify(ev), "system");
@@ -1089,10 +1089,9 @@ function renderTestSetup(task, content) {
     '<div class="test-card"><div class="test-card-hdr">' + icon("flask") + " Test this task</div>" +
     '<div class="panel-note">' +
     (task.authored
-      ? 'Testing writes this task to <span style="font-family:var(--font-mono)">nodes/' +
-        esc(task.node) + ".json</span> and its prompt beside it, then starts a session on that node. "
-      : 'This node is already in your graph, so nothing here is written over it. ') +
-    "A graph of one node is a chat.</div>" +
+      ? 'Starts a chat session to test the agent of <span style="font-family:var(--font-mono)">nodes/' +
+        esc(task.node) + ".json</span>, the chat history will not be preserved. "
+      : 'This node is already in your graph, so nothing here is written over it. ') + "</div>" +
     upstream +
     (task.inputs.length
       ? '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Mock inputs</div>" + inputs

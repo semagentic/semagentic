@@ -60,7 +60,7 @@ class _Server:
         assert self.listeners, "the listener was never bound"
 
     def _run(self) -> None:
-        self.served["code"] = server.serve_clients("127.0.0.1:0", "local")
+        self.served["code"] = server.serve_clients("127.0.0.1:0")
 
     @property
     def listener(self):

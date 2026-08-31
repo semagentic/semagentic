@@ -44,7 +44,7 @@ Python plus a handful of files with no `pip install` step, and it is why
 callers over two routes: the supervisor over the stdin/stdout pipe it was started
 on, and an agent runtime over a listening socket. Lifecycle methods
 (`register_session`, `unlock`, `stop`) are dispatched only from the pipe; tool
-methods (`describe`, `invoke`, `proxy_http`) only from the socket. A sandbox has
+methods (`describe`, `invoke`, `proxy_http`, `proxy_http_stream`) only from the socket. A sandbox has
 no frame it could send that would register itself a session, and no frame carries
 a sender name that could be forged — the route already answers it.
 
@@ -778,8 +778,8 @@ so would offer a session with the user's agents and credentials to anything that
 can route to the host. The machine boundary is crossed by an SSH tunnel, which
 supplies the authentication and the encryption that §5.1 will eventually get from
 TLS and a configured token. This is also how a Windows install is reached: the
-server side runs inside a WSL2 distribution, since the container backend needs a
-Linux container runtime.
+server side runs inside a WSL2 distribution, since the runtime needs a Linux
+container runtime.
 
 **What the end of the input means is the transport's to say.** A client learns
 its supervisor is gone by reading end-of-file, and `disconnect_reason()` is what
@@ -872,13 +872,10 @@ rather than in the user's environment:
 | macOS, other | `KeyringSecret` | whatever `keyring` selects, which is the login Keychain | No |
 
 The Windows row is reached only by a process running on Windows itself, which a
-deployed install is not: the default backend starts a container, and that needs a
+deployed install is not: the runtime starts in a container, and that needs a
 Linux container runtime, so a Windows install lives inside a WSL2 distribution
-and lands on the Linux row. What keeps `WindowsKeyringSecret` in the tree is the
-debugging arrangement — a native-Windows run under
-`DEBUG_AGENT_RUNTIME_BACKEND=subprocess` or `local`, which has no containerized
-agent in it. The user guide documents the WSL2 path only, because that is the one
-a user deploys.
+and lands on the Linux row. The user guide documents the WSL2 path because that
+is the one a user deploys.
 
 Pinning matters for a reason that is not obvious from a working machine: `keyring`
 auto-selects by scanning backend priorities, so the store a process ends up using
@@ -998,7 +995,7 @@ two of them — and a graph may hold a vLLM on one port and an SGLang on another
 which one install-wide variable cannot be. That is why the address is a node's:
 it is asked for beside the id, in the same helper, and travels in the config
 rather than in the environment — which also makes it the only form that survives
-the container backend's scrubbed environment. The cost is that a `vllm/…` node
+the runtime container's scrubbed environment. The cost is that a `vllm/…` node
 naming neither reaches the hosted API, which is the honest failure: nothing here
 knows where that server is.
 
@@ -1007,15 +1004,147 @@ address of `""`, and the difference decides whether the fallback runs at all.
 Anything unrecognized routes to Ollama, which is what makes a bare `ollama pull`
 tag work without a prefix.
 
+### A turn arrives while it is being written
+
+A provider streams, so `HttpRequester` has two shapes over one egress path.
+`post_json` wants the whole answer and waits for it. `post_stream` goes out as
+`proxy_http_stream`, which the gateway answers with a frame per line of the
+response and then one frame that ends it, so a token reaches the agent loop while
+the model is still producing the next.
+
+Lines rather than byte blocks: both formats carried here are line-oriented
+(server-sent events, and Ollama's newline-delimited JSON), and a block boundary
+can fall inside a UTF-8 sequence.
+
+The link carries one exchange at a time and a reply is whatever comes next on it,
+so a stream is the next *N* frames and the lock is held across the whole
+iteration. That makes abandonment the hazard: a consumer that stops reading
+part-way — an agent loop ending a turn early — would leave frames for the next
+call to read as its own answer, so `http_stream` drains to the terminating frame
+in a `finally` and drops the link if it cannot. A stream is closed by exactly one
+frame whichever way it ended, which is what the drain looks for.
+
+`AgentConfig.stream_chunk_timeout_secs` bounds the wait for the *next* chunk
+rather than for the whole response, which is the only form of the question that
+suits a stream: a turn running for ten minutes while tokens keep arriving is
+healthy, and one that has gone quiet for two is not.
+
 ## Egress
 
-`GatewayProxy` enforces a host allowlist on every outbound request the gateway
-makes on the runtime's behalf. An empty allowlist allows everything, which is the
-default; a non-empty one matches case-insensitively with `*` and `?` globs.
+There is one egress boundary: the configured proxy. The gateway controls
+capabilities and credentials, but destination policy belongs to the proxy. When
+Semagentic runs its bundled Squid proxy, Semagentic writes the proxy's install
+allowlist. When `EGRESS_PROXY_URL` points at an org proxy, that proxy's external
+policy is authoritative.
 
-Because provider calls also travel through the gateway, an allowlist that names
-only tool hosts makes the model itself unreachable. That is a property worth
-knowing rather than a bug: one list governs everything that leaves.
+The managed policy always starts with Semagentic's curated hosted-provider and
+built-in search-backend hosts. User `EGRESS_PROXY_ALLOWLIST` entries extend that
+baseline rather than replacing it. A session also adds its configured
+non-loopback model endpoint, which comes from supervisor-resolved configuration
+and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
+
+### Squid, and what it is allowed to see
+
+`semagentic/proxy/` is the proxy's side: a `squid.conf` template and two helper
+scripts. Squid enforces; the helpers decide. It is configured to ask one *who is
+this?* on the credentials of a request and one *may this live session reach that
+host under the install policy?* on each request. Both answer out of
+`~/.semagentic/proxy/state/sessions.json`, which the supervisor writes.
+
+It does **not** terminate TLS. For an HTTPS destination it sees the host named in
+the `CONNECT` and nothing else, which is all an allowlist is written against.
+Injecting a provider key would make it a man in the middle; that stays in the
+gateway, because an org-supplied proxy could never do it and §4.1 argues against
+growing the key's blast radius to include a network-facing C proxy.
+
+The host-side gateway sends requests to `localhost` and literal loopback
+addresses directly, so a local model server is reached in the gateway's network
+namespace rather than in Squid's container namespace. Every other destination
+uses the session's proxy credential and is subject to its policy. This exception
+belongs only at the trusted gateway: a sandbox still has no direct egress route.
+
+### Identity is a credential, not an address
+
+Each node run is minted a **proxy token, separate from its gateway session
+token** — one credential per boundary, so a sandbox reading its own `HTTPS_PROXY`
+out of the environment learns nothing it can spend on the gateway. It reaches the
+proxy as `http://<session_id>:<proxy_token>@semagentic-proxy:3128`.
+
+The gateway uses the same credential at `127.0.0.1:3128`, the proxy's
+host-published listener. `semagentic-proxy` is an alias on a sandbox's session
+network and cannot be resolved by the host process that runs the gateway.
+
+Proxy authentication rather than source address, because the credential names
+the session independently of Docker's network addressing.
+
+### The session file, and why it is a directory mount
+
+The helpers re-read the file when its mtime changes, so registering a node costs
+a file write and **no `squid -k reconfigure`**. The file has two pieces: the
+top-level install allowlist, and the live sessions with their proxy tokens and
+node names. Session changes are what happen per node run; destination policy is
+install-level.
+
+The directory is mounted into the container, never the file. The supervisor
+replaces the file atomically, which swaps the inode, and a bind mount of a single
+file follows the inode it was made with — so a file mount leaves squid reading
+the copy that existed when it started, and revocation silently does not happen.
+
+### One network per node run, and one way off it
+
+A node's runtime gets its own `--internal` network with the proxy joined to it.
+Its own, because two sandboxes on one network can reach each other and the grant
+boundary is the agent (§1.5). Internal, because a sandbox with a route to the
+internet has no reason to use a proxy at all.
+
+That leaves the tool gateway unreachable — it is a process on this machine, and
+an internal network has no route to it either. Rather than opening a second route,
+the runtime reaches the gateway *through* the proxy, with `CONNECT` to the
+gateway's address and port, allowed by an ACL naming exactly that. So the
+sandbox's only reachable address is the proxy, and the access log at
+`~/.semagentic/logs/proxy/access.log` is a complete record of what a node did on
+the network — the tool channel included, attributed to the node.
+
+Because that ACL names the gateway's port, and the gateway takes a fresh
+ephemeral one each start, `squid.conf` is rendered *after* the gateway is up and
+re-rendered whenever it restarts.
+
+### The gateway egresses as its caller
+
+The gateway makes provider calls for a runtime, so those calls reach the proxy
+from the gateway rather than from the sandbox. Made as the gateway they would all
+look alike: the audit trail would name one process for everything.
+
+So `_Sessions` carries each session's proxy address, and a frame's handling is
+wrapped in `egress_as` (`gateway/egress_opener.py`) — a thread-local, because one
+connection is served on one thread, so the session a frame carries is the session
+for the whole of its handling. `WebFetch` and `WebSearch` go through the same
+opener, which keeps their traffic on the configured proxy.
+
+### What the install is allowed
+
+With the managed proxy, `EGRESS_PROXY_ALLOWLIST` is the install-level allowlist.
+An empty list allows everything, which is the default. Provider API calls are
+outbound requests too, so a non-empty list must include provider hosts as well as
+any sites tools should fetch.
+
+The matcher itself is `semagentic/egress.py` and nothing else, copied into the
+proxy image so Semagentic's bundled Squid helper applies one host syntax rather
+than squid's `dstdomain` convention.
+
+### When the install points at somebody else's proxy
+
+`EGRESS_PROXY_URL` names a proxy this install did not start. The managed proxy
+does not run: no proxy container, no session networks, no Semagentic allowlist,
+because the ACLs belong to whoever runs that proxy. Runtimes and gateway-owned
+HTTP clients are pointed at it, and the user guide says the org proxy owns
+destination policy rather than implying a boundary Semagentic does not control.
+
+### What is enforced
+
+With the managed proxy, every runtime is put on a session network whose sole
+route out is the proxy. That is the enforcement boundary: a process in the
+container can ignore `HTTPS_PROXY`, but it still has no route except the proxy.
 
 ## The graph
 
@@ -1241,9 +1370,7 @@ in the directory the command was run from, which fills in what this one leaves
 unset — and **removes** any it finds no declaration for. Removing is the half
 that matters: a variable left standing is one the shell set, and the reader
 cannot tell the difference. Clearing it puts the reader on a compiled default,
-which is a value this project chose. `DEBUG_AGENT_RUNTIME_BACKEND` is the reason
-to care — inherited from a shell, it takes a session off the container tier
-without anything having asked for that.
+which is a value this project chose.
 
 `.env.local` loses to this file deliberately. It is a file in whatever directory
 the command was run from, and a directory must not be able to overrule the
@@ -1262,7 +1389,9 @@ The settings, and the variable each one fills in:
 | `workspace_root` | `AGENT_WORKSPACE_ROOT` |
 | `runtime_image` | `AGENT_RUNTIME_IMAGE` |
 | `container_cli` | `CONTAINER_CLI` |
-| `egress_allowlist` | `GATEWAY_EGRESS_ALLOWLIST` |
+| `egress_allowlist` | `EGRESS_PROXY_ALLOWLIST` |
+| `egress_proxy_url` | `EGRESS_PROXY_URL` |
+| `egress_proxy_image` | `EGRESS_PROXY_IMAGE` |
 | `openai_base_url` | `OPENAI_BASE_URL` |
 | `anthropic_base_url` | `ANTHROPIC_BASE_URL` |
 | `ollama_base_url` | `OLLAMA_BASE_URL` |
@@ -1288,7 +1417,6 @@ this is the whole list:
 
 | Variable | Read by | What it bypasses |
 | --- | --- | --- |
-| `DEBUG_AGENT_RUNTIME_BACKEND` | `backends.BACKEND_ENV`, in the client and the supervisor | The container tier. `container` is the isolation the design is for; `subprocess` and `local` exist to be debugged against. The supervisor's `--backend` is the same choice made per run, and its parser refuses a name that is not one of the three before anything starts. Setting it to `subprocess` or `local` is also the only way a session runs on Windows itself rather than inside WSL2, which is what keeps the Credential Manager backend reachable. |
 | `DEBUG_AGENT_RUNTIME_SOURCE` | `ContainerLauncher` | The image as the artifact. Bind-mounts a working tree read-only over `/app/semagentic`, so a runtime edit is testable without a rebuild. |
 | `DEBUG_GATEWAY_BIND_HOST` | `gateway.bind.GATEWAY_BIND_ENV` | The address the supervisor chose. It is the supervisor's channel for telling a gateway what to bind, overwritten on every gateway it starts, so a value set by hand reaches only a worker started by hand. |
 
@@ -1302,29 +1430,11 @@ it sends the client.
 
 ## Where the runtime runs
 
-Three `Launcher`s, selected by `--backend` or `DEBUG_AGENT_RUNTIME_BACKEND`, all
-returning the same three pipes so the code driving the runtime is identical:
-
-- `ContainerLauncher` — `docker run -i --rm --read-only --cap-drop ALL
-  --security-opt no-new-privileges`, one bind mount at `/workspace`, a tmpfs at
-  `/tmp`, running as the invoking uid so files the agent writes stay owned by the
-  user. Never `-t`: a TTY rewrites the byte stream and corrupts JSONL framing.
-- `LocalProcessLauncher` — the runtime in its own process on this machine. A real
-  process boundary with no container isolation.
-- The `local` backend — in the supervisor's process, for debugging and parity
-  tests.
-
-Which one to reach for, and what each costs:
-
-| Backend | What it is | Reach for it when |
-| --- | --- | --- |
-| `container` (default) | The runtime in its own container: read-only root filesystem, all capabilities dropped, one bind mount at `/workspace`, running as the invoking uid. | Always, unless something below applies. It is the isolation the design targets, and the only tier that enforces the workspace scoping rather than relying on the path guard inside the runtime. |
-| `subprocess` | The runtime in its own process on this machine. A real process boundary, no container isolation. | No container runtime installed, or the runtime needs host state — the provider base URLs reach it by inheritance here and not at all under `container`. |
-| `local` | The runtime inside the supervisor's own process. | Debugging, and the parity tests that hold one transcript to both backends. |
-
-The choice is per supervisor and there is nowhere to record it: `--backend`, or
-the debug variable. A machine with no container runtime passes the flag each
-time, and installing Docker is the way back to the default.
+`ContainerLauncher` is the only runtime launcher. It runs `docker run -i --rm
+--read-only --cap-drop ALL --security-opt no-new-privileges`, one bind mount at
+`/workspace`, a tmpfs at `/tmp`, and the invoking uid so files the agent writes
+stay owned by the user. It never adds `-t`: a TTY rewrites the byte stream and
+corrupts JSONL framing.
 
 The container invariants worth stating explicitly:
 
@@ -1335,7 +1445,7 @@ stdin, so it appears neither in `docker inspect` nor in what `Bash` reads from
 `env`.
 
 **The gateway binds an address the container can reach.** A container's own
-`127.0.0.1` is the container, so for the container backend the supervisor binds the
+`127.0.0.1` is the container, so the supervisor binds the
 Docker bridge address, asked of the daemon rather than assumed — a daemon with a
 custom `bip` uses another range, and binding an address the machine does not hold
 fails inside the gateway with "Cannot assign requested address", a long way from
@@ -1403,7 +1513,7 @@ asserted in prose:
 | `tests/test_secret_process_boundary.py` | Only `gateway/search.py` and `gateway/worker.py` may reach the secret store — checked statically, by import graph in live client/supervisor/runtime processes, and behaviourally by driving a real credentialed tool call and proving the keychain was untouched in the runtime. A positive control asserts the gateway *does* load it, so the suite cannot pass by the capability having disappeared. |
 | `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts; and a terminal's interrupt is the supervisor's to act on — three real processes and one real group signal, asserting the shutdown handshake completed and nothing died of the signal itself. |
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. |
-| `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. |
+| `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. Also that a node run gets its own network rather than a name for this machine, and that the proxy credential never reaches the command line, which is the same property the session token has and for the same reason. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
@@ -1411,6 +1521,10 @@ asserted in prose:
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
+| `tests/test_gateway_request_preparer.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that an empty allowlist allows everything, and that the install allowlist is read from `EGRESS_PROXY_ALLOWLIST`. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the install allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
+| `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, and that a second caller cannot interleave on one link. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
 | `tests/test_recent_models.py` | That the curated ids carry the provider that serves them, arrive grouped by it, and route to that provider, and that the engine names offered are prefixes the runtime routes; that the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |
@@ -1428,9 +1542,11 @@ semagentic/
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
     session.py      one node's session: its runtime, and what it runs with
-    backends.py     where a runtime runs: the three names, and the classes they build
+    backends.py     the container backend, which starts and drives the runtime
     runner.py       scheduling a graph, and carrying data along its edges
     memory.py       supervisor.json: the settings this install runs with
+    proxy_process.py  the egress proxy container: its lifetime, the session
+                    file it is read from, and one network per node run
     models.py       the curated model ids, and models.json: what this install ran
     workspace.py    the install's files, and the per-node workspaces
     transport.py    the client seam: a child's pipes, a socket, or a WebSocket
@@ -1444,7 +1560,14 @@ semagentic/
     markdown.js     answers rendered to DOM nodes, never to HTML text
     icons.js        the icon sprite, written out rather than fetched
     index.html      the page and its stylesheet — no build step, no CDN
-  gateway/          credentialed tools, egress proxy, the only keychain reader
+  gateway/          credentialed tools, provider key injection, the only keychain reader
+    egress_opener.py  the opener a request is made with: the caller's, not this
+                    process's, so the proxy log names the node that caused it
+  proxy/            the egress proxy's side, copied whole into its image
+    squid.conf.in   the config the supervisor renders per install
+    sessions.py     the session file, and how a helper notices it changed
+    session_auth.py who is this? -- one live session, on its own token
+    session_acl.py  may this live session reach that host under the install policy?
   graph/            what a node is, what travels an edge, where it sits
     spec.py         Node, Port, Edge, Graph — what makes one runnable, and
                     the reading and writing of the files they are authored in
@@ -1456,10 +1579,13 @@ semagentic/
     nodes.py        what runs when a node is scheduled: agent, function or tool
     providers/      anthropic, openai, ollama adapters over a common event set
     tools/          read, write, edit, ls, glob, grep, bash, todo, emit
+  egress.py         the host matcher used by the managed egress proxy
   secrets.py        the Secret contract and the per-platform stores
   config.py         AgentConfig and layered settings resolution
   logger.py         JSONL entries, redaction, per-process output mode
   startup_env.py    .env.local loading, standard library only
+Dockerfile        the agent runtime image
+Dockerfile.proxy  the egress proxy image: squid, plus the helpers that answer
 docs/
   design/           this file, the architecture doc, its diagrams and PDF build
   user/             the user guide

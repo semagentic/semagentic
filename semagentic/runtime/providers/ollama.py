@@ -127,7 +127,9 @@ class OllamaProvider(Provider):
         emitted_structured_tool = False
         yield MessageStart(model=model)
 
-        for line in _requester.post_stream(url, {}, body, rid=rid):
+        for line in _requester.post_stream(
+            url, {}, body, chunk_timeout=req.chunk_timeout, rid=rid
+        ):
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:

@@ -1,0 +1,69 @@
+# squid.conf for the semagentic egress proxy.
+#
+# Rendered by the supervisor into ~/.semagentic/proxy/squid.conf, with @NAME@
+# replaced. This proxy answers one question — may this leave? — for every socket
+# a sandbox opens, which is the half the tool gateway cannot see (§1.3).
+#
+# It does not terminate TLS. For an HTTPS destination it sees the host in the
+# CONNECT line and nothing else, which is all the allowlist is written against.
+# Injecting a provider key would need it to be a man in the middle; that stays
+# in the gateway, because an org-supplied proxy could never do it and the key's
+# blast radius should not grow to include this process (§4.1).
+
+http_port @PORT@
+
+# Who is calling. The login is a session id, the password that run's proxy
+# token. Squid caches an accepted credential, so the TTL is short and the ACL
+# below re-checks the session on every request regardless.
+auth_param basic program /usr/bin/python3 /opt/semagentic/semagentic/proxy/session_auth.py @SESSIONS@
+auth_param basic children 8 startup=2 idle=1
+auth_param basic realm semagentic
+auth_param basic credentialsttl 1 minute
+
+# What they may reach. ttl=0 and negative_ttl=0 because the answer changes when
+# a node run ends: the supervisor rewrites the session file and the next request
+# is refused, with no reconfigure and no restart.
+external_acl_type session_egress ttl=0 negative_ttl=0 children-max=8 children-startup=2 %LOGIN %>rd /usr/bin/python3 /opt/semagentic/semagentic/proxy/session_acl.py @SESSIONS@
+
+acl authenticated proxy_auth REQUIRED
+acl allowed_by_session external session_egress
+
+acl SSL_ports port 443
+acl CONNECT method CONNECT
+
+# The runtime's own link to the tool gateway, tunneled through here rather than
+# routed around here. A sandbox sits on a network with no route to anything but
+# this proxy, so this is the one address it may reach that is not a destination
+# on its allowlist -- and reaching it still costs a live session's credentials.
+# The point is that every socket the sandbox opens passes one enforcer and lands
+# in one access log (§1.3), including the one it uses to ask for tools.
+acl gateway_host dst @GATEWAY_HOST@
+acl gateway_port port @GATEWAY_PORT@
+
+http_access deny !authenticated
+http_access allow CONNECT gateway_host gateway_port
+# Any other CONNECT is a tunnel to an arbitrary port, which a hostname
+# allowlist says nothing about.
+http_access deny CONNECT !SSL_ports
+http_access allow allowed_by_session
+http_access deny all
+
+# A policy checkpoint, not a cache. A shared cache between two agents would be a
+# route from one agent's fetch to another agent's read.
+cache deny all
+
+# The user's exfiltration audit trail (§7.6). Bind-mounted out of the container,
+# so it outlives it.
+access_log stdio:/var/log/squid/access.log
+cache_log stdio:/var/log/squid/cache.log
+cache_store_log none
+
+# Nothing here runs as root and nothing writes outside the mounts above.
+pid_filename none
+
+# Say nothing about the caller or about this proxy to the destination.
+forwarded_for delete
+via off
+httpd_suppress_version_string on
+
+shutdown_lifetime 5 seconds

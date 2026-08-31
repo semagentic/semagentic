@@ -226,10 +226,10 @@ def test_gateway_worker_uses_secrets_without_env_reads(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(worker_mod, "get_secret", fake_get_secret)
 
-    proxy = worker_mod._build_gateway_proxy()
+    gateway_request = worker_mod._build_gateway_request()
 
-    assert proxy.provider_headers["api.anthropic.com"]["x-api-key"] == "secret-from-keyring"
-    assert proxy.provider_headers["api.openai.com"]["Authorization"] == "Bearer secret-from-keyring"
+    assert gateway_request.provider_headers["api.anthropic.com"]["x-api-key"] == "secret-from-keyring"
+    assert gateway_request.provider_headers["api.openai.com"]["Authorization"] == "Bearer secret-from-keyring"
     assert calls == ["anthropic_api_key", "openai_api_key"]
 
 
@@ -240,7 +240,7 @@ def test_gateway_worker_secret_store_failure_is_fatal(monkeypatch):
     monkeypatch.setattr(worker_mod, "get_secret", raising_get_secret)
 
     with pytest.raises(SecretStoreError):
-        worker_mod._build_gateway_proxy()
+        worker_mod._build_gateway_request()
 
 
 def test_the_tool_channel_stays_alive_after_a_secret_store_fatal():

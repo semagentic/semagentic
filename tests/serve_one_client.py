@@ -34,7 +34,6 @@ def main() -> int:
     # As a supervisor does before anything else, so this child composes its
     # settings from the install's files the way the real one would.
     apply_settings_to_environment()
-    name = sys.argv[1] if len(sys.argv) > 1 else "subprocess"
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
@@ -46,9 +45,9 @@ def main() -> int:
     listener.close()
 
     return Supervisor(
-        build_backend(name),
+        build_backend("container"),
         transport=ServerSideRemoteTransport(conn),
-        backend_factory=lambda: build_backend(name),
+        backend_factory=lambda: build_backend("container"),
     ).serve()
 
 

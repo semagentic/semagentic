@@ -106,13 +106,13 @@ def test_the_env_file_fills_in_what_the_install_file_leaves_unset(tmp_path):
 def test_a_variable_no_file_declares_is_cleared(monkeypatch):
     """Left standing, it would reach every child as if it had been configured."""
     monkeypatch.setenv("AGENT_RUNTIME_IMAGE", "semagentic/runtime:from-the-shell")
-    monkeypatch.setenv("DEBUG_AGENT_RUNTIME_BACKEND", "local")
+    monkeypatch.setenv("DEBUG_AGENT_RUNTIME_SOURCE", "/tmp/semagentic-runtime")
     _write({})
 
     apply_settings_to_environment()
 
     assert "AGENT_RUNTIME_IMAGE" not in os.environ
-    assert "DEBUG_AGENT_RUNTIME_BACKEND" not in os.environ
+    assert "DEBUG_AGENT_RUNTIME_SOURCE" not in os.environ
 
     from semagentic.supervisor.launcher import _DEFAULT_IMAGE, ContainerLauncher
 

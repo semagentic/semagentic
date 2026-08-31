@@ -1,4 +1,4 @@
-"""Tests for the gateway-side egress proxy policy."""
+"""Tests for gateway-side outbound request preparation."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
 
-from semagentic.gateway.proxy import GatewayProxy, ProxyDecision  # noqa: E402
+from semagentic.gateway.request_preparer import GatewayRequest  # noqa: E402
 from semagentic.gateway import worker as worker_mod  # noqa: E402
 from semagentic.runtime import gateway_link  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
@@ -26,35 +26,25 @@ from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E4
 from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 
 
-def test_rejects_unallowlisted_host():
-    proxy = GatewayProxy(allowlist={"api.anthropic.com"})
-
-    decision = proxy.enforce("https://example.com/health")
-
-    assert isinstance(decision, ProxyDecision)
-    assert decision.allowed is False
-    assert "example.com" in decision.reason
-
-
-def test_injects_provider_auth_header_for_allowlisted_hosts():
-    proxy = GatewayProxy(
-        allowlist={"api.anthropic.com"},
+def test_injects_provider_auth_header_for_matching_hosts():
+    preparer = GatewayRequest(
         provider_headers={"api.anthropic.com": {"x-api-key": "anthropic-key"}},
     )
 
-    decision = proxy.enforce("https://api.anthropic.com/v1/messages", headers={"Accept": "text/event-stream"})
+    prepared = preparer.prepare("https://api.anthropic.com/v1/messages", headers={"Accept": "text/event-stream"})
 
-    assert decision.allowed is True
-    assert decision.headers["x-api-key"] == "anthropic-key"
-    assert decision.headers["Accept"] == "text/event-stream"
+    assert prepared.valid is True
+    assert prepared.headers["x-api-key"] == "anthropic-key"
+    assert prepared.headers["Accept"] == "text/event-stream"
 
 
-def test_supports_wildcard_entries_for_allowlisted_hosts():
-    proxy = GatewayProxy(allowlist={"*.example.com"})
+def test_supports_wildcard_entries_for_provider_headers():
+    preparer = GatewayRequest(provider_headers={"*.example.com": {"x-api-key": "key"}})
 
-    decision = proxy.enforce("https://foo.example.com/resource")
+    prepared = preparer.prepare("https://foo.example.com/resource")
 
-    assert decision.allowed is True
+    assert prepared.valid is True
+    assert prepared.headers["x-api-key"] == "key"
 
 
 class FakeProcess:

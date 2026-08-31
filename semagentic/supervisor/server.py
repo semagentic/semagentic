@@ -54,23 +54,67 @@ from ..runtime.errors import (
     EigenError,
     PeerGoneError,
 )
+from ..egress import effective_allowlist, install_allowlist
 from .backends import (
-    BACKEND_ENV,
-    BACKEND_NAMES,
-    DEFAULT_BACKEND,
     SandboxBackend,
+    CONTAINER,
     build_backend,
     gateway_bind_host_for,
 )
 from .gateway_process import GatewayProcess
 from .memory import apply_settings_to_environment
 from .dispatcher import Dispatcher
+from .proxy_process import EgressProxy, egress_proxy_for
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
     SupervisorListener,
     Transport,
 )
+
+
+def gateway_bind_host(backend, proxy: Optional[EgressProxy]) -> str:
+    """Where the gateway listens, given who will be connecting to it.
+
+    With a managed proxy in front of a containerized runtime, the only process
+    that ever connects to the gateway is the proxy: the sandbox reaches it by
+    asking for a tunnel. So the address is the one the proxy can reach this
+    machine on — its uplink network's gateway — rather than the one a sandbox
+    could have used, which on an internal network is no address at all.
+
+    Without a managed proxy, the container reaches the gateway directly on the
+    bridge address.
+    """
+    if proxy is not None and proxy.managed:
+        return proxy.gateway_address()
+    return backend.gateway_bind_host()
+
+
+def gateway_bind_host_for_name(name: str, proxy: Optional[EgressProxy]) -> str:
+    """The same decision as :func:`gateway_bind_host`, from the backend's name.
+
+    A server chooses this before it has built anything, and building a backend
+    only to ask it one question would leave one made and never used.
+    """
+    if proxy is not None and proxy.managed:
+        return proxy.gateway_address()
+    return gateway_bind_host_for(name)
+
+
+def start_proxy(proxy: Optional[EgressProxy], gateway: GatewayProcess, rid: int = 0) -> None:
+    """Start the egress proxy against the gateway that is already running.
+
+    In that order and not the other: the ACL that lets a sandbox tunnel to the
+    gateway names the port the OS gave it, which is not known until it has
+    bound. Called again after a gateway restart, where it notices the port
+    changed and re-renders rather than leaving an ACL pointing at a socket that
+    is gone.
+    """
+    if proxy is None or not proxy.managed:
+        return
+    host, port = gateway.get_endpoint(rid)
+    proxy.start(host, port, allowlist=effective_allowlist(install_allowlist()))
+
 
 
 class Supervisor:
@@ -94,8 +138,15 @@ class Supervisor:
         owns_gateway: bool = True,
         backend_factory: Optional[Callable[[], SandboxBackend]] = None,
         graph_path: Optional[str] = None,
+        proxy: Optional[EgressProxy] = None,
     ):
         self.gateway = gateway or GatewayProcess()
+        # The egress proxy has the gateway's lifetime and is owned by whoever
+        # owns the gateway, for the same reason: both are install-lifetime, and
+        # a session that stopped either would take it from the next one.
+        # ``None`` where there is nothing for one to enforce — see
+        # :func:`egress_proxy_for`.
+        self.proxy = proxy if proxy is not None else egress_proxy_for()
         # Whether starting and stopping the gateway is this process's to do.
         #
         # True for a supervisor that is the whole of its process's serving: the
@@ -119,6 +170,7 @@ class Supervisor:
             gateway=self.gateway,
             backend_factory=backend_factory,
             graph_path=graph_path,
+            proxy=self.proxy,
         )
         self.dispatcher = Dispatcher(
             self.session,
@@ -158,7 +210,11 @@ class Supervisor:
             # and truncating it per client would throw away the record of the
             # gateway they all share.
             clear_log()
-            self.gateway.start(bind_host=self.session.backend.gateway_bind_host())
+            self.gateway.start(bind_host=gateway_bind_host(self.session.backend, self.proxy))
+            # After the gateway, because the ACL letting a sandbox tunnel to it
+            # names the port the gateway has just been given.
+            if self.proxy is not None:
+                start_proxy(self.proxy, self.gateway)
         self.dispatcher.start()
 
     def finish(self) -> int:
@@ -171,6 +227,8 @@ class Supervisor:
         code = self.dispatcher.finish()
         if self.owns_gateway:
             self.gateway.close(self.dispatcher.last_rid)
+            if self.proxy is not None:
+                self.proxy.close()
         return code
 
     def serve(self) -> int:
@@ -192,6 +250,8 @@ class Supervisor:
             # belongs to the server, and the next client is about to need it.
             if self.owns_gateway:
                 self.gateway.close(self.dispatcher.last_rid)
+                if self.proxy is not None:
+                    self.proxy.close()
             self._drain_client_logs()
             self.dispatcher.transport.close()
 
@@ -387,7 +447,7 @@ class _QuitKey:
             pass
 
 
-def serve_clients(address: str, backend: str) -> int:
+def serve_clients(address: str) -> int:
     """Serve one session, to the clients that come and go against it.
 
     This is the supervisor as a server: it is started by whoever runs the host
@@ -451,9 +511,10 @@ def serve_clients(address: str, backend: str) -> int:
     # is how a long-lived one turns it off.
     clear_log()
     gateway = GatewayProcess()
+    proxy = egress_proxy_for()
     # Asked once, from the backend name, because the gateway binds its socket
     # at startup and every session here runs on the same kind of backend.
-    bind_host = gateway_bind_host_for(backend)
+    bind_host = gateway_bind_host_for_name(CONTAINER, proxy)
     # The session being served, kept across connections. A client closing its
     # tab is a detach, so the session it was watching outlives it and the next
     # client attaches to that rather than starting a second one.
@@ -463,6 +524,9 @@ def serve_clients(address: str, backend: str) -> int:
         # by the process that failed to start it rather than by whoever
         # happened to connect first.
         gateway.start(bind_host=bind_host)
+        # After it, because the proxy is configured against the port the gateway
+        # was just given.
+        start_proxy(proxy, gateway)
         with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
             # Printed from inside the contexts, so what it says about stopping
             # is what is actually armed rather than what was hoped for.
@@ -483,6 +547,10 @@ def serve_clients(address: str, backend: str) -> int:
                 # has a locked store again, and the next client is asked for
                 # the passphrase, which is the truthful answer.
                 gateway.start(bind_host=bind_host)
+                # A gateway that was restarted is on a different port, so the
+                # proxy's tunnel ACL is re-rendered against the new one rather
+                # than left pointing at a socket that has gone.
+                start_proxy(proxy, gateway)
                 if session is not None and session.ended:
                     # Collected here rather than on the thread that ended it:
                     # that thread is one attachment among several, and the
@@ -493,13 +561,14 @@ def serve_clients(address: str, backend: str) -> int:
                         return code
                 if session is None:
                     session = Supervisor(
-                        build_backend(backend),
+                        build_backend(CONTAINER),
                         gateway=gateway,
+                        proxy=proxy,
                         owns_gateway=False,
                         # A graph run needs a backend per node it runs at once,
                         # so it is given the means to make them rather than the
                         # one above, which serves this session itself.
-                        backend_factory=lambda: build_backend(backend),
+                        backend_factory=lambda: build_backend(CONTAINER),
                     )
                     session.start()
                     signals.serving(session)
@@ -516,8 +585,11 @@ def serve_clients(address: str, backend: str) -> int:
         if session is not None:
             session.finish()
         # The gateway goes with the server that started it, after the last
-        # session it served has ended.
+        # session it served has ended. The proxy with it, and after it: a
+        # session network still standing is one a sandbox could still be on.
         gateway.close(None)
+        if proxy is not None:
+            proxy.close()
         listener.close()
 
 
@@ -547,9 +619,8 @@ DEFAULT_LISTEN_ADDRESS = f"127.0.0.1:{DEFAULT_SUPERVISOR_PORT}"
 
 
 def main(argv=None) -> int:
-    # Before the arguments are read, because the default backend below is one
-    # of the settings the file carries, and before any child process is
-    # started, because they are given this environment rather than the file.
+    # Before the arguments are read, and before any child process is started,
+    # because they are given this environment rather than the file.
     apply_settings_to_environment()
 
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
@@ -567,15 +638,10 @@ def main(argv=None) -> int:
             "Loopback only: clients elsewhere reach it through an SSH tunnel."
         ),
     )
-    parser.add_argument(
-        "--backend",
-        choices=list(BACKEND_NAMES),
-        default=os.environ.get(BACKEND_ENV) or DEFAULT_BACKEND,
-    )
     args = parser.parse_args(argv)
 
     try:
-        return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS, args.backend)
+        return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS)
     except EigenError as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR

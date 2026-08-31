@@ -12,6 +12,7 @@ import urllib.request
 
 from ..runtime.errors import ToolError
 from ..runtime.tools import Tool, opt_int, req_str
+from .egress_opener import urlopen as egress_urlopen
 
 DEFAULT_MAX_BYTES = 100 * 1024
 MAX_BYTES_CAP = 2 * 1024 * 1024
@@ -59,7 +60,7 @@ class WebFetchTool(Tool):
         req.add_header("Accept", "text/*,application/json,application/xml;q=0.9,*/*;q=0.5")
 
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with egress_urlopen(req, timeout=30) as resp:
                 status = getattr(resp, "status", None) or resp.getcode()
                 ctype = resp.headers.get("Content-Type", "")
                 raw = resp.read()
