@@ -535,8 +535,8 @@ function askForPassphrase(error) {
       icon: "lock",
       title: "Unlock the keychain",
       text: "The server stores secrets such as the agent's model key in the OS keychain. " +
-            "The passphrase is needed here to unlock that keychain, " +
-            "but it is not stored anywhere and needed just once until the server is restarted.",
+            "Although the passphrase is needed here to unlock that keychain, " +
+            "it is not stored anywhere and is needed just this time until the server is restarted.",
       error: error,
       ask: true,
       button: "Unlock",

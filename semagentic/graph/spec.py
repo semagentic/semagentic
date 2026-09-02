@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..runtime.errors import GraphError
 
@@ -124,6 +124,8 @@ class NodeSpec:
     inputs: Tuple[Port, ...] = ()
     outputs: Tuple[Port, ...] = ()
     config: dict = field(default_factory=dict)
+    can_interact: bool = True       # whether users can be handed off to this node
+    context_sharing: str = "none"   # "none" | "summary" | "full": what context to pass on handoff/edge
 
     # -- accessors ---------------------------------------------------------
 
@@ -182,6 +184,14 @@ class NodeSpec:
         except GraphError as e:
             raise GraphError(f"node '{name}': {e}")
 
+        # Validate context_sharing
+        context_sharing = str(data.get("context_sharing", "none"))
+        if context_sharing not in ("none", "summary", "full"):
+            raise GraphError(
+                f"node '{name}': context_sharing must be 'none', 'summary', or 'full', "
+                f"not '{context_sharing}'"
+            )
+
         return NodeSpec(
             name=name,
             kind=kind,
@@ -190,6 +200,8 @@ class NodeSpec:
             inputs=inputs,
             outputs=outputs,
             config=config,
+            can_interact=bool(data.get("can_interact", True)),
+            context_sharing=context_sharing,
         )
 
     @staticmethod
@@ -231,6 +243,8 @@ class NodeSpec:
             "inputs": [p.to_dict() for p in self.inputs],
             "outputs": [p.to_dict() for p in self.outputs],
             "config": self.config,
+            "can_interact": self.can_interact,
+            "context_sharing": self.context_sharing,
         }
 
     # -- validation --------------------------------------------------------
@@ -317,6 +331,8 @@ class GraphSpec:
     nodes: Dict[str, NodeSpec] = field(default_factory=dict)
     edges: Tuple[Edge, ...] = ()
     max_parallel: int = DEFAULT_MAX_PARALLEL
+    input: str = "Chat"
+    history_policy: str = "compaction"
 
     # -- topology ----------------------------------------------------------
 
@@ -476,6 +492,8 @@ class GraphSpec:
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), "a graph"),
+            input=str(data.get("input", "Chat")),
+            history_policy=str(data.get("history_policy", "compaction")),
         )
 
     def to_authored(self) -> dict:
@@ -490,6 +508,8 @@ class GraphSpec:
             "nodes": [spec.to_authored() for _, spec in sorted(self.nodes.items())],
             "edges": [edge.to_dict() for edge in self.edges],
             "max_parallel": self.max_parallel,
+            "input": self.input,
+            "history_policy": self.history_policy,
         }
 
     # -- reporting ---------------------------------------------------------
@@ -608,6 +628,8 @@ def load_graph(
         nodes=nodes,
         edges=edges,
         max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), str(graph_file)),
+        input=str(data.get("input", "Chat")),
+        history_policy=str(data.get("history_policy", "compaction")),
     )
 
 
@@ -795,6 +817,8 @@ def write_graph(
         "nodes": sorted(graph.nodes),
         "edges": [edge.to_dict() for edge in graph.edges],
         "max_parallel": graph.max_parallel,
+        "input": graph.input,
+        "history_policy": graph.history_policy,
     }
     try:
         graph_file.parent.mkdir(parents=True, exist_ok=True)

@@ -247,6 +247,8 @@ and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 | `outputs` | Output ports. Same two forms. |
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
+| `can_interact` | Whether a user may be handed off to this node. Default `true`; set it `false` for a node that only ever works in the background. |
+| `context_sharing` | How much of where a handoff came from arrives with it: `none` (default), `summary` or `full`. |
 
 An **agent node** runs the agent loop and produces its outputs with the `Emit`
 tool. Its prompt is required: a node's prompt is the whole of its instruction,
@@ -542,6 +544,16 @@ sends the history as it stands and leaves the outcome to the provider.
 **Tools** left empty is every tool the runtime has; naming any holds the task to
 those, which is `allowed_tools` in the node's spec. **Depends on** is authored by
 picking a task from the `+` menu and cleared by clicking a tag.
+
+**Handoff policy** is what happens when a task hands the user on to another one.
+**Accept handoffs** is `can_interact` in the node's spec: leave it on for a task
+a user may end up talking to, and turn it off for one that only ever works in
+the background — a handoff naming it is refused rather than carried out, and the
+session stays where it is. **Context sharing** is `context_sharing`, and says how
+much of where a handoff came from arrives with it: `None` starts the task on the
+work alone, `Summary` adds an account of the conversation so far, and `Full`
+carries the whole transcript. It is the *receiving* task's setting, because what
+a task may be told is that task's to say.
 
 Naming a dependency is the whole of wiring two tasks together. The upstream task
 gets an output port — `out`, unless it already has one — the downstream gets an

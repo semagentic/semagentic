@@ -43,6 +43,7 @@ from .agent import (
     ToolCallEvent,
     ToolResultEvent,
     TurnDone,
+    UserHandoffEvent,
 )
 from .errors import EigenError
 from .gateway_catalog import GatewayToolCatalog
@@ -100,6 +101,12 @@ def serialize_agent_event(ev) -> dict:
         }
     if isinstance(ev, Notice):
         return {"type": "notice", "text": ev.text}
+    if isinstance(ev, UserHandoffEvent):
+        return {
+            "type": "user_handoff",
+            "target_node": ev.target_node,
+            "work_state": ev.work_state,
+        }
     if isinstance(ev, TurnDone):
         return {
             "type": "turn_done",

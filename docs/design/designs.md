@@ -406,12 +406,19 @@ id. The picker shows the last three: it is the shortcut to what was just used,
 not a history to read.
 
 **The curated ids are the supervisor's too, and for a different reason.**
-`list_known_models` answers `models.py`'s `KNOWN_MODELS` — a hosted id and the
-provider that serves it — plus the local engine names. It is answered from
-constants, with no session, no keychain and no provider behind it: it is what
-this build knows a provider serves, not what an account can reach. It is here
-rather than in the page because it is knowledge about the providers the runtime
-routes to, and every client that connects should offer the same list.
+`list_known_models` answers `models.py`'s `KNOWN_MODELS` — a hosted id, the
+provider that serves it, and curated `context_window`, `max_output_tokens` and
+`default_output_tokens` descriptors — plus the local engine names. Each
+descriptor has a `value` and an `editable` flag: the recommended default is
+editable, while the provider limits are read-only capabilities. It is answered
+from constants, with no session, no keychain and no provider behind it: it is
+what this build knows a provider serves, not what an account can reach. The
+maximum is the UI validation ceiling, the default is the initial response
+budget, and the context window is runtime context-budget metadata. Selecting a
+different curated model updates the response budget only when the current value
+still matches the previous model's curated default. It is here rather than in
+the page because it is knowledge about the providers the runtime routes to,
+and every client that connects should offer the same list.
 
 **Local models are curated nowhere, so what is offered is the engines.** What a
 machine serves is whatever was pulled or loaded on it, which is thousands of
@@ -1204,6 +1211,70 @@ else left in `outbox/<port>/` — a file written by `Write`, or by a shell comma
 — is harvested into an envelope, because that is a node producing something too
 and refusing to carry it would make a node's real output depend on which tool it
 happened to use.
+
+### A handoff moves the user; an edge only moves the work
+
+An edge is the graph's: it is authored, it is a schedule, and it carries work
+between two nodes that are not running at the same time. A handoff is the
+holding node's, decided in the middle of a turn, and it carries the *user* as
+well. Both are the supervisor copying between two workspaces, and neither is the
+two nodes speaking — a node names its successor and the supervisor either
+carries it out or refuses, because a node that could hand a user on directly
+would be a node reaching another sandbox.
+
+It is unilateral by construction. There is nothing to accept a handoff with, no
+reply to wait for, and no state where one is half-made: the node holding the
+user says who has it next, and by the time anything else runs the move has
+happened or been refused. The alternative — a target that agrees — needs the
+target running to be asked, which is a second live sandbox and a negotiation to
+time out.
+
+**The runtime asks by emitting an event, not by calling the gateway.**
+`UserHandoffEvent` travels the stream a turn's text and tool calls already
+travel, and `Dispatcher` takes it out of that stream rather than forwarding it:
+the client is told a `context_switch` happened, which is a different statement
+from the agent having said it should. Adding a gateway verb instead would put
+"move the user" in the sandbox's address space, beside the tools a node calls on
+its own behalf.
+
+**Acted on after the turn's events are drained, never during.** Carrying out a
+handoff replaces the backend whose events are being read, so doing it mid-stream
+is a wait on a runtime that has been told to stop.
+
+**The work is delivered after the move, not before it.** Starting the target
+prepares its workspace, and preparing clears both mailboxes — an envelope
+written first is written exactly where the preparation is about to wipe it. This
+is the same ordering constraint the runner keeps by preparing every workspace
+before any node runs, arrived at from the other side.
+
+**Two things refuse it.** A target the graph does not name cannot be started.
+A target whose spec sets `can_interact` false does not take users — a background
+worker is not a thing to be dropped into a conversation with. The flag is on the
+*target* because accessibility is a property of the node being entered rather
+than a list kept by whoever might enter it: a node added later is reachable
+without editing every node that might name it. A refusal leaves the session
+where it is and says so, because a handoff that failed is a turn that ended
+somewhere and not a connection that went quiet.
+
+**The user's identity survives the move; the credential does not.**
+`Session.user_id` is minted on the first start and kept across every handoff, so
+one person's traversal of a graph is one thread in the log. The gateway session
+id is *not* kept: the node now running is a different sandbox with a different
+grant, and reusing the credential would hand it the last node's authority.
+`Session.node_history` records the trajectory for the same reason the transcript
+records anything — the sequence of nodes a user passed through is not
+recoverable from the node they ended on.
+
+**Context is the receiving node's to allow.** `context_sharing` says how much of
+where a handoff came from arrives with it — `none`, `summary` or `full` — and it
+is read off the target's spec rather than sent by the source. A node that has
+been given a narrow prompt should not be widened by whoever hands to it.
+
+**A handoff in an interactive session ends it.** The interactive node
+(`interactive_node`, called `session`) is a graph of one, so there is nowhere to
+move to. The event is recorded as the session ending rather than refused, which
+is what lets a prompt be tested on its own and then run in a graph without the
+agent having to behave differently in the two.
 
 ### Scheduling
 

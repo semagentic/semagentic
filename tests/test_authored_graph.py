@@ -232,7 +232,13 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
     for spec in nodes_dir().glob("*.json"):
         spec.unlink()
 
-    assert open_graph() == {"nodes": [], "edges": [], "max_parallel": 4}
+    assert open_graph() == {
+        "nodes": [],
+        "edges": [],
+        "max_parallel": 4,
+        "input": "Chat",
+        "history_policy": "compaction",
+    }
 
 
 def test_saving_the_graph_puts_a_node_it_does_not_name_out_of_play():
