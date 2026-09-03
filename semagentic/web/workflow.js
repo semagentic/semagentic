@@ -1005,16 +1005,16 @@ function renderAgentTab(task) {
     '<option value="on"' + (task.agent.thinking ? " selected" : "") + ">on</option>" +
     '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">off</option>" +
     "</select></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("user-check") + " Accept user</div>" +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Accept input</div>" +
     '<select class="prop-input" id="acceptUserSelect">' +
-    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can chat with users</option>" +
-    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No — this agent does not chat with users</option>" +
+    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes - this agent can accept input</option>" +
+    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No - this agent does not accept input</option>" +
     "</select></div>" +
     '<div class="prop-card" id="userPolicyCard"' + (task.agent.canInteract ? "" : " hidden") + '><div class="prop-card-label">' + icon("clipboard-text") + " Conversation history</div>" +
     '<select class="prop-input" id="userPolicySelect">' +
-    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None — begin chat without past history</option>" +
-    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary — begin chat with past conversation summary</option>" +
-    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full — begin chat with full transcript of past conversation</option>" +
+    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None - begin without past history</option>" +
+    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary - begin with past conversation summarized</option>" +
+    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full - begin with full transcript of past conversation</option>" +
     "</select></div>" +
     "</div>" +
 
@@ -1037,20 +1037,20 @@ function renderAgentTab(task) {
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
     "</div>" +
 
-    '<div class="field"><div class="field-label">' + icon("message-chatbot") + " System prompt</div>" +
+    '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
     '<textarea class="field-textarea" id="promptInput" style="min-height:110px" spellcheck="false" ' +
     'placeholder="Describe what the task is and what role the agent plays. This is the agent\'s system prompt, ' +
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
-    '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
-    '<div class="tool-list" id="toolList">' + toolTags +
-    (task.agent.tools.length ? "" : '<span class="empty">every tool the runtime has</span>') +
-    '<button class="add-dep-btn" id="addToolBtn" title="Hold this task to named tools">+</button></div></div>' +
-
     '<div class="field"><div class="field-label">' + icon("arrow-left") + " Depends on</div>" +
     '<div class="tool-list" id="depList">' + depTags +
     (task.deps.length ? "" : '<span class="empty">nothing — this is an entry point</span>') +
-    '<button class="add-dep-btn" id="addDepBtn" title="Add a dependency">+</button></div></div>';
+    '<button class="add-dep-btn" id="addDepBtn" title="Add a dependency">+</button></div></div>' +
+
+    '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
+    '<div class="tool-list" id="toolList">' + toolTags +
+    (task.agent.tools.length ? "" : '<span class="empty">every tool the runtime has</span>') +
+    '<button class="add-dep-btn" id="addToolBtn" title="Hold this task to named tools">+</button></div></div>';
 
   const modelBtn = document.getElementById("modelBtn");
   const custom = document.getElementById("modelCustom");
@@ -1212,7 +1212,7 @@ function renderAgentTab(task) {
   };
   document.getElementById("acceptUserSelect").onchange = (e) => {
     task.agent.canInteract = e.target.value === "yes";
-    // Show or hide the User policy field based on Accept user selection
+    // Show or hide the conversation history field based on Accept input selection
     const policyCard = document.getElementById("userPolicyCard");
     if (task.agent.canInteract) {
       policyCard.hidden = false;
@@ -1398,6 +1398,11 @@ function renderGraph(current) {
       `<rect x="${p.x - nodeW / 2}" y="${p.y - nodeH / 2}" width="${nodeW}" height="${nodeH}" ` +
       `rx="${here ? 10 : 8}" style="fill:${here ? tint(task.color) : "var(--surface-1)"};` +
       `stroke:${here ? task.color : "var(--border-strong)"};stroke-width:${here ? 1.5 : 0.5}"/>`;
+    if (task.agent.canInteract) {
+      markup +=
+        `<svg class="ic" x="${p.x - nodeW / 2 + 7}" y="${p.y - nodeH / 2 + 7}" width="14" height="14" ` +
+        'style="font-size:14px;color:var(--text-success)"><use href="#i-message-chatbot"/></svg>';
+    }
     markup +=
       `<svg class="ic" x="${p.x - 9}" y="${p.y - 22}" width="18" height="18" ` +
       `style="font-size:18px;color:${task.color}"><use href="#i-${task.icon}"/></svg>`;

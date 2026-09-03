@@ -1090,11 +1090,6 @@ function renderTestSetup(task, content) {
       'placeholder="Paste or type what arrives on this port…"></textarea></div>'
   ).join("");
 
-  const upstream = task.deps.length
-    ? '<div class="upstream">' + icon("plug") + "<span>Use outputs from a previous run</span>" +
-      '<select class="settings-input" style="width:auto" disabled><option>Manual input</option></select></div>'
-    : "";
-
   // The one thing that really makes this button do nothing. An empty system
   // prompt is refused too, by the supervisor — but it is refused with a
   // sentence saying so, which is a better answer than a button greyed out for
@@ -1108,7 +1103,6 @@ function renderTestSetup(task, content) {
       ? 'Starts a chat session to test the agent of <span style="font-family:var(--font-mono)">nodes/' +
         esc(task.node) + ".json</span>, the chat history will not be preserved. "
       : 'This node is already in your graph, so nothing here is written over it. ') + "</div>" +
-    upstream +
     (task.inputs.length
       ? '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Mock inputs</div>" + inputs
       : "") +
@@ -1391,10 +1385,6 @@ async function autoSave() {
   if (!session.conn || !workflow.loaded || autoSaveInFlight) return;
 
   const graph = workflowIntoGraph();
-  // A new agent begins as a draft with no prompt. The supervisor rightly
-  // refuses such a node, but that is ordinary while its author is typing, not
-  // a save failure to show every second.
-  if (graph.nodes.some((node) => !node.prompt.trim())) return;
   const serialized = JSON.stringify(graph);
   if (serialized === lastSavedGraph) return;
 

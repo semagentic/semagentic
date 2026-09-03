@@ -249,7 +249,7 @@ class NodeSpec:
 
     # -- validation --------------------------------------------------------
 
-    def problems(self) -> List[str]:
+    def problems(self, check_prompt: bool = True) -> List[str]:
         """What is wrong with this node on its own, without reference to a graph."""
         found: List[str] = []
         if not valid_node_name(self.name):
@@ -265,7 +265,7 @@ class NodeSpec:
                     found.append(f"node '{self.name}': duplicate {label} port '{port.name}'")
                 seen.add(port.name)
 
-        if self.kind is NodeKind.AGENT and not self.prompt.strip():
+        if check_prompt and self.kind is NodeKind.AGENT and not self.prompt.strip():
             found.append(
                 f"node '{self.name}': an agent node needs a prompt — write one in "
                 f"prompts/{self.name}.md. Its own objective is the whole of its system "
@@ -553,7 +553,7 @@ def load_node(path: Path, prompts_dir: Optional[Path] = None) -> NodeSpec:
     A node's prompt is ``prompts/<name>.md``, found by the same name that names
     this file. There is no key pointing at it: one node, one spec, one prompt,
     and nothing to keep in step. A node with no such file has no prompt, which
-    ``problems`` refuses for an agent node and allows for the other kinds.
+    ``problems`` reports for an agent node when checking whether the graph can run.
 
     The prompt is read here, where the authored files are, and never by the
     runtime. A node is given its own prompt in its own workspace and has no path
@@ -653,13 +653,12 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
     ``spec.prompt`` for the same reason ``load_node`` puts it there — one spec
     object either side, and nothing to keep in step.
 
-    **Checked before anything is written**, by the same ``problems`` every
-    reader of a node applies. That is what stands between a client and the
-    filesystem: a name is a filename and a folder name here, so one that is not
-    a node name — ``..`` above all — is refused before it is ever joined onto a
-    path. An agent node with no prompt is refused by the same call, because its
-    objective is the whole of its system prompt and there is no default under
-    it.
+    **Checked before anything is written**, by the structural part of the same
+    validation every reader of a node applies. That is what stands between a
+    client and the filesystem: a name is a filename and a folder name here, so
+    one that is not a node name — ``..`` above all — is refused before it is
+    ever joined onto a path. An agent node may have no prompt while it is being
+    authored; run-time validation still requires one before execution.
 
     Which nodes are *in* the graph is not settled here. That is the graph file's,
     written by :func:`write_graph` from the graph it was handed, so a node's
@@ -676,7 +675,7 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
     every run — writing the workspace copy instead would put a node's own scope
     inside its reach.
     """
-    problems = spec.problems()
+    problems = spec.problems(check_prompt=False)
     if problems:
         raise GraphError("; ".join(problems))
 
@@ -806,7 +805,9 @@ def write_graph(
     graph it drew, and a spec left on disk that this graph does not name is out
     of play rather than silently back in it.
     """
-    problems = [p for name in sorted(graph.nodes) for p in graph.nodes[name].problems()]
+    problems = [
+        p for name in sorted(graph.nodes) for p in graph.nodes[name].problems(check_prompt=False)
+    ]
     if problems:
         raise GraphError("; ".join(problems))
 
