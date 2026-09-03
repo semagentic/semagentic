@@ -884,7 +884,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .settings-row:last-child { border-bottom: none; }
 
 .settings-key {
-  width: 130px;
+  width: 150px;
   flex: none;
   color: var(--text-secondary);
   font-size: 14px;

@@ -429,6 +429,10 @@ client on the same Windows box as a WSL2 server needs no tunnel: a socket
 listening on loopback inside the distribution is reachable at `localhost` from
 Windows.
 
+VS Code Remote may forward that remote port to a different available port on
+your local machine, such as `localhost:8081`. Open the rewritten URL VS Code
+offers: it still reaches the supervisor on its remote loopback port.
+
 The CLI in this tree always starts a supervisor of its own, so the client that
 connects to a server is the browser editor below.
 

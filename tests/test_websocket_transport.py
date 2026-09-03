@@ -314,6 +314,24 @@ def test_a_handshake_from_another_origin_is_refused():
         listener.close()
 
 
+def test_a_handshake_from_a_forwarded_loopback_port_is_upgraded():
+    """A VS Code port forward may use a different local port than the server."""
+    listener, thread, _backend, _gateway, _served = _serving_listener()
+    try:
+        client = BrowserLikeClient(
+            listener.port,
+            listener.token,
+            origin="http://localhost:8081",
+        )
+        assert client.upgraded
+        client.send_json({"rid": 1, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+        thread.join(timeout=30)
+    finally:
+        listener.close()
+
+
 def _http_get(port: int, target: str, method: str = "GET") -> str:
     """One plain HTTP request on the client port, and the whole reply."""
     sock = socket.create_connection(("127.0.0.1", port), timeout=20)

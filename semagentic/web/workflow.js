@@ -159,7 +159,7 @@ function toolSwatch(name) {
 }
 
 const TASK_COLORS = ["#8b82f0", "#6bb0ec", "#3ecb9d", "#ec7ba3", "#f08657", "#96c74a", "#a8a79f"];
-const TASK_ICONS = ["subtask", "puzzle", "wand", "analyze", "bolt", "brain", "chart-dots"];
+const TASK_ICONS = ["clipboard-text", "puzzle", "wand", "analyze", "bolt", "brain", "chart-dots"];
 
 // The two things a task can be waiting on. `gate` is a task a human has to
 // approve before the graph goes past it.
@@ -176,8 +176,8 @@ const workflow = {
   // run rather than of one node's prompt, which is why it is here and not on
   // the Agent tab.
   permissions: "ask",
-  // Graph-level input type (e.g., "Chat", "Discord", etc.)
-  input: "Chat",
+  // Graph-level input type (e.g., "Prompt", "Discord", etc.)
+  input: "Prompt",
   historyPolicy: "compaction",
   variables: [
     { key: "ENV", value: "local" },
@@ -862,8 +862,8 @@ function renderNoTaskPanel(panel) {
     '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
     'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("subtask") + "</span>" +
     '<span class="dt-title">No task selected</span></div>' +
-    '<div class="dt-body"><p class="panel-note">A workflow is a graph of tasks, and one task is one agent: ' +
-    "its own prompt, its own model, its own workspace. Add one to begin.</p>" +
+    '<div class="dt-body"><p class="panel-note">Build a workflow by connecting tasks. Each task is an agent with ' +
+    "its own instructions, model, and workspace. Add a task to get started.</p>" +
     '<div><button class="chat-btn" id="firstTaskBtn">' + icon("plus") + " Add task</button></div></div>";
   document.getElementById("firstTaskBtn").onclick = addTask;
 }
@@ -1039,7 +1039,7 @@ function renderAgentTab(task) {
 
     '<div class="field"><div class="field-label">' + icon("message-chatbot") + " System prompt</div>" +
     '<textarea class="field-textarea" id="promptInput" style="min-height:110px" spellcheck="false" ' +
-    'placeholder="Describe what the task is for and what role the agent plays. This becomes the agent\'s entire system prompt, ' +
+    'placeholder="Describe what the task is and what role the agent plays. This is the agent\'s system prompt, ' +
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
     '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
@@ -1449,7 +1449,7 @@ function renderSettingsPanel(panel) {
     esc(workflow.name) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
-    '<option value="Chat"' + (workflow.input === "Chat" ? " selected" : "") + ">Chat</option>" +
+    '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
     "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfHistoryPolicy" style="max-width:400px">' +

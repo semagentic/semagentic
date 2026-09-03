@@ -331,7 +331,7 @@ class GraphSpec:
     nodes: Dict[str, NodeSpec] = field(default_factory=dict)
     edges: Tuple[Edge, ...] = ()
     max_parallel: int = DEFAULT_MAX_PARALLEL
-    input: str = "Chat"
+    input: str = "Prompt"
     history_policy: str = "compaction"
 
     # -- topology ----------------------------------------------------------
@@ -492,7 +492,7 @@ class GraphSpec:
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), "a graph"),
-            input=str(data.get("input", "Chat")),
+            input=str(data.get("input", "Prompt")),
             history_policy=str(data.get("history_policy", "compaction")),
         )
 
@@ -628,7 +628,7 @@ def load_graph(
         nodes=nodes,
         edges=edges,
         max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), str(graph_file)),
-        input=str(data.get("input", "Chat")),
+        input=str(data.get("input", "Prompt")),
         history_policy=str(data.get("history_policy", "compaction")),
     )
 
