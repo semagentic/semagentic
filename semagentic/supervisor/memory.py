@@ -69,6 +69,7 @@ SETTINGS: Dict[str, str] = {
     "log_output_type": "LOG_OUTPUT_TYPE",
     "log_path": "LOG_PATH",
     "log_file": "LOG_FILE",
+    "auto_save_interval_seconds": "AUTO_SAVE_INTERVAL_SECONDS",
 }
 
 

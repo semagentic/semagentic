@@ -483,7 +483,7 @@ than none: it read "connected" while there was nothing to be connected *for*,
 and then disappeared at the moment a session made it worth reading. The states
 that happen before a chat exists are not lost with it — connecting, a locked
 keychain and a refused connection are the gate's, which is the one thing the
-user cannot get past, and a save is the Save button's line. Each of those says
+user cannot get past, and a background save uses the save-status line. Each of those says
 more than a word in a corner could.
 
 The state is kept rather than only pushed, because the element showing it comes

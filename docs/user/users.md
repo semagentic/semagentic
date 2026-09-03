@@ -611,8 +611,10 @@ kept — that is its work rather than its definition, and it stays at
 `workspace/<name>/`. A task you have never saved has no files yet, so deleting
 one is nothing but closing it.
 
-If the page could not read the graph when it connected, **Save graph** refuses
-rather than replacing files it never saw.
+The page saves graph changes in the background. If it could not read the graph
+when it connected, it does not save rather than replacing files it never saw.
+An agent task without a system prompt remains a draft until its prompt is
+written, then the next background save writes the graph.
 
 Two things are not saved yet, because `graph.json` has nowhere to keep them: the
 workflow's name and its variables. They are the page's until then.
@@ -625,7 +627,7 @@ honestly want different ones.
 #### Testing a task
 
 **Chat** on the Test tab does two things in order. It saves the graph — the same
-write **Save graph** does, including this task's
+write the background saver does, including this task's
 `~/.semagentic/nodes/<name>.json` and `~/.semagentic/prompts/<name>.md` — and
 then starts a session on that node. It is that way round because a node's prompt
 is not a setting a client may send — it lives in a file the node's workspace is
@@ -900,6 +902,7 @@ the notes).
 | `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
 | `LOG_PATH` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
 | `LOG_FILE` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `LOG_PATH`'s business. |
+| `AUTO_SAVE_INTERVAL_SECONDS` | a positive number of seconds | `5` | How often an open graph editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 
 ### Notes
 

@@ -32,6 +32,13 @@ const UNLOCK_ATTEMPTS = 3;
 // that is slow to reach — but saying nothing at all looks exactly like a hang.
 const CONNECT_HINT_MS = 2500;
 
+// The supervisor gives the editor its install-wide autosave interval after the
+// page attaches. A pass compares a complete graph snapshot, so a save already
+// in flight cannot lose an edit made while it writes an earlier snapshot.
+let autoSaveTimer = null;
+let lastSavedGraph = null;
+let autoSaveInFlight = false;
+
 /** How far this page's clock sits behind the supervisor's, in milliseconds.
  *
  * Zero until the first reply carries the supervisor's reading of its own
@@ -448,6 +455,14 @@ function liveStatus() {
   return session.status || {};
 }
 
+/** Begin saving at the supervisor-configured interval. */
+function configureAutoSave(seconds) {
+  const milliseconds = Number(seconds) * 1000;
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return;
+  if (autoSaveTimer !== null) clearInterval(autoSaveTimer);
+  autoSaveTimer = setInterval(autoSave, milliseconds);
+}
+
 /** The sessions this page has started. Read by the Run history panel. */
 function testRuns() {
   return session.runs;
@@ -640,6 +655,7 @@ async function enterApp() {
     setState("working", "attaching");
     const caughtUp = await conn.request("attach", { after: 0 });
     session.home = caughtUp.home || "";
+    configureAutoSave(caughtUp.auto_save_interval_seconds);
     if (caughtUp.started) {
       session.status = await conn.request("status", {});
       session.node = session.status.node || caughtUp.node || null;
@@ -1137,6 +1153,7 @@ async function loadWorkflow(conn) {
 
   try {
     graphIntoWorkflow(await conn.request("load_graph", {}));
+    lastSavedGraph = JSON.stringify(workflowIntoGraph());
     saveState("", "");
   } catch (e) {
     saveState("bad", "could not load the graph: " + (e.message || e));
@@ -1341,14 +1358,14 @@ async function resetWorkspace() {
  * writes the graph it is given — a node left out of one is a node out of play —
  * which is why this is refused until a load has said what is there.
  */
-async function saveWorkflow(conn) {
+async function saveWorkflow(conn, graph = workflowIntoGraph()) {
   if (!workflow.loaded) {
     throw new Error(
       "this page has not read the graph on disk, so saving would replace it with " +
       "what is on screen. Reconnect and try again."
     );
   }
-  const saved = await conn.request("save_graph", workflowIntoGraph());
+  const saved = await conn.request("save_graph", graph);
   // From here these names are what files are called, so renaming a task stops
   // renaming its node. Marked from what the supervisor says it wrote rather
   // than from what was sent, so a task only stops following its name once
@@ -1357,10 +1374,11 @@ async function saveWorkflow(conn) {
     const task = taskByNode(name);
     if (task) task.saved = true;
   }
+  lastSavedGraph = JSON.stringify(graph);
   return saved;
 }
 
-/** What the Save button reports: nothing, saving, saved, or why not. */
+/** What the background saver reports: nothing, saving, saved, or why not. */
 function saveState(kind, text) {
   const line = el("saveState");
   if (!line) return;
@@ -1369,22 +1387,27 @@ function saveState(kind, text) {
   line.hidden = !text;
 }
 
-async function saveNow() {
-  if (!session.conn) {
-    saveState("bad", "not connected to a supervisor");
-    return;
-  }
-  const button = el("saveBtn");
-  button.disabled = true;
+async function autoSave() {
+  if (!session.conn || !workflow.loaded || autoSaveInFlight) return;
+
+  const graph = workflowIntoGraph();
+  // A new agent begins as a draft with no prompt. The supervisor rightly
+  // refuses such a node, but that is ordinary while its author is typing, not
+  // a save failure to show every second.
+  if (graph.nodes.some((node) => !node.prompt.trim())) return;
+  const serialized = JSON.stringify(graph);
+  if (serialized === lastSavedGraph) return;
+
+  autoSaveInFlight = true;
   saveState("", "saving…");
   try {
-    const saved = await saveWorkflow(session.conn);
+    const saved = await saveWorkflow(session.conn, graph);
     const count = (saved.nodes || []).length;
     saveState("ok", `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
   } catch (e) {
     saveState("bad", String(e.message || e));
   } finally {
-    button.disabled = false;
+    autoSaveInFlight = false;
   }
 }
 
@@ -1401,8 +1424,8 @@ async function startTest(task) {
   // the box on its other tab. Same rule, said where the user can act on it.
   if (task.authored && !task.agent.prompt.trim()) {
     testProblem(
-      "This task has no system prompt. Write one on the Agent tab — it is the " +
-      "whole of the agent's objective, so there is nothing to fall back on."
+      "A system prompt is required before this task can be tested. Add one on " +
+      "the Agent tab; it defines the agent's complete objective."
     );
     return;
   }
@@ -1607,8 +1630,6 @@ async function applyPermissions() {
 }
 
 /* -- wiring -------------------------------------------------------------- */
-
-el("saveBtn").onclick = saveNow;
 
 el("runBtn").disabled = true;
 el("runBtn").title =

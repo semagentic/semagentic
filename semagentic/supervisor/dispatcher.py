@@ -33,6 +33,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+from math import isfinite
 from typing import List, Optional
 
 from ..logger import log_fatal, now_stamp, write_entry
@@ -51,6 +52,21 @@ from .workspace import check_graph, node_workspace, open_graph, remove_node, res
 # never arrive: the client that was asked can close its tab, and a detached
 # connection has to notice that rather than hold the turn open forever.
 APPROVAL_POLL = 0.25
+
+# The editor saves complete graph snapshots on this interval. It is an
+# install setting because every editor connected to this supervisor writes the
+# same authored graph.
+AUTO_SAVE_INTERVAL_ENV = "AUTO_SAVE_INTERVAL_SECONDS"
+DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
+
+
+def auto_save_interval_seconds() -> float:
+    """The configured graph autosave delay, or the safe built-in default."""
+    try:
+        seconds = float(os.environ.get(AUTO_SAVE_INTERVAL_ENV, ""))
+    except ValueError:
+        return DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
+    return seconds if isfinite(seconds) and seconds > 0 else DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
 
 # The port a handed-off user's work arrives on. Not a port any node declares:
 # a handoff is named by the node making it rather than wired in the graph, so
@@ -633,6 +649,7 @@ class Dispatcher:
                             # answer for every session, so it is said once here
                             # rather than repeated in each session's status.
                             "home": str(semagentic_home()),
+                            "auto_save_interval_seconds": auto_save_interval_seconds(),
                         },
                     },
                     record=False,
