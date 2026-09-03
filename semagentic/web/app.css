@@ -607,6 +607,20 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 
 .prop-input:focus { outline: none; border-color: var(--text-accent); }
 .prop-input.mono { font-family: var(--font-mono); font-size: 14px; }
+.prop-input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.prop-input[type="number"]::-webkit-inner-spin-button,
+.prop-input[type="number"]::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+.prop-input.readonly {
+  color: var(--text-muted);
+  background: var(--bg-muted);
+  cursor: not-allowed;
+}
 
 /* The model control is a button rather than a `select`, because each id in its
    menu carries a second control — the one that forgets it. */
@@ -870,7 +884,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .settings-row:last-child { border-bottom: none; }
 
 .settings-key {
-  width: 130px;
+  width: 150px;
   flex: none;
   color: var(--text-secondary);
   font-size: 14px;

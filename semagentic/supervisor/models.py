@@ -42,13 +42,13 @@ MODELS_FILE = "models.json"
 # here — so an id going stale costs a user one typed name rather than a failed
 # run.
 KNOWN_MODELS = (
-    ("OpenAI", "gpt-5.6-luna"),
-    ("OpenAI", "gpt-5.6-terra"),
-    ("OpenAI", "gpt-5.6-sol"),
-    ("Anthropic", "claude-fable-5"),
-    ("Anthropic", "claude-opus-5"),
-    ("Anthropic", "claude-sonnet-5"),
-    ("Anthropic", "claude-haiku-4-5-20251001"),
+    ("OpenAI", "gpt-5.6-luna", 1_050_000, 128_000, 8_192),
+    ("OpenAI", "gpt-5.6-terra", 1_050_000, 128_000, 8_192),
+    ("OpenAI", "gpt-5.6-sol", 1_050_000, 128_000, 8_192),
+    ("Anthropic", "claude-fable-5", 1_000_000, 128_000, 8_192),
+    ("Anthropic", "claude-opus-5", 1_000_000, 128_000, 8_192),
+    ("Anthropic", "claude-sonnet-5", 1_000_000, 128_000, 8_192),
+    ("Anthropic", "claude-haiku-4-5-20251001", 200_000, 64_000, 8_192),
 )
 
 # How many ids are kept. A picker is a convenience, and a list longer than this
@@ -71,7 +71,16 @@ def known_models() -> dict:
     provider: it is what this build knows, not what any account can reach.
     """
     return {
-        "models": [{"provider": provider, "model": model} for provider, model in KNOWN_MODELS],
+        "models": [
+            {
+                "provider": provider,
+                "model": model,
+                "context_window": {"value": context_window, "editable": False},
+                "max_output_tokens": {"value": max_output_tokens, "editable": False},
+                "default_output_tokens": {"value": default_output_tokens, "editable": True},
+            }
+            for provider, model, context_window, max_output_tokens, default_output_tokens in KNOWN_MODELS
+        ],
         "engines": list(LOCAL_ENGINES),
     }
 

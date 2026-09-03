@@ -204,6 +204,7 @@ def test_attaching_says_which_install_this_is(monkeypatch):
 
         assert caught_up["started"] is False
         assert caught_up["home"] == str(semagentic_home())
+        assert caught_up["auto_save_interval_seconds"] == 5.0
         _close(tab)
     finally:
         srv.stop()

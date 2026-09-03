@@ -429,16 +429,15 @@ def test_a_graph_sent_whole_is_the_graph_that_comes_back(tmp_path):
     assert GraphSpec.from_authored(form).to_authored() == form
 
 
-def test_one_unwritable_node_stops_the_whole_save(tmp_path):
-    """Half a graph on disk is worse than the graph the client still holds."""
+def test_an_incomplete_node_does_not_stop_the_whole_save(tmp_path):
+    """An editor can save a graph while one node is still being authored."""
     graph = _graph([_node("researcher", outputs=["draft"]), _node("critic", prompt="  ")])
 
-    with pytest.raises(GraphError) as excinfo:
-        write_graph(graph, tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
+    write_graph(graph, tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
 
-    assert "critic" in str(excinfo.value)
-    assert not (tmp_path / "graph.json").exists()
-    assert not (tmp_path / "nodes").exists()
+    assert (tmp_path / "graph.json").exists()
+    assert (tmp_path / "nodes" / "researcher.json").exists()
+    assert (tmp_path / "nodes" / "critic.json").exists()
 
 
 def test_a_graph_may_be_saved_while_it_is_still_wrong(tmp_path):

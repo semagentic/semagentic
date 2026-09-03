@@ -125,6 +125,11 @@ class Session:
         # is rebuilt from the files every time, so a model chosen earlier would
         # be lost by a later change of permissions if it were not held here.
         self._overrides: dict = {}
+        # User identity that persists across node transitions (handoffs).
+        # Minted on first start_node, preserved when handing off to another node.
+        self.user_id: Optional[str] = None
+        # History of nodes this user has visited, for audit trail.
+        self.node_history: List[str] = []
 
     @property
     def started(self) -> bool:
@@ -221,6 +226,13 @@ class Session:
         """
         if self.session_id is not None:
             self.teardown(rid)
+
+        # Initialize user_id on first start (not a handoff). Preserved across handoffs.
+        if self.user_id is None:
+            self.user_id = mint_session_id()
+
+        # Record this node in the user's trajectory.
+        self.node_history.append(spec.name)
 
         # Before either, because the mount, the runtime's file tools and the
         # node's own copy of its spec all need the folder to be there already.

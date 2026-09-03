@@ -149,32 +149,20 @@ def test_a_name_that_is_not_a_node_name_is_refused():
     assert not (nodes_dir() / "Drafter.json").exists()
 
 
-def test_an_agent_node_with_no_prompt_is_refused():
-    """The same rule every other reader of a node applies.
-
-    An agent's objective is the whole of its system prompt, so there is no
-    default to fall back on — and a node written without one is a node the
-    supervisor would refuse to start, reported later and further away.
-    """
-    with pytest.raises(GraphError):
-        save_graph(_graph(_node(prompt="   ")))
-    assert not (nodes_dir() / "drafter.json").is_file()
+def test_an_agent_node_with_no_prompt_is_saved_as_a_draft():
+    """A blank prompt is saved so an editor can persist a task while it is being authored."""
+    assert save_graph(_graph(_node(prompt="   "))) ["nodes"] == ["drafter"]
+    assert (nodes_dir() / "drafter.json").is_file()
+    assert (prompts_dir() / "drafter.md").read_text(encoding="utf-8") == "   "
 
 
-def test_one_unwritable_node_leaves_the_whole_graph_unwritten():
-    """Half a graph on disk is worse than the graph the client still holds.
+def test_a_graph_with_an_incomplete_node_saves_as_a_draft():
+    """One incomplete node does not prevent the whole authored graph from being saved."""
+    save_graph(_graph(_node(), _node(name="critic", prompt="")))
 
-    Every node is checked before any of them is written, so a graph that will
-    not save changes nothing — not the nodes that were fine, and not the file
-    naming which nodes are in play.
-    """
-    before = graph_file().read_text(encoding="utf-8")
-
-    with pytest.raises(GraphError):
-        save_graph(_graph(_node(), _node(name="critic", prompt="")))
-
-    assert not (nodes_dir() / "drafter.json").exists()
-    assert graph_file().read_text(encoding="utf-8") == before
+    assert (nodes_dir() / "drafter.json").exists()
+    assert (nodes_dir() / "critic.json").exists()
+    assert (prompts_dir() / "critic.md").read_text(encoding="utf-8") == ""
 
 
 def test_a_spec_carrying_its_own_prompt_is_refused():
@@ -232,7 +220,13 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
     for spec in nodes_dir().glob("*.json"):
         spec.unlink()
 
-    assert open_graph() == {"nodes": [], "edges": [], "max_parallel": 4}
+    assert open_graph() == {
+        "nodes": [],
+        "edges": [],
+        "max_parallel": 4,
+        "input": "Prompt",
+        "history_policy": "compaction",
+    }
 
 
 def test_saving_the_graph_puts_a_node_it_does_not_name_out_of_play():
@@ -479,15 +473,15 @@ def test_a_client_authors_the_graph_over_the_seam():
         thread.join(timeout=30)
 
 
-def test_a_graph_a_client_could_not_read_back_is_refused_at_the_seam():
-    """The refusal is the graph package's, and it reaches the client as one."""
+def test_a_graph_with_an_empty_prompt_is_saved_at_the_seam():
+    """The supervisor persists an incomplete authored node for the editor."""
     listener, thread, _backends = _serving()
     try:
         client = BrowserLikeClient(listener.port, listener.token)
         client.send_json({"rid": 1, "method": "save_graph", "params": _graph(_node(prompt=""))})
-        refused = client.read_json()
-        assert refused["ok"] is False
-        assert "prompt" in refused["error"]
+        saved = client.read_json()
+        assert saved["ok"] is True
+        assert saved["result"]["nodes"] == ["drafter"]
 
         client.send_json({"rid": 2, "method": "shutdown", "params": {}})
         assert client.read_json()["result"] == {"bye": True}

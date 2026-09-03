@@ -81,6 +81,18 @@ def test_a_setting_in_the_file_reaches_the_code_that_reads_the_variable(monkeypa
     assert ContainerLauncher().image == "semagentic/runtime:pinned"
 
 
+def test_graph_autosave_interval_setting_reaches_the_supervisor(monkeypatch):
+    monkeypatch.delenv("AUTO_SAVE_INTERVAL_SECONDS", raising=False)
+    _write({"auto_save_interval_seconds": "12.5"})
+
+    apply_settings_to_environment()
+
+    from semagentic.supervisor.dispatcher import auto_save_interval_seconds
+
+    assert os.environ["AUTO_SAVE_INTERVAL_SECONDS"] == "12.5"
+    assert auto_save_interval_seconds() == 12.5
+
+
 def test_the_file_wins_over_the_shell(monkeypatch):
     """A value nobody declared is not an input."""
     monkeypatch.setenv("AGENT_RUNTIME_IMAGE", "semagentic/runtime:from-the-shell")

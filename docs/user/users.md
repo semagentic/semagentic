@@ -247,6 +247,8 @@ and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 | `outputs` | Output ports. Same two forms. |
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
+| `can_interact` | Whether a user may be handed off to this node. Default `true`; set it `false` for a node that only ever works in the background. |
+| `context_sharing` | How much of where a handoff came from arrives with it: `none` (default), `summary` or `full`. |
 
 An **agent node** runs the agent loop and produces its outputs with the `Emit`
 tool. Its prompt is required: a node's prompt is the whole of its instruction,
@@ -427,6 +429,10 @@ client on the same Windows box as a WSL2 server needs no tunnel: a socket
 listening on loopback inside the distribution is reachable at `localhost` from
 Windows.
 
+VS Code Remote may forward that remote port to a different available port on
+your local machine, such as `localhost:8081`. Open the rewritten URL VS Code
+offers: it still reaches the supervisor on its remote loopback port.
+
 The CLI in this tree always starts a supervisor of its own, so the client that
 connects to a server is the browser editor below.
 
@@ -543,6 +549,16 @@ sends the history as it stands and leaves the outcome to the provider.
 those, which is `allowed_tools` in the node's spec. **Depends on** is authored by
 picking a task from the `+` menu and cleared by clicking a tag.
 
+**Handoff policy** is what happens when a task hands the user on to another one.
+**Accept handoffs** is `can_interact` in the node's spec: leave it on for a task
+a user may end up talking to, and turn it off for one that only ever works in
+the background — a handoff naming it is refused rather than carried out, and the
+session stays where it is. **Context sharing** is `context_sharing`, and says how
+much of where a handoff came from arrives with it: `None` starts the task on the
+work alone, `Summary` adds an account of the conversation so far, and `Full`
+carries the whole transcript. It is the *receiving* task's setting, because what
+a task may be told is that task's to say.
+
 Naming a dependency is the whole of wiring two tasks together. The upstream task
 gets an output port — `out`, unless it already has one — the downstream gets an
 input port named after the upstream, and the edge between them is what
@@ -595,8 +611,10 @@ kept — that is its work rather than its definition, and it stays at
 `workspace/<name>/`. A task you have never saved has no files yet, so deleting
 one is nothing but closing it.
 
-If the page could not read the graph when it connected, **Save graph** refuses
-rather than replacing files it never saw.
+The page saves graph changes in the background. If it could not read the graph
+when it connected, it does not save rather than replacing files it never saw.
+An agent task without a system prompt remains a draft until its prompt is
+written, then the next background save writes the graph.
 
 Two things are not saved yet, because `graph.json` has nowhere to keep them: the
 workflow's name and its variables. They are the page's until then.
@@ -609,7 +627,7 @@ honestly want different ones.
 #### Testing a task
 
 **Chat** on the Test tab does two things in order. It saves the graph — the same
-write **Save graph** does, including this task's
+write the background saver does, including this task's
 `~/.semagentic/nodes/<name>.json` and `~/.semagentic/prompts/<name>.md` — and
 then starts a session on that node. It is that way round because a node's prompt
 is not a setting a client may send — it lives in a file the node's workspace is
@@ -884,6 +902,7 @@ the notes).
 | `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
 | `LOG_PATH` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
 | `LOG_FILE` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `LOG_PATH`'s business. |
+| `AUTO_SAVE_INTERVAL_SECONDS` | a positive number of seconds | `5` | How often an open graph editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 
 ### Notes
 

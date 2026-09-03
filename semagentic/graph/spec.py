@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..runtime.errors import GraphError
 
@@ -124,6 +124,8 @@ class NodeSpec:
     inputs: Tuple[Port, ...] = ()
     outputs: Tuple[Port, ...] = ()
     config: dict = field(default_factory=dict)
+    can_interact: bool = True       # whether users can be handed off to this node
+    context_sharing: str = "none"   # "none" | "summary" | "full": what context to pass on handoff/edge
 
     # -- accessors ---------------------------------------------------------
 
@@ -182,6 +184,14 @@ class NodeSpec:
         except GraphError as e:
             raise GraphError(f"node '{name}': {e}")
 
+        # Validate context_sharing
+        context_sharing = str(data.get("context_sharing", "none"))
+        if context_sharing not in ("none", "summary", "full"):
+            raise GraphError(
+                f"node '{name}': context_sharing must be 'none', 'summary', or 'full', "
+                f"not '{context_sharing}'"
+            )
+
         return NodeSpec(
             name=name,
             kind=kind,
@@ -190,6 +200,8 @@ class NodeSpec:
             inputs=inputs,
             outputs=outputs,
             config=config,
+            can_interact=bool(data.get("can_interact", True)),
+            context_sharing=context_sharing,
         )
 
     @staticmethod
@@ -231,11 +243,13 @@ class NodeSpec:
             "inputs": [p.to_dict() for p in self.inputs],
             "outputs": [p.to_dict() for p in self.outputs],
             "config": self.config,
+            "can_interact": self.can_interact,
+            "context_sharing": self.context_sharing,
         }
 
     # -- validation --------------------------------------------------------
 
-    def problems(self) -> List[str]:
+    def problems(self, check_prompt: bool = True) -> List[str]:
         """What is wrong with this node on its own, without reference to a graph."""
         found: List[str] = []
         if not valid_node_name(self.name):
@@ -251,7 +265,7 @@ class NodeSpec:
                     found.append(f"node '{self.name}': duplicate {label} port '{port.name}'")
                 seen.add(port.name)
 
-        if self.kind is NodeKind.AGENT and not self.prompt.strip():
+        if check_prompt and self.kind is NodeKind.AGENT and not self.prompt.strip():
             found.append(
                 f"node '{self.name}': an agent node needs a prompt — write one in "
                 f"prompts/{self.name}.md. Its own objective is the whole of its system "
@@ -317,6 +331,8 @@ class GraphSpec:
     nodes: Dict[str, NodeSpec] = field(default_factory=dict)
     edges: Tuple[Edge, ...] = ()
     max_parallel: int = DEFAULT_MAX_PARALLEL
+    input: str = "Prompt"
+    history_policy: str = "compaction"
 
     # -- topology ----------------------------------------------------------
 
@@ -476,6 +492,8 @@ class GraphSpec:
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), "a graph"),
+            input=str(data.get("input", "Prompt")),
+            history_policy=str(data.get("history_policy", "compaction")),
         )
 
     def to_authored(self) -> dict:
@@ -490,6 +508,8 @@ class GraphSpec:
             "nodes": [spec.to_authored() for _, spec in sorted(self.nodes.items())],
             "edges": [edge.to_dict() for edge in self.edges],
             "max_parallel": self.max_parallel,
+            "input": self.input,
+            "history_policy": self.history_policy,
         }
 
     # -- reporting ---------------------------------------------------------
@@ -533,7 +553,7 @@ def load_node(path: Path, prompts_dir: Optional[Path] = None) -> NodeSpec:
     A node's prompt is ``prompts/<name>.md``, found by the same name that names
     this file. There is no key pointing at it: one node, one spec, one prompt,
     and nothing to keep in step. A node with no such file has no prompt, which
-    ``problems`` refuses for an agent node and allows for the other kinds.
+    ``problems`` reports for an agent node when checking whether the graph can run.
 
     The prompt is read here, where the authored files are, and never by the
     runtime. A node is given its own prompt in its own workspace and has no path
@@ -608,6 +628,8 @@ def load_graph(
         nodes=nodes,
         edges=edges,
         max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), str(graph_file)),
+        input=str(data.get("input", "Prompt")),
+        history_policy=str(data.get("history_policy", "compaction")),
     )
 
 
@@ -631,13 +653,12 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
     ``spec.prompt`` for the same reason ``load_node`` puts it there — one spec
     object either side, and nothing to keep in step.
 
-    **Checked before anything is written**, by the same ``problems`` every
-    reader of a node applies. That is what stands between a client and the
-    filesystem: a name is a filename and a folder name here, so one that is not
-    a node name — ``..`` above all — is refused before it is ever joined onto a
-    path. An agent node with no prompt is refused by the same call, because its
-    objective is the whole of its system prompt and there is no default under
-    it.
+    **Checked before anything is written**, by the structural part of the same
+    validation every reader of a node applies. That is what stands between a
+    client and the filesystem: a name is a filename and a folder name here, so
+    one that is not a node name — ``..`` above all — is refused before it is
+    ever joined onto a path. An agent node may have no prompt while it is being
+    authored; run-time validation still requires one before execution.
 
     Which nodes are *in* the graph is not settled here. That is the graph file's,
     written by :func:`write_graph` from the graph it was handed, so a node's
@@ -654,7 +675,7 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
     every run — writing the workspace copy instead would put a node's own scope
     inside its reach.
     """
-    problems = spec.problems()
+    problems = spec.problems(check_prompt=False)
     if problems:
         raise GraphError("; ".join(problems))
 
@@ -784,7 +805,9 @@ def write_graph(
     graph it drew, and a spec left on disk that this graph does not name is out
     of play rather than silently back in it.
     """
-    problems = [p for name in sorted(graph.nodes) for p in graph.nodes[name].problems()]
+    problems = [
+        p for name in sorted(graph.nodes) for p in graph.nodes[name].problems(check_prompt=False)
+    ]
     if problems:
         raise GraphError("; ".join(problems))
 
@@ -795,6 +818,8 @@ def write_graph(
         "nodes": sorted(graph.nodes),
         "edges": [edge.to_dict() for edge in graph.edges],
         "max_parallel": graph.max_parallel,
+        "input": graph.input,
+        "history_policy": graph.history_policy,
     }
     try:
         graph_file.parent.mkdir(parents=True, exist_ok=True)

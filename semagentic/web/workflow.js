@@ -159,7 +159,7 @@ function toolSwatch(name) {
 }
 
 const TASK_COLORS = ["#8b82f0", "#6bb0ec", "#3ecb9d", "#ec7ba3", "#f08657", "#96c74a", "#a8a79f"];
-const TASK_ICONS = ["subtask", "puzzle", "wand", "analyze", "bolt", "brain", "chart-dots"];
+const TASK_ICONS = ["clipboard-text", "puzzle", "wand", "analyze", "bolt", "brain", "chart-dots"];
 
 // The two things a task can be waiting on. `gate` is a task a human has to
 // approve before the graph goes past it.
@@ -171,11 +171,14 @@ const STATUS = {
 /* -- the workflow -------------------------------------------------------- */
 
 const workflow = {
-  name: "untitled workflow",
+  name: "Untitled workflow",
   // Applied to every task's session. A permission mode is a property of the
   // run rather than of one node's prompt, which is why it is here and not on
   // the Agent tab.
   permissions: "ask",
+  // Graph-level input type (e.g., "Prompt", "Discord", etc.)
+  input: "Prompt",
+  historyPolicy: "compaction",
   variables: [
     { key: "ENV", value: "local" },
   ],
@@ -262,6 +265,10 @@ function addTask() {
       context: DEFAULT_CONTEXT,
       prompt: "",
       tools: [],
+      // Handoff policy: new tasks accept user handoffs by default
+      canInteract: true,
+      // New tasks default to no context sharing on handoff
+      contextSharing: "none",
     },
     inputs: [],
     outputs: [],
@@ -446,7 +453,7 @@ function nodeSpec(task) {
   const config = {
     model: task.agent.model,
     max_tokens: task.agent.maxTokens,
-    context_management: task.agent.context,
+    context_management: workflow.historyPolicy,
   };
   // Only for a model served here. A hosted id carries no address, so the key is
   // left out rather than sent empty — unset is what leaves the provider on its
@@ -466,13 +473,14 @@ function nodeSpec(task) {
   // `allowed_tools` already gets — so it is left unset rather than sent empty.
   if (task.agent.tools.length) config.allowed_tools = task.agent.tools.slice();
 
-  const port = (p) => ({ name: p.name, required: p.required !== false, description: p.desc || "" });
   return {
     kind: "agent",
     description: task.name,
-    inputs: task.inputs.map(port),
-    outputs: task.outputs.map(port),
+    inputs: [],
+    outputs: [],
     config: config,
+    can_interact: task.agent.canInteract !== false,
+    context_sharing: task.agent.contextSharing || "none",
   };
 }
 
@@ -504,6 +512,8 @@ function workflowIntoGraph() {
     })),
     edges: edges,
     max_parallel: workflow.maxParallel,
+    input: workflow.input,
+    history_policy: workflow.historyPolicy,
   };
 }
 
@@ -538,6 +548,10 @@ function taskFromNode(node) {
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
       tools: (config.allowed_tools || []).slice(),
+      // Handoff policy: whether users can be handed off to this node
+      canInteract: spec.can_interact !== false,
+      // Context sharing policy: what context to include on handoff
+      contextSharing: spec.context_sharing || "none",
     },
     inputs: (spec.inputs || []).map(port),
     outputs: (spec.outputs || []).map(port),
@@ -557,6 +571,8 @@ function taskFromNode(node) {
 function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
+  workflow.input = graph.input || workflow.input;
+  workflow.historyPolicy = graph.history_policy || workflow.historyPolicy;
   for (const edge of graph.edges || []) {
     const from = splitEndpoint(edge.from);
     const to = splitEndpoint(edge.to);
@@ -846,8 +862,8 @@ function renderNoTaskPanel(panel) {
     '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
     'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("subtask") + "</span>" +
     '<span class="dt-title">No task selected</span></div>' +
-    '<div class="dt-body"><p class="panel-note">A workflow is a graph of tasks, and one task is one agent: ' +
-    "its own prompt, its own model, its own workspace. Add one to begin.</p>" +
+    '<div class="dt-body"><p class="panel-note">Build a workflow by connecting tasks. Each task is an agent with ' +
+    "its own instructions, model, and workspace. Add a task to get started.</p>" +
     '<div><button class="chat-btn" id="firstTaskBtn">' + icon("plus") + " Add task</button></div></div>";
   document.getElementById("firstTaskBtn").onclick = addTask;
 }
@@ -878,6 +894,27 @@ function modelGroups() {
     else groups.push({ section: known.provider, ids: [known.model] });
   }
   return groups;
+}
+
+function modelCapabilities(model) {
+  const known = workflow.knownModels.find((entry) =>
+    typeof entry === "string" ? entry === model : entry.model === model
+  );
+  return known && typeof known === "object" ? known : null;
+}
+
+function modelCapabilityValue(model, field) {
+  const capability = modelCapabilities(model)?.[field];
+  return capability && typeof capability === "object" ? capability.value : capability;
+}
+
+function modelCapabilityEditable(model, field) {
+  const capability = modelCapabilities(model)?.[field];
+  return capability && typeof capability === "object" ? capability.editable === true : false;
+}
+
+function formatTokenLimit(value) {
+  return Number.isInteger(value) && value > 0 ? value.toLocaleString() + " tokens" : "Unknown";
 }
 
 /** Split a model id into the local engine that serves it and the bare name.
@@ -954,60 +991,66 @@ function renderAgentTab(task) {
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
     '<button class="prop-input mono prop-picker" id="modelBtn" type="button">' +
     esc(task.agent.model) + "</button>" +
-    // The helper behind "Another id…": the engine that serves the model, and
-    // the name it is served under. Hidden until that row is chosen, because
-    // every other row in the menu is already a whole id.
     '<div class="model-custom" id="modelCustom" hidden>' +
     '<div class="model-custom-row">' +
     '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
     'title="The local engine serving it, which becomes the id\'s prefix"></button>' +
     '<input class="prop-input mono" id="engineModel" spellcheck="false" placeholder="a model name">' +
     "</div>" +
-    // Always here, because every way of naming a model in this helper can name
-    // a local one: an engine prefix says so outright, and a bare `ollama pull`
-    // tag under `<none>` is served here too. Empty is a real answer — it means
-    // the provider's own address, which is what a hosted id wants.
     '<input class="prop-input mono model-custom-url" id="engineUrl" spellcheck="false" ' +
     'title="Where this model is served, if it is served on this machine">' +
     "</div></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
-    '<input class="prop-input" id="maxTokensInput" type="number" min="1" step="256" ' +
-    'value="' + esc(task.agent.maxTokens) + '"></div>' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking</div>" +
     '<select class="prop-input" id="thinkingSelect">' +
     '<option value="on"' + (task.agent.thinking ? " selected" : "") + ">on</option>" +
     '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">off</option>" +
     "</select></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " Context</div>" +
-    '<select class="prop-input" id="contextSelect">' +
-    CONTEXT_MODES.map(
-      (mode) =>
-        '<option value="' + esc(mode.value) + '"' +
-        (mode.value === task.agent.context ? " selected" : "") + ">" + esc(mode.label) + "</option>"
-    ).join("") +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Accept input</div>" +
+    '<select class="prop-input" id="acceptUserSelect">' +
+    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes - this agent can accept input</option>" +
+    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No - this agent does not accept input</option>" +
+    "</select></div>" +
+    '<div class="prop-card" id="userPolicyCard"' + (task.agent.canInteract ? "" : " hidden") + '><div class="prop-card-label">' + icon("clipboard-text") + " Conversation history</div>" +
+    '<select class="prop-input" id="userPolicySelect">' +
+    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None - begin without past history</option>" +
+    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary - begin with past conversation summarized</option>" +
+    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full - begin with full transcript of past conversation</option>" +
     "</select></div>" +
     "</div>" +
 
-    '<div class="field"><div class="field-label">' + icon("message-chatbot") + " System prompt</div>" +
-    '<textarea class="field-textarea" id="promptInput" style="min-height:110px" spellcheck="false" ' +
-    'placeholder="Describe what the task is for and what role the agent plays. This becomes the agent\'s entire system prompt, ' +
-    'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
+    '<div class="sect-hdr" id="moreToggle" style="cursor:pointer;user-select:none">' +
+    '<span id="moreIcon">▶</span> More options</div>' +
+    '<div class="prop-grid" id="moreSection" hidden>' +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Default output tokens</div>" +
+    '<input class="prop-input" id="maxTokensInput" type="number" min="1" step="256" ' +
+    (modelCapabilityValue(task.agent.model, "max_output_tokens")
+      ? 'max="' + modelCapabilityValue(task.agent.model, "max_output_tokens") + '" '
+      : "") +
+    'value="' + esc(task.agent.maxTokens) + '"></div>' +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
+    '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : " readonly") + '" type="text" ' +
+    (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : "readonly ") + 'value="' +
+    esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "max_output_tokens"))) + '"></div>' +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " Context window</div>" +
+    '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "context_window") ? "" : " readonly") + '" type="text" ' +
+    (modelCapabilityEditable(task.agent.model, "context_window") ? "" : "readonly ") + 'value="' +
+    esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
+    "</div>" +
 
-    '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
-    '<div class="tool-list" id="toolList">' + toolTags +
-    (task.agent.tools.length ? "" : '<span class="empty">every tool the runtime has</span>') +
-    '<button class="add-dep-btn" id="addToolBtn" title="Hold this task to named tools">+</button></div></div>' +
+    '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
+    '<textarea class="field-textarea" id="promptInput" style="min-height:110px" spellcheck="false" ' +
+    'placeholder="Describe what the task is and what role the agent plays. This is the agent\'s system prompt, ' +
+    'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
     '<div class="field"><div class="field-label">' + icon("arrow-left") + " Depends on</div>" +
     '<div class="tool-list" id="depList">' + depTags +
     (task.deps.length ? "" : '<span class="empty">nothing — this is an entry point</span>') +
     '<button class="add-dep-btn" id="addDepBtn" title="Add a dependency">+</button></div></div>' +
 
-    '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Inputs</div>" +
-    "<div>" + ioRows(task.inputs, "No inputs — this task starts the graph") + "</div>" +
-
-    '<div class="sect-hdr">' + icon("arrow-bar-right") + " Outputs</div>" +
-    "<div>" + ioRows(task.outputs, "No outputs — nothing downstream reads this task") + "</div>";
+    '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
+    '<div class="tool-list" id="toolList">' + toolTags +
+    (task.agent.tools.length ? "" : '<span class="empty">every tool the runtime has</span>') +
+    '<button class="add-dep-btn" id="addToolBtn" title="Hold this task to named tools">+</button></div></div>';
 
   const modelBtn = document.getElementById("modelBtn");
   const custom = document.getElementById("modelCustom");
@@ -1138,8 +1181,13 @@ function renderAgentTab(task) {
         // Only on a real change. Picking the id already set is not a new
         // answer to where it is served, and must not take an address away.
         if (id !== task.agent.model) {
+          const previousDefault = modelCapabilityValue(task.agent.model, "default_output_tokens") || DEFAULT_MAX_TOKENS;
           task.agent.model = id;
           syncBaseUrl(task);
+          const capabilities = modelCapabilities(id);
+          if (capabilities && task.agent.maxTokens === previousDefault) {
+            task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
+          }
         }
         renderAgentTab(task);
       },
@@ -1153,17 +1201,38 @@ function renderAgentTab(task) {
     // an empty box is not "the provider's default" for this setting, it is a
     // request the supervisor would refuse.
     const asked = parseInt(maxTokens.value, 10);
-    task.agent.maxTokens = Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_TOKENS;
+    const modelLimit = modelCapabilityValue(task.agent.model, "max_output_tokens");
+    task.agent.maxTokens = Number.isFinite(asked) && asked > 0
+      ? Math.min(asked, modelLimit || asked)
+      : DEFAULT_MAX_TOKENS;
     maxTokens.value = task.agent.maxTokens;
   };
   document.getElementById("thinkingSelect").onchange = (e) => {
     task.agent.thinking = e.target.value === "on";
   };
-  document.getElementById("contextSelect").onchange = (e) => {
-    task.agent.context = e.target.value;
+  document.getElementById("acceptUserSelect").onchange = (e) => {
+    task.agent.canInteract = e.target.value === "yes";
+    // Show or hide the conversation history field based on Accept input selection
+    const policyCard = document.getElementById("userPolicyCard");
+    if (task.agent.canInteract) {
+      policyCard.hidden = false;
+    } else {
+      policyCard.hidden = true;
+    }
+  };
+  document.getElementById("userPolicySelect").onchange = (e) => {
+    task.agent.contextSharing = e.target.value;
   };
   document.getElementById("promptInput").oninput = (e) => {
     task.agent.prompt = e.target.value;
+  };
+
+  // More options toggle
+  document.getElementById("moreToggle").onclick = () => {
+    const section = document.getElementById("moreSection");
+    const icon = document.getElementById("moreIcon");
+    section.hidden = !section.hidden;
+    icon.textContent = section.hidden ? "▶" : "▼";
   };
 
   document.getElementById("toolList").onclick = (e) => {
@@ -1329,6 +1398,11 @@ function renderGraph(current) {
       `<rect x="${p.x - nodeW / 2}" y="${p.y - nodeH / 2}" width="${nodeW}" height="${nodeH}" ` +
       `rx="${here ? 10 : 8}" style="fill:${here ? tint(task.color) : "var(--surface-1)"};` +
       `stroke:${here ? task.color : "var(--border-strong)"};stroke-width:${here ? 1.5 : 0.5}"/>`;
+    if (task.agent.canInteract) {
+      markup +=
+        `<svg class="ic" x="${p.x - nodeW / 2 + 7}" y="${p.y - nodeH / 2 + 7}" width="14" height="14" ` +
+        'style="font-size:14px;color:var(--text-success)"><use href="#i-message-chatbot"/></svg>';
+    }
     markup +=
       `<svg class="ic" x="${p.x - 9}" y="${p.y - 22}" width="18" height="18" ` +
       `style="font-size:18px;color:${task.color}"><use href="#i-${task.icon}"/></svg>`;
@@ -1378,11 +1452,20 @@ function renderSettingsPanel(panel) {
     '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Name</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" value="' +
     esc(workflow.name) + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
+    '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
+    '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
+    "</select></span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
+    '<span class="settings-val"><select class="settings-input" id="wfHistoryPolicy" style="max-width:400px">' +
+    '<option value="compaction"' + (workflow.historyPolicy === "compaction" ? " selected" : "") + ">Compact — summarize chat history when overflow</option>" +
+    '<option value="default"' + (workflow.historyPolicy === "default" ? " selected" : "") + ">None — do nothing when overflow</option>" +
+    "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:280px">' +
-    '<option value="ask">ask — approve each mutating tool call</option>' +
-    '<option value="auto">auto — approve everything</option>' +
-    '<option value="plan">plan — read-only, refuse mutations</option>' +
+    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:320px">' +
+    '<option value="ask">Ask — users approve each tool call</option>' +
+    '<option value="auto">Auto — automatically approve everything</option>' +
+    '<option value="plan">Plan — discussion only, no change made</option>' +
     "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("eye-check") + " Theme</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfTheme" style="max-width:280px">' +
@@ -1423,6 +1506,12 @@ function renderSettingsPanel(panel) {
   };
   document.getElementById("wfName").oninput = (e) => {
     workflow.name = e.target.value;
+  };
+  document.getElementById("wfInput").onchange = (e) => {
+    workflow.input = e.target.value;
+  };
+  document.getElementById("wfHistoryPolicy").onchange = (e) => {
+    workflow.historyPolicy = e.target.value;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;

@@ -22,6 +22,7 @@ import select
 import socket
 import threading
 import time
+from urllib.parse import urlsplit
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple
 
@@ -937,20 +938,26 @@ class SupervisorListener:
             return "this connection carries no valid token"
 
         origin = request.header("origin")
-        if origin and origin not in self._allowed_origins():
+        if origin and not self._origin_is_allowed(origin):
             return f"connections from {origin} are not served"
         return None
 
-    def _allowed_origins(self) -> set:
-        """The origins a page may legitimately be served from: this listener's.
+    @staticmethod
+    def _origin_is_allowed(origin: str) -> bool:
+        """Whether an origin is a local HTTP page that can hold this token.
 
-        Both spellings of loopback, because a user may type either and a
-        browser compares origins as strings rather than as addresses.
+        VS Code forwards a remote listener to an available port on the local
+        machine, so that port need not be the listener's port. The token still
+        decides who can attach; restricting this check to loopback prevents a
+        page served from another host from using a token it somehow learned.
         """
-        return {
-            f"http://{host}:{self.port}"
-            for host in ("127.0.0.1", "localhost", "[::1]")
-        }
+        parsed = urlsplit(origin)
+        return (
+            parsed.scheme == "http"
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            and parsed.username is None
+            and parsed.password is None
+        )
 
     @staticmethod
     def _respond(writer, data: bytes) -> None:
