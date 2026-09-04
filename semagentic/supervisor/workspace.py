@@ -36,6 +36,7 @@ from ..graph.spec import (
     NodeSpec,
     delete_node,
     load_graph,
+    valid_node_name,
     write_graph,
 )
 from ..graph.workflow_settings import WorkflowSettings
@@ -158,6 +159,58 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
         "path": str(write_graph(graph, path, nodes, prompts)),
         "nodes": sorted(graph.nodes),
     }
+
+
+def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
+    """Rename a saved node, including the graph file, the node's files and its workspace."""
+    from_name = str(params.get("from") or "")
+    to_name = str(params.get("to") or "")
+    if not from_name or not to_name:
+        raise GraphError("rename_node needs both 'from' and 'to' names")
+    if from_name == to_name:
+        return {"from": from_name, "to": to_name, "renamed": False}
+
+    path, nodes, prompts = graph_paths(graph_path)
+    graph = read_graph(graph_path)
+    if from_name not in graph.nodes:
+        raise GraphError(f"this graph has no node called '{from_name}'")
+    if not valid_node_name(to_name):
+        raise GraphError(
+            f"'{to_name}' is not a node name. A name is lowercase letters, digits, '-' or "
+            "'_', starting with a letter or digit"
+        )
+
+    renamed = {}
+    for name, spec in graph.nodes.items():
+        if name == from_name:
+            renamed[to_name] = NodeSpec.from_dict(to_name, spec.to_dict())
+            renamed[to_name].prompt = spec.prompt
+        else:
+            renamed[name] = spec
+
+    edges = []
+    for edge in graph.edges:
+        src = to_name if edge.source == from_name else edge.source
+        tgt = to_name if edge.target == from_name else edge.target
+        edges.append({"from": f"{src}:{edge.source_port}", "to": f"{tgt}:{edge.target_port}"})
+
+    rewritten = GraphSpec(
+        nodes=renamed,
+        edges=tuple(Edge.from_dict(raw) for raw in edges),
+        settings=graph.settings,
+    )
+    write_graph(rewritten, path, nodes, prompts)
+
+    for candidate in (nodes / f"{from_name}.json", prompts / f"{from_name}.md"):
+        if candidate.exists():
+            candidate.unlink()
+
+    old_workspace = node_workspace(from_name)
+    new_workspace = node_workspace(to_name)
+    if old_workspace.exists() and not new_workspace.exists():
+        old_workspace.rename(new_workspace)
+
+    return {"from": from_name, "to": to_name, "renamed": True}
 
 
 def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:

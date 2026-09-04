@@ -211,9 +211,9 @@ for them.
 `GraphRunner` uses that `send` callback for the same stream as a node's runtime
 events: it reports `agent_started`, forwards the node's own events, reports
 `agent_finished`, announces every `work_transitioned` edge, and finishes with
-`workflow_finished`. The dispatcher adds the source node before recording and
+`pass_complete`. The dispatcher adds the source node before recording and
 forwarding each frame, so a client has one ordered transcript for the whole
-workflow rather than a separate channel per sandbox.
+pass (one complete graph traversal) rather than a separate channel per sandbox.
 
 **Workflow settings.** `WorkflowSettings` groups settings that apply to the
 whole run, such as scheduling, input channel, history policy and the global

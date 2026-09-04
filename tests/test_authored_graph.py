@@ -119,6 +119,23 @@ def test_saving_the_same_node_again_replaces_it():
     assert load_node(nodes_dir() / "drafter.json", prompts_dir()).prompt == "You draft it differently."
 
 
+def test_renaming_a_saved_node_updates_the_graph_and_workspace_files():
+    """A saved task change must move both the node identity and the workspace it lives in."""
+    save_graph(_graph(_node()))
+
+    from semagentic.supervisor.workspace import rename_node
+
+    result = rename_node({"from": "drafter", "to": "test-task"})
+
+    assert result["from"] == "drafter"
+    assert result["to"] == "test-task"
+    assert (nodes_dir() / "test-task.json").is_file()
+    assert not (nodes_dir() / "drafter.json").exists()
+    assert (prompts_dir() / "test-task.md").is_file()
+    assert not (prompts_dir() / "drafter.md").exists()
+    assert open_graph()["nodes"][0]["name"] == "test-task"
+
+
 def test_changing_one_node_of_two_saves_the_graph_both_are_in():
     """The write is the same one whether one node changed or all of them.
 

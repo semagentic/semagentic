@@ -205,6 +205,27 @@ def _run(script, graph=None, seeds=None, hold=None, gateway=None, events=None):
     return result, recorder, gateway
 
 
+def test_graph_is_ready_for_input_before_the_first_prompt():
+    graph = _graph()
+    recorder = Recorder()
+    gateway = FakeGateway()
+    runner = GraphRunner(
+        graph=graph,
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+        gateway=gateway,
+        config_for=lambda spec: AgentConfig(),
+        send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+
+    result = runner.run(rid=1, seeds={})
+
+    assert result["status"] == "ready"
+    assert result["nodes"] == []
+    assert result["outputs"] == {}
+    assert recorder.started == []
+
+
 _PIPELINE = {
     "researcher": [("draft", "the draft")],
     "critic": [("review", "sharp")],
@@ -295,11 +316,14 @@ def test_a_run_that_supplies_an_input_no_node_has_says_so():
     assert "researcher:nonesuch" in str(excinfo.value)
 
 
-def test_a_run_missing_a_required_input_is_refused_before_anything_starts():
-    with pytest.raises(GraphError) as excinfo:
-        _run(_PIPELINE, seeds={})
+def test_a_run_without_any_seed_starts_in_the_ready_state():
+    result, recorder, _ = _run(_PIPELINE, seeds={})
 
-    assert "brief" in str(excinfo.value)
+    assert result["status"] == "ready"
+    assert result["nodes"] == []
+    assert result["outputs"] == {}
+    assert result["detail"] == "waiting for input"
+    assert recorder.started == []
 
 
 def test_a_run_does_not_read_the_previous_runs_deliveries():
@@ -461,7 +485,7 @@ def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
         ("scorer", "agent_started"),
         ("scorer", "turn_done"),
         ("scorer", "agent_finished"),
-        ("", "workflow_finished"),
+        ("", "pass_complete"),
     ]
     transitions = [event for _, event in events if event["type"] == "work_transitioned"]
     assert {event["to_node"] for event in transitions} == {"critic", "scorer"}
@@ -565,7 +589,7 @@ def test_run_graph_streams_every_nodes_events_and_returns_the_outcome():
 
     events = [f["event"] for f in sent if f.get("type") == "event"]
     assert {e["node"] for e in events if e["node"]} == {"researcher", "critic"}
-    assert events[-1]["type"] == "workflow_finished"
+    assert events[-1]["type"] == "pass_complete"
     result = [f for f in sent if f.get("type") == "result"][-1]["result"]
     assert [o["status"] for o in result["nodes"]] == ["ok", "ok"]
     assert [o["text"] for o in result["outputs"]] == ["sharp"]
@@ -582,14 +606,16 @@ def test_run_graph_takes_one_input_value_without_a_list_around_it():
     assert recorder.inboxes["researcher"]["brief"] == ["one"]
 
 
-def test_a_graph_that_cannot_run_is_reported_and_the_supervisor_keeps_serving():
+def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving():
     declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
 
     sent, recorder = _through_supervisor({"rid": 1, "method": "run_graph", "params": {}})
 
-    assert sent[0]["ok"] is False
-    assert "brief" in sent[0]["error"]
-    assert sent[0].get("fatal") is not True     # the user's file, not this process
+    events = [f["event"] for f in sent if f.get("type") == "event"]
+    assert events and events[-1]["type"] == "pass_complete"
+    assert sent[-1]["ok"] is True
+    assert sent[-1]["result"]["status"] == "ready"
+    assert sent[-1]["result"]["detail"] == "waiting for input"
     assert recorder.started == []
 
 

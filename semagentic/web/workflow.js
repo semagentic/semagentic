@@ -211,7 +211,7 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "settings" | "variables" | "history"
+  panel: "task",     // "task" | "settings" | "variables" | "history" | "status"
   taskId: null,      // which task, when panel is "task"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
 };
@@ -274,7 +274,7 @@ function addTask() {
       // New tasks default to no context sharing on handoff
       contextSharing: "none",
     },
-    inputs: [],
+    inputs: [{ name: "prompt", required: true, desc: "" }],
     outputs: [],
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -317,6 +317,17 @@ function uniqueNodeName(base, mine) {
   return name;
 }
 
+/** Whether a task name would still be unique after it becomes a node name. */
+function taskNameIsUnique(task, displayName) {
+  const name = displayName.trim();
+  const slug = slugify(name, "");
+  if (!name || !slug) return false;
+  return !workflow.tasks.some((other) => {
+    if (other.node === task.node) return false;
+    return slugify(other.name, "") === slug;
+  });
+}
+
 /** Rename a task, and its node with it while nothing on disk answers to that name.
  *
  * A node's name is its identity — it names `nodes/<name>.json`, the prompt
@@ -329,13 +340,19 @@ function uniqueNodeName(base, mine) {
  * following it after. Renaming later would leave the files it was named for
  * behind, and this page has no verb to delete them.
  */
-function renameTask(task, displayName) {
-  task.name = displayName;
-  if (task.saved || !task.authored) return;
+async function renameTask(task, displayName) {
+  const next = displayName.trim();
+  if (!taskNameIsUnique(task, next)) return false;
 
   const from = task.node;
-  const to = uniqueNodeName(slugify(displayName, from), from);
-  if (to === from) return;
+  const to = uniqueNodeName(slugify(next, from), from);
+  const before = { name: task.name, node: task.node };
+
+  task.name = next;
+  if (to === from) {
+    task.name = next;
+    return true;
+  }
 
   task.node = to;
   Object.assign(task, lookOf(to));
@@ -343,9 +360,6 @@ function renameTask(task, displayName) {
     for (const dep of other.deps) {
       if (dep.node !== from) continue;
       dep.node = to;
-      // The input port a dependency makes is named after the node it comes
-      // from, so it is renamed with it — otherwise the edge would arrive on a
-      // port still called by the old name.
       const port = other.inputs.find((p) => p.name === dep.to);
       if (port && dep.to === from) {
         port.name = to;
@@ -354,6 +368,20 @@ function renameTask(task, displayName) {
     }
   }
   if (view.taskId === from) view.taskId = to;
+
+  if (task.saved && task.authored && session.conn) {
+    try {
+      await session.conn.request("rename_node", { from, to });
+      return true;
+    } catch (e) {
+      task.name = before.name;
+      task.node = before.node;
+      Object.assign(task, lookOf(before.node));
+      throw e;
+    }
+  }
+
+  return true;
 }
 
 function taskByNode(node) {
@@ -477,11 +505,17 @@ function nodeSpec(task) {
   // `allowed_tools` already gets — so it is left unset rather than sent empty.
   if (task.agent.tools.length) config.allowed_tools = task.agent.tools.slice();
 
+  const asPort = (port) => ({
+    name: String(port.name || ""),
+    required: port.required !== false,
+    description: String(port.desc || ""),
+  });
+
   return {
     kind: "agent",
     description: task.name,
-    inputs: [],
-    outputs: [],
+    inputs: task.inputs.map(asPort),
+    outputs: task.outputs.map(asPort),
     config: config,
     can_interact: task.agent.canInteract !== false,
     context_sharing: task.agent.contextSharing || "none",
@@ -586,6 +620,12 @@ function graphIntoWorkflow(graph) {
     if (!task || !taskByNode(from.node)) continue;
     if (task.deps.some((d) => d.node === from.node && d.to === to.port)) continue;
     task.deps.push({ node: from.node, from: from.port, to: to.port });
+  }
+  if (workflow.input === "Prompt") {
+    for (const task of workflow.tasks) {
+      if (task.inputs.length || task.deps.length) continue;
+      task.inputs.push({ name: "prompt", required: true, desc: "" });
+    }
   }
   workflow.loaded = true;
   // A task added after a load must not be called what one of these is called.
@@ -766,6 +806,20 @@ function renderSidebar() {
 
   const panels = document.getElementById("sbWorkflow");
   panels.innerHTML = "";
+
+  const workflowStatusActive = session.workflowStatusOpen || session.workflowRunning || view.panel === "run" || view.panel === "status";
+  if (workflowStatusActive) {
+    const statusRow = document.createElement("div");
+    statusRow.className = "sb-settings" + (view.panel === "status" || view.panel === "run" ? " active" : "");
+    statusRow.innerHTML = icon("message-chatbot") + "Status";
+    statusRow.onclick = () => {
+      session.workflowStatusOpen = true;
+      view.panel = "status";
+      render();
+    };
+    panels.append(statusRow);
+  }
+
   for (const entry of WORKFLOW_PANELS) {
     const row = document.createElement("div");
     row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
@@ -773,13 +827,25 @@ function renderSidebar() {
     row.onclick = () => selectPanel(entry.panel);
     panels.append(row);
   }
+
+  const runBtn = document.getElementById("runBtn");
+  if (runBtn) {
+    runBtn.disabled = Boolean(session.workflowStatusOpen || session.workflowRunning || view.panel === "run" || view.panel === "status" || !session.conn);
+    runBtn.onclick = () => {
+      if (runBtn.disabled) return;
+      session.workflowStatusOpen = true;
+      view.panel = "run";
+      render();
+      runWorkflow();
+    };
+  }
 }
 
 /* -- the detail panel ---------------------------------------------------- */
 
 function renderDetail() {
   const panel = document.getElementById("detailPanel");
-  if (view.panel === "run") return renderWorkflowRun(panel);
+  if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "variables") return renderVariablesPanel(panel);
   if (view.panel === "history") return renderHistoryPanel(panel);
@@ -808,16 +874,33 @@ function renderDetail() {
     '<div class="dt-body"><div class="tabs" id="tabBar"></div><div id="tabContent"></div></div>';
 
   const nameInput = document.getElementById("taskName");
+  const applyTaskNameValidation = () => {
+    const isUnique = taskNameIsUnique(task, nameInput.value);
+    nameInput.setCustomValidity(isUnique ? "" : "Task names must be unique within this workflow.");
+    return isUnique;
+  };
   nameInput.oninput = () => {
-    task.name = nameInput.value;
-    renderSidebar();
+    if (applyTaskNameValidation()) {
+      task.name = nameInput.value.trim();
+      renderSidebar();
+    }
   };
   // The node name is settled when the typing stops, not per keystroke: a name
   // half-typed is not what the task is called, and every task depending on this
   // one is renamed along with it.
-  nameInput.onchange = () => {
-    renameTask(task, nameInput.value);
-    render();
+  nameInput.onchange = async () => {
+    if (!applyTaskNameValidation()) {
+      nameInput.value = task.name;
+      nameInput.reportValidity();
+      return;
+    }
+    try {
+      await renameTask(task, nameInput.value);
+      render();
+    } catch (e) {
+      nameInput.value = task.name;
+      saveState("bad", String(e.message || e));
+    }
   };
   // Return is how a one-line box says "done". Blurring is what commits it, and
   // going through `blur` rather than renaming here directly is what keeps one
@@ -1462,7 +1545,6 @@ function renderSettingsPanel(panel) {
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
     '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
-    '<option value="Discord"' + (workflow.input === "Discord" ? " selected" : "") + ">Discord</option>" +
     "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfHistoryPolicy" style="max-width:400px">' +

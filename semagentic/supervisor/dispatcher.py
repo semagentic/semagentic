@@ -45,7 +45,7 @@ from .memory import semagentic_home
 from .models import forget_model, known_models, recent_models
 from .session import INTERACTIVE_NODE, Session
 from .transport import Transport
-from .workspace import check_graph, node_workspace, open_graph, remove_node, reset_workspace, save_graph
+from .workspace import check_graph, node_workspace, open_graph, remove_node, rename_node, reset_workspace, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -148,6 +148,11 @@ class Dispatcher:
         # Which approval is outstanding, so a decision for an older one — from
         # a client that has since been displaced — is not taken for this one.
         self._pending_approval: Optional[int] = None
+        # Workflow run state, kept server-side so a reconnecting client sees the
+        # current state. When a workflow run is active, these hold the run's data.
+        self._workflow_run_id: Optional[str] = None
+        self._workflow_status: str = "idle"  # "idle", "ready", "running", "completed"
+        self._workflow_transcript: List[dict] = []
 
     @property
     def last_rid(self) -> Optional[int]:
@@ -189,6 +194,23 @@ class Dispatcher:
         # the connection's read is then its to do, once there is nothing left
         # that needs an answer on it.
         self._requests.put(None)
+
+    def _send_workflow_event(self, rid: int, node: str, event: dict) -> None:
+        """Send a workflow event and add it to the workflow transcript.
+
+        Workflow events are kept separate from session events because they have
+        different lifecycles and reconnecting clients need to see the workflow
+        state even if no session is active.
+        """
+        full_event = {"rid": rid, "type": "event", "event": {**event, "node": node}}
+        with self._send_lock:
+            self._workflow_transcript.append({"type": "event", "event": {**event, "node": node}})
+            if self._attachment is not None:
+                try:
+                    self._attachment.send(full_event)
+                except Exception:
+                    # Connection lost; detach will be handled on next receive.
+                    pass
 
     def _record(self, payload: dict) -> None:
         """Put one frame in the transcript without sending it to anybody.
@@ -643,6 +665,12 @@ class Dispatcher:
                             "next": len(self._transcript),
                             "node": self.session.node_name or "",
                             "started": self.session.started,
+                            # Workflow run state: what is current on the server.
+                            # A reconnecting client sees the exact state the server
+                            # is in, so disconnection has zero impact on workflow.
+                            "workflow_run_id": self._workflow_run_id,
+                            "workflow_status": self._workflow_status,
+                            "workflow_events": self._workflow_transcript[after:],
                             # Where this supervisor keeps its files. A client
                             # that has just attached is entitled to know which
                             # install it is looking at, and it is the same
@@ -690,6 +718,8 @@ class Dispatcher:
                 })
             elif method == "save_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
+            elif method == "rename_node":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": rename_node(params, self.graph_path)})
 
             # -- the install itself, which outlives the files above -----------
             elif method == "reset_workspace":
@@ -731,11 +761,14 @@ class Dispatcher:
 
             # -- a run of the whole graph, which is no single node's session --
             elif method == "run_graph":
+                # Mark workflow as starting (ready for input state initially).
+                self._workflow_status = "ready"
+
                 result = self.session.run_graph(
                     rid,
                     params,
-                    send=lambda node, event: self._send(
-                        {"rid": rid, "type": "event", "event": {**event, "node": node}}
+                    send=lambda node, event: self._send_workflow_event(
+                        rid, node, event
                     ),
                     approver=lambda node: (
                         lambda _rid, name, input_dict: self._approval_callback(
@@ -743,6 +776,18 @@ class Dispatcher:
                         )
                     ),
                 )
+                # Update workflow state when run completes.
+                # Set run_id if this is a new workflow run
+                if result.get("status") == "ready":
+                    self._workflow_run_id = result.get("run_id")
+                elif self._workflow_run_id is None:
+                    # Only set if not already set (first run or new workflow)
+                    self._workflow_run_id = result.get("run_id")
+                if result.get("status") == "ready":
+                    # Still waiting for first prompt, don't change status.
+                    pass
+                else:
+                    self._workflow_status = "completed"
                 self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- one node's session -------------------------------------------

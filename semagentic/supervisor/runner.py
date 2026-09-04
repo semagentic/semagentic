@@ -120,6 +120,21 @@ class GraphRunner:
         # first would report a missing input instead of the typo that caused it.
         self._check_seeds(seeds)
 
+        # A graph that has not yet been given its first input is not a broken
+        # graph: it is a graph waiting for the first prompt or intake event.
+        # The initial state is therefore "ready" rather than "running".
+        if not seeds:
+            run_id = uuid.uuid4().hex[:12]
+            result = {
+                "run_id": run_id,
+                "status": "ready",
+                "nodes": [],
+                "outputs": {},
+                "detail": "waiting for input",
+            }
+            self.send("", {"type": "pass_complete", "result": result})
+            return result
+
         problems = self.graph.problems(seeded=tuple(seeds))
         if problems:
             raise GraphError("this graph cannot run:\n  " + "\n  ".join(problems))
@@ -143,7 +158,7 @@ class GraphRunner:
             "nodes": [self.outcomes[name].to_dict() for name in sorted(self.outcomes)],
             "outputs": self._collect(),
         }
-        self.send("", {"type": "workflow_finished", "result": result})
+        self.send("", {"type": "pass_complete", "result": result})
         return result
 
     def _check_seeds(self, seeds: Dict[str, List[str]]) -> None:

@@ -431,6 +431,26 @@ class Connection {
 
 const el = (id) => document.getElementById(id);
 
+const RUN_HISTORY_KEY = "semagentic.workflowRuns";
+
+function loadRunHistory() {
+  try {
+    const raw = window.localStorage.getItem(RUN_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function persistRunHistory() {
+  try {
+    window.localStorage.setItem(RUN_HISTORY_KEY, JSON.stringify(session.runs.slice(0, 50)));
+  } catch (e) {
+    // A page that cannot keep its own history is still useful enough to run.
+  }
+}
+
 const session = {
   conn: null,
   status: {},       // the last status payload the supervisor answered with
@@ -441,7 +461,7 @@ const session = {
   // session outlives the page, so the ordinary case on a reload is that there
   // is already a transcript to catch up on.
   replay: null,
-  runs: [],         // what this page has started, for the Run history panel
+  runs: loadRunHistory(),  // what this page has started, for the Run history panel
   // Where the supervisor keeps its files, as `attach` reported it. The same
   // answer for every session, so it is asked for once and not per session.
   home: "",
@@ -449,6 +469,9 @@ const session = {
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
   workflowRunning: false,
+  workflowEnded: false,
+  workflowStatusOpen: false,
+  workflowEvents: [],
 };
 
 // The live chat's own nodes, set when it is drawn and cleared when it is not.
@@ -667,6 +690,16 @@ async function enterApp() {
     const caughtUp = await conn.request("attach", { after: 0 });
     session.home = caughtUp.home || "";
     configureAutoSave(caughtUp.auto_save_interval_seconds);
+    session.workflowEvents = caughtUp.workflow_events || [];
+
+    // Restore workflow state if one is active on the server
+    if (caughtUp.workflow_run_id && caughtUp.workflow_status !== "idle") {
+      session.workflowStatusOpen = true;
+      session.workflowRunning = caughtUp.workflow_status === "running";
+      session.workflowEnded = caughtUp.workflow_status === "completed";
+      view.panel = "run";
+    }
+
     if (caughtUp.started) {
       session.status = await conn.request("status", {});
       session.node = session.status.node || caughtUp.node || null;
@@ -686,8 +719,6 @@ async function enterApp() {
       setState("idle", "connected");
     }
     closeGate();
-    el("runBtn").disabled = false;
-    el("runBtn").title = "Run this workflow";
     render();
   } catch (e) {
     conn.close();
@@ -802,11 +833,26 @@ function append(node) {
 /** Every line on screen goes through textContent: model and tool output is
  *  text, and rendering it as markup would let a page the agent read decide
  *  what this page does. */
-function say(text, kind) {
+function say(text, kind, label = "") {
   const div = document.createElement("div");
   div.className = "msg " + (kind || "system");
-  div.textContent = text;
+  if (label) {
+    const head = document.createElement("div");
+    head.className = "msg-label";
+    head.textContent = label;
+    div.append(head);
+  }
+  const body = document.createElement("div");
+  body.className = "msg-body";
+  body.textContent = text;
+  div.append(body);
   return append(div);
+}
+
+function messageBody(node) {
+  if (!node) return node;
+  const body = node.querySelector(".msg-body");
+  return body || node;
 }
 
 function compactArgs(input) {
@@ -836,7 +882,8 @@ function shortOutput(text, limit) {
  * something else interrupts it.
  */
 class TurnView {
-  constructor() {
+  constructor(nodeName = "") {
+    this.nodeName = nodeName;
     this.thinkingNode = null;
     // The answer being streamed: the node it is drawn into, and the markdown
     // source it is drawn from. The source is kept because rendering it is not
@@ -894,7 +941,7 @@ class TurnView {
     this.thinkingNode = null;
     this.lastTool = null;
     if (this.answerNode === null) {
-      this.answerNode = say("", "agent markdown");
+      this.answerNode = say("", "agent markdown", this.nodeName || "");
       this.answerRaw = "";
     }
     this.answerRaw += text;
@@ -916,28 +963,36 @@ class TurnView {
     const node = this.answerNode;
     if (!node) return;
     const stick = atBottom();
-    node.textContent = "";
-    node.append(renderMarkdown(this.answerRaw));
+    const body = messageBody(node);
+    body.textContent = "";
+    body.append(renderMarkdown(this.answerRaw));
     if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
   _chunk(slot, kind, text) {
     if (!text) return;
     this.lastTool = null;
-    if (!this[slot]) this[slot] = say("", kind);
-    this[slot].textContent += text;
+    if (!this[slot]) this[slot] = say("", kind, this.nodeName || "");
+    const body = messageBody(this[slot]);
+    body.textContent += text;
     if (atBottom() && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
   _plain(text, kind) {
     this._reset();
-    say(text, kind);
+    say(text, kind, this.nodeName || "");
   }
 
   _toolCall(ev) {
     this._reset();
     const div = document.createElement("div");
     div.className = "tool";
+    if (this.nodeName) {
+      const label = document.createElement("div");
+      label.className = "msg-label";
+      label.textContent = this.nodeName;
+      div.append(label);
+    }
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = "● " + (ev.name || "");
@@ -962,6 +1017,12 @@ class TurnView {
     } else {
       const div = document.createElement("div");
       div.className = "tool";
+      if (this.nodeName) {
+        const label = document.createElement("div");
+        label.className = "msg-label";
+        label.textContent = this.nodeName;
+        div.append(label);
+      }
       div.append(out);
       append(div);
     }
@@ -972,7 +1033,16 @@ class TurnView {
     const usage = ev.usage || {};
     const div = document.createElement("div");
     div.className = "done";
-    div.textContent = `[${ev.stop_reason || "done"} · ${usage.summary || ""}]`;
+    if (this.nodeName) {
+      const label = document.createElement("div");
+      label.className = "msg-label";
+      label.textContent = this.nodeName;
+      div.append(label);
+    }
+    const body = document.createElement("div");
+    body.className = "msg-body";
+    body.textContent = `[${ev.stop_reason || "done"} · ${usage.summary || ""}]`;
+    div.append(body);
     append(div);
   }
 
@@ -986,6 +1056,12 @@ class TurnView {
     this._reset();
     const card = document.createElement("div");
     card.className = "approval";
+    if (this.nodeName) {
+      const label = document.createElement("div");
+      label.className = "msg-label";
+      label.textContent = this.nodeName;
+      card.append(label);
+    }
 
     const head = document.createElement("div");
     head.className = "head";
@@ -1031,7 +1107,7 @@ class WorkflowView {
     const node = ev.node || "";
     if (ev.type === "agent_started") {
       say(`work is now transitioned to task ${node}`, "system");
-      this.turns.set(node, new TurnView());
+      this.turns.set(node, new TurnView(node));
       return;
     }
     if (ev.type === "work_transitioned") {
@@ -1044,13 +1120,12 @@ class WorkflowView {
       if (ev.status !== "ok") say(`${node} ${ev.status}: ${ev.detail || ""}`.trim(), "system bad");
       return;
     }
-    if (ev.type === "workflow_finished") {
-      say("workflow finished", "system");
+    if (ev.type === "pass_complete") {
       return;
     }
     let turn = this.turns.get(node);
     if (!turn) {
-      turn = new TurnView();
+      turn = new TurnView(node);
       this.turns.set(node, turn);
       say(`task ${node}`, "system");
     }
@@ -1402,12 +1477,19 @@ async function resetWorkspace() {
  * writes the graph it is given — a node left out of one is a node out of play —
  * which is why this is refused until a load has said what is there.
  */
-async function saveWorkflow(conn, graph = workflowIntoGraph()) {
+async function saveWorkflow(conn, graph) {
   if (!workflow.loaded) {
     throw new Error(
       "this page has not read the graph on disk, so saving would replace it with " +
       "what is on screen. Reconnect and try again."
     );
+  }
+  if (!graph) {
+    for (const task of workflow.tasks) {
+      if (!task.authored || !task.saved) continue;
+      await renameTask(task, task.name);
+    }
+    graph = workflowIntoGraph();
   }
   const saved = await conn.request("save_graph", graph);
   // From here these names are what files are called, so renaming a task stops
@@ -1441,7 +1523,7 @@ async function autoSave() {
   autoSaveInFlight = true;
   saveState("", "saving…");
   try {
-    const saved = await saveWorkflow(session.conn, graph);
+    const saved = await saveWorkflow(session.conn);
     const count = (saved.nodes || []).length;
     saveState("ok", `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
   } catch (e) {
@@ -1499,6 +1581,7 @@ async function startTest(task) {
       ok: true,
       when: new Date().toLocaleTimeString(),
     });
+    persistRunHistory();
     setState("live", "session live");
     renderDetail();
     say(
@@ -1513,6 +1596,7 @@ async function startTest(task) {
       ok: false,
       when: new Date().toLocaleTimeString(),
     });
+    persistRunHistory();
     setState("error", "could not start");
     renderDetail();
     testProblem(String(e.message || e));
@@ -1653,32 +1737,117 @@ async function endSession() {
 }
 
 /** The graph runner's transcript. A workflow run has no interactive session. */
+function workflowOpenInputs() {
+  const open = [];
+  for (const task of workflow.tasks) {
+    for (const port of task.inputs || []) {
+      const fed = task.deps.some((dep) => dep.to === port.name);
+      if (!fed) {
+        open.push({
+          endpoint: `${task.node}:${port.name}`,
+          label: `${task.name} · ${port.name}`,
+          required: port.required !== false,
+        });
+      }
+    }
+  }
+  return open;
+}
+
+function workflowPromptInputs() {
+  const open = workflowOpenInputs();
+  if (!open.length) return {};
+  const typed = (document.getElementById("chatInput") || {}).value || "";
+  const prompt = typed.trim();
+  return prompt ? { [open[0].endpoint]: prompt } : {};
+}
+
 function renderWorkflowRun(panel) {
-  chat.msgs = null;
   const running = session.workflowRunning;
+  const stateText = running ? "running" : (session.workflowEnded ? "stopped" : "ready");
+  const showPromptBox = workflow.input === "Prompt";
+  const promptInput = showPromptBox
+    ? '<div class="chat-input-wrap">' +
+      '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Type a prompt for the workflow…" spellcheck="false"></textarea>' +
+      '<button class="chat-send" id="chatSend" title="Run workflow with this prompt">' + icon("arrow-up") + '</button>' +
+      '</div>'
+    : "";
+
   panel.innerHTML =
-    '<div class="dt-hdr"><span class="dt-title">Workflow run</span></div>' +
-    '<div class="dt-body"><div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
-    '<div class="chat-foot"><span class="chat-with">' + esc(workflow.name) + '</span>' +
+    '<div class="dt-hdr"><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span></div>' +
+    '<div class="dt-body">' +
+    '<div class="panel-note">Type a prompt here to seed the graph. The run streams the combined transcript of every task as work moves through the workflow.</div>' +
+    '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
+    promptInput +
+    '<div class="chat-foot"><span class="chat-with">' + esc(workflow.name || "Untitled workflow") + '</span>' +
     '<span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
-    (running ? "running" : "completed") + "</span></span></div></div></div>";
+    stateText + "</span></span>" +
+    '<button class="chat-end" id="chatEnd" title="End this workflow run">' + icon("player-stop") + 'End this chat</button>' +
+    '</div></div></div>';
+
   chat.msgs = el("chatMsgs");
+
+  // Replay the client mirror of the server transcript after rebuilding the panel.
+  session.workflowView = new WorkflowView();
+  if (session.workflowEvents && session.workflowEvents.length > 0) {
+    for (const frame of session.workflowEvents) {
+      if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
+    }
+  }
+  chat.input = el("chatInput");
+  chat.send = el("chatSend");
+  if (chat.send && chat.input) {
+    chat.send.onclick = () => runWorkflow();
+    chat.input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        runWorkflow();
+      }
+    };
+  }
+  const endBtn = el("chatEnd");
+  if (endBtn) endBtn.onclick = () => {
+    session.workflowRunning = false;
+    session.workflowEnded = false;
+    session.workflowStatusOpen = false;
+    view.panel = "task";
+    setState("idle", "workflow stopped");
+    render();
+  };
   paintState();
 }
 
 async function runWorkflow() {
   if (session.workflowRunning || !session.conn) return;
+  const typedPrompt = String((el("chatInput") || {}).value || "");
+  const isPromptInput = workflow.input === "Prompt";
+  const runInputs = isPromptInput ? workflowPromptInputs() : {};
+
+  if (isPromptInput && !Object.keys(runInputs).length) {
+    setState("error", "type a prompt for the workflow");
+    return;
+  }
+
   try {
     setState("working", "saving workflow");
     await saveWorkflow(session.conn);
     view.panel = "run";
     session.workflowRunning = true;
+    session.workflowEnded = false;
+    session.workflowStatusOpen = true;
+    session.workflowView = new WorkflowView();
     render();
-    const runView = new WorkflowView();
+    if (chat.input) chat.input.value = typedPrompt;
+
     setState("working", "running workflow");
     const result = await session.conn.runGraph(
-      { config: { permissions: workflow.permissions }, inputs: {} },
-      (ev) => runView.handle(ev)
+      { config: { permissions: workflow.permissions }, inputs: runInputs },
+      (ev) => {
+        session.workflowEvents.push({ type: "event", event: ev });
+        if (view.panel === "run" || view.panel === "status") {
+          session.workflowView.handle(ev);
+        }
+      }
     );
     session.runs.unshift({
       node: workflow.name,
@@ -1686,14 +1855,20 @@ async function runWorkflow() {
       ok: true,
       when: new Date().toLocaleTimeString(),
     });
-    setState("idle", "workflow completed");
+    persistRunHistory();
+    if (chat.input && !session.workflowRunning) chat.input.value = "";
+    setState("idle", "workflow ready");
   } catch (e) {
     say(String(e.message || e), "system bad");
     setState("error", "workflow failed");
   } finally {
     session.workflowRunning = false;
-    const button = el("runBtn");
-    if (button) button.disabled = !session.conn;
+    session.workflowEnded = false;
+    if (session.workflowStatusOpen && (view.panel === "run" || view.panel === "status")) {
+      paintState();
+      return;
+    }
+    render();
   }
 }
 
@@ -1717,9 +1892,6 @@ async function applyPermissions() {
 }
 
 /* -- wiring -------------------------------------------------------------- */
-
-el("runBtn").disabled = true;
-el("runBtn").onclick = () => runWorkflow();
 
 window.addEventListener("pagehide", () => {
   if (session.conn) session.conn.sayGoodbye();
