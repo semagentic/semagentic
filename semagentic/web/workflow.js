@@ -60,6 +60,9 @@ const CONTEXT_MODES = [
 // conversation walk into the provider's refusal.
 const DEFAULT_CONTEXT = "compaction";
 
+const DEFAULT_GLOBAL_SYSTEM_PROMPT =
+  "Greet users and introduce yourself as the agent responsible for your task.";
+
 // The picker's one entry that is not a model id.
 const OTHER_MODEL = "__other";
 
@@ -179,6 +182,7 @@ const workflow = {
   // Graph-level input type (e.g., "Prompt", "Discord", etc.)
   input: "Prompt",
   historyPolicy: "compaction",
+  globalSystemPrompt: DEFAULT_GLOBAL_SYSTEM_PROMPT,
   variables: [
     { key: "ENV", value: "local" },
   ],
@@ -514,6 +518,7 @@ function workflowIntoGraph() {
     max_parallel: workflow.maxParallel,
     input: workflow.input,
     history_policy: workflow.historyPolicy,
+    global_system_prompt: workflow.globalSystemPrompt,
   };
 }
 
@@ -573,6 +578,7 @@ function graphIntoWorkflow(graph) {
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.input = graph.input || workflow.input;
   workflow.historyPolicy = graph.history_policy || workflow.historyPolicy;
+  workflow.globalSystemPrompt = graph.global_system_prompt || DEFAULT_GLOBAL_SYSTEM_PROMPT;
   for (const edge of graph.edges || []) {
     const from = splitEndpoint(edge.from);
     const to = splitEndpoint(edge.to);
@@ -773,6 +779,7 @@ function renderSidebar() {
 
 function renderDetail() {
   const panel = document.getElementById("detailPanel");
+  if (view.panel === "run") return renderWorkflowRun(panel);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "variables") return renderVariablesPanel(panel);
   if (view.panel === "history") return renderHistoryPanel(panel);
@@ -1007,14 +1014,14 @@ function renderAgentTab(task) {
     "</select></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Accept input</div>" +
     '<select class="prop-input" id="acceptUserSelect">' +
-    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes - this agent can accept input</option>" +
-    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No - this agent does not accept input</option>" +
+    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can accept input</option>" +
+    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No — this agent does not accept input</option>" +
     "</select></div>" +
     '<div class="prop-card" id="userPolicyCard"' + (task.agent.canInteract ? "" : " hidden") + '><div class="prop-card-label">' + icon("clipboard-text") + " Conversation history</div>" +
     '<select class="prop-input" id="userPolicySelect">' +
-    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None - begin without past history</option>" +
-    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary - begin with past conversation summarized</option>" +
-    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full - begin with full transcript of past conversation</option>" +
+    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None — begin without past history</option>" +
+    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary — begin with past conversation summarized</option>" +
+    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full — begin with full transcript of past conversation</option>" +
     "</select></div>" +
     "</div>" +
 
@@ -1455,6 +1462,7 @@ function renderSettingsPanel(panel) {
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
     '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
+    '<option value="Discord"' + (workflow.input === "Discord" ? " selected" : "") + ">Discord</option>" +
     "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfHistoryPolicy" style="max-width:400px">' +
@@ -1479,6 +1487,9 @@ function renderSettingsPanel(panel) {
     esc(localBaseUrl()) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Workspace</span>" +
     '<span class="settings-val mono" id="wfWorkspace">—</span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Global prompt</span>" +
+    '<span class="settings-val"><textarea class="settings-input" id="wfGlobalSystemPrompt" rows="3">' +
+    esc(workflow.globalSystemPrompt) + "</textarea></span></div>" +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such. There
@@ -1512,6 +1523,9 @@ function renderSettingsPanel(panel) {
   };
   document.getElementById("wfHistoryPolicy").onchange = (e) => {
     workflow.historyPolicy = e.target.value;
+  };
+  document.getElementById("wfGlobalSystemPrompt").oninput = (e) => {
+    workflow.globalSystemPrompt = e.target.value;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;

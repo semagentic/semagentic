@@ -31,6 +31,7 @@ from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.graph.layout import read_node_spec  # noqa: E402
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec  # noqa: E402
+from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import GraphError, ProviderError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
@@ -184,7 +185,7 @@ def _graph(max_parallel: int = 4) -> GraphSpec:
             Edge("researcher", "draft", "critic", "draft"),
             Edge("researcher", "draft", "scorer", "draft"),
         ),
-        max_parallel=max_parallel,
+        settings=WorkflowSettings(max_parallel=max_parallel),
     )
 
 
@@ -198,7 +199,7 @@ def _run(script, graph=None, seeds=None, hold=None, gateway=None, events=None):
         gateway=gateway,
         config_for=lambda spec: AgentConfig(),
         send=(lambda node, event: events.append((node, event))) if events is not None else (lambda n, e: None),
-        max_parallel=graph.max_parallel,
+        max_parallel=graph.settings.max_parallel,
     )
     result = runner.run(rid=1, seeds=seeds if seeds is not None else {"researcher:brief": ["the brief"]})
     return result, recorder, gateway
@@ -441,8 +442,29 @@ def test_every_nodes_events_say_which_node_sent_them():
     events = []
     _run(_PIPELINE, events=events)
 
-    assert {node for node, _ in events} == {"researcher", "critic", "scorer"}
-    assert all(event["type"] == "turn_done" for _, event in events)
+    assert {node for node, _ in events if node} == {"researcher", "critic", "scorer"}
+
+
+def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
+    events = []
+    _run(_PIPELINE, graph=_graph(max_parallel=1), events=events)
+
+    assert [(node, event["type"]) for node, event in events] == [
+        ("researcher", "agent_started"),
+        ("researcher", "turn_done"),
+        ("researcher", "agent_finished"),
+        ("researcher", "work_transitioned"),
+        ("researcher", "work_transitioned"),
+        ("critic", "agent_started"),
+        ("critic", "turn_done"),
+        ("critic", "agent_finished"),
+        ("scorer", "agent_started"),
+        ("scorer", "turn_done"),
+        ("scorer", "agent_finished"),
+        ("", "workflow_finished"),
+    ]
+    transitions = [event for _, event in events if event["type"] == "work_transitioned"]
+    assert {event["to_node"] for event in transitions} == {"critic", "scorer"}
 
 
 def test_a_node_works_in_its_own_workspace_and_no_other():
@@ -542,7 +564,8 @@ def test_run_graph_streams_every_nodes_events_and_returns_the_outcome():
     )
 
     events = [f["event"] for f in sent if f.get("type") == "event"]
-    assert {e["node"] for e in events} == {"researcher", "critic"}
+    assert {e["node"] for e in events if e["node"]} == {"researcher", "critic"}
+    assert events[-1]["type"] == "workflow_finished"
     result = [f for f in sent if f.get("type") == "result"][-1]["result"]
     assert [o["status"] for o in result["nodes"]] == ["ok", "ok"]
     assert [o["text"] for o in result["outputs"]] == ["sharp"]

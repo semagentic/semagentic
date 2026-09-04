@@ -27,10 +27,12 @@ from semagentic.graph.layout import (  # noqa: E402
     prepare_workspace,
     read_node_spec,
     read_prompt,
+    read_workflow_settings,
     state_dir,
 )
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import NodeSpec  # noqa: E402
+from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 
 
@@ -57,6 +59,16 @@ def test_a_prepared_workspace_holds_what_the_node_is_and_where_its_work_goes(tmp
     assert inbox_dir(workspace, "brief").is_dir()
     assert outbox_dir(workspace, "draft").is_dir()
     assert state_dir(workspace).is_dir()
+
+
+def test_a_prepared_workspace_holds_its_workflow_settings(tmp_path):
+    settings = WorkflowSettings(
+        input="Discord",
+        global_system_prompt="Introduce your assigned task.",
+    )
+    workspace = prepare_workspace(tmp_path / "researcher", _spec("researcher"), settings)
+
+    assert read_workflow_settings(workspace) == settings
 
 
 def test_the_spec_directory_is_the_one_file_tools_refuse_to_write(tmp_path):

@@ -185,9 +185,9 @@ starts one by running a graph of a single node, which is what its chat is.
 
 **Running a multi-node graph** is a supervisor verb (`run_graph`) rather than a
 command you type: it schedules every node in the graph, streams what each one
-does, and returns what came out. The editor does not offer it yet — what it
-starts is a single-node session — so a graph is run by a client that speaks the
-protocol directly.
+does, and returns what came out. **Run workflow** in the editor saves the
+authored graph and starts that run; its transcript labels each task as work
+transitions through the graph.
 
 ## The graph
 
@@ -236,6 +236,7 @@ and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 | `nodes` | The names in play. Omit it and every spec in `nodes/` is used, which is how a spec is kept on disk without being in the graph. |
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
+| `global_system_prompt` | Instructions prepended to every agent node's prompt. Empty by default; the workflow editor supplies its initial value for new workflows. |
 
 ### nodes/&lt;name&gt;.json
 
@@ -567,15 +568,16 @@ tab. A graph authored by hand keeps its own port names: they are read back with
 the graph and written out again unchanged.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, the permission mode every session starts
-with (`ask`, `auto` or `plan`, the same three as `--permissions`), the colour
-**Theme** — `System`, which follows the device and changes with it while the
-page is open, or `Light` or `Dark` outright — and the
-folder this supervisor keeps its files in — the graph, every node's spec and
-prompt, and the per-node workspaces under it. Which model and provider a session
-is actually running is on the chat itself, where it applies. **Variables** and
-**Run history** are there too. **Run workflow** is not wired up yet — a whole
-graph is run from the CLI for now, and one task at a time from its Test tab.
+**Settings** has the workflow's name, input channel, history policy, global
+prompt, the permission mode every session starts with (`ask`, `auto` or `plan`,
+the same three as `--permissions`), the colour **Theme** — `System`, which
+follows the device and changes with it while the page is open, or `Light` or
+`Dark` outright — and the folder this supervisor keeps its files in — the graph,
+every node's spec and prompt, and the per-node workspaces under it. Which model
+and provider a session is actually running is on the chat itself, where it
+applies. **Variables** and **Run history** are there too. **Run workflow** shows
+the unified task transcript; a task can still be tested on its own from its Test
+tab.
 
 Under those rows is the **Danger Zone**, and its one entry is **Reset
 workspace**: it deletes everything under the folder named above it — the graph,

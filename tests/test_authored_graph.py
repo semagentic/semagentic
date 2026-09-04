@@ -226,6 +226,7 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "max_parallel": 4,
         "input": "Prompt",
         "history_policy": "compaction",
+        "global_system_prompt": "",
     }
 
 

@@ -309,18 +309,28 @@ class Connection {
     clockOffsetMs = Math.abs(offset) > roundTrip / 2 ? offset : 0;
   }
 
-  /** A turn: events until the result frame that ends it. */
-  runTurn(prompt, onEvent) {
+  /** A streamed request: events until the result frame that ends it. */
+  stream(method, params, onEvent) {
     return new Promise((resolve, reject) => {
       const rid = ++this.nextRid;
       this.turn = { rid, onEvent, resolve, reject, sentAt: nowMs() };
       try {
-        this._send({ rid, method: "run_turn", params: { prompt } });
+        this._send({ rid, method, params: params || {} });
       } catch (e) {
         this.turn = null;
         reject(e);
       }
     });
+  }
+
+  /** A single agent turn, streamed until it finishes. */
+  runTurn(prompt, onEvent) {
+    return this.stream("run_turn", { prompt }, onEvent);
+  }
+
+  /** A whole workflow run, streamed until every node has settled. */
+  runGraph(params, onEvent) {
+    return this.stream("run_graph", params, onEvent);
   }
 
   /** Leave, without ending the session this page was watching.
@@ -397,7 +407,7 @@ class Connection {
       }
       if (msg.type === "result") {
         this.turn = null;
-        if (msg.ok) turn.resolve();
+        if (msg.ok) turn.resolve(msg.result || {});
         else turn.reject(new ProtocolError(msg.error || "the turn failed", msg.fatal));
         return;
       }
@@ -438,6 +448,7 @@ const session = {
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
+  workflowRunning: false,
 };
 
 // The live chat's own nodes, set when it is drawn and cleared when it is not.
@@ -675,6 +686,8 @@ async function enterApp() {
       setState("idle", "connected");
     }
     closeGate();
+    el("runBtn").disabled = false;
+    el("runBtn").title = "Run this workflow";
     render();
   } catch (e) {
     conn.close();
@@ -1005,6 +1018,43 @@ class TurnView {
     };
     approve.onclick = () => answer(true);
     deny.onclick = () => answer(false);
+  }
+}
+
+/** Draw the events of a graph run in one continuous, node-labeled transcript. */
+class WorkflowView {
+  constructor() {
+    this.turns = new Map();
+  }
+
+  handle(ev) {
+    const node = ev.node || "";
+    if (ev.type === "agent_started") {
+      say(`work is now transitioned to task ${node}`, "system");
+      this.turns.set(node, new TurnView());
+      return;
+    }
+    if (ev.type === "work_transitioned") {
+      say(`work is now transitioned to task ${ev.to_node}`, "system");
+      return;
+    }
+    if (ev.type === "agent_finished") {
+      const turn = this.turns.get(node);
+      if (turn) turn._reset();
+      if (ev.status !== "ok") say(`${node} ${ev.status}: ${ev.detail || ""}`.trim(), "system bad");
+      return;
+    }
+    if (ev.type === "workflow_finished") {
+      say("workflow finished", "system");
+      return;
+    }
+    let turn = this.turns.get(node);
+    if (!turn) {
+      turn = new TurnView();
+      this.turns.set(node, turn);
+      say(`task ${node}`, "system");
+    }
+    turn.handle(ev);
   }
 }
 
@@ -1481,11 +1531,11 @@ function renderChat(task, content) {
         ". The model on the Agent tab changed; start the test again to apply it.</div>"
       : "") +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
-    '<div class="chat-input-wrap">' +
+    (workflow.input === "Prompt" ? '<div class="chat-input-wrap">' +
     '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Message the agent…" ' +
     'spellcheck="false"></textarea>' +
     '<button class="chat-send" id="chatSend" title="Send">' + icon("arrow-up") + "</button>" +
-    "</div>" +
+    "</div>" : "") +
     // What this chat is running, and the one thing that ends it. Under the
     // conversation rather than over it: the model is what the answers came
     // from, and a button that ends a session should not sit where a button
@@ -1509,14 +1559,16 @@ function renderChat(task, content) {
   // sidebar. Painted here as well as from `render`, because a chat can be
   // drawn without a full redraw behind it.
   paintState();
-  chat.send.onclick = () => submit(chat.input.value);
-  chat.input.oninput = () => resizeInput();
-  chat.input.onkeydown = (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submit(chat.input.value);
-    }
-  };
+  if (chat.send && chat.input) {
+    chat.send.onclick = () => submit(chat.input.value);
+    chat.input.oninput = () => resizeInput();
+    chat.input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submit(chat.input.value);
+      }
+    };
+  }
 
   // What the session did before this panel existed. A panel is drawn afresh
   // every time this tab is opened, so without this the conversation would look
@@ -1529,7 +1581,7 @@ function renderChat(task, content) {
   } else if (session.conn) {
     catchUp(session.conn);
   }
-  chat.input.focus();
+  if (chat.input) chat.input.focus();
 }
 
 function resizeInput() {
@@ -1600,6 +1652,51 @@ async function endSession() {
   render();
 }
 
+/** The graph runner's transcript. A workflow run has no interactive session. */
+function renderWorkflowRun(panel) {
+  chat.msgs = null;
+  const running = session.workflowRunning;
+  panel.innerHTML =
+    '<div class="dt-hdr"><span class="dt-title">Workflow run</span></div>' +
+    '<div class="dt-body"><div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
+    '<div class="chat-foot"><span class="chat-with">' + esc(workflow.name) + '</span>' +
+    '<span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
+    (running ? "running" : "completed") + "</span></span></div></div></div>";
+  chat.msgs = el("chatMsgs");
+  paintState();
+}
+
+async function runWorkflow() {
+  if (session.workflowRunning || !session.conn) return;
+  try {
+    setState("working", "saving workflow");
+    await saveWorkflow(session.conn);
+    view.panel = "run";
+    session.workflowRunning = true;
+    render();
+    const runView = new WorkflowView();
+    setState("working", "running workflow");
+    const result = await session.conn.runGraph(
+      { config: { permissions: workflow.permissions }, inputs: {} },
+      (ev) => runView.handle(ev)
+    );
+    session.runs.unshift({
+      node: workflow.name,
+      model: `${(result.nodes || []).length} tasks`,
+      ok: true,
+      when: new Date().toLocaleTimeString(),
+    });
+    setState("idle", "workflow completed");
+  } catch (e) {
+    say(String(e.message || e), "system bad");
+    setState("error", "workflow failed");
+  } finally {
+    session.workflowRunning = false;
+    const button = el("runBtn");
+    if (button) button.disabled = !session.conn;
+  }
+}
+
 /** Send the workflow's permission mode to a session already running.
  *
  * Called by the Settings panel. A permission mode belongs to the run rather
@@ -1622,8 +1719,7 @@ async function applyPermissions() {
 /* -- wiring -------------------------------------------------------------- */
 
 el("runBtn").disabled = true;
-el("runBtn").title =
-  "Running the whole graph is not wired up to this page yet. Test one task at a time from its Test tab.";
+el("runBtn").onclick = () => runWorkflow();
 
 window.addEventListener("pagehide", () => {
   if (session.conn) session.conn.sayGoodbye();

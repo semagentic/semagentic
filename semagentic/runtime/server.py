@@ -30,9 +30,10 @@ from datetime import datetime
 from typing import Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import read_node_spec
+from ..graph.layout import read_node_spec, read_workflow_settings
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
+from ..graph.workflow_settings import WorkflowSettings
 from . import gateway_link
 from .agent import (
     Agent,
@@ -116,11 +117,16 @@ def serialize_agent_event(ev) -> dict:
     return {"type": "unknown", "repr": repr(ev)}
 
 
-def build_system_prompt(node_prompt: str, tool_names: List[str]) -> str:
-    """A node's system prompt: its own objective, plus context about this run.
+def build_system_prompt(
+    node_prompt: str, tool_names: List[str], settings: Optional[WorkflowSettings] = None
+) -> str:
+    """A node's system prompt: global context, its own objective, plus context about this run.
 
-    The node's prompt is the whole of its instruction. There is no shared base
-    text underneath it, because a base prompt describes one agent and this
+    The global system prompt, if provided, is prepended first. It contains semagentic-wide
+    instructions such as agent introduction greetings that apply to every node.
+
+    The node's prompt is its own objective. There is no shared base text underneath it
+    (other than the workflow settings), because a base prompt describes one agent and this
     system runs several with different scopes — a bookkeeping node told it is a
     coding assistant is being told something false, and every node would carry
     instructions about work that is not theirs.
@@ -136,6 +142,12 @@ def build_system_prompt(node_prompt: str, tool_names: List[str]) -> str:
     """
     parts = []
 
+    # Global system prompt comes first, if provided.
+    global_sys = (settings or WorkflowSettings()).global_system_prompt.strip()
+    if global_sys:
+        parts.append(global_sys)
+
+    # Node-specific objective
     objective = (node_prompt or "").strip()
     if objective:
         parts.append(objective)
@@ -194,8 +206,9 @@ class RuntimeServer:
 
         agent = None
         if self.spec.kind is NodeKind.AGENT:
+            settings = read_workflow_settings(cfg.working_dir)
             system = build_system_prompt(
-                self.spec.prompt, self.registry.names() + self.gateway_catalog.names()
+                self.spec.prompt, self.registry.names() + self.gateway_catalog.names(), settings
             )
             agent = Agent.build(
                 cfg,

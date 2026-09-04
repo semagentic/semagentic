@@ -29,6 +29,7 @@ from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig
 from ..graph.spec import NodeKind, NodeSpec, load_node
+from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import GraphError
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
@@ -145,7 +146,9 @@ class Session:
         graph of one node — see :func:`interactive_node`.
         """
         self._overrides.update(overrides)
-        self._start_session(self._node(node), rid, approver)
+        spec = self._node(node)
+        settings = read_graph(self.graph_path).settings if node else WorkflowSettings()
+        self._start_session(spec, rid, approver, settings)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         return self.backend.run_turn(rid, prompt)
@@ -209,7 +212,9 @@ class Session:
         cfg.apply_overrides(self._overrides)
         return cfg
 
-    def _start_session(self, spec: NodeSpec, rid: int, approver) -> None:
+    def _start_session(
+        self, spec: NodeSpec, rid: int, approver, settings: WorkflowSettings
+    ) -> None:
         """Register the session, then start the runtime. In that order.
 
         The gateway must know the session before anything can call it. Reverse
@@ -243,7 +248,7 @@ class Session:
         # asked for, what the node's spec says and what the install defaults to
         # have all been applied, so this is the id the session will run with.
         remember_model(cfg.model)
-        cfg.working_dir = str(prepare_node_workspace(spec))
+        cfg.working_dir = str(prepare_node_workspace(spec, settings))
         self.node_name = spec.name
         session_id = mint_session_id()
         token = mint_session_token()
@@ -319,13 +324,13 @@ class Session:
         graph = read_graph(params.get("graph") or self.graph_path)
         seeds = _seeds_from(params.get("inputs") or {})
 
-        if self.backend_factory is None and graph.max_parallel > 1:
+        if self.backend_factory is None and graph.settings.max_parallel > 1:
             # One backend hosts one session. Without a way to make more, running
             # two nodes at once would have them share it, so the run is held to
             # one at a time instead — correct, and slower, rather than wrong.
             max_parallel = 1
         else:
-            max_parallel = params.get("max_parallel") or graph.max_parallel
+            max_parallel = params.get("max_parallel") or graph.settings.max_parallel
 
         runner = GraphRunner(
             graph=graph,

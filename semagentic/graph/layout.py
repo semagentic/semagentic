@@ -140,9 +140,11 @@ from typing import Optional
 from ..runtime.errors import GraphError
 from ..runtime.workspace_path import RESERVED_DIR as SPEC_DIR
 from .spec import NodeSpec
+from .workflow_settings import WorkflowSettings
 
 NODE_FILE = "node.json"
 PROMPT_FILE = "prompt.md"
+WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
 STATE = "state"
@@ -160,6 +162,10 @@ def prompt_file(workspace: Path) -> Path:
     return spec_dir(workspace) / PROMPT_FILE
 
 
+def workflow_settings_file(workspace: Path) -> Path:
+    return spec_dir(workspace) / WORKFLOW_SETTINGS_FILE
+
+
 def inbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
     base = Path(workspace) / INBOX
     return base if port is None else base / port
@@ -174,13 +180,17 @@ def state_dir(workspace: Path) -> Path:
     return Path(workspace) / STATE
 
 
-def prepare_workspace(workspace: Path, spec: NodeSpec) -> Path:
+def prepare_workspace(
+    workspace: Path, spec: NodeSpec, settings: Optional[WorkflowSettings] = None
+) -> Path:
     """Make the workspace ready for one run of ``spec``, and return it.
 
     Done by the supervisor before the runtime starts, for the same reason the
     folder itself is: the container backend bind-mounts this path, and a
     directory the daemon finds missing it creates as root, leaving the node a
     workspace it cannot write in.
+
+    ``settings`` is the graph-wide configuration this node may read at runtime.
     """
     workspace = Path(workspace)
     try:
@@ -199,6 +209,10 @@ def prepare_workspace(workspace: Path, spec: NodeSpec) -> Path:
             json.dumps(spec.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
+        workflow_settings_file(workspace).write_text(
+            json.dumps((settings or WorkflowSettings()).to_dict(), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
     except OSError as e:
         raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}")
     return workspace
@@ -234,6 +248,20 @@ def read_node_spec(workspace: Path) -> NodeSpec:
     spec = NodeSpec.from_dict(str(data.get("name") or Path(workspace).name), data)
     spec.prompt = read_prompt(workspace)
     return spec
+
+
+def read_workflow_settings(workspace: Path) -> WorkflowSettings:
+    """Read the graph-wide settings the supervisor copied into this workspace."""
+    path = workflow_settings_file(workspace)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise GraphError(f"could not read workflow settings at {path}: {e}")
+    except json.JSONDecodeError as e:
+        raise GraphError(f"workflow settings at {path} are not valid JSON ({e})")
+    if not isinstance(data, dict):
+        raise GraphError(f"workflow settings at {path} must be a JSON object")
+    return WorkflowSettings.from_data(data, str(path))
 
 
 def read_prompt(workspace: Path) -> str:

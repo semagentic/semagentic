@@ -38,6 +38,7 @@ from ..graph.spec import (
     load_graph,
     write_graph,
 )
+from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
 from .memory import semagentic_home
 
@@ -217,7 +218,7 @@ def reset_workspace() -> dict:
     return {"home": str(home), "removed": removed}
 
 
-def prepare_node_workspace(spec: NodeSpec) -> Path:
+def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] = None) -> Path:
     """Create and fill in the workspace ``spec``'s node will run in.
 
     Done before the runtime starts rather than by the runtime itself. The
@@ -225,10 +226,12 @@ def prepare_node_workspace(spec: NodeSpec) -> Path:
     it creates as root, leaving the node a workspace it cannot write to. A
     runtime started as a plain process needs the folder just as much: it roots
     its file tools there.
+
+    ``settings`` is the graph-wide configuration this node may read.
     """
     path = node_workspace(spec.name)
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
-    return prepare_workspace(path, spec)
+    return prepare_workspace(path, spec, settings)
