@@ -1,4 +1,4 @@
-"""Where the install keeps the graph, and where each node's files live.
+"""Where the install keeps the workflow, and where each node's files live.
 
 This module is what turns ``~/.semagentic`` into paths. It is deliberately the
 only place that does: :mod:`semagentic.graph` holds the shapes and the rules but
@@ -10,10 +10,10 @@ The whole tree, and what is in each folder, is written out once in
 this module is the half of it that resolves ``~/.semagentic`` into paths. What
 follows is only what is particular to this end of it.
 
-**A node's name is its identity**, and it names all of these at once:
-``nodes/critic.json`` is a node called ``critic``, with a prompt at
-``prompts/critic.md`` and a workspace of its own. Nothing is minted and nothing
-is remembered between runs — the files say which nodes exist.
+**A workflow is one portable document**, ``workflow.yaml``. It contains the
+version, defaults, graph settings, edges, and every complete node including its
+prompt. A node's name remains its identity and names its workspace, but there
+are no authored node or prompt sidecar files.
 
 **The spec lives outside the workspace, and a copy goes in.** A node can write in
 its workspace, so a spec it could rewrite is a scope it could widen: the authored
@@ -28,25 +28,22 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 from ..graph.layout import prepare_workspace
 from ..graph.spec import (
     GraphSpec,
     NodeSpec,
-    delete_node,
-    load_graph,
-    write_graph,
+    valid_node_name,
 )
+from ..graph.workflow_config import load_workflow, write_workflow
+from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
 from .memory import semagentic_home
 
 WORKSPACE_ROOT_ENV = "AGENT_WORKSPACE_ROOT"
 
-GRAPH_FILE = "graph.json"
-NODES_DIR = "nodes"
-PROMPTS_DIR = "prompts"
-DEFAULTS_FILE = "defaults.json"
+WORKFLOW_FILE = "workflow.yaml"
 
 
 def workspace_root() -> Path:
@@ -63,36 +60,30 @@ def node_workspace(name: str) -> Path:
 
 
 def graph_file() -> Path:
-    return semagentic_home() / GRAPH_FILE
+    """The canonical authored workflow document."""
+    return semagentic_home() / WORKFLOW_FILE
 
 
 def nodes_dir() -> Path:
-    return semagentic_home() / NODES_DIR
+    """The retired node-spec directory, kept for callers diagnosing old installs."""
+    return semagentic_home() / "nodes"
 
 
 def prompts_dir() -> Path:
-    return semagentic_home() / PROMPTS_DIR
+    """The retired prompt directory, kept for callers diagnosing old installs."""
+    return semagentic_home() / "prompts"
 
 
-def defaults_path() -> Path:
-    """What every node's config starts from, before its own spec says otherwise."""
-    return semagentic_home() / DEFAULTS_FILE
+def graph_paths(graph_path: Optional[str] = None) -> Path:
+    """Resolve the canonical workflow document.
 
-
-def graph_paths(graph_path: Optional[str] = None) -> Tuple[Path, Path, Path]:
-    """The graph file, and the two folders its nodes are described in.
-
-    A named graph brings its own ``nodes/`` and ``prompts/`` alongside it, so a
-    graph can be kept with the project it is for rather than only in the
-    install. Resolved in one place because reading a graph and writing a node
-    into one have to agree about where those folders are — a node written to
-    the install while the graph being read is somewhere else is a node the
-    supervisor will not find.
+    A named workflow can live with the project it is for rather than only in
+    the install.
     """
     if graph_path:
         path = Path(graph_path).expanduser()
-        return path, path.parent / NODES_DIR, path.parent / PROMPTS_DIR
-    return graph_file(), nodes_dir(), prompts_dir()
+        return path
+    return graph_file()
 
 
 def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
@@ -102,10 +93,12 @@ def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
     supervisor's to hand out and stay under the install, whoever wrote the
     graph.
     """
-    graph, nodes, prompts = graph_paths(graph_path)
-    if graph_path and not graph.is_file():
-        raise EigenError(f"there is no graph at {graph}")
-    return load_graph(graph, nodes, prompts)
+    workflow = graph_paths(graph_path)
+    if graph_path and not workflow.is_file():
+        raise EigenError(f"there is no workflow at {workflow}")
+    if not workflow.is_file():
+        return GraphSpec()
+    return load_workflow(workflow)
 
 
 def check_graph(graph_path: Optional[str] = None) -> dict:
@@ -152,11 +145,59 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     read cannot disagree about the folders.
     """
     graph = GraphSpec.from_authored(params)
-    path, nodes, prompts = graph_paths(graph_path)
+    path = graph_paths(graph_path)
     return {
-        "path": str(write_graph(graph, path, nodes, prompts)),
+        "path": str(write_workflow(graph, path)),
         "nodes": sorted(graph.nodes),
     }
+
+
+def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
+    """Rename a saved node, including the graph file, the node's files and its workspace."""
+    from_name = str(params.get("from") or "")
+    to_name = str(params.get("to") or "")
+    if not from_name or not to_name:
+        raise GraphError("rename_node needs both 'from' and 'to' names")
+    if from_name == to_name:
+        return {"from": from_name, "to": to_name, "renamed": False}
+
+    path = graph_paths(graph_path)
+    graph = read_graph(graph_path)
+    if from_name not in graph.nodes:
+        raise GraphError(f"this graph has no node called '{from_name}'")
+    if not valid_node_name(to_name):
+        raise GraphError(
+            f"'{to_name}' is not a node name. A name is lowercase letters, digits, '-' or "
+            "'_', starting with a letter or digit"
+        )
+
+    renamed = {}
+    for name, spec in graph.nodes.items():
+        if name == from_name:
+            renamed[to_name] = NodeSpec.from_dict(to_name, spec.to_dict())
+            renamed[to_name].prompt = spec.prompt
+        else:
+            renamed[name] = spec
+
+    edges = []
+    for edge in graph.edges:
+        src = to_name if edge.source == from_name else edge.source
+        tgt = to_name if edge.target == from_name else edge.target
+        edges.append({"from": f"{src}:{edge.source_port}", "to": f"{tgt}:{edge.target_port}"})
+
+    rewritten = GraphSpec(
+        nodes=renamed,
+        edges=tuple(Edge.from_dict(raw) for raw in edges),
+        settings=graph.settings,
+    )
+    write_workflow(rewritten, path)
+
+    old_workspace = node_workspace(from_name)
+    new_workspace = node_workspace(to_name)
+    if old_workspace.exists() and not new_workspace.exists():
+        old_workspace.rename(new_workspace)
+
+    return {"from": from_name, "to": to_name, "renamed": True}
 
 
 def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
@@ -172,9 +213,30 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     it is — so it is named here, and left, so nothing is quietly thrown away
     with the definition.
     """
-    path, nodes, prompts = graph_paths(graph_path)
+    path = graph_paths(graph_path)
     name = str(params.get("name") or "")
-    result = delete_node(name, path, nodes, prompts)
+    if not valid_node_name(name):
+        raise GraphError(
+            f"'{name}' is not a node name. A name is lowercase letters, digits, '-' or '_', "
+            "starting with a letter or digit"
+        )
+    graph = read_graph(graph_path)
+    if name not in graph.nodes:
+        result = {"name": name, "removed": [], "edges_removed": 0}
+    else:
+        kept_edges = tuple(
+            edge for edge in graph.edges if edge.source != name and edge.target != name
+        )
+        result = {
+            "name": name,
+            "removed": [str(path)],
+            "edges_removed": len(graph.edges) - len(kept_edges),
+        }
+        write_workflow(
+            GraphSpec(nodes={key: value for key, value in graph.nodes.items() if key != name},
+                      edges=kept_edges, settings=graph.settings, defaults=graph.defaults),
+            path,
+        )
     result["workspace"] = str(node_workspace(name))
     return result
 
@@ -217,7 +279,7 @@ def reset_workspace() -> dict:
     return {"home": str(home), "removed": removed}
 
 
-def prepare_node_workspace(spec: NodeSpec) -> Path:
+def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] = None) -> Path:
     """Create and fill in the workspace ``spec``'s node will run in.
 
     Done before the runtime starts rather than by the runtime itself. The
@@ -225,10 +287,12 @@ def prepare_node_workspace(spec: NodeSpec) -> Path:
     it creates as root, leaving the node a workspace it cannot write to. A
     runtime started as a plain process needs the folder just as much: it roots
     its file tools there.
+
+    ``settings`` is the graph-wide configuration this node may read.
     """
     path = node_workspace(spec.name)
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
-    return prepare_workspace(path, spec)
+    return prepare_workspace(path, spec, settings)

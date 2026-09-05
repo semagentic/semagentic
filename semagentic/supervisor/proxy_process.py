@@ -136,7 +136,11 @@ class EgressProxy:
         if not self.managed:
             return
         self.set_allowlist(allowlist)
-        if self._endpoint == (gateway_host, gateway_port) and self._alive():
+        if (
+            self._endpoint == (gateway_host, gateway_port)
+            and self._alive()
+            and self._state_file_visible()
+        ):
             return
         if self._endpoint is None:
             # Only on the first start: a reconcile mid-run would remove the
@@ -163,6 +167,14 @@ class EgressProxy:
             check=False,
         )
         return CONTAINER_NAME in (found.stdout or "").split()
+
+    def _state_file_visible(self) -> bool:
+        """Whether the live proxy can see the session file it authenticates."""
+        probe = self._docker(
+            ["exec", CONTAINER_NAME, "test", "-r", "/etc/squid/state/sessions.json"],
+            check=False,
+        )
+        return probe.returncode == 0
 
     # -- policy and one session's grant -----------------------------------
 

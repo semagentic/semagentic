@@ -36,6 +36,7 @@ from .spec import (
     write_graph,
     write_node,
 )
+from .workflow_settings import WorkflowSettings
 
 __all__ = [
     "Edge",
@@ -45,6 +46,7 @@ __all__ = [
     "NodeKind",
     "NodeSpec",
     "Port",
+    "WorkflowSettings",
     "delete_node",
     "load_graph",
     "load_node",

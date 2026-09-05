@@ -36,25 +36,20 @@ def declare_graph(nodes: dict, edges=None, **graph) -> None:
     ``nodes`` maps a name to the spec's own keys; anything a node spec needs and
     this leaves out is filled in with something runnable.
     """
-    import json
+    from semagentic.graph.spec import GraphSpec
+    from semagentic.graph.workflow_config import write_workflow
+    from semagentic.supervisor.workspace import graph_file
 
-    from semagentic.supervisor.workspace import graph_file, nodes_dir, prompts_dir
-
-    nodes_dir().mkdir(parents=True, exist_ok=True)
-    prompts_dir().mkdir(parents=True, exist_ok=True)
+    authored = []
     for name, spec in nodes.items():
         spec = dict(spec)
         spec.setdefault("kind", "agent")
-        # A prompt is a file found by the node's name, never a key in the spec,
-        # so declaring one here writes the same pair a user would.
         prompt = spec.pop("prompt", f"You are the {name} node." if spec["kind"] == "agent" else "")
-        if prompt:
-            (prompts_dir() / f"{name}.md").write_text(prompt, encoding="utf-8")
-        (nodes_dir() / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
+        authored.append({"name": name, "spec": spec, "prompt": prompt})
 
-    graph_file().parent.mkdir(parents=True, exist_ok=True)
-    graph_file().write_text(
-        json.dumps({"nodes": sorted(nodes), "edges": edges or [], **graph}), encoding="utf-8"
+    write_workflow(
+        GraphSpec.from_authored({"nodes": authored, "edges": edges or [], **graph}),
+        graph_file(),
     )
 
 

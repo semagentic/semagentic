@@ -11,9 +11,8 @@ the node it is. The verbs a client sends are not all of that shape. `unlock`
 opens the host's keychain before any session exists. `load_graph`, `save_graph`
 and `check_graph` are about the authored files, which outlive every session that
 ever runs them. `run_graph` starts a whole graph, which has no single node to be
-a session of. Routing all of them is this class's job because this is where a
-client's requests are read; answering them is the job of whichever thing they
-are actually about.
+a session of. This class reads requests and invokes the owning command handler;
+answering them is the job of whichever thing they are actually about.
 
 Three rules hold this together:
 
@@ -33,8 +32,9 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import uuid
 from math import isfinite
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
@@ -45,7 +45,7 @@ from .memory import semagentic_home
 from .models import forget_model, known_models, recent_models
 from .session import INTERACTIVE_NODE, Session
 from .transport import Transport
-from .workspace import check_graph, node_workspace, open_graph, remove_node, reset_workspace, save_graph
+from .workspace import check_graph, node_workspace, open_graph, remove_node, rename_node, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -58,6 +58,8 @@ APPROVAL_POLL = 0.25
 # same authored graph.
 AUTO_SAVE_INTERVAL_ENV = "AUTO_SAVE_INTERVAL_SECONDS"
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
+RUN_HISTORY_LIMIT_ENV = "WORKFLOW_RUN_HISTORY_LIMIT"
+DEFAULT_RUN_HISTORY_LIMIT = 20
 
 
 def auto_save_interval_seconds() -> float:
@@ -67,6 +69,15 @@ def auto_save_interval_seconds() -> float:
     except ValueError:
         return DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
     return seconds if isfinite(seconds) and seconds > 0 else DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
+
+
+def workflow_run_history_limit() -> int:
+    """The number of workflow runs a client should retain locally."""
+    try:
+        limit = int(os.environ.get(RUN_HISTORY_LIMIT_ENV, ""))
+    except ValueError:
+        return DEFAULT_RUN_HISTORY_LIMIT
+    return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
 
 # The port a handed-off user's work arrives on. Not a port any node declares:
 # a handoff is named by the node making it rather than wired in the graph, so
@@ -85,11 +96,13 @@ class Dispatcher:
     def __init__(
         self,
         session: Session,
+        request_handler: Optional[Callable[[dict], None]] = None,
         gateway: Optional[GatewayProcess] = None,
         transport: Optional[Transport] = None,
         graph_path: Optional[str] = None,
     ):
         self.session = session
+        self.request_handler = request_handler or self.dispatch_request
         # Held directly rather than reached for through the session, because
         # the keychain is not a session's: `unlock` is answered before one
         # exists, and the same gateway serves every session after it.
@@ -148,6 +161,11 @@ class Dispatcher:
         # Which approval is outstanding, so a decision for an older one — from
         # a client that has since been displaced — is not taken for this one.
         self._pending_approval: Optional[int] = None
+        # Workflow run state, kept server-side so a reconnecting client sees the
+        # current state. When a workflow run is active, these hold the run's data.
+        self._workflow_run_id: Optional[str] = None
+        self._workflow_status: str = "idle"  # "idle", "ready", "running", "completed"
+        self._workflow_transcript: List[dict] = []
 
     @property
     def last_rid(self) -> Optional[int]:
@@ -190,6 +208,23 @@ class Dispatcher:
         # that needs an answer on it.
         self._requests.put(None)
 
+    def _send_workflow_event(self, rid: int, node: str, event: dict) -> None:
+        """Send a workflow event and add it to the workflow transcript.
+
+        Workflow events are kept separate from session events because they have
+        different lifecycles and reconnecting clients need to see the workflow
+        state even if no session is active.
+        """
+        full_event = {"rid": rid, "type": "event", "event": {**event, "node": node}}
+        with self._send_lock:
+            self._workflow_transcript.append({"type": "event", "event": {**event, "node": node}})
+            if self._attachment is not None:
+                try:
+                    self._attachment.send(full_event)
+                except Exception:
+                    # Connection lost; detach will be handled on next receive.
+                    pass
+
     def _record(self, payload: dict) -> None:
         """Put one frame in the transcript without sending it to anybody.
 
@@ -220,6 +255,21 @@ class Dispatcher:
                 transport.send(self._dated(payload))
             except EigenError:
                 self._attachment = None
+
+    def send_result(self, rid, result) -> None:
+        """Send a successful command result to the attached client."""
+        self._send({"rid": rid, "type": "result", "ok": True, "result": result})
+
+    def send_error(self, rid, error: str) -> None:
+        """Send a recoverable command error to the attached client."""
+        self._send({"rid": rid, "type": "result", "ok": False, "error": error})
+
+    def close_workflow(self) -> None:
+        """Close the active workflow view without deleting completed run data."""
+        with self._send_lock:
+            self._workflow_run_id = None
+            self._workflow_status = "idle"
+            self._workflow_transcript = []
 
     @staticmethod
     def _dated(payload: dict) -> dict:
@@ -572,7 +622,7 @@ class Dispatcher:
             self._awaiting_request = False
             if req is None or self._ended:
                 break
-            self._dispatch(req)
+            self.request_handler(req)
             if self._ended or self._stopping:
                 break
         # Nothing more will be answered on the connection, so the read that is
@@ -599,8 +649,8 @@ class Dispatcher:
         if worker is not None:
             worker.join()
 
-    def _dispatch(self, req: dict) -> None:
-        """Route one request to whatever it is actually about.
+    def dispatch_request(self, req: dict) -> None:
+        """Handle ordinary session and build requests from a client.
 
         Six different things, and the grouping below is the point of this
         class. The **gateway's** keychain, which no session owns and which is
@@ -643,6 +693,12 @@ class Dispatcher:
                             "next": len(self._transcript),
                             "node": self.session.node_name or "",
                             "started": self.session.started,
+                            # Workflow run state: what is current on the server.
+                            # A reconnecting client sees the exact state the server
+                            # is in, so disconnection has zero impact on workflow.
+                            "workflow_run_id": self._workflow_run_id,
+                            "workflow_status": self._workflow_status,
+                            "workflow_events": self._workflow_transcript[after:],
                             # Where this supervisor keeps its files. A client
                             # that has just attached is entitled to know which
                             # install it is looking at, and it is the same
@@ -650,6 +706,7 @@ class Dispatcher:
                             # rather than repeated in each session's status.
                             "home": str(semagentic_home()),
                             "auto_save_interval_seconds": auto_save_interval_seconds(),
+                            "workflow_run_history_limit": workflow_run_history_limit(),
                         },
                     },
                     record=False,
@@ -690,22 +747,8 @@ class Dispatcher:
                 })
             elif method == "save_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
-
-            # -- the install itself, which outlives the files above -----------
-            elif method == "reset_workspace":
-                # Everything the install keeps, deleted at once — which is why
-                # it is refused while a session is running: that node's
-                # workspace is bind-mounted into a live sandbox, and taking the
-                # files out from under it leaves a container writing into a
-                # folder nothing will read. Ending the session first is the
-                # user's to do, so it is said rather than done for them.
-                if self.session.started:
-                    self._send({
-                        "rid": rid, "type": "result", "ok": False,
-                        "error": "end the session before resetting the workspace",
-                    })
-                else:
-                    self._send({"rid": rid, "type": "result", "ok": True, "result": reset_workspace()})
+            elif method == "rename_node":
+                self._send({"rid": rid, "type": "result", "ok": True, "result": rename_node(params, self.graph_path)})
 
             # -- what this build knows, which belongs to no install ----------
             elif method == "list_known_models":
@@ -731,11 +774,32 @@ class Dispatcher:
 
             # -- a run of the whole graph, which is no single node's session --
             elif method == "run_graph":
+                # One workflow chat may run the graph several times, once per
+                # prompt. Its transcript and identity live until end_workflow;
+                # only the first prompt opens them.
+                if self._workflow_run_id is None:
+                    with self._send_lock:
+                        self._workflow_run_id = uuid.uuid4().hex[:12]
+                        self._workflow_transcript = []
+                self._workflow_status = "running" if params.get("inputs") else "ready"
+
+                inputs = params.get("inputs") or {}
+                if inputs:
+                    prompt_parts = []
+                    for value in inputs.values():
+                        values = value if isinstance(value, list) else [value]
+                        prompt_parts.extend(str(item) for item in values)
+                    self._send_workflow_event(
+                        rid,
+                        "",
+                        {"type": "workflow_prompt", "text": "\n".join(prompt_parts)},
+                    )
+
                 result = self.session.run_graph(
                     rid,
                     params,
-                    send=lambda node, event: self._send(
-                        {"rid": rid, "type": "event", "event": {**event, "node": node}}
+                    send=lambda node, event: self._send_workflow_event(
+                        rid, node, event
                     ),
                     approver=lambda node: (
                         lambda _rid, name, input_dict: self._approval_callback(
@@ -743,6 +807,19 @@ class Dispatcher:
                         )
                     ),
                 )
+                # The runner's id names this graph pass. The workflow id names
+                # the chat containing every pass until the user ends it.
+                result["workflow_run_id"] = self._workflow_run_id
+                if result.get("status") == "ready":
+                    # Still waiting for first prompt, don't change status.
+                    pass
+                else:
+                    outcomes = result.get("nodes") or []
+                    self._workflow_status = (
+                        "completed"
+                        if all(outcome.get("status") == "ok" for outcome in outcomes)
+                        else "failed"
+                    )
                 self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- one node's session -------------------------------------------

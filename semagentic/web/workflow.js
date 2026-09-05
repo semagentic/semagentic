@@ -14,7 +14,7 @@
  * whether the graph has three nodes or thirty.
  *
  * The workflow lives in this page for now. Reading and writing
- * `~/.semagentic/graph.json` is the supervisor's, and the one piece of it that
+ * `~/.semagentic/workflow.yaml` is the supervisor's authored workflow document, and the one piece of it that
  * is wired is in `app.js`: testing a task saves the graph — the unit the
  * supervisor takes — before starting a session on that task, because a test of
  * an agent that is not the authored one is not a test.
@@ -59,6 +59,9 @@ const CONTEXT_MODES = [
 // the mode that summarises the oldest turns rather than letting a long
 // conversation walk into the provider's refusal.
 const DEFAULT_CONTEXT = "compaction";
+
+const DEFAULT_GLOBAL_SYSTEM_PROMPT =
+  "Greet users and introduce yourself as the agent responsible for your task.";
 
 // The picker's one entry that is not a model id.
 const OTHER_MODEL = "__other";
@@ -179,6 +182,7 @@ const workflow = {
   // Graph-level input type (e.g., "Prompt", "Discord", etc.)
   input: "Prompt",
   historyPolicy: "compaction",
+  globalSystemPrompt: DEFAULT_GLOBAL_SYSTEM_PROMPT,
   variables: [
     { key: "ENV", value: "local" },
   ],
@@ -207,7 +211,7 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "settings" | "variables" | "history"
+  panel: "task",     // "task" | "settings" | "variables" | "history" | "status"
   taskId: null,      // which task, when panel is "task"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
 };
@@ -270,7 +274,7 @@ function addTask() {
       // New tasks default to no context sharing on handoff
       contextSharing: "none",
     },
-    inputs: [],
+    inputs: [{ name: "prompt", required: true, desc: "" }],
     outputs: [],
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -313,10 +317,21 @@ function uniqueNodeName(base, mine) {
   return name;
 }
 
+/** Whether a task name would still be unique after it becomes a node name. */
+function taskNameIsUnique(task, displayName) {
+  const name = displayName.trim();
+  const slug = slugify(name, "");
+  if (!name || !slug) return false;
+  return !workflow.tasks.some((other) => {
+    if (other.node === task.node) return false;
+    return slugify(other.name, "") === slug;
+  });
+}
+
 /** Rename a task, and its node with it while nothing on disk answers to that name.
  *
- * A node's name is its identity — it names `nodes/<name>.json`, the prompt
- * beside it, the workspace folder and both ends of every edge — so it is fixed
+ * A node's name is its identity — it names its workflow entry, workspace folder
+ * and both ends of every edge — so it is fixed
  * from the moment those exist. Before then it is fixed to nothing, and a task
  * called "Chat" whose files would be `task-1.json` is a rename the user cannot
  * see the effect of.
@@ -325,13 +340,19 @@ function uniqueNodeName(base, mine) {
  * following it after. Renaming later would leave the files it was named for
  * behind, and this page has no verb to delete them.
  */
-function renameTask(task, displayName) {
-  task.name = displayName;
-  if (task.saved || !task.authored) return;
+async function renameTask(task, displayName) {
+  const next = displayName.trim();
+  if (!taskNameIsUnique(task, next)) return false;
 
   const from = task.node;
-  const to = uniqueNodeName(slugify(displayName, from), from);
-  if (to === from) return;
+  const to = uniqueNodeName(slugify(next, from), from);
+  const before = { name: task.name, node: task.node };
+
+  task.name = next;
+  if (to === from) {
+    task.name = next;
+    return true;
+  }
 
   task.node = to;
   Object.assign(task, lookOf(to));
@@ -339,9 +360,6 @@ function renameTask(task, displayName) {
     for (const dep of other.deps) {
       if (dep.node !== from) continue;
       dep.node = to;
-      // The input port a dependency makes is named after the node it comes
-      // from, so it is renamed with it — otherwise the edge would arrive on a
-      // port still called by the old name.
       const port = other.inputs.find((p) => p.name === dep.to);
       if (port && dep.to === from) {
         port.name = to;
@@ -350,6 +368,20 @@ function renameTask(task, displayName) {
     }
   }
   if (view.taskId === from) view.taskId = to;
+
+  if (task.saved && task.authored && session.conn) {
+    try {
+      await session.conn.request("rename_node", { from, to });
+      return true;
+    } catch (e) {
+      task.name = before.name;
+      task.node = before.node;
+      Object.assign(task, lookOf(before.node));
+      throw e;
+    }
+  }
+
+  return true;
 }
 
 function taskByNode(node) {
@@ -436,9 +468,8 @@ function selectPanel(panel) {
 
 /** The spec this task is, in the shape `NodeSpec.from_dict` reads.
  *
- * The prompt is not in it. It travels beside the spec, because that is the
- * split `nodes/` and `prompts/` are — prose in a JSON string is a single
- * escaped line nobody can read or diff.
+ * The prompt is part of the node entry in the authored YAML document, where a
+ * block scalar keeps multiline prose readable and diffable.
  *
  * The display name goes in `description`, which is the spec's one field for
  * what a node is called in prose. A node's own name is `valid_node_name` and
@@ -473,11 +504,17 @@ function nodeSpec(task) {
   // `allowed_tools` already gets — so it is left unset rather than sent empty.
   if (task.agent.tools.length) config.allowed_tools = task.agent.tools.slice();
 
+  const asPort = (port) => ({
+    name: String(port.name || ""),
+    required: port.required !== false,
+    description: String(port.desc || ""),
+  });
+
   return {
     kind: "agent",
     description: task.name,
-    inputs: [],
-    outputs: [],
+    inputs: task.inputs.map(asPort),
+    outputs: task.outputs.map(asPort),
     config: config,
     can_interact: task.agent.canInteract !== false,
     context_sharing: task.agent.contextSharing || "none",
@@ -514,6 +551,7 @@ function workflowIntoGraph() {
     max_parallel: workflow.maxParallel,
     input: workflow.input,
     history_policy: workflow.historyPolicy,
+    global_system_prompt: workflow.globalSystemPrompt,
   };
 }
 
@@ -573,6 +611,7 @@ function graphIntoWorkflow(graph) {
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.input = graph.input || workflow.input;
   workflow.historyPolicy = graph.history_policy || workflow.historyPolicy;
+  workflow.globalSystemPrompt = graph.global_system_prompt || DEFAULT_GLOBAL_SYSTEM_PROMPT;
   for (const edge of graph.edges || []) {
     const from = splitEndpoint(edge.from);
     const to = splitEndpoint(edge.to);
@@ -580,6 +619,12 @@ function graphIntoWorkflow(graph) {
     if (!task || !taskByNode(from.node)) continue;
     if (task.deps.some((d) => d.node === from.node && d.to === to.port)) continue;
     task.deps.push({ node: from.node, from: from.port, to: to.port });
+  }
+  if (workflow.input === "Prompt") {
+    for (const task of workflow.tasks) {
+      if (task.inputs.length || task.deps.length) continue;
+      task.inputs.push({ name: "prompt", required: true, desc: "" });
+    }
   }
   workflow.loaded = true;
   // A task added after a load must not be called what one of these is called.
@@ -760,12 +805,47 @@ function renderSidebar() {
 
   const panels = document.getElementById("sbWorkflow");
   panels.innerHTML = "";
+
+  const workflowStatusActive = session.workflowStatusOpen || session.workflowRunning || view.panel === "run" || view.panel === "status";
+  if (workflowStatusActive) {
+    const statusRow = document.createElement("div");
+    statusRow.className = "sb-settings" + (view.panel === "status" || view.panel === "run" ? " active" : "");
+    statusRow.innerHTML = icon("message-chatbot") + "Status";
+    statusRow.onclick = () => {
+      session.workflowStatusOpen = true;
+      view.panel = "status";
+      render();
+    };
+    panels.append(statusRow);
+  }
+
   for (const entry of WORKFLOW_PANELS) {
     const row = document.createElement("div");
-    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
+    const active = view.panel === entry.panel ||
+      (entry.panel === "history" && view.panel === "history-run");
+    row.className = "sb-settings" + (active ? " active" : "");
     row.innerHTML = icon(entry.icon) + esc(entry.label);
     row.onclick = () => selectPanel(entry.panel);
     panels.append(row);
+  }
+
+  const runBtn = document.getElementById("runBtn");
+  if (runBtn) {
+    runBtn.disabled = Boolean(
+      !workflow.tasks.length ||
+      session.workflowStatusOpen ||
+      session.workflowRunning ||
+      view.panel === "run" ||
+      view.panel === "status" ||
+      !session.conn
+    );
+    runBtn.onclick = () => {
+      if (runBtn.disabled) return;
+      session.workflowStatusOpen = true;
+      view.panel = "run";
+      render();
+      runWorkflow();
+    };
   }
 }
 
@@ -773,6 +853,8 @@ function renderSidebar() {
 
 function renderDetail() {
   const panel = document.getElementById("detailPanel");
+  if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
+  if (view.panel === "history-run") return renderWorkflowRun(panel, true);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "variables") return renderVariablesPanel(panel);
   if (view.panel === "history") return renderHistoryPanel(panel);
@@ -801,16 +883,33 @@ function renderDetail() {
     '<div class="dt-body"><div class="tabs" id="tabBar"></div><div id="tabContent"></div></div>';
 
   const nameInput = document.getElementById("taskName");
+  const applyTaskNameValidation = () => {
+    const isUnique = taskNameIsUnique(task, nameInput.value);
+    nameInput.setCustomValidity(isUnique ? "" : "Task names must be unique within this workflow.");
+    return isUnique;
+  };
   nameInput.oninput = () => {
-    task.name = nameInput.value;
-    renderSidebar();
+    if (applyTaskNameValidation()) {
+      task.name = nameInput.value.trim();
+      renderSidebar();
+    }
   };
   // The node name is settled when the typing stops, not per keystroke: a name
   // half-typed is not what the task is called, and every task depending on this
   // one is renamed along with it.
-  nameInput.onchange = () => {
-    renameTask(task, nameInput.value);
-    render();
+  nameInput.onchange = async () => {
+    if (!applyTaskNameValidation()) {
+      nameInput.value = task.name;
+      nameInput.reportValidity();
+      return;
+    }
+    try {
+      await renameTask(task, nameInput.value);
+      render();
+    } catch (e) {
+      nameInput.value = task.name;
+      saveState("bad", String(e.message || e));
+    }
   };
   // Return is how a one-line box says "done". Blurring is what commits it, and
   // going through `blur` rather than renaming here directly is what keeps one
@@ -1007,14 +1106,14 @@ function renderAgentTab(task) {
     "</select></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Accept input</div>" +
     '<select class="prop-input" id="acceptUserSelect">' +
-    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes - this agent can accept input</option>" +
-    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No - this agent does not accept input</option>" +
+    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can accept input</option>" +
+    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No — this agent does not accept input</option>" +
     "</select></div>" +
     '<div class="prop-card" id="userPolicyCard"' + (task.agent.canInteract ? "" : " hidden") + '><div class="prop-card-label">' + icon("clipboard-text") + " Conversation history</div>" +
     '<select class="prop-input" id="userPolicySelect">' +
-    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None - begin without past history</option>" +
-    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary - begin with past conversation summarized</option>" +
-    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full - begin with full transcript of past conversation</option>" +
+    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None — begin without past history</option>" +
+    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary — begin with past conversation summarized</option>" +
+    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full — begin with full transcript of past conversation</option>" +
     "</select></div>" +
     "</div>" +
 
@@ -1479,6 +1578,9 @@ function renderSettingsPanel(panel) {
     esc(localBaseUrl()) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Workspace</span>" +
     '<span class="settings-val mono" id="wfWorkspace">—</span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Global prompt</span>" +
+    '<span class="settings-val"><textarea class="settings-input" id="wfGlobalSystemPrompt" rows="3">' +
+    esc(workflow.globalSystemPrompt) + "</textarea></span></div>" +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such. There
@@ -1512,6 +1614,9 @@ function renderSettingsPanel(panel) {
   };
   document.getElementById("wfHistoryPolicy").onchange = (e) => {
     workflow.historyPolicy = e.target.value;
+  };
+  document.getElementById("wfGlobalSystemPrompt").oninput = (e) => {
+    workflow.globalSystemPrompt = e.target.value;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
@@ -1559,28 +1664,42 @@ function renderVariablesPanel(panel) {
   });
 }
 
-/** What this page has run, in this page's lifetime.
- *
- * A test session is the only kind of run there is so far, so that is what is
- * listed. Whole-graph runs go here too once `run_graph` is wired up.
- */
+/** What this page has run, including detailed workflow records. */
 function renderHistoryPanel(panel) {
   const runs = testRuns();
+  const removable = runs.length > 0;
+  const outcomeLabel = (run) => run.ok === false ? "failed" : "success";
   const rows = runs.length
     ? runs.map(
         (run) =>
-          '<div class="run-row"><span class="run-id">' + esc(run.node) + "</span>" +
-          '<span class="pill ' + (run.ok ? "ok" : "bad") + '">' + (run.ok ? "completed" : "failed") + "</span>" +
-          '<span class="run-when">' + esc(run.model) + " · " + esc(run.when) + "</span></div>"
+          '<div class="run-row" data-run-id="' + esc(run.runId || "") + '">' +
+          '<span class="run-id">' + esc(run.kind === "workflow" ? (run.prompt || run.node) : run.node) + "</span>" +
+          '<span class="pill ' + (run.ok === false ? "bad" : "ok") + '">' +
+          outcomeLabel(run) + "</span>" +
+          '<span class="run-when">' + esc(run.model || "task session") + " · " + esc(run.when) + "</span></div>"
       ).join("")
     : '<div class="empty" style="padding:10px 0">Nothing has run yet.</div>';
 
   panel.innerHTML =
-    panelHeader("history", "Run history") +
+    '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
+    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("history") + '</span>' +
+    '<span class="dt-title">Run history</span>' +
+    '<button class="btn" id="clearRunHistoryBtn" type="button"' +
+    (removable ? "" : " disabled") + '>Clear run history</button></div>' +
     '<div class="dt-body">' +
-    '<p class="panel-note">Test sessions started from this page. A run is the supervisor\'s and outlives ' +
-    "the page, so this list starts empty on a reload.</p>" +
+    '<p class="panel-note">Select a past workflow run to inspect its transcript.</p>' +
     '<div class="panel-card">' + rows + "</div></div>";
+
+  document.getElementById("clearRunHistoryBtn").onclick = clearRunHistory;
+
+  panel.querySelectorAll("[data-run-id]").forEach((row) => {
+    if (!row.dataset.runId || !workflowRunById(row.dataset.runId)) return;
+    row.onclick = () => {
+      session.historyWorkflowRunId = row.dataset.runId;
+      view.panel = "history-run";
+      render();
+    };
+  });
 }
 
 /* -- wiring -------------------------------------------------------------- */

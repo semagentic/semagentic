@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..runtime.errors import GraphError
+from .workflow_settings import WorkflowSettings
 
 # What a name may be. It is a folder under the workspace root and a filename
 # under the nodes directory, so it is held to what is safe on every platform
@@ -35,9 +36,6 @@ _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 # How an edge endpoint is written: ``node:port``.
 _ENDPOINT = re.compile(r"^([^:]+):([^:]+)$")
-
-DEFAULT_MAX_PARALLEL = 4
-
 
 def valid_node_name(name: str) -> bool:
     return isinstance(name, str) and bool(_NAME.match(name)) and len(name) <= 64
@@ -330,9 +328,8 @@ class GraphSpec:
 
     nodes: Dict[str, NodeSpec] = field(default_factory=dict)
     edges: Tuple[Edge, ...] = ()
-    max_parallel: int = DEFAULT_MAX_PARALLEL
-    input: str = "Prompt"
-    history_policy: str = "compaction"
+    settings: WorkflowSettings = field(default_factory=WorkflowSettings)
+    defaults: dict = field(default_factory=dict)
 
     # -- topology ----------------------------------------------------------
 
@@ -491,9 +488,8 @@ class GraphSpec:
         return GraphSpec(
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
-            max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), "a graph"),
-            input=str(data.get("input", "Prompt")),
-            history_policy=str(data.get("history_policy", "compaction")),
+            settings=WorkflowSettings.from_data(data, "a graph"),
+            defaults=dict(data.get("defaults") or {}),
         )
 
     def to_authored(self) -> dict:
@@ -504,13 +500,14 @@ class GraphSpec:
         it, for a client that wants to know whether it will run; this is every
         node whole, for one that is about to change them.
         """
-        return {
+        authored = {
             "nodes": [spec.to_authored() for _, spec in sorted(self.nodes.items())],
             "edges": [edge.to_dict() for edge in self.edges],
-            "max_parallel": self.max_parallel,
-            "input": self.input,
-            "history_policy": self.history_policy,
+            **self.settings.to_dict(),
         }
+        if self.defaults:
+            authored["defaults"] = dict(self.defaults)
+        return authored
 
     # -- reporting ---------------------------------------------------------
 
@@ -627,18 +624,8 @@ def load_graph(
     return GraphSpec(
         nodes=nodes,
         edges=edges,
-        max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), str(graph_file)),
-        input=str(data.get("input", "Prompt")),
-        history_policy=str(data.get("history_policy", "compaction")),
+        settings=WorkflowSettings.from_data(data, str(graph_file)),
     )
-
-
-def _max_parallel(raw, where: str) -> int:
-    """How many nodes a run may have going at once. One is the floor."""
-    try:
-        return max(1, int(raw))
-    except (TypeError, ValueError):
-        raise GraphError(f"{where}: 'max_parallel' must be a whole number")
 
 
 # -- authoring -------------------------------------------------------------
@@ -817,9 +804,7 @@ def write_graph(
     data = {
         "nodes": sorted(graph.nodes),
         "edges": [edge.to_dict() for edge in graph.edges],
-        "max_parallel": graph.max_parallel,
-        "input": graph.input,
-        "history_policy": graph.history_policy,
+        **graph.settings.to_dict(),
     }
     try:
         graph_file.parent.mkdir(parents=True, exist_ok=True)

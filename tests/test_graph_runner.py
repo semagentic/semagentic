@@ -31,6 +31,7 @@ from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.graph.layout import read_node_spec  # noqa: E402
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec  # noqa: E402
+from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import GraphError, ProviderError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
@@ -184,7 +185,7 @@ def _graph(max_parallel: int = 4) -> GraphSpec:
             Edge("researcher", "draft", "critic", "draft"),
             Edge("researcher", "draft", "scorer", "draft"),
         ),
-        max_parallel=max_parallel,
+        settings=WorkflowSettings(max_parallel=max_parallel),
     )
 
 
@@ -198,10 +199,31 @@ def _run(script, graph=None, seeds=None, hold=None, gateway=None, events=None):
         gateway=gateway,
         config_for=lambda spec: AgentConfig(),
         send=(lambda node, event: events.append((node, event))) if events is not None else (lambda n, e: None),
-        max_parallel=graph.max_parallel,
+        max_parallel=graph.settings.max_parallel,
     )
     result = runner.run(rid=1, seeds=seeds if seeds is not None else {"researcher:brief": ["the brief"]})
     return result, recorder, gateway
+
+
+def test_graph_is_ready_for_input_before_the_first_prompt():
+    graph = _graph()
+    recorder = Recorder()
+    gateway = FakeGateway()
+    runner = GraphRunner(
+        graph=graph,
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+        gateway=gateway,
+        config_for=lambda spec: AgentConfig(),
+        send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+
+    result = runner.run(rid=1, seeds={})
+
+    assert result["status"] == "ready"
+    assert result["nodes"] == []
+    assert result["outputs"] == {}
+    assert recorder.started == []
 
 
 _PIPELINE = {
@@ -294,11 +316,14 @@ def test_a_run_that_supplies_an_input_no_node_has_says_so():
     assert "researcher:nonesuch" in str(excinfo.value)
 
 
-def test_a_run_missing_a_required_input_is_refused_before_anything_starts():
-    with pytest.raises(GraphError) as excinfo:
-        _run(_PIPELINE, seeds={})
+def test_a_run_without_any_seed_starts_in_the_ready_state():
+    result, recorder, _ = _run(_PIPELINE, seeds={})
 
-    assert "brief" in str(excinfo.value)
+    assert result["status"] == "ready"
+    assert result["nodes"] == []
+    assert result["outputs"] == {}
+    assert result["detail"] == "waiting for input"
+    assert recorder.started == []
 
 
 def test_a_run_does_not_read_the_previous_runs_deliveries():
@@ -441,8 +466,29 @@ def test_every_nodes_events_say_which_node_sent_them():
     events = []
     _run(_PIPELINE, events=events)
 
-    assert {node for node, _ in events} == {"researcher", "critic", "scorer"}
-    assert all(event["type"] == "turn_done" for _, event in events)
+    assert {node for node, _ in events if node} == {"researcher", "critic", "scorer"}
+
+
+def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
+    events = []
+    _run(_PIPELINE, graph=_graph(max_parallel=1), events=events)
+
+    assert [(node, event["type"]) for node, event in events] == [
+        ("researcher", "agent_started"),
+        ("researcher", "turn_done"),
+        ("researcher", "agent_finished"),
+        ("researcher", "work_transitioned"),
+        ("researcher", "work_transitioned"),
+        ("critic", "agent_started"),
+        ("critic", "turn_done"),
+        ("critic", "agent_finished"),
+        ("scorer", "agent_started"),
+        ("scorer", "turn_done"),
+        ("scorer", "agent_finished"),
+        ("", "pass_complete"),
+    ]
+    transitions = [event for _, event in events if event["type"] == "work_transitioned"]
+    assert {event["to_node"] for event in transitions} == {"critic", "scorer"}
 
 
 def test_a_node_works_in_its_own_workspace_and_no_other():
@@ -542,10 +588,33 @@ def test_run_graph_streams_every_nodes_events_and_returns_the_outcome():
     )
 
     events = [f["event"] for f in sent if f.get("type") == "event"]
-    assert {e["node"] for e in events} == {"researcher", "critic"}
+    assert events[0]["type"] == "workflow_prompt"
+    assert events[0]["text"] == "look into Q3"
+    assert {e["node"] for e in events if e["node"]} == {"researcher", "critic"}
+    assert events[-1]["type"] == "pass_complete"
     result = [f for f in sent if f.get("type") == "result"][-1]["result"]
     assert [o["status"] for o in result["nodes"]] == ["ok", "ok"]
     assert [o["text"] for o in result["outputs"]] == ["sharp"]
+
+
+def test_a_failed_node_marks_the_workflow_failed_for_reconnect():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    script = {"researcher": ProviderError("provider unavailable")}
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 2, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(script, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(script, recorder),
+    )
+    supervisor.serve()
+
+    attached = [frame for frame in transport.sent if frame.get("rid") == 2][0]
+    assert attached["result"]["workflow_status"] == "failed"
 
 
 def test_run_graph_takes_one_input_value_without_a_list_around_it():
@@ -559,14 +628,66 @@ def test_run_graph_takes_one_input_value_without_a_list_around_it():
     assert recorder.inboxes["researcher"]["brief"] == ["one"]
 
 
-def test_a_graph_that_cannot_run_is_reported_and_the_supervisor_keeps_serving():
+def test_ending_a_workflow_closes_its_active_view_for_reconnect():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 2, "method": "end_workflow", "params": {}},
+        {"rid": 3, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(_PIPELINE, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+    )
+    supervisor.serve()
+
+    attached = [frame for frame in transport.sent if frame.get("rid") == 3][0]
+    result = attached["result"]
+    assert result["workflow_run_id"] is None
+    assert result["workflow_status"] == "idle"
+    assert result["workflow_events"] == []
+
+
+def test_multiple_prompts_share_one_workflow_chat_transcript():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:brief": "two"}}},
+        {"rid": 3, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(_PIPELINE, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+    )
+    supervisor.serve()
+
+    results = [frame["result"] for frame in transport.sent if frame.get("type") == "result"]
+    attached = results[-1]
+    prompts = [
+        frame["event"]["text"]
+        for frame in attached["workflow_events"]
+        if frame["event"].get("type") == "workflow_prompt"
+    ]
+    assert prompts == ["one", "two"]
+    assert results[0]["workflow_run_id"] == results[1]["workflow_run_id"]
+
+
+def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving():
     declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
 
     sent, recorder = _through_supervisor({"rid": 1, "method": "run_graph", "params": {}})
 
-    assert sent[0]["ok"] is False
-    assert "brief" in sent[0]["error"]
-    assert sent[0].get("fatal") is not True     # the user's file, not this process
+    events = [f["event"] for f in sent if f.get("type") == "event"]
+    assert events and events[-1]["type"] == "pass_complete"
+    assert sent[-1]["ok"] is True
+    assert sent[-1]["result"]["status"] == "ready"
+    assert sent[-1]["result"]["detail"] == "waiting for input"
     assert recorder.started == []
 
 

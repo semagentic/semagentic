@@ -70,6 +70,7 @@ SETTINGS: Dict[str, str] = {
     "log_path": "LOG_PATH",
     "log_file": "LOG_FILE",
     "auto_save_interval_seconds": "AUTO_SAVE_INTERVAL_SECONDS",
+    "workflow_run_history_limit": "WORKFLOW_RUN_HISTORY_LIMIT",
 }
 
 

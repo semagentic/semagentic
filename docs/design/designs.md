@@ -208,6 +208,21 @@ not its business. That is what lets a turn outlive the tab that started it, and
 it is why `run_graph` is handed its `send` and `approver` rather than reaching
 for them.
 
+`GraphRunner` uses that `send` callback for the same stream as a node's runtime
+events: it reports `agent_started`, forwards the node's own events, reports
+`agent_finished`, announces every `work_transitioned` edge, and finishes with
+`pass_complete`. The dispatcher adds the source node before recording and
+forwarding each frame, so a client has one ordered transcript for the whole
+pass (one complete graph traversal) rather than a separate channel per sandbox.
+
+**Workflow settings.** `WorkflowSettings` groups settings that apply to the
+whole run, such as scheduling, input channel, history policy and the global
+system prompt. It is owned by the `GraphSpec` for that run, so concurrent graphs
+cannot read one another's settings. Before any sandbox starts, the supervisor
+writes its settings into that node's `spec/workflow.json`; the runtime reads its
+own copy rather than reaching back across the process boundary. New workflow
+settings therefore gain one authored source and one sandbox-local transport.
+
 The **transcript** is the seam's, not the session's, and the reason is the same
 one: it is a record of frames sent to clients, in the shape a client reads them
 back. It survives connections because `Dispatcher` is process-lifetime, not

@@ -46,6 +46,7 @@ from ..runtime.errors import EigenError, GraphError
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
+from .models import remember_model
 from .workspace import node_workspace, prepare_node_workspace
 
 OK = "ok"
@@ -108,7 +109,7 @@ class GraphRunner:
         self.config_for = config_for
         self.send = send
         self.approver = approver
-        self.max_parallel = max(1, int(max_parallel or graph.max_parallel))
+        self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
         self.outcomes: Dict[str, NodeOutcome] = {}
 
     # -- the run -----------------------------------------------------------
@@ -119,6 +120,21 @@ class GraphRunner:
         # command being wrong rather than their graph, and checking the graph
         # first would report a missing input instead of the typo that caused it.
         self._check_seeds(seeds)
+
+        # A graph that has not yet been given its first input is not a broken
+        # graph: it is a graph waiting for the first prompt or intake event.
+        # The initial state is therefore "ready" rather than "running".
+        if not seeds:
+            run_id = uuid.uuid4().hex[:12]
+            result = {
+                "run_id": run_id,
+                "status": "ready",
+                "nodes": [],
+                "outputs": {},
+                "detail": "waiting for input",
+            }
+            self.send("", {"type": "pass_complete", "result": result})
+            return result
 
         problems = self.graph.problems(seeded=tuple(seeds))
         if problems:
@@ -133,16 +149,18 @@ class GraphRunner:
         # preparing clears the mailboxes, so doing it later would throw away
         # what had already been delivered.
         for spec in self.graph.nodes.values():
-            prepare_node_workspace(spec)
+            prepare_node_workspace(spec, self.graph.settings)
         self._sow(seeds)
 
         self._schedule(rid)
 
-        return {
+        result = {
             "run_id": run_id,
             "nodes": [self.outcomes[name].to_dict() for name in sorted(self.outcomes)],
             "outputs": self._collect(),
         }
+        self.send("", {"type": "pass_complete", "result": result})
+        return result
 
     def _check_seeds(self, seeds: Dict[str, List[str]]) -> None:
         """Every input this run supplies has to be an input some node has."""
@@ -195,6 +213,7 @@ class GraphRunner:
             # this process rather than in the sandbox, so it goes to the
             # supervisor's fatal boundary like any other unknown.
             self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=str(e))
+            self.send(name, {"type": "agent_finished", "status": FAILED, "detail": str(e)})
             self._skip_downstream(name, waiting)
             return
 
@@ -204,8 +223,11 @@ class GraphRunner:
             produced={port: len(envelopes) for port, envelopes in produced.items() if envelopes},
         )
         self._deliver(name, produced)
+        self.send(name, {"type": "agent_finished", "status": OK})
         for deps in waiting.values():
             deps.discard(name)
+        for edge in self.graph.edges_from(name):
+            self.send(name, {"type": "work_transitioned", "to_node": edge.target})
 
     def _deliver(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
         """Copy what a node produced into the inbox of everything it feeds."""
@@ -236,6 +258,14 @@ class GraphRunner:
                     status=SKIPPED,
                     detail=f"'{current}' did not produce what it depends on",
                 )
+                self.send(
+                    target,
+                    {
+                        "type": "agent_finished",
+                        "status": SKIPPED,
+                        "detail": f"'{current}' did not produce what it depends on",
+                    },
+                )
                 frontier.append(target)
 
     # -- one node ----------------------------------------------------------
@@ -264,6 +294,7 @@ class GraphRunner:
             )
 
         cfg = self.config_for(spec)
+        remember_model(cfg.model)
         cfg.working_dir = str(workspace)
         if self.proxy is not None:
             self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
@@ -304,6 +335,7 @@ class GraphRunner:
             )
             approver = self.approver(spec.name) if self.approver else None
             backend.start_session(cfg, approver, endpoint, rid, network)
+            self.send(spec.name, {"type": "agent_started"})
             for event in backend.run_turn(rid, ""):
                 self.send(spec.name, event)
         finally:

@@ -185,41 +185,128 @@ starts one by running a graph of a single node, which is what its chat is.
 
 **Running a multi-node graph** is a supervisor verb (`run_graph`) rather than a
 command you type: it schedules every node in the graph, streams what each one
-does, and returns what came out. The editor does not offer it yet — what it
-starts is a single-node session — so a graph is run by a client that speaks the
-protocol directly.
+does, and returns what came out. **Run workflow** in the editor saves the
+authored graph and starts that run; its transcript labels each task as work
+transitions through the graph.
 
 ## The graph
 
-A graph is authored while nothing is running, then run. It is written as files
-under `~/.semagentic`, which you edit directly:
+A graph is authored while nothing is running, then run. It is stored as one
+versioned YAML document under `~/.semagentic`:
 
 ```
 ~/.semagentic/
-  graph.json          the nodes in play and the edges between them
-  nodes/<name>.json   one node: its kind, ports, prompt and config
-  prompts/<name>.md   a node's prompt, when it is longer than a JSON string suits
-  defaults.json       the config every node starts from
+  workflow.yaml       the complete versioned workflow configuration
   memory/models.json  the model ids this install has run, offered in the picker
   workspace/<name>/   that node's own storage — the one folder it can reach
 ```
 
-You edit the first four. The last two are written for you — the editor writes
-the first four as well, so a graph authored in the page and one authored by hand
-are the same files.
+The editor writes this file as well, so a workflow authored in the page and one
+authored by hand use the same format. Model history and each node's workspace
+remain supervisor-managed data outside the workflow document.
 
 A node is given `workspace/<name>/` and nothing else: it cannot read
-`graph.json`, cannot see `nodes/`, and cannot reach another node's workspace. In
-particular the spec you author in `nodes/<name>.json` is *not* the file the node
-runs from — a copy is placed inside its workspace before each run, so editing
-that copy changes nothing. The supervisor is the only thing that sees the whole
-folder, which is what lets it carry an output from one node to another.
+`workflow.yaml` or reach another node's workspace. A copy of its own node
+configuration and prompt is placed inside its workspace before each run, so
+editing that copy changes nothing. The supervisor is the only thing that sees
+the complete workflow, which is what lets it carry an output from one node to
+another.
 
-A node's **name** is its identity: it names the spec file, the workspace folder,
+A node's **name** is its identity: it names its workflow entry, workspace folder,
 and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 
-### graph.json
+### workflow.yaml
 
+```yaml
+format: semagentic.workflow
+version: 0.1
+defaults:
+  max_tokens: 8192
+settings:
+  max_parallel: 4
+  global_system_prompt: ''
+nodes:
+- name: researcher
+  kind: agent
+  description: drafts the section
+  inputs: [brief]
+  outputs:
+  - name: draft
+    description: the section text
+  config:
+    model: claude-opus-5
+    permissions: auto
+  prompt: |-
+    You are a research analyst. You are meticulous and always cite sources.
+    Work only from what arrives on your inputs.
+
+edges:
+- from: researcher:draft
+  to: critic:draft
+```
+
+`format` identifies the document type and `version` is mandatory. A future
+version will be handled by an explicit parser or migration rather than guessed
+at. `defaults` applies before each node's `config`; settings such as
+`max_parallel` apply to the workflow. Prompts use YAML block scalars so prose
+stays readable and multiline.
+
+The remaining node fields are:
+
+| Key | Meaning |
+| --- | --- |
+| `kind` | `agent` (default) or `function`. |
+| `description` | What this node is for. |
+| `inputs` | Input ports. `brief` or `{name: brief, required: false}`. |
+| `outputs` | Output ports. Same two forms. |
+| `config` | Settings for this node only — any key from the settings table below. |
+| `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
+| `can_interact` | Whether a user may be handed off to this node. Default `true`. |
+| `context_sharing` | `none` (default), `summary` or `full`. |
+| `prompt` | The complete prompt for an agent node. Function nodes need none. |
+
+Edges use `node:port` endpoints. Two edges out of one output port is fan-out.
+
+```yaml
+edges:
+- from: researcher:draft
+  to: critic:draft
+- from: researcher:draft
+  to: scorer:draft
+```
+
+### Function nodes
+
+A **function node** runs a Python function from its own workspace — one you
+wrote, or had a coding agent write. It imports nothing from this project:
+
+```yaml
+name: scorer
+kind: function
+entrypoint: fn/score.py:score
+inputs: [draft]
+outputs: [score]
+```
+
+```python
+def score(inputs):
+    """inputs maps each port to a list of envelopes."""
+    return {"score": str(len(inputs["draft"][0]["text"]))}
+```
+
+Return a dict keyed by output port, or — for a node with exactly one output
+port — the value on its own. Anything that is not a string is written as JSON.
+
+Calling a tool is not a kind of node — it is something an agent decides to do
+inside its turn, and the tools it may use are its `allowed_tools` config.
+
+<!--
+The workflow document supersedes the former graph.json, nodes/, prompts/, and
+defaults.json layout. The runtime workspace section below remains applicable.
+-->
+
+<!-- legacy examples retained below temporarily -->
+<!--
 ```json
 {
   "nodes": ["researcher", "critic", "scorer"],
@@ -236,6 +323,7 @@ and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 | `nodes` | The names in play. Omit it and every spec in `nodes/` is used, which is how a spec is kept on disk without being in the graph. |
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
+| `global_system_prompt` | Instructions prepended to every agent node's prompt. Empty by default; the workflow editor supplies its initial value for new workflows. |
 
 ### nodes/&lt;name&gt;.json
 
@@ -307,6 +395,7 @@ Calling a tool is not a kind of node — it is something an agent decides to do
 inside its turn, and the tools it may use are its `allowed_tools` config. A node
 that existed only to make one call would be a second, weaker way to reach the
 same tools.
+-->
 
 ### Inside a node's workspace
 
@@ -567,15 +656,16 @@ tab. A graph authored by hand keeps its own port names: they are read back with
 the graph and written out again unchanged.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, the permission mode every session starts
-with (`ask`, `auto` or `plan`, the same three as `--permissions`), the colour
-**Theme** — `System`, which follows the device and changes with it while the
-page is open, or `Light` or `Dark` outright — and the
-folder this supervisor keeps its files in — the graph, every node's spec and
-prompt, and the per-node workspaces under it. Which model and provider a session
-is actually running is on the chat itself, where it applies. **Variables** and
-**Run history** are there too. **Run workflow** is not wired up yet — a whole
-graph is run from the CLI for now, and one task at a time from its Test tab.
+**Settings** has the workflow's name, input channel, history policy, global
+prompt, the permission mode every session starts with (`ask`, `auto` or `plan`,
+the same three as `--permissions`), the colour **Theme** — `System`, which
+follows the device and changes with it while the page is open, or `Light` or
+`Dark` outright — and the folder this supervisor keeps its files in — the graph,
+every node's spec and prompt, and the per-node workspaces under it. Which model
+and provider a session is actually running is on the chat itself, where it
+applies. **Variables** and **Run history** are there too. **Run workflow** shows
+the unified task transcript; a task can still be tested on its own from its Test
+tab.
 
 Under those rows is the **Danger Zone**, and its one entry is **Reset
 workspace**: it deletes everything under the folder named above it — the graph,
@@ -903,6 +993,7 @@ the notes).
 | `LOG_PATH` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
 | `LOG_FILE` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `LOG_PATH`'s business. |
 | `AUTO_SAVE_INTERVAL_SECONDS` | a positive number of seconds | `5` | How often an open graph editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
+| `WORKFLOW_RUN_HISTORY_LIMIT` | a positive whole number | `20` | The maximum number of recent runs retained by the browser's Run history cache. Existing cached entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
 
 ### Notes
 

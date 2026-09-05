@@ -5,90 +5,80 @@ documents one of these paths should agree with it, and a change to the shape of
 the tree belongs here first.
 
 ```
-~/.semagentic/                 the install. Moved by SEMAGENTIC_HOME.
-                               The supervisor's, in full: it is not sandboxed
-                               and reads and writes all of this directly. No
-                               sandbox is ever given this level.
+~/.semagentic/                  the install. Moved by SEMAGENTIC_HOME.
+                                The supervisor's, in full: it is not sandboxed
+                                and reads and writes all of this directly. No
+                                sandbox is ever given this level.
 
-  graph.json                   AUTHORED. Which nodes are in play, and the edges
-                               between them. An edge is "node:port" to
-                               "node:port"; two edges out of one output port is
-                               fan-out. Optionally "max_parallel".
+    workflow.yaml               AUTHORED. A versioned, complete workflow document
+                                containing defaults, graph settings, edges, and
+                                every node's structure and multiline prompt.
 
-  nodes/<name>.json            AUTHORED, one file per node, the filename being
-                               the node's name. The node's STRUCTURE: its kind
-                               (agent | function), its input and output ports,
-                               and a "config" block of the settings that node
-                               runs with. No prompt: see below.
+    proxy/                      SUPERVISOR-OWNED, generated state for the
+                                managed egress proxy. It is not workflow
+                                configuration and is never mounted into a node.
 
-  prompts/<name>.md            AUTHORED. The node's PROMPT — what it is for, in
-                               prose. Paired with the spec above by name, with
-                               no key pointing either way, so there is one place
-                               a prompt lives and nothing to keep in step.
-                               Prose is kept out of JSON deliberately: escaped
-                               into a string it is one unreadable line that
-                               re-writes itself whole in every diff. An agent
-                               node without this file is refused; the other
-                               kinds need no prompt at all.
+        squid.conf              Rendered proxy configuration, rebuilt from the
+                                install's proxy settings when the proxy starts.
 
-  defaults.json                AUTHORED, optional. The config every node starts
-                               from, before its own spec overrides it.
+        state/                  The directory mounted into the proxy container
+                                so session grants can be revoked by replacing
+                                the state file atomically.
 
-    memory/supervisor.json       The install's own settings — runtime image,
-                                                             workspace root, proxy allowlist, log
-                               destination. Not a node's config: these describe
-                               the machine, not any agent on it.
+            sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
+                                per-session proxy credentials and node labels.
 
-  memory/models.json           NOTICED, not authored. The model ids this
-                               install has been asked to run, most recent
-                               first, so a client can offer the ids it could
-                               not have been built knowing. Nothing reads it to
-                               decide anything.
+    memory/supervisor.json      The install's own settings — runtime image,
+                                workspace root, proxy allowlist, log
+                                destination. Not a node's config: these describe
+                                the machine, not any agent on it.
 
-  logs/log.jsonl               The one log, written by the supervisor alone.
-                               Every other process streams its entries to it.
-                               Moved by LOG_PATH, renamed by LOG_FILE, and
-                               turned off by LOG_OUTPUT_TYPE=none.
+    memory/models.json          NOTICED, not authored. The model ids this
+                                install has been asked to run, most recent
+                                first, so a client can offer the ids it could
+                                not have been built knowing. Nothing reads it to
+                                decide anything.
 
-  workspace/                   One folder per node, created on that node's first
-                               run and never deleted. Moved by
-                               AGENT_WORKSPACE_ROOT.
+    logs/log.jsonl              The one log, written by the supervisor alone.
+                                Every other process streams its entries to it.
+                                Moved by LOG_PATH, renamed by LOG_FILE, and
+                                turned off by LOG_OUTPUT_TYPE=none.
 
-    <name>/                    <<< THE MOUNT. This folder, and nothing else in
-                               this tree, is bind-mounted into node <name>'s
-                               sandbox, where it appears as /workspace. A node
-                               cannot see the install above it, cannot read
-                               graph.json or nodes/, and cannot reach another
-                               node's workspace.
+    workspace/                  One folder per node, created on that node's first
+                                run and never deleted. Moved by
+                                AGENT_WORKSPACE_ROOT.
 
-      spec/                    WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
-                               node.json and prompt.md — the same pair as the
-                               two authored files above, split the same way,
-                               copied here because reading them is how the
-                               runtime learns its own ports and objective. File
-                               tools refuse to write here, so a node does not
-                               rewrite its objective while carrying it out.
+        <name>/                 <<< THE MOUNT. This folder, and nothing else in
+                                this tree, is bind-mounted into node <name>'s
+                                sandbox, where it appears as /workspace. A node
+                                cannot see the install above it, cannot read
+                                workflow.yaml, and cannot reach another
+                                node's workspace.
 
-      inbox/<port>/            WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
-                               One directory per input port, holding the
-                               envelopes delivered for this run — from upstream
-                               nodes, or supplied by the run itself.
+            spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
+                                node.json and prompt.md — the same pair as the
+                                the active node's structure and prompt, copied
+                                here because reading them is how the runtime
+                                learns its own ports and objective. File tools
+                                refuse to write here, so a node does not rewrite
+                                its objective while carrying it out.
 
-      outbox/<port>/           WRITTEN BY THE NODE, READ BY THE SUPERVISOR.
-                               One directory per output port. The Emit tool
-                               writes envelopes here; any other file the node
-                               leaves here is harvested into one, so output does
-                               not depend on which tool produced it. The
-                               supervisor copies from here along the node's
-                               outgoing edges.
+            inbox/<port>/       WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
+                                One directory per input port, holding the
+                                envelopes delivered for this run — from upstream
+                                nodes, or supplied by the run itself.
 
-      state/                   THE NODE'S. Whatever it wants to survive its next
-                               run — notes, a checklist, anything it chooses to
-                               keep. Nothing here is read by the system.
+            outbox/<port>/      WRITTEN BY THE NODE, READ BY THE SUPERVISOR.
+                                One directory per output port. The Emit tool
+                                writes envelopes here; any other file the node
+                                leaves here is harvested into one, so output does
+                                not depend on which tool produced it. The
+                                supervisor copies from here along the node's
+                                outgoing edges.
 
-      <anything else>          THE NODE'S. Its working area: files it is editing,
-                               code it is writing, a repository it cloned. This
-                               is where a node does its work.
+            state/              THE NODE'S. Whatever it wants to survive its next
+                                run — notes, a checklist, anything it chooses to
+                                keep. Nothing here is read by the system.
 ```
 
 **Who owns which half.** This module owns everything below `workspace/<name>/`
@@ -114,11 +104,11 @@ rather than a hole:
 * **Nothing there is a secret.** A node's spec and prompt are its own, and it is
   about to be given the prompt anyway. No credential is ever written into a
   workspace.
-* **Nothing there is authoritative.** The spec in ``spec/`` is a copy; the
-  authored file lives outside every workspace and is copied in again before
-  every run, so a node that rewrites its copy has changed nothing about the next
-  one. The same is true of its inbox: what arrives next is whatever the
-  supervisor delivers after clearing it.
+* **Nothing there is authoritative.** The node snapshot in ``spec/`` is a copy;
+    the authored workflow lives outside every workspace and is copied in again
+    before every run, so a node that rewrites its copy has changed nothing about
+    the next one. The same is true of its inbox: what arrives next is whatever
+    the supervisor delivers after clearing it.
 
 What a node genuinely cannot do is reach *another* node's workspace, which is a
 different mount it was never given. Holding ``spec/`` and ``inbox/`` read-only
@@ -140,9 +130,11 @@ from typing import Optional
 from ..runtime.errors import GraphError
 from ..runtime.workspace_path import RESERVED_DIR as SPEC_DIR
 from .spec import NodeSpec
+from .workflow_settings import WorkflowSettings
 
 NODE_FILE = "node.json"
 PROMPT_FILE = "prompt.md"
+WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
 STATE = "state"
@@ -160,6 +152,10 @@ def prompt_file(workspace: Path) -> Path:
     return spec_dir(workspace) / PROMPT_FILE
 
 
+def workflow_settings_file(workspace: Path) -> Path:
+    return spec_dir(workspace) / WORKFLOW_SETTINGS_FILE
+
+
 def inbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
     base = Path(workspace) / INBOX
     return base if port is None else base / port
@@ -174,13 +170,17 @@ def state_dir(workspace: Path) -> Path:
     return Path(workspace) / STATE
 
 
-def prepare_workspace(workspace: Path, spec: NodeSpec) -> Path:
+def prepare_workspace(
+    workspace: Path, spec: NodeSpec, settings: Optional[WorkflowSettings] = None
+) -> Path:
     """Make the workspace ready for one run of ``spec``, and return it.
 
     Done by the supervisor before the runtime starts, for the same reason the
     folder itself is: the container backend bind-mounts this path, and a
     directory the daemon finds missing it creates as root, leaving the node a
     workspace it cannot write in.
+
+    ``settings`` is the graph-wide configuration this node may read at runtime.
     """
     workspace = Path(workspace)
     try:
@@ -199,6 +199,10 @@ def prepare_workspace(workspace: Path, spec: NodeSpec) -> Path:
             json.dumps(spec.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
+        workflow_settings_file(workspace).write_text(
+            json.dumps((settings or WorkflowSettings()).to_dict(), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
     except OSError as e:
         raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}")
     return workspace
@@ -234,6 +238,20 @@ def read_node_spec(workspace: Path) -> NodeSpec:
     spec = NodeSpec.from_dict(str(data.get("name") or Path(workspace).name), data)
     spec.prompt = read_prompt(workspace)
     return spec
+
+
+def read_workflow_settings(workspace: Path) -> WorkflowSettings:
+    """Read the graph-wide settings the supervisor copied into this workspace."""
+    path = workflow_settings_file(workspace)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise GraphError(f"could not read workflow settings at {path}: {e}")
+    except json.JSONDecodeError as e:
+        raise GraphError(f"workflow settings at {path} are not valid JSON ({e})")
+    if not isinstance(data, dict):
+        raise GraphError(f"workflow settings at {path} must be a JSON object")
+    return WorkflowSettings.from_data(data, str(path))
 
 
 def read_prompt(workspace: Path) -> str:
