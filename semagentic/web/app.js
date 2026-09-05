@@ -432,12 +432,15 @@ class Connection {
 const el = (id) => document.getElementById(id);
 
 const RUN_HISTORY_KEY = "semagentic.workflowRuns";
+const DEFAULT_RUN_HISTORY_LIMIT = 20;
 
 function loadRunHistory() {
   try {
     const raw = window.localStorage.getItem(RUN_HISTORY_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((run) => run.status !== "running").slice(0, DEFAULT_RUN_HISTORY_LIMIT)
+      : [];
   } catch (e) {
     return [];
   }
@@ -445,10 +448,57 @@ function loadRunHistory() {
 
 function persistRunHistory() {
   try {
-    window.localStorage.setItem(RUN_HISTORY_KEY, JSON.stringify(session.runs.slice(0, 50)));
+    session.runs = session.runs.slice(0, session.runHistoryLimit);
+    window.localStorage.setItem(RUN_HISTORY_KEY, JSON.stringify(session.runs));
   } catch (e) {
     // A page that cannot keep its own history is still useful enough to run.
   }
+}
+
+function configureRunHistoryLimit(raw) {
+  const limit = Number(raw);
+  session.runHistoryLimit = Number.isInteger(limit) && limit > 0
+    ? limit
+    : DEFAULT_RUN_HISTORY_LIMIT;
+  persistRunHistory();
+}
+
+function clearRunHistory() {
+  session.runs = [];
+  session.historyWorkflowRunId = null;
+  persistRunHistory();
+  render();
+}
+
+function workflowRunById(runId) {
+  return session.runs.find((run) => run.kind === "workflow" && run.runId === runId) || null;
+}
+
+function newWorkflowRun(prompt, inputs) {
+  const run = {
+    kind: "workflow",
+    node: workflow.name,
+    runId: "client-" + Date.now().toString(36),
+    prompt,
+    inputs,
+    events: [],
+    status: "running",
+    ok: null,
+    when: new Date().toLocaleTimeString(),
+  };
+  session.activeWorkflowRun = run;
+  return run;
+}
+
+function archiveActiveWorkflowRun() {
+  const run = session.activeWorkflowRun;
+  if (!run) return;
+  session.runs = session.runs.filter(
+    (cached) => cached.kind !== "workflow" || cached.runId !== run.runId
+  );
+  session.runs.unshift(run);
+  session.activeWorkflowRun = null;
+  persistRunHistory();
 }
 
 const session = {
@@ -462,6 +512,9 @@ const session = {
   // is already a transcript to catch up on.
   replay: null,
   runs: loadRunHistory(),  // what this page has started, for the Run history panel
+  runHistoryLimit: DEFAULT_RUN_HISTORY_LIMIT,
+  activeWorkflowRun: null,
+  historyWorkflowRunId: null,
   // Where the supervisor keeps its files, as `attach` reported it. The same
   // answer for every session, so it is asked for once and not per session.
   home: "",
@@ -471,7 +524,6 @@ const session = {
   workflowRunning: false,
   workflowEnded: false,
   workflowStatusOpen: false,
-  workflowEvents: [],
 };
 
 // The live chat's own nodes, set when it is drawn and cleared when it is not.
@@ -690,13 +742,37 @@ async function enterApp() {
     const caughtUp = await conn.request("attach", { after: 0 });
     session.home = caughtUp.home || "";
     configureAutoSave(caughtUp.auto_save_interval_seconds);
-    session.workflowEvents = caughtUp.workflow_events || [];
+    configureRunHistoryLimit(caughtUp.workflow_run_history_limit);
+    if (caughtUp.workflow_run_id) {
+      session.runs = session.runs.filter(
+        (cached) => cached.kind !== "workflow" || cached.runId !== caughtUp.workflow_run_id
+      );
+      persistRunHistory();
+      let run = session.activeWorkflowRun;
+      if (!run || run.runId !== caughtUp.workflow_run_id) {
+        run = {
+          kind: "workflow",
+          node: workflow.name,
+          runId: caughtUp.workflow_run_id,
+          prompt: "",
+          inputs: {},
+          events: [],
+          status: caughtUp.workflow_status,
+          ok: caughtUp.workflow_status === "completed",
+          when: new Date().toLocaleTimeString(),
+        };
+      }
+      run.events = caughtUp.workflow_events || run.events || [];
+      session.activeWorkflowRun = run;
+    } else {
+      session.activeWorkflowRun = null;
+    }
 
     // Restore workflow state if one is active on the server
     if (caughtUp.workflow_run_id && caughtUp.workflow_status !== "idle") {
       session.workflowStatusOpen = true;
       session.workflowRunning = caughtUp.workflow_status === "running";
-      session.workflowEnded = caughtUp.workflow_status === "completed";
+      session.workflowEnded = ["completed", "failed"].includes(caughtUp.workflow_status);
       view.panel = "run";
     }
 
@@ -1269,14 +1345,14 @@ async function loadWorkflow(conn) {
   // the tasks on screen would throw away whatever the user has typed since —
   // a connection dropping is not a reason to lose an unsaved edit. The Save
   // button stays usable because the graph was read on the first connection.
-  if (workflow.loaded) return;
-
-  try {
-    graphIntoWorkflow(await conn.request("load_graph", {}));
-    lastSavedGraph = JSON.stringify(workflowIntoGraph());
-    saveState("", "");
-  } catch (e) {
-    saveState("bad", "could not load the graph: " + (e.message || e));
+  if (!workflow.loaded) {
+    try {
+      graphIntoWorkflow(await conn.request("load_graph", {}));
+      lastSavedGraph = JSON.stringify(workflowIntoGraph());
+      saveState("", "");
+    } catch (e) {
+      saveState("bad", "could not load the graph: " + (e.message || e));
+    }
   }
   try {
     // Both halves of the picker, and neither is this page's to hold: the
@@ -1285,11 +1361,19 @@ async function loadWorkflow(conn) {
     const known = await conn.request("list_known_models", {});
     workflow.knownModels = known.models || [];
     workflow.engines = known.engines || [];
-    workflow.recentModels = (await conn.request("recent_models", {})).models || [];
+    await refreshRecentModels(conn);
   } catch (e) {
     // A picker offering fewer ids is a smaller inconvenience than a page that
     // will not come up, so this one is noted and dropped.
     console.warn("could not load the model list:", e.message || e);
+  }
+}
+
+async function refreshRecentModels(conn) {
+  try {
+    workflow.recentModels = (await conn.request("recent_models", {})).models || [];
+  } catch (e) {
+    console.warn("could not refresh recent models:", e.message || e);
   }
 }
 
@@ -1573,6 +1657,7 @@ async function startTest(task) {
       // session would inherit.
       config: { permissions: workflow.permissions },
     });
+    await refreshRecentModels(session.conn);
     session.node = task.node;
     session.replay = null;
     session.runs.unshift({
@@ -1762,10 +1847,10 @@ function workflowPromptInputs() {
   return prompt ? { [open[0].endpoint]: prompt } : {};
 }
 
-function renderWorkflowRun(panel) {
+function renderWorkflowRun(panel, historical = false) {
   const running = session.workflowRunning;
   const stateText = running ? "running" : (session.workflowEnded ? "stopped" : "ready");
-  const showPromptBox = workflow.input === "Prompt";
+  const showPromptBox = !historical && workflow.input === "Prompt";
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
       '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Type a prompt for the workflow…" spellcheck="false"></textarea>' +
@@ -1773,23 +1858,34 @@ function renderWorkflowRun(panel) {
       '</div>'
     : "";
 
+  const header = historical
+    ? '<div class="dt-hdr"><button class="icon-btn history-back" id="historyBack" title="Back to run history">' +
+      icon("arrow-left") + '</button><span class="dt-title">Run history</span></div>'
+    : '<div class="dt-hdr"><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span></div>';
+  const footer = historical
+    ? ""
+    : '<div class="chat-foot"><span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
+      stateText + "</span></span>" +
+      '<button class="chat-end" id="chatEnd" title="End this workflow run">' + icon("player-stop") + 'End this chat</button>' +
+      '</div>';
+
   panel.innerHTML =
-    '<div class="dt-hdr"><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span></div>' +
+    header +
     '<div class="dt-body">' +
-    '<div class="panel-note">Type a prompt here to seed the graph. The run streams the combined transcript of every task as work moves through the workflow.</div>' +
+    (historical ? "" : '<div class="panel-note">Type a prompt here to seed the graph. The run streams the combined transcript of every task as work moves through the workflow.</div>') +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
     promptInput +
-    '<div class="chat-foot"><span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
-    stateText + "</span></span>" +
-    '<button class="chat-end" id="chatEnd" title="End this workflow run">' + icon("player-stop") + 'End this chat</button>' +
-    '</div></div></div>';
+    footer + '</div></div>';
 
   chat.msgs = el("chatMsgs");
 
   // Replay the client mirror of the server transcript after rebuilding the panel.
   session.workflowView = new WorkflowView();
-  if (session.workflowEvents && session.workflowEvents.length > 0) {
-    for (const frame of session.workflowEvents) {
+  const run = historical
+    ? workflowRunById(session.historyWorkflowRunId)
+    : session.activeWorkflowRun;
+  if (run && run.events && run.events.length > 0) {
+    for (const frame of run.events) {
       if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
     }
   }
@@ -1804,12 +1900,26 @@ function renderWorkflowRun(panel) {
       }
     };
   }
+  const historyBack = el("historyBack");
+  if (historyBack) historyBack.onclick = () => {
+    session.historyWorkflowRunId = null;
+    view.panel = "history";
+    render();
+  };
   const endBtn = el("chatEnd");
-  if (endBtn) endBtn.onclick = () => {
+  if (endBtn) endBtn.onclick = async () => {
+    if (session.conn) {
+      try {
+        await session.conn.request("end_workflow", {});
+      } catch (e) {
+        setState("error", "could not close workflow: " + (e.message || e));
+        return;
+      }
+    }
     session.workflowRunning = false;
     session.workflowEnded = false;
     session.workflowStatusOpen = false;
-    session.workflowEvents = [];
+    archiveActiveWorkflowRun();
     view.panel = "task";
     setState("idle", "workflow stopped");
     render();
@@ -1835,34 +1945,40 @@ async function runWorkflow() {
     session.workflowRunning = true;
     session.workflowEnded = false;
     session.workflowStatusOpen = true;
-    session.workflowEvents = [];
+    const run = session.activeWorkflowRun || newWorkflowRun(typedPrompt, runInputs);
+    run.status = "running";
+    run.ok = null;
     session.workflowView = new WorkflowView();
     render();
-    const promptEvent = { type: "workflow_prompt", text: typedPrompt };
-    session.workflowEvents.push({ type: "event", event: promptEvent });
-    session.workflowView.handle(promptEvent);
     if (chat.input) chat.input.value = "";
 
     setState("working", "running workflow");
     const result = await session.conn.runGraph(
       { config: { permissions: workflow.permissions }, inputs: runInputs },
       (ev) => {
-        session.workflowEvents.push({ type: "event", event: ev });
+        run.events.push({ type: "event", event: ev });
         if (view.panel === "run" || view.panel === "status") {
           session.workflowView.handle(ev);
         }
       }
     );
-    session.runs.unshift({
-      node: workflow.name,
-      model: `${(result.nodes || []).length} tasks`,
-      ok: true,
-      when: new Date().toLocaleTimeString(),
-    });
-    persistRunHistory();
+    run.runId = result.workflow_run_id || run.runId;
+    run.ok = (result.nodes || []).every((outcome) => outcome.status === "ok");
+    run.status = run.ok ? "success" : "failed";
+    run.result = result;
+    (run.results ||= []).push(result);
+    run.model = `${(result.nodes || []).length} tasks`;
+    session.activeWorkflowRun = run;
+    await refreshRecentModels(session.conn);
     if (chat.input) chat.input.value = "";
     setState("idle", "workflow ready");
   } catch (e) {
+    const run = session.activeWorkflowRun;
+    if (run) {
+      run.status = "failed";
+      run.ok = false;
+      run.error = String(e.message || e);
+    }
     say(String(e.message || e), "system bad");
     setState("error", "workflow failed");
   } finally {

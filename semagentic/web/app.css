@@ -472,6 +472,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .icon-btn:hover { color: var(--text-danger); background: var(--fill-ghost-hover); }
+.icon-btn.history-back:hover { color: var(--text-accent); }
 
 /* Capped, because these are forms. A prompt box or a settings row stretched
    across a wide monitor is a line nobody can track back to its label — the
@@ -919,6 +920,9 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border-bottom: 0.5px solid var(--border);
   font-size: 14px;
 }
+
+.run-row[data-run-id] { cursor: pointer; }
+.run-row[data-run-id]:hover { background: var(--surface-2); }
 
 .run-id { font-family: var(--font-mono); color: var(--text-primary); font-weight: 500; }
 .run-when { color: var(--text-muted); margin-left: auto; }

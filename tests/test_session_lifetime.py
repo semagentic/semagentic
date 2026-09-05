@@ -205,6 +205,7 @@ def test_attaching_says_which_install_this_is(monkeypatch):
         assert caught_up["started"] is False
         assert caught_up["home"] == str(semagentic_home())
         assert caught_up["auto_save_interval_seconds"] == 5.0
+        assert caught_up["workflow_run_history_limit"] == 20
         _close(tab)
     finally:
         srv.stop()

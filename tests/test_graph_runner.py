@@ -588,11 +588,33 @@ def test_run_graph_streams_every_nodes_events_and_returns_the_outcome():
     )
 
     events = [f["event"] for f in sent if f.get("type") == "event"]
+    assert events[0]["type"] == "workflow_prompt"
+    assert events[0]["text"] == "look into Q3"
     assert {e["node"] for e in events if e["node"]} == {"researcher", "critic"}
     assert events[-1]["type"] == "pass_complete"
     result = [f for f in sent if f.get("type") == "result"][-1]["result"]
     assert [o["status"] for o in result["nodes"]] == ["ok", "ok"]
     assert [o["text"] for o in result["outputs"]] == ["sharp"]
+
+
+def test_a_failed_node_marks_the_workflow_failed_for_reconnect():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    script = {"researcher": ProviderError("provider unavailable")}
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 2, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(script, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(script, recorder),
+    )
+    supervisor.serve()
+
+    attached = [frame for frame in transport.sent if frame.get("rid") == 2][0]
+    assert attached["result"]["workflow_status"] == "failed"
 
 
 def test_run_graph_takes_one_input_value_without_a_list_around_it():
@@ -604,6 +626,56 @@ def test_run_graph_takes_one_input_value_without_a_list_around_it():
 
     assert sent[-1]["ok"] is True
     assert recorder.inboxes["researcher"]["brief"] == ["one"]
+
+
+def test_ending_a_workflow_closes_its_active_view_for_reconnect():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 2, "method": "end_workflow", "params": {}},
+        {"rid": 3, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(_PIPELINE, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+    )
+    supervisor.serve()
+
+    attached = [frame for frame in transport.sent if frame.get("rid") == 3][0]
+    result = attached["result"]
+    assert result["workflow_run_id"] is None
+    assert result["workflow_status"] == "idle"
+    assert result["workflow_events"] == []
+
+
+def test_multiple_prompts_share_one_workflow_chat_transcript():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:brief": "two"}}},
+        {"rid": 3, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(_PIPELINE, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+    )
+    supervisor.serve()
+
+    results = [frame["result"] for frame in transport.sent if frame.get("type") == "result"]
+    attached = results[-1]
+    prompts = [
+        frame["event"]["text"]
+        for frame in attached["workflow_events"]
+        if frame["event"].get("type") == "workflow_prompt"
+    ]
+    assert prompts == ["one", "two"]
+    assert results[0]["workflow_run_id"] == results[1]["workflow_run_id"]
 
 
 def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving():

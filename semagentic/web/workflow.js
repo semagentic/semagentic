@@ -821,7 +821,9 @@ function renderSidebar() {
 
   for (const entry of WORKFLOW_PANELS) {
     const row = document.createElement("div");
-    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
+    const active = view.panel === entry.panel ||
+      (entry.panel === "history" && view.panel === "history-run");
+    row.className = "sb-settings" + (active ? " active" : "");
     row.innerHTML = icon(entry.icon) + esc(entry.label);
     row.onclick = () => selectPanel(entry.panel);
     panels.append(row);
@@ -829,7 +831,14 @@ function renderSidebar() {
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
-    runBtn.disabled = Boolean(session.workflowStatusOpen || session.workflowRunning || view.panel === "run" || view.panel === "status" || !session.conn);
+    runBtn.disabled = Boolean(
+      !workflow.tasks.length ||
+      session.workflowStatusOpen ||
+      session.workflowRunning ||
+      view.panel === "run" ||
+      view.panel === "status" ||
+      !session.conn
+    );
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
       session.workflowStatusOpen = true;
@@ -845,6 +854,7 @@ function renderSidebar() {
 function renderDetail() {
   const panel = document.getElementById("detailPanel");
   if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
+  if (view.panel === "history-run") return renderWorkflowRun(panel, true);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "variables") return renderVariablesPanel(panel);
   if (view.panel === "history") return renderHistoryPanel(panel);
@@ -1654,28 +1664,42 @@ function renderVariablesPanel(panel) {
   });
 }
 
-/** What this page has run, in this page's lifetime.
- *
- * A test session is the only kind of run there is so far, so that is what is
- * listed. Whole-graph runs go here too once `run_graph` is wired up.
- */
+/** What this page has run, including detailed workflow records. */
 function renderHistoryPanel(panel) {
   const runs = testRuns();
+  const removable = runs.length > 0;
+  const outcomeLabel = (run) => run.ok === false ? "failed" : "success";
   const rows = runs.length
     ? runs.map(
         (run) =>
-          '<div class="run-row"><span class="run-id">' + esc(run.node) + "</span>" +
-          '<span class="pill ' + (run.ok ? "ok" : "bad") + '">' + (run.ok ? "completed" : "failed") + "</span>" +
-          '<span class="run-when">' + esc(run.model) + " · " + esc(run.when) + "</span></div>"
+          '<div class="run-row" data-run-id="' + esc(run.runId || "") + '">' +
+          '<span class="run-id">' + esc(run.kind === "workflow" ? (run.prompt || run.node) : run.node) + "</span>" +
+          '<span class="pill ' + (run.ok === false ? "bad" : "ok") + '">' +
+          outcomeLabel(run) + "</span>" +
+          '<span class="run-when">' + esc(run.model || "task session") + " · " + esc(run.when) + "</span></div>"
       ).join("")
     : '<div class="empty" style="padding:10px 0">Nothing has run yet.</div>';
 
   panel.innerHTML =
-    panelHeader("history", "Run history") +
+    '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
+    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("history") + '</span>' +
+    '<span class="dt-title">Run history</span>' +
+    '<button class="btn" id="clearRunHistoryBtn" type="button"' +
+    (removable ? "" : " disabled") + '>Clear run history</button></div>' +
     '<div class="dt-body">' +
-    '<p class="panel-note">Test sessions started from this page. A run is the supervisor\'s and outlives ' +
-    "the page, so this list starts empty on a reload.</p>" +
+    '<p class="panel-note">Select a past workflow run to inspect its transcript.</p>' +
     '<div class="panel-card">' + rows + "</div></div>";
+
+  document.getElementById("clearRunHistoryBtn").onclick = clearRunHistory;
+
+  panel.querySelectorAll("[data-run-id]").forEach((row) => {
+    if (!row.dataset.runId || !workflowRunById(row.dataset.runId)) return;
+    row.onclick = () => {
+      session.historyWorkflowRunId = row.dataset.runId;
+      view.panel = "history-run";
+      render();
+    };
+  });
 }
 
 /* -- wiring -------------------------------------------------------------- */

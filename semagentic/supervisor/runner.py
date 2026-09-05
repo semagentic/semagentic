@@ -46,6 +46,7 @@ from ..runtime.errors import EigenError, GraphError
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
+from .models import remember_model
 from .workspace import node_workspace, prepare_node_workspace
 
 OK = "ok"
@@ -293,6 +294,7 @@ class GraphRunner:
             )
 
         cfg = self.config_for(spec)
+        remember_model(cfg.model)
         cfg.working_dir = str(workspace)
         if self.proxy is not None:
             self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)

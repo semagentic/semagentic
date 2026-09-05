@@ -201,6 +201,9 @@ class Supervisor:
         if request.get("method") == "reset_workspace":
             self._handle_reset_workspace(request)
             return
+        if request.get("method") == "end_workflow":
+            self._handle_end_workflow(request)
+            return
         self.dispatcher.dispatch_request(request)
 
     def _handle_reset_workspace(self, request: dict) -> None:
@@ -214,6 +217,10 @@ class Supervisor:
             self.dispatcher.send_error(rid, str(e))
             return
         self.dispatcher.send_result(rid, result)
+
+    def _handle_end_workflow(self, request: dict) -> None:
+        self.dispatcher.close_workflow()
+        self.dispatcher.send_result(request.get("rid"), {"closed": True})
 
     def reset_workspace(self) -> dict:
         """Reset install files without leaving the managed proxy on stale mounts."""

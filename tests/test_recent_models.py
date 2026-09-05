@@ -33,7 +33,7 @@ from semagentic.supervisor.models import (  # noqa: E402
 
 from semagentic.supervisor.server import Supervisor  # noqa: E402
 
-from support import declare_one_node  # noqa: E402
+from support import declare_graph, declare_one_node  # noqa: E402
 from test_supervisor_transport import (  # noqa: E402
     FakeBackend,
     FakeGateway,
@@ -168,6 +168,22 @@ def test_starting_a_session_records_the_model_it_ran_with():
 
     assert sent[0]["ok"] is True, sent[0]
     assert sent[1]["result"] == {"models": ["vllm/nvidia/Qwen3.6-35B-A3B-NVFP4"]}
+
+
+def test_running_a_graph_records_the_models_its_nodes_used():
+    declare_graph({
+        "researcher": {
+            "inputs": ["brief"],
+            "config": {"model": "vllm/nvidia/Qwen3.8-27B-NVFP4"},
+        }
+    })
+
+    sent = _through_supervisor(
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "go"}}},
+        {"rid": 2, "method": "recent_models", "params": {}},
+    )
+
+    assert sent[-1]["result"] == {"models": ["vllm/nvidia/Qwen3.8-27B-NVFP4"]}
 
 
 def test_the_list_is_offered_before_any_session_exists():

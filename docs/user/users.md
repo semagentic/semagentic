@@ -993,6 +993,7 @@ the notes).
 | `LOG_PATH` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
 | `LOG_FILE` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `LOG_PATH`'s business. |
 | `AUTO_SAVE_INTERVAL_SECONDS` | a positive number of seconds | `5` | How often an open graph editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
+| `WORKFLOW_RUN_HISTORY_LIMIT` | a positive whole number | `20` | The maximum number of recent runs retained by the browser's Run history cache. Existing cached entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
 
 ### Notes
 

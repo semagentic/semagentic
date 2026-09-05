@@ -32,6 +32,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import uuid
 from math import isfinite
 from typing import Callable, List, Optional
 
@@ -57,6 +58,8 @@ APPROVAL_POLL = 0.25
 # same authored graph.
 AUTO_SAVE_INTERVAL_ENV = "AUTO_SAVE_INTERVAL_SECONDS"
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
+RUN_HISTORY_LIMIT_ENV = "WORKFLOW_RUN_HISTORY_LIMIT"
+DEFAULT_RUN_HISTORY_LIMIT = 20
 
 
 def auto_save_interval_seconds() -> float:
@@ -66,6 +69,15 @@ def auto_save_interval_seconds() -> float:
     except ValueError:
         return DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
     return seconds if isfinite(seconds) and seconds > 0 else DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
+
+
+def workflow_run_history_limit() -> int:
+    """The number of workflow runs a client should retain locally."""
+    try:
+        limit = int(os.environ.get(RUN_HISTORY_LIMIT_ENV, ""))
+    except ValueError:
+        return DEFAULT_RUN_HISTORY_LIMIT
+    return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
 
 # The port a handed-off user's work arrives on. Not a port any node declares:
 # a handoff is named by the node making it rather than wired in the graph, so
@@ -251,6 +263,13 @@ class Dispatcher:
     def send_error(self, rid, error: str) -> None:
         """Send a recoverable command error to the attached client."""
         self._send({"rid": rid, "type": "result", "ok": False, "error": error})
+
+    def close_workflow(self) -> None:
+        """Close the active workflow view without deleting completed run data."""
+        with self._send_lock:
+            self._workflow_run_id = None
+            self._workflow_status = "idle"
+            self._workflow_transcript = []
 
     @staticmethod
     def _dated(payload: dict) -> dict:
@@ -687,6 +706,7 @@ class Dispatcher:
                             # rather than repeated in each session's status.
                             "home": str(semagentic_home()),
                             "auto_save_interval_seconds": auto_save_interval_seconds(),
+                            "workflow_run_history_limit": workflow_run_history_limit(),
                         },
                     },
                     record=False,
@@ -754,8 +774,26 @@ class Dispatcher:
 
             # -- a run of the whole graph, which is no single node's session --
             elif method == "run_graph":
-                # Mark workflow as starting (ready for input state initially).
-                self._workflow_status = "ready"
+                # One workflow chat may run the graph several times, once per
+                # prompt. Its transcript and identity live until end_workflow;
+                # only the first prompt opens them.
+                if self._workflow_run_id is None:
+                    with self._send_lock:
+                        self._workflow_run_id = uuid.uuid4().hex[:12]
+                        self._workflow_transcript = []
+                self._workflow_status = "running" if params.get("inputs") else "ready"
+
+                inputs = params.get("inputs") or {}
+                if inputs:
+                    prompt_parts = []
+                    for value in inputs.values():
+                        values = value if isinstance(value, list) else [value]
+                        prompt_parts.extend(str(item) for item in values)
+                    self._send_workflow_event(
+                        rid,
+                        "",
+                        {"type": "workflow_prompt", "text": "\n".join(prompt_parts)},
+                    )
 
                 result = self.session.run_graph(
                     rid,
@@ -769,18 +807,19 @@ class Dispatcher:
                         )
                     ),
                 )
-                # Update workflow state when run completes.
-                # Set run_id if this is a new workflow run
-                if result.get("status") == "ready":
-                    self._workflow_run_id = result.get("run_id")
-                elif self._workflow_run_id is None:
-                    # Only set if not already set (first run or new workflow)
-                    self._workflow_run_id = result.get("run_id")
+                # The runner's id names this graph pass. The workflow id names
+                # the chat containing every pass until the user ends it.
+                result["workflow_run_id"] = self._workflow_run_id
                 if result.get("status") == "ready":
                     # Still waiting for first prompt, don't change status.
                     pass
                 else:
-                    self._workflow_status = "completed"
+                    outcomes = result.get("nodes") or []
+                    self._workflow_status = (
+                        "completed"
+                        if all(outcome.get("status") == "ok" for outcome in outcomes)
+                        else "failed"
+                    )
                 self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- one node's session -------------------------------------------

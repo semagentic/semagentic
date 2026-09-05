@@ -93,6 +93,18 @@ def test_graph_autosave_interval_setting_reaches_the_supervisor(monkeypatch):
     assert auto_save_interval_seconds() == 12.5
 
 
+def test_workflow_run_history_limit_reaches_the_supervisor(monkeypatch):
+    monkeypatch.delenv("WORKFLOW_RUN_HISTORY_LIMIT", raising=False)
+    _write({"workflow_run_history_limit": "7"})
+
+    apply_settings_to_environment()
+
+    from semagentic.supervisor.dispatcher import workflow_run_history_limit
+
+    assert os.environ["WORKFLOW_RUN_HISTORY_LIMIT"] == "7"
+    assert workflow_run_history_limit() == 7
+
+
 def test_the_file_wins_over_the_shell(monkeypatch):
     """A value nobody declared is not an input."""
     monkeypatch.setenv("AGENT_RUNTIME_IMAGE", "semagentic/runtime:from-the-shell")
