@@ -67,7 +67,7 @@ def test_everything_under_the_install_goes_and_the_folder_stays():
     assert home.is_dir()
     assert list(home.iterdir()) == []
     assert result["home"] == str(home)
-    assert "graph.json" in result["removed"] and "workspace" in result["removed"]
+    assert "workflow.yaml" in result["removed"] and "workspace" in result["removed"]
     assert not graph_file().exists()
     assert recent_models() == {"models": []}
 
@@ -100,7 +100,8 @@ def test_a_client_can_empty_the_install():
     sent = _through_supervisor({"rid": 1, "method": "reset_workspace", "params": {}})
 
     assert sent[0]["ok"] is True, sent[0]
-    assert list(semagentic_home().iterdir()) == []
+    assert not (semagentic_home() / "workflow.yaml").exists()
+    assert (semagentic_home() / "proxy" / "state" / "sessions.json").is_file()
 
 
 def test_it_is_refused_while_a_session_is_running():

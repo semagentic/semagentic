@@ -329,6 +329,7 @@ class GraphSpec:
     nodes: Dict[str, NodeSpec] = field(default_factory=dict)
     edges: Tuple[Edge, ...] = ()
     settings: WorkflowSettings = field(default_factory=WorkflowSettings)
+    defaults: dict = field(default_factory=dict)
 
     # -- topology ----------------------------------------------------------
 
@@ -488,6 +489,7 @@ class GraphSpec:
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             settings=WorkflowSettings.from_data(data, "a graph"),
+            defaults=dict(data.get("defaults") or {}),
         )
 
     def to_authored(self) -> dict:
@@ -498,11 +500,14 @@ class GraphSpec:
         it, for a client that wants to know whether it will run; this is every
         node whole, for one that is about to change them.
         """
-        return {
+        authored = {
             "nodes": [spec.to_authored() for _, spec in sorted(self.nodes.items())],
             "edges": [edge.to_dict() for edge in self.edges],
             **self.settings.to_dict(),
         }
+        if self.defaults:
+            authored["defaults"] = dict(self.defaults)
+        return authored
 
     # -- reporting ---------------------------------------------------------
 

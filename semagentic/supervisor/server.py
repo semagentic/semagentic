@@ -66,6 +66,7 @@ from .memory import apply_settings_to_environment
 from .dispatcher import Dispatcher
 from .proxy_process import EgressProxy, egress_proxy_for
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
+from .workspace import reset_workspace as clear_workspace
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
     SupervisorListener,
@@ -114,7 +115,6 @@ def start_proxy(proxy: Optional[EgressProxy], gateway: GatewayProcess, rid: int 
         return
     host, port = gateway.get_endpoint(rid)
     proxy.start(host, port, allowlist=effective_allowlist(install_allowlist()))
-
 
 
 class Supervisor:
@@ -174,6 +174,7 @@ class Supervisor:
         )
         self.dispatcher = Dispatcher(
             self.session,
+            request_handler=self.handle_request,
             gateway=self.gateway,
             transport=transport,
             graph_path=graph_path,
@@ -194,6 +195,34 @@ class Supervisor:
 
     def request_stop(self) -> None:
         self.dispatcher.request_stop()
+
+    def handle_request(self, request: dict) -> None:
+        """Route one client request with access to supervisor-owned resources."""
+        if request.get("method") == "reset_workspace":
+            self._handle_reset_workspace(request)
+            return
+        self.dispatcher.dispatch_request(request)
+
+    def _handle_reset_workspace(self, request: dict) -> None:
+        rid = request.get("rid")
+        if self.session.started:
+            self.dispatcher.send_error(rid, "end the session before resetting the workspace")
+            return
+        try:
+            result = self.reset_workspace()
+        except EigenError as e:
+            self.dispatcher.send_error(rid, str(e))
+            return
+        self.dispatcher.send_result(rid, result)
+
+    def reset_workspace(self) -> dict:
+        """Reset install files without leaving the managed proxy on stale mounts."""
+        if self.proxy is not None and self.proxy.managed:
+            self.proxy.close()
+        result = clear_workspace()
+        if self.proxy is not None and self.proxy.managed:
+            start_proxy(self.proxy, self.gateway, self.dispatcher.last_rid or 0)
+        return result
 
     # -- the process's own lifecycle ---------------------------------------
 

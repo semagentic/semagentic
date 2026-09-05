@@ -14,7 +14,7 @@
  * whether the graph has three nodes or thirty.
  *
  * The workflow lives in this page for now. Reading and writing
- * `~/.semagentic/graph.json` is the supervisor's, and the one piece of it that
+ * `~/.semagentic/workflow.yaml` is the supervisor's authored workflow document, and the one piece of it that
  * is wired is in `app.js`: testing a task saves the graph — the unit the
  * supervisor takes — before starting a session on that task, because a test of
  * an agent that is not the authored one is not a test.
@@ -330,8 +330,8 @@ function taskNameIsUnique(task, displayName) {
 
 /** Rename a task, and its node with it while nothing on disk answers to that name.
  *
- * A node's name is its identity — it names `nodes/<name>.json`, the prompt
- * beside it, the workspace folder and both ends of every edge — so it is fixed
+ * A node's name is its identity — it names its workflow entry, workspace folder
+ * and both ends of every edge — so it is fixed
  * from the moment those exist. Before then it is fixed to nothing, and a task
  * called "Chat" whose files would be `task-1.json` is a rename the user cannot
  * see the effect of.
@@ -468,9 +468,8 @@ function selectPanel(panel) {
 
 /** The spec this task is, in the shape `NodeSpec.from_dict` reads.
  *
- * The prompt is not in it. It travels beside the spec, because that is the
- * split `nodes/` and `prompts/` are — prose in a JSON string is a single
- * escaped line nobody can read or diff.
+ * The prompt is part of the node entry in the authored YAML document, where a
+ * block scalar keeps multiline prose readable and diffable.
  *
  * The display name goes in `description`, which is the spec's one field for
  * what a node is called in prose. A node's own name is `valid_node_name` and

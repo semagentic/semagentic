@@ -40,10 +40,11 @@ from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor.server import INTERACTIVE_NODE  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
+    graph_file,
     node_workspace,
-    nodes_dir,
     workspace_root,
 )
+from semagentic.graph.workflow_config import load_workflow  # noqa: E402
 from support import declare_graph, declare_one_node  # noqa: E402
 
 
@@ -269,10 +270,7 @@ def test_the_node_a_session_invents_is_in_nobodys_graph():
     declare_graph({"researcher": {}})
     _serve(CapturingBackend(), [_start(node="")])
 
-    assert not (nodes_dir() / f"{INTERACTIVE_NODE}.json").exists()
-    assert INTERACTIVE_NODE not in json.loads(
-        (workspace_root().parent / "graph.json").read_text(encoding="utf-8")
-    )["nodes"]
+    assert INTERACTIVE_NODE not in load_workflow(graph_file()).nodes
 
 
 def test_an_interactive_session_is_configured_by_its_own_spec_if_there_is_one():
@@ -359,7 +357,7 @@ def test_the_spec_in_the_workspace_is_a_copy_the_node_cannot_widen():
     _serve(CapturingBackend(), [_start(node="researcher")])
 
     assert prompt_file(node_workspace("researcher")).read_text(encoding="utf-8") == "cite your sources"
-    assert (nodes_dir() / "researcher.json").is_file()
+    assert "researcher" in load_workflow(graph_file()).nodes
 
 
 def test_a_run_clears_the_mailboxes_and_keeps_the_working_area():

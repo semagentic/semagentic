@@ -11,9 +11,8 @@ the node it is. The verbs a client sends are not all of that shape. `unlock`
 opens the host's keychain before any session exists. `load_graph`, `save_graph`
 and `check_graph` are about the authored files, which outlive every session that
 ever runs them. `run_graph` starts a whole graph, which has no single node to be
-a session of. Routing all of them is this class's job because this is where a
-client's requests are read; answering them is the job of whichever thing they
-are actually about.
+a session of. This class reads requests and invokes the owning command handler;
+answering them is the job of whichever thing they are actually about.
 
 Three rules hold this together:
 
@@ -34,7 +33,7 @@ import os
 import queue
 import threading
 from math import isfinite
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
@@ -45,7 +44,7 @@ from .memory import semagentic_home
 from .models import forget_model, known_models, recent_models
 from .session import INTERACTIVE_NODE, Session
 from .transport import Transport
-from .workspace import check_graph, node_workspace, open_graph, remove_node, rename_node, reset_workspace, save_graph
+from .workspace import check_graph, node_workspace, open_graph, remove_node, rename_node, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -85,11 +84,13 @@ class Dispatcher:
     def __init__(
         self,
         session: Session,
+        request_handler: Optional[Callable[[dict], None]] = None,
         gateway: Optional[GatewayProcess] = None,
         transport: Optional[Transport] = None,
         graph_path: Optional[str] = None,
     ):
         self.session = session
+        self.request_handler = request_handler or self.dispatch_request
         # Held directly rather than reached for through the session, because
         # the keychain is not a session's: `unlock` is answered before one
         # exists, and the same gateway serves every session after it.
@@ -242,6 +243,14 @@ class Dispatcher:
                 transport.send(self._dated(payload))
             except EigenError:
                 self._attachment = None
+
+    def send_result(self, rid, result) -> None:
+        """Send a successful command result to the attached client."""
+        self._send({"rid": rid, "type": "result", "ok": True, "result": result})
+
+    def send_error(self, rid, error: str) -> None:
+        """Send a recoverable command error to the attached client."""
+        self._send({"rid": rid, "type": "result", "ok": False, "error": error})
 
     @staticmethod
     def _dated(payload: dict) -> dict:
@@ -594,7 +603,7 @@ class Dispatcher:
             self._awaiting_request = False
             if req is None or self._ended:
                 break
-            self._dispatch(req)
+            self.request_handler(req)
             if self._ended or self._stopping:
                 break
         # Nothing more will be answered on the connection, so the read that is
@@ -621,8 +630,8 @@ class Dispatcher:
         if worker is not None:
             worker.join()
 
-    def _dispatch(self, req: dict) -> None:
-        """Route one request to whatever it is actually about.
+    def dispatch_request(self, req: dict) -> None:
+        """Handle ordinary session and build requests from a client.
 
         Six different things, and the grouping below is the point of this
         class. The **gateway's** keychain, which no session owns and which is
@@ -720,22 +729,6 @@ class Dispatcher:
                 self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
             elif method == "rename_node":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": rename_node(params, self.graph_path)})
-
-            # -- the install itself, which outlives the files above -----------
-            elif method == "reset_workspace":
-                # Everything the install keeps, deleted at once — which is why
-                # it is refused while a session is running: that node's
-                # workspace is bind-mounted into a live sandbox, and taking the
-                # files out from under it leaves a container writing into a
-                # folder nothing will read. Ending the session first is the
-                # user's to do, so it is said rather than done for them.
-                if self.session.started:
-                    self._send({
-                        "rid": rid, "type": "result", "ok": False,
-                        "error": "end the session before resetting the workspace",
-                    })
-                else:
-                    self._send({"rid": rid, "type": "result", "ok": True, "result": reset_workspace()})
 
             # -- what this build knows, which belongs to no install ----------
             elif method == "list_known_models":

@@ -28,7 +28,7 @@ from dataclasses import asdict
 from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.spec import NodeKind, NodeSpec, load_node
+from ..graph.spec import NodeKind, NodeSpec
 from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import GraphError
 from ..runtime.providers import build_provider
@@ -38,11 +38,8 @@ from .gateway_process import GatewayProcess
 from .models import remember_model
 from .runner import GraphRunner, mint_session_id, mint_session_token
 from .workspace import (
-    defaults_path,
     node_workspace,
-    nodes_dir,
     prepare_node_workspace,
-    prompts_dir,
     read_graph,
 )
 
@@ -58,16 +55,19 @@ def interactive_node() -> NodeSpec:
     workspace, its own prompt, its own session, the same runtime. Nothing about
     it is privileged, and nothing in a real graph refers to it.
 
-    If the user has written ``nodes/session.json`` it is read like any other
-    spec — and, like any other, its prompt is ``prompts/session.md`` beside it.
-    That is how the agent they chat with is given an objective and a model.
+    If the user has included a node named ``session`` in ``workflow.yaml``, it
+    is used like any other spec. That is how an interactive agent gets an
+    authored objective and model.
     Absent both, it runs with no prompt. A node's prompt is the whole of its
     system prompt, so text invented here would be a prompt every interactive
     session carried without anyone having written it.
     """
-    path = nodes_dir() / f"{INTERACTIVE_NODE}.json"
-    if path.is_file():
-        return load_node(path, prompts_dir())
+    try:
+        graph = read_graph()
+    except GraphError:
+        graph = None
+    if graph is not None and INTERACTIVE_NODE in graph.nodes:
+        return graph.nodes[INTERACTIVE_NODE]
     return NodeSpec(name=INTERACTIVE_NODE, kind=NodeKind.AGENT)
 
 
@@ -126,6 +126,7 @@ class Session:
         # is rebuilt from the files every time, so a model chosen earlier would
         # be lost by a later change of permissions if it were not held here.
         self._overrides: dict = {}
+        self._workflow_defaults: dict = {}
         # User identity that persists across node transitions (handoffs).
         # Minted on first start_node, preserved when handing off to another node.
         self.user_id: Optional[str] = None
@@ -147,7 +148,9 @@ class Session:
         """
         self._overrides.update(overrides)
         spec = self._node(node)
-        settings = read_graph(self.graph_path).settings if node else WorkflowSettings()
+        graph = read_graph(self.graph_path) if node else None
+        settings = graph.settings if graph else WorkflowSettings()
+        self._workflow_defaults = graph.defaults if graph else {}
         self._start_session(spec, rid, approver, settings)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
@@ -195,7 +198,7 @@ class Session:
             raise GraphError(f"this graph has no node called '{name}' (it has: {known})")
         return spec
 
-    def _cfg_for(self, spec: NodeSpec) -> AgentConfig:
+    def _cfg_for(self, spec: NodeSpec, defaults: Optional[dict] = None) -> AgentConfig:
         """Resolve a node's config: the files, then what this run asked for.
 
         The whole chain lives here rather than half here and half in the client,
@@ -207,7 +210,9 @@ class Session:
         starts the session, so neither a file nor a payload can move a node.
         """
         cfg = AgentConfig()
-        cfg.merge_file(defaults_path())
+        for key, value in (defaults if defaults is not None else self._workflow_defaults).items():
+            if key in cfg.settable_fields():
+                setattr(cfg, key, value)
         cfg.apply_overrides(spec.config)
         cfg.apply_overrides(self._overrides)
         return cfg
@@ -322,6 +327,7 @@ class Session:
         self._overrides.update(params.get("config") or {})
 
         graph = read_graph(params.get("graph") or self.graph_path)
+        self._workflow_defaults = graph.defaults
         seeds = _seeds_from(params.get("inputs") or {})
 
         if self.backend_factory is None and graph.settings.max_parallel > 1:
@@ -336,7 +342,7 @@ class Session:
             graph=graph,
             backend_factory=self.backend_factory or (lambda: self.backend),
             gateway=self.gateway,
-            config_for=self._cfg_for,
+            config_for=lambda spec: self._cfg_for(spec, graph.defaults),
             send=send,
             approver=approver,
             max_parallel=max_parallel,

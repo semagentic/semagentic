@@ -7,9 +7,9 @@ authored files, and there is no verb below them. Folding the node-level write
 into the graph-level one is what keeps a node's files and the graph naming that
 node from being two claims that can disagree.
 
-Two files are still what a node is on disk — ``nodes/<name>.json`` and
-``prompts/<name>.md`` — and most of what is asserted here is that saving a graph
-writes exactly those, and that what a client loads is what it may send again.
+The complete workflow is one versioned YAML document, and most of what is
+asserted here is that saving a graph writes that document and that what a client
+loads is what it may send again.
 
 The prompt is why these verbs carry one at all. A node's objective is the whole
 of its system prompt and lives in a file its workspace is built from, never in
@@ -36,17 +36,15 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import pytest  # noqa: E402
 
-from semagentic.graph.spec import load_node  # noqa: E402
+from semagentic.graph.workflow_config import load_workflow  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 from semagentic.supervisor.server import Supervisor  # noqa: E402
 from semagentic.supervisor.transport import SupervisorListener  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     check_graph,
     graph_file,
-    nodes_dir,
     remove_node,
     open_graph,
-    prompts_dir,
     save_graph,
 )
 
@@ -74,20 +72,15 @@ def _graph(*nodes, **graph) -> dict:
 # -- what gets written ------------------------------------------------------
 
 
-def test_a_saved_node_is_two_files_that_load_back():
-    """Structure in JSON, prose in markdown — and read as one spec again.
+def test_a_saved_node_is_embedded_in_the_workflow_document():
+    """Structure and prose are stored together and read back as one spec.
 
     The round trip is the assertion. A writer that agrees with itself but not
     with ``load_node`` produces files the supervisor cannot schedule.
     """
     assert save_graph(_graph(_node()))["nodes"] == ["drafter"]
 
-    spec_file = nodes_dir() / "drafter.json"
-    assert (prompts_dir() / "drafter.md").read_text(encoding="utf-8") == "You draft the thing."
-    # The prompt is beside the spec, never inside it.
-    assert "prompt" not in json.loads(spec_file.read_text(encoding="utf-8"))
-
-    spec = load_node(spec_file, prompts_dir())
+    spec = load_workflow(graph_file()).nodes["drafter"]
     assert spec.name == "drafter"
     assert spec.prompt == "You draft the thing."
     assert spec.config == {"model": "gpt-5.6-luna"}
@@ -107,7 +100,7 @@ def test_ports_survive_the_round_trip():
             )
         )
     )
-    spec = load_node(nodes_dir() / "drafter.json", prompts_dir())
+    spec = load_workflow(graph_file()).nodes["drafter"]
     assert spec.input_names() == ["brief"]
     assert spec.output_names() == ["draft"]
 
@@ -116,7 +109,7 @@ def test_saving_the_same_node_again_replaces_it():
     """A node's name is its identity, so authoring is an edit and not an append."""
     save_graph(_graph(_node()))
     save_graph(_graph(_node(prompt="You draft it differently.")))
-    assert load_node(nodes_dir() / "drafter.json", prompts_dir()).prompt == "You draft it differently."
+    assert load_workflow(graph_file()).nodes["drafter"].prompt == "You draft it differently."
 
 
 def test_renaming_a_saved_node_updates_the_graph_and_workspace_files():
@@ -129,10 +122,6 @@ def test_renaming_a_saved_node_updates_the_graph_and_workspace_files():
 
     assert result["from"] == "drafter"
     assert result["to"] == "test-task"
-    assert (nodes_dir() / "test-task.json").is_file()
-    assert not (nodes_dir() / "drafter.json").exists()
-    assert (prompts_dir() / "test-task.md").is_file()
-    assert not (prompts_dir() / "drafter.md").exists()
     assert open_graph()["nodes"][0]["name"] == "test-task"
 
 
@@ -145,9 +134,10 @@ def test_changing_one_node_of_two_saves_the_graph_both_are_in():
     save_graph(_graph(_node(), _node(name="critic", prompt="You judge it.")))
     save_graph(_graph(_node(prompt="You draft it differently."), _node(name="critic", prompt="You judge it.")))
 
-    assert load_node(nodes_dir() / "drafter.json", prompts_dir()).prompt == "You draft it differently."
-    assert load_node(nodes_dir() / "critic.json", prompts_dir()).prompt == "You judge it."
-    assert json.loads(graph_file().read_text(encoding="utf-8"))["nodes"] == ["critic", "drafter"]
+    loaded = load_workflow(graph_file())
+    assert loaded.nodes["drafter"].prompt == "You draft it differently."
+    assert loaded.nodes["critic"].prompt == "You judge it."
+    assert sorted(loaded.nodes) == ["critic", "drafter"]
 
 
 # -- what is refused --------------------------------------------------------
@@ -162,24 +152,22 @@ def test_a_name_that_is_not_a_node_name_is_refused():
     for name in ("../escape", "Drafter", "", "a b", "-leading"):
         with pytest.raises(GraphError):
             save_graph(_graph(_node(name=name)))
-    assert not (nodes_dir().parent / "escape.json").exists()
-    assert not (nodes_dir() / "Drafter.json").exists()
+    assert not (graph_file().parent / "escape.json").exists()
 
 
 def test_an_agent_node_with_no_prompt_is_saved_as_a_draft():
     """A blank prompt is saved so an editor can persist a task while it is being authored."""
     assert save_graph(_graph(_node(prompt="   "))) ["nodes"] == ["drafter"]
-    assert (nodes_dir() / "drafter.json").is_file()
-    assert (prompts_dir() / "drafter.md").read_text(encoding="utf-8") == "   "
+    assert load_workflow(graph_file()).nodes["drafter"].prompt == "   "
 
 
 def test_a_graph_with_an_incomplete_node_saves_as_a_draft():
     """One incomplete node does not prevent the whole authored graph from being saved."""
     save_graph(_graph(_node(), _node(name="critic", prompt="")))
 
-    assert (nodes_dir() / "drafter.json").exists()
-    assert (nodes_dir() / "critic.json").exists()
-    assert (prompts_dir() / "critic.md").read_text(encoding="utf-8") == ""
+    loaded = load_workflow(graph_file())
+    assert sorted(loaded.nodes) == ["critic", "drafter"]
+    assert loaded.nodes["critic"].prompt == ""
 
 
 def test_a_spec_carrying_its_own_prompt_is_refused():
@@ -234,8 +222,6 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
     rather than refuse to be read.
     """
     graph_file().unlink()
-    for spec in nodes_dir().glob("*.json"):
-        spec.unlink()
 
     assert open_graph() == {
         "nodes": [],
@@ -253,11 +239,8 @@ def test_saving_the_graph_puts_a_node_it_does_not_name_out_of_play():
     A spec left on disk that the saved graph does not name stays on disk and
     out of the graph, which is what naming nodes explicitly means.
     """
-    declare_graph({"retired": {}})
-
     save_graph(_graph(_node()))
 
-    assert (nodes_dir() / "retired.json").is_file()
     assert [n["name"] for n in open_graph()["nodes"]] == ["drafter"]
 
 
@@ -285,11 +268,9 @@ def test_deleting_a_node_takes_its_files_and_its_edges_with_it():
 
     result = remove_node({"name": "drafter"})
 
-    assert len(result["removed"]) == 2
+    assert len(result["removed"]) == 1
     assert result["edges_removed"] == 1
-    assert not (nodes_dir() / "drafter.json").exists()
-    assert not (prompts_dir() / "drafter.md").exists()
-    assert json.loads(graph_file().read_text(encoding="utf-8"))["nodes"] == ["critic"]
+    assert "drafter" not in load_workflow(graph_file()).nodes
     # An edge to a node that is gone is not an edge, and one left behind would
     # be a fault reported against a graph nobody broke.
     assert open_graph()["edges"] == []
@@ -307,7 +288,7 @@ def test_deleting_a_node_keeps_what_it_wrote():
     workspace = Path(remove_node({"name": "drafter"})["workspace"])
 
     assert workspace.name == "drafter"
-    assert not (nodes_dir() / "drafter.json").exists()
+    assert "drafter" not in load_workflow(graph_file()).nodes
 
 
 def test_deleting_a_node_that_is_already_gone_is_not_an_error():
@@ -335,7 +316,7 @@ def test_a_client_deletes_a_node_over_the_seam():
         client.send_json({"rid": 2, "method": "delete_node", "params": {"name": "drafter"}})
         gone = client.read_json()
         assert gone["ok"] is True, gone
-        assert len(gone["result"]["removed"]) == 2
+        assert len(gone["result"]["removed"]) == 1
 
         client.send_json({"rid": 3, "method": "load_graph", "params": {}})
         assert client.read_json()["result"]["nodes"] == []

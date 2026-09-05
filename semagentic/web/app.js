@@ -1104,14 +1104,16 @@ class WorkflowView {
   }
 
   handle(ev) {
+    if (ev.type === "workflow_prompt") {
+      say(ev.text || "", "user");
+      return;
+    }
     const node = ev.node || "";
     if (ev.type === "agent_started") {
-      say(`work is now transitioned to task ${node}`, "system");
       this.turns.set(node, new TurnView(node));
       return;
     }
     if (ev.type === "work_transitioned") {
-      say(`work is now transitioned to task ${ev.to_node}`, "system");
       return;
     }
     if (ev.type === "agent_finished") {
@@ -1225,8 +1227,7 @@ function renderTestSetup(task, content) {
     '<div class="test-card"><div class="test-card-hdr">' + icon("flask") + " Test this task</div>" +
     '<div class="panel-note">' +
     (task.authored
-      ? 'Starts a chat session to test the agent of <span style="font-family:var(--font-mono)">nodes/' +
-        esc(task.node) + ".json</span>, the chat history will not be preserved. "
+      ? 'Starts a chat session to test the agent in <span style="font-family:var(--font-mono)">workflow.yaml</span>, the chat history will not be preserved. '
       : 'This node is already in your graph, so nothing here is written over it. ') + "</div>" +
     (task.inputs.length
       ? '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Mock inputs</div>" + inputs
@@ -1328,8 +1329,7 @@ async function forgetModel(id) {
 async function deleteTask(task) {
   if (task.saved && task.authored) {
     const sure = window.confirm(
-      `Delete "${task.name}"?\n\nIts spec and prompt (nodes/${task.node}.json and ` +
-      `prompts/${task.node}.md) are deleted, and any dependency on it is dropped. ` +
+      `Delete "${task.name}"?\n\nIts node entry in workflow.yaml is deleted, and any dependency on it is dropped. ` +
       `Anything the task wrote in its workspace is kept.`
     );
     if (!sure) return;
@@ -1779,8 +1779,7 @@ function renderWorkflowRun(panel) {
     '<div class="panel-note">Type a prompt here to seed the graph. The run streams the combined transcript of every task as work moves through the workflow.</div>' +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
     promptInput +
-    '<div class="chat-foot"><span class="chat-with">' + esc(workflow.name || "Untitled workflow") + '</span>' +
-    '<span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
+    '<div class="chat-foot"><span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
     stateText + "</span></span>" +
     '<button class="chat-end" id="chatEnd" title="End this workflow run">' + icon("player-stop") + 'End this chat</button>' +
     '</div></div></div>';
@@ -1810,6 +1809,7 @@ function renderWorkflowRun(panel) {
     session.workflowRunning = false;
     session.workflowEnded = false;
     session.workflowStatusOpen = false;
+    session.workflowEvents = [];
     view.panel = "task";
     setState("idle", "workflow stopped");
     render();
@@ -1835,9 +1835,13 @@ async function runWorkflow() {
     session.workflowRunning = true;
     session.workflowEnded = false;
     session.workflowStatusOpen = true;
+    session.workflowEvents = [];
     session.workflowView = new WorkflowView();
     render();
-    if (chat.input) chat.input.value = typedPrompt;
+    const promptEvent = { type: "workflow_prompt", text: typedPrompt };
+    session.workflowEvents.push({ type: "event", event: promptEvent });
+    session.workflowView.handle(promptEvent);
+    if (chat.input) chat.input.value = "";
 
     setState("working", "running workflow");
     const result = await session.conn.runGraph(
@@ -1856,7 +1860,7 @@ async function runWorkflow() {
       when: new Date().toLocaleTimeString(),
     });
     persistRunHistory();
-    if (chat.input && !session.workflowRunning) chat.input.value = "";
+    if (chat.input) chat.input.value = "";
     setState("idle", "workflow ready");
   } catch (e) {
     say(String(e.message || e), "system bad");
