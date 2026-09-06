@@ -21,12 +21,17 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# The four top-level modules a runtime process loads, and nothing else:
-# `config` for the session's knobs, `logger` for the entries it streams to its
-# parent, `home` for where this install keeps things, and `__init__` for the
-# package itself.
+# The top-level modules a runtime process loads, and nothing else: `config` for
+# the session's knobs, `logger` for the entries it streams to its parent,
+# `constants` for what this build is fixed at, `home` for where this install
+# keeps things, and `__init__` for the package itself.
+#
+# `system_settings` is deliberately absent. It reads the install's settings
+# file, which a sandbox has no business seeing; the logger imports it inside the
+# one function that needs it, and that function is never called here.
 COPY semagentic/__init__.py \
      semagentic/config.py \
+     semagentic/constants.py \
      semagentic/home.py \
      semagentic/logger.py \
      /app/semagentic/

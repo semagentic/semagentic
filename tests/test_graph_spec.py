@@ -63,18 +63,25 @@ def _pipeline() -> GraphSpec:
     )
 
 
-def test_a_graph_authors_its_global_system_prompt():
+def test_a_graph_authors_its_egress_allowlist():
     graph = GraphSpec.from_authored({
         **_pipeline().to_authored(),
-        "global_system_prompt": "Greet the user before starting work.",
+        "egress_allowlist": ["Docs.Example.com", "*.wikipedia.org"],
     })
 
-    assert graph.settings.global_system_prompt == "Greet the user before starting work."
-    assert graph.to_authored()["global_system_prompt"] == "Greet the user before starting work."
+    assert graph.settings.egress_allowlist == ("docs.example.com", "*.wikipedia.org")
+    assert graph.to_authored()["egress_allowlist"] == ["docs.example.com", "*.wikipedia.org"]
 
 
-def test_a_graph_without_a_global_system_prompt_leaves_it_empty():
-    assert GraphSpec.from_authored({"nodes": []}).settings.global_system_prompt == ""
+def test_a_graph_without_an_egress_allowlist_narrows_nothing():
+    assert GraphSpec.from_authored({"nodes": []}).settings.egress_allowlist == ()
+
+
+def test_an_egress_allowlist_that_is_not_a_list_is_refused():
+    """A single host typed where a list belongs would otherwise be read as
+    one entry per character."""
+    with pytest.raises(GraphError):
+        GraphSpec.from_authored({"nodes": [], "egress_allowlist": "docs.example.com"})
 
 
 # -- what a node is ---------------------------------------------------------

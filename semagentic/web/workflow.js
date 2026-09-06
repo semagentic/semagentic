@@ -60,9 +60,6 @@ const CONTEXT_MODES = [
 // conversation walk into the provider's refusal.
 const DEFAULT_CONTEXT = "compaction";
 
-const DEFAULT_GLOBAL_SYSTEM_PROMPT =
-  "Greet users and introduce yourself as the agent responsible for your task.";
-
 // The picker's one entry that is not a model id.
 const OTHER_MODEL = "__other";
 
@@ -82,6 +79,17 @@ const OTHER_MODEL = "__other";
  */
 const LOCAL_URL_KEY = "semagentic.localBaseUrl";
 const DEFAULT_LOCAL_BASE_URL = "http://localhost:8000/v1";
+
+/** What is done with a conversation that outgrows the model's context window.
+ *
+ * The install's answer, written into every task's `context_management` as the
+ * graph is saved. It falls back rather than reading blank, because this is
+ * asked while a task is being serialized and a page that had not yet been told
+ * would otherwise save a task configured with nothing.
+ */
+function historyPolicy() {
+  return (systemSettings().history_policy || "").trim() || "compaction";
+}
 
 function localBaseUrl() {
   let stored = null;
@@ -181,11 +189,10 @@ const workflow = {
   permissions: "ask",
   // Graph-level input type (e.g., "Prompt", "Discord", etc.)
   input: "Prompt",
-  historyPolicy: "compaction",
-  globalSystemPrompt: DEFAULT_GLOBAL_SYSTEM_PROMPT,
-  variables: [
-    { key: "ENV", value: "local" },
-  ],
+  // The hosts this workflow's tasks may reach through the managed egress
+  // proxy, on top of the ones semagentic always allows. It is written into the
+  // graph file, so a workflow carries its own reach with it.
+  egressAllowlist: [],
   tasks: [],
   // How many nodes a run may have going at once. The graph file's, carried
   // through a load and a save rather than authored here yet — dropping it
@@ -211,7 +218,7 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "settings" | "variables" | "history" | "status"
+  panel: "task",     // "task" | "settings" | "system" | "history" | "status"
   taskId: null,      // which task, when panel is "task"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
 };
@@ -484,7 +491,7 @@ function nodeSpec(task) {
   const config = {
     model: task.agent.model,
     max_tokens: task.agent.maxTokens,
-    context_management: workflow.historyPolicy,
+    context_management: historyPolicy(),
   };
   // Only for a model served here. A hosted id carries no address, so the key is
   // left out rather than sent empty — unset is what leaves the provider on its
@@ -550,8 +557,7 @@ function workflowIntoGraph() {
     edges: edges,
     max_parallel: workflow.maxParallel,
     input: workflow.input,
-    history_policy: workflow.historyPolicy,
-    global_system_prompt: workflow.globalSystemPrompt,
+    egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
 }
 
@@ -610,8 +616,7 @@ function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.input = graph.input || workflow.input;
-  workflow.historyPolicy = graph.history_policy || workflow.historyPolicy;
-  workflow.globalSystemPrompt = graph.global_system_prompt || DEFAULT_GLOBAL_SYSTEM_PROMPT;
+  workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
     const from = splitEndpoint(edge.from);
     const to = splitEndpoint(edge.to);
@@ -775,8 +780,14 @@ function openDropdown(anchor, choices, chosen, remove) {
 
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
-  { panel: "variables", label: "Variables", icon: "variable" },
   { panel: "history", label: "Run history", icon: "history" },
+];
+
+// What belongs to the install rather than to the workflow open in this tab.
+// A section of its own because these outlive every workflow opened here, and a
+// workflow authored elsewhere carries none of them in.
+const SYSTEM_PANELS = [
+  { panel: "system", label: "Settings", icon: "adjustments" },
 ];
 
 function renderSidebar() {
@@ -829,6 +840,16 @@ function renderSidebar() {
     panels.append(row);
   }
 
+  const systemPanels = document.getElementById("sbSystem");
+  systemPanels.innerHTML = "";
+  for (const entry of SYSTEM_PANELS) {
+    const row = document.createElement("div");
+    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
+    row.innerHTML = icon(entry.icon) + esc(entry.label);
+    row.onclick = () => selectPanel(entry.panel);
+    systemPanels.append(row);
+  }
+
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
     runBtn.disabled = Boolean(
@@ -856,7 +877,7 @@ function renderDetail() {
   if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
   if (view.panel === "history-run") return renderWorkflowRun(panel, true);
   if (view.panel === "settings") return renderSettingsPanel(panel);
-  if (view.panel === "variables") return renderVariablesPanel(panel);
+  if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "history") return renderHistoryPanel(panel);
 
   const task = currentTask();
@@ -1539,10 +1560,9 @@ function panelHeader(iconName, title) {
 
 /** What the whole workflow runs with, as opposed to what one task is.
  *
- * Every row here is a real knob: the permission mode goes into the config a
- * session starts with, the local model URL is what a new local id is offered,
- * and the two below them are facts about this device and about the install
- * this page is a client of. Nothing is shown that does nothing.
+ * Every row here is written into the workflow document, so a workflow opened on
+ * another install runs with the same answers. What belongs to the machine
+ * instead is in the System panel.
  */
 function renderSettingsPanel(panel) {
   panel.innerHTML =
@@ -1555,32 +1575,143 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
     '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
     "</select></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfHistoryPolicy" style="max-width:400px">' +
-    '<option value="compaction"' + (workflow.historyPolicy === "compaction" ? " selected" : "") + ">Compact — summarize chat history when overflow</option>" +
-    '<option value="default"' + (workflow.historyPolicy === "default" ? " selected" : "") + ">None — do nothing when overflow</option>" +
-    "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:320px">' +
     '<option value="ask">Ask — users approve each tool call</option>' +
     '<option value="auto">Auto — automatically approve everything</option>' +
     '<option value="plan">Plan — discussion only, no change made</option>' +
     "</select></span></div>" +
+    "</div>" +
+    renderAllowlistCard() +
+    "</div>";
+
+  document.getElementById("wfPermissions").value = workflow.permissions;
+  document.getElementById("wfName").oninput = (e) => {
+    workflow.name = e.target.value;
+  };
+  document.getElementById("wfInput").onchange = (e) => {
+    workflow.input = e.target.value;
+  };
+  document.getElementById("wfPermissions").onchange = (e) => {
+    workflow.permissions = e.target.value;
+    applyPermissions();      // in app.js: a live session takes it now
+  };
+  wireAllowlistCard();
+}
+
+/* -- the egress allowlist ------------------------------------------------- */
+
+/** The hosts this workflow's tasks may reach, as a list that grows.
+ *
+ * A list of boxes rather than one comma-separated box, so each host is added,
+ * edited and removed on its own.
+ */
+function renderAllowlistCard() {
+  const rows = workflow.egressAllowlist.map(
+    (host, i) =>
+      '<div class="settings-row"><span class="settings-key">' + icon("world-search") +
+      " Host</span>" +
+      '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
+      '<input class="settings-input mono" data-allow="' + i + '" spellcheck="false" ' +
+      'placeholder="docs.example.com" value="' + esc(host) + '">' +
+      '<button class="icon-btn" data-allow-remove="' + i + '" type="button" ' +
+      'title="Remove this host">' + icon("trash") + "</button></span></div>"
+  ).join("");
+
+  return (
+    '<div class="panel-hdr">' + icon("world-search") + " Allowed hosts</div>" +
+    '<p class="panel-note">Websites and services this workflow\'s tasks are allowed to connect to, ' +
+    'in addition to what the system already relies on. Leave this list empty to allow everything. ' +
+    'Use <code>*</code> and <code>?</code> as wildcards — e.g. <code>*.example.com</code> matches ' +
+    'all its subdomains. </p>' +
+    '<div class="panel-card">' + rows +
+    '<div style="padding:8px 0"><button class="link-btn" id="allowAddBtn" type="button">' +
+    icon("plus") + " Add host</button></div></div>"
+  );
+}
+
+function wireAllowlistCard() {
+  document.querySelectorAll("[data-allow]").forEach((input) => {
+    input.oninput = () => {
+      workflow.egressAllowlist[Number(input.dataset.allow)] = input.value;
+    };
+  });
+  document.querySelectorAll("[data-allow-remove]").forEach((button) => {
+    button.onclick = () => {
+      workflow.egressAllowlist.splice(Number(button.dataset.allowRemove), 1);
+      render();
+    };
+  });
+  const add = document.getElementById("allowAddBtn");
+  if (add) {
+    add.onclick = () => {
+      workflow.egressAllowlist.push("");
+      render();
+    };
+  }
+}
+
+/* -- system settings ------------------------------------------------------ */
+
+/** What this install runs with, as opposed to what one workflow is.
+ *
+ * Nothing here travels with a workflow: one opened on another machine gets that
+ * machine's answers.
+ *
+ * Two rows are this browser's rather than the install's — the theme, and the
+ * address a local model is offered at. Two tabs on two machines may disagree
+ * about those without the supervisor arbitrating, so they stay in
+ * `localStorage`. Every other row is the supervisor's, saved as it is changed.
+ */
+function renderSystemSettingsPanel(panel) {
+  const settings = systemSettings();
+  panel.innerHTML =
+    panelHeader("settings", "System settings") +
+    '<div class="dt-body">' +
+    '<div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("eye-check") + " Theme</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfTheme" style="max-width:280px">' +
+    '<span class="settings-val"><select class="settings-input" id="sysTheme" style="max-width:280px">' +
     '<option value="system">System — follow this device</option>' +
     '<option value="light">Light</option>' +
     '<option value="dark">Dark</option>' +
     "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("cpu") + " Local model URL</span>" +
-    '<span class="settings-val"><input class="settings-input mono" id="wfLocalUrl" spellcheck="false" ' +
+    '<span class="settings-val"><input class="settings-input mono" id="sysLocalUrl" spellcheck="false" ' +
     'style="max-width:280px" placeholder="' + esc(DEFAULT_LOCAL_BASE_URL) + '" value="' +
     esc(localBaseUrl()) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Workspace</span>" +
-    '<span class="settings-val mono" id="wfWorkspace">—</span></div>' +
+    '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
+    '<span class="settings-val"><select class="settings-input" id="sysHistoryPolicy" style="max-width:400px">' +
+    '<option value="compaction"' + (historyPolicy() === "compaction" ? " selected" : "") + ">Compact — summarize chat history when overflow</option>" +
+    '<option value="default"' + (historyPolicy() === "default" ? " selected" : "") + ">None — do nothing when overflow</option>" +
+    "</select></span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("plug") + " Proxy server URL</span>" +
+    '<span class="settings-val"><input class="settings-input mono" id="sysProxyUrl" spellcheck="false" ' +
+    'placeholder="none — use built-in proxy server" value="' +
+    esc(settings.egress_proxy_url || "") + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Global prompt</span>" +
-    '<span class="settings-val"><textarea class="settings-input" id="wfGlobalSystemPrompt" rows="3">' +
-    esc(workflow.globalSystemPrompt) + "</textarea></span></div>" +
+    '<span class="settings-val"><textarea class="settings-input" id="sysGlobalPrompt" rows="3" ' +
+    'placeholder="Instructions every task is given.">' +
+    esc(settings.global_system_prompt || "") + "</textarea></span></div>" +
+    "</div>" +
+
+    '<div class="panel-hdr">' + icon("file-text") + " Logging and saving</div>" +
+    '<div class="panel-card">' +
+    '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Log path</span>" +
+    '<span class="settings-val"><input class="settings-input mono" id="sysLogPath" spellcheck="false" ' +
+    'placeholder="location of the log file" value="' + esc(settings.log_path || "") + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Log file name</span>" +
+    '<span class="settings-val"><input class="settings-input mono" id="sysLogFile" spellcheck="false" ' +
+    'placeholder="log.jsonl" value="' + esc(settings.log_file || "") + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Autosave interval</span>" +
+    '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
+    'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
+    '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Run history limit</span>" +
+    '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
+    'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
+    '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such. There
@@ -1591,77 +1722,55 @@ function renderSettingsPanel(panel) {
     '<div class="panel-card danger-card">' +
     '<div class="danger-row"><div class="danger-what">' +
     '<div class="danger-title">Reset workspace</div>' +
-    '<div class="danger-note">Deletes everything under <span class="danger-path" id="wfResetHome">' +
+    '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
     "the install folder</span> — the graph, every task's spec and prompt, what each task " +
     "wrote in its workspace, the log, and this install's settings. There is no going back." +
     "</div></div>" +
-    '<button class="danger-btn" id="wfResetBtn" type="button">Reset workspace</button>' +
+    '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
     "</div></div></div>";
 
-  document.getElementById("wfPermissions").value = workflow.permissions;
   // The chosen setting, not the theme showing: "system" is a standing
   // instruction rather than a colour, and a select that read back "dark"
   // would have quietly answered a different question from the one asked.
-  document.getElementById("wfTheme").value = themeSetting();
-  document.getElementById("wfTheme").onchange = (e) => {
+  document.getElementById("sysTheme").value = themeSetting();
+  document.getElementById("sysTheme").onchange = (e) => {
     setTheme(e.target.value);
-  };
-  document.getElementById("wfName").oninput = (e) => {
-    workflow.name = e.target.value;
-  };
-  document.getElementById("wfInput").onchange = (e) => {
-    workflow.input = e.target.value;
-  };
-  document.getElementById("wfHistoryPolicy").onchange = (e) => {
-    workflow.historyPolicy = e.target.value;
-  };
-  document.getElementById("wfGlobalSystemPrompt").oninput = (e) => {
-    workflow.globalSystemPrompt = e.target.value;
-  };
-  document.getElementById("wfPermissions").onchange = (e) => {
-    workflow.permissions = e.target.value;
-    applyPermissions();      // in app.js: a live session takes it now
   };
   // The address a local model is *offered* at, and only that. Every task that
   // has one keeps the one it was given, so changing this changes what the next
   // one is seeded with rather than where anything already authored is dialled.
-  document.getElementById("wfLocalUrl").onchange = (e) => {
+  document.getElementById("sysLocalUrl").onchange = (e) => {
     setLocalBaseUrl(e.target.value);
     e.target.value = localBaseUrl();
   };
+
+  // Saved when the box is left rather than on each keystroke: a half-typed path
+  // is not where the log goes, and every save writes the settings file.
+  const saveOnChange = (id, key, read) => {
+    const field = document.getElementById(id);
+    field.onchange = () => saveSystemSettings({ [key]: read(field) });
+  };
+  saveOnChange("sysGlobalPrompt", "global_system_prompt", (f) => f.value);
+  // Every task's `context_management` is written from this as the graph is
+  // saved, so a task already on disk keeps the policy it was saved with until
+  // the next save.
+  saveOnChange("sysHistoryPolicy", "history_policy", (f) => f.value);
+  saveOnChange("sysProxyUrl", "egress_proxy_url", (f) => f.value.trim());
+  saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
+  saveOnChange("sysLogFile", "log_file", (f) => f.value.trim());
+  saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
+  saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
+
   // The one fact only the supervisor holds: where this install keeps its files
   // — the graph, every node's spec and prompt, and the per-node workspaces
   // under it. Reported when this page attached, so it is here whether or not a
   // session has ever started.
-  document.getElementById("wfWorkspace").textContent = installHome() || "not connected";
+  document.getElementById("sysWorkspace").textContent = installHome() || "not connected";
   // Named in the warning as well as in the row above it: the folder a button
   // empties is the one thing the user has to recognise before pressing it.
   const home = installHome();
-  if (home) document.getElementById("wfResetHome").textContent = home;
-  document.getElementById("wfResetBtn").onclick = resetWorkspace;   // in app.js
-}
-
-function renderVariablesPanel(panel) {
-  const rows = workflow.variables.map(
-    (v, i) =>
-      '<div class="settings-row"><span class="settings-key mono" style="font-family:var(--font-mono)">' +
-      esc(v.key) + "</span>" +
-      '<span class="settings-val"><input class="settings-input" data-var="' + i + '" spellcheck="false" ' +
-      'style="font-family:var(--font-mono);font-size:13px" value="' + esc(v.value) + '"></span></div>'
-  ).join("");
-
-  panel.innerHTML =
-    panelHeader("variable", "Variables") +
-    '<div class="dt-body">' +
-    '<p class="panel-note">Values every task in this workflow can read. They are held in this page ' +
-    "for now — nothing forwards them into a task's environment yet.</p>" +
-    '<div class="panel-card">' + rows + "</div></div>";
-
-  panel.querySelectorAll("[data-var]").forEach((input) => {
-    input.oninput = () => {
-      workflow.variables[Number(input.dataset.var)].value = input.value;
-    };
-  });
+  if (home) document.getElementById("sysResetHome").textContent = home;
+  document.getElementById("sysResetBtn").onclick = resetWorkspace;   // in app.js
 }
 
 /** What this page has run, including detailed workflow records. */

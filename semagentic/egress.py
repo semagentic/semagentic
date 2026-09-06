@@ -16,7 +16,6 @@ the package around it, so that copy is a file rather than a dependency.
 
 from __future__ import annotations
 
-import os
 from fnmatch import fnmatch
 from typing import Iterable, List
 
@@ -58,22 +57,10 @@ def host_allowed(host: str, allowlist: Iterable[str] | None) -> bool:
     return any(host_matches(host, entry) for entry in entries)
 
 
-# The install-wide allowlist enforced by the managed egress proxy. If an org
-# proxy is configured instead, its own policy is authoritative and this value is
-# not installed anywhere.
-ALLOWLIST_ENV = "EGRESS_PROXY_ALLOWLIST"
-
-
-def install_allowlist() -> List[str]:
-    """The user-configured additions to the managed proxy allowlist.
-
-    Under an org proxy this value is not used for enforcement; the supplied
-    proxy's policy owns the allowlist.
-    """
-    raw = os.environ.get(ALLOWLIST_ENV, "")
-    return [entry.strip().lower() for entry in raw.split(",") if entry.strip()]
-
-
 def effective_allowlist(entries: Iterable[str] | None = None) -> List[str]:
-    """The managed proxy policy: Semagentic's hosts plus user additions."""
+    """The managed proxy's policy: semagentic's own hosts plus ``entries``.
+
+    Under an org proxy this is not used for enforcement. That proxy's own policy
+    decides what a node may reach.
+    """
     return list(dict.fromkeys([*KNOWN_EGRESS_HOSTS, *(entries or ())]))

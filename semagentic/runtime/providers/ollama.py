@@ -13,9 +13,9 @@ object (not a string).
 from __future__ import annotations
 
 import json
-import os
 from typing import Iterator, List
 
+from ...constants import OLLAMA_BASE_URL
 from ..types import (
     Message,
     Role,
@@ -47,12 +47,10 @@ _requester = HttpRequester()
 
 class OllamaProvider(Provider):
     kind = ProviderKind.OLLAMA
-    DEFAULT_BASE_URL = "http://localhost:11434"
+    DEFAULT_BASE_URL = OLLAMA_BASE_URL
 
     def __init__(self, base_url: str | None = None):
-        self.base_url = (
-            base_url or os.environ.get("OLLAMA_BASE_URL") or self.DEFAULT_BASE_URL
-        ).rstrip("/")
+        self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
 

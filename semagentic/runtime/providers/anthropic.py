@@ -11,9 +11,9 @@ enables ``thinking`` and the stream's ``thinking_delta`` frames surface as
 from __future__ import annotations
 
 import json
-import os
 from typing import Iterator, List
 
+from ...constants import ANTHROPIC_BASE_URL
 from ..errors import EigenError, ProviderError
 from ..types import (
     Image,
@@ -41,7 +41,7 @@ from . import (
 from .requester import HttpRequester
 
 API_VERSION = "2023-06-01"
-DEFAULT_BASE_URL = "https://api.anthropic.com"
+DEFAULT_BASE_URL = ANTHROPIC_BASE_URL
 
 _requester = HttpRequester()
 
@@ -53,7 +53,7 @@ class AnthropicProvider(Provider):
         # Keep provider startup side-effect free: resolve secrets lazily
         # only when an authenticated Anthropic request is executed.
         self.api_key: str | None = None
-        self.base_url = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
 

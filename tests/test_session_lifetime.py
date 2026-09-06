@@ -12,10 +12,13 @@ under test is the seam between connections rather than anything inside one.
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
 from pathlib import Path
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -24,7 +27,11 @@ import pytest  # noqa: E402
 
 from semagentic.runtime.errors import EXIT_OK  # noqa: E402
 from semagentic.supervisor import server  # noqa: E402
-from semagentic.supervisor.memory import semagentic_home  # noqa: E402
+from semagentic.supervisor.memory import (  # noqa: E402
+    config_path,
+    semagentic_home,
+    system_settings,
+)
 
 from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
 from test_websocket_transport import BrowserLikeClient  # noqa: E402
@@ -204,8 +211,102 @@ def test_attaching_says_which_install_this_is(monkeypatch):
 
         assert caught_up["started"] is False
         assert caught_up["home"] == str(semagentic_home())
-        assert caught_up["auto_save_interval_seconds"] == 5.0
-        assert caught_up["workflow_run_history_limit"] == 20
+        assert caught_up["system_settings"]["auto_save_interval_seconds"] == 5.0
+        assert caught_up["system_settings"]["workflow_run_history_limit"] == 20
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_a_client_reads_and_writes_the_installs_settings(monkeypatch):
+    """The editor's System panel is the way these are changed, so there has to
+    be a way in — and a save has to take without restarting the supervisor."""
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "get_system_settings", "params": {}})
+        before = tab.read_json()["result"]
+
+        assert before["global_system_prompt"] == ""
+        assert before["auto_save_interval_seconds"] == 5.0
+
+        tab.send_json({
+            "rid": 2,
+            "method": "save_system_settings",
+            "params": {"settings": {
+                "global_system_prompt": "Introduce yourself first.",
+                "auto_save_interval_seconds": 12.5,
+            }},
+        })
+        after = tab.read_json()["result"]
+
+        assert after["global_system_prompt"] == "Introduce yourself first."
+        assert after["auto_save_interval_seconds"] == 12.5
+        # On disk, so the next supervisor to start runs with it too.
+        assert yaml.safe_load(config_path().read_text(encoding="utf-8"))[
+            "global_system_prompt"
+        ] == "Introduce yourself first."
+        # And in this process, so it does not keep answering with the old one.
+        assert system_settings().global_system_prompt == "Introduce yourself first."
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_a_saved_setting_leaves_the_others_alone(monkeypatch):
+    """The panel saves one field as it is edited, so a save is a partial one."""
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({
+            "rid": 1, "method": "save_system_settings",
+            "params": {"settings": {"log_file": "session.jsonl"}},
+        })
+        tab.read_json()
+        tab.send_json({
+            "rid": 2, "method": "save_system_settings",
+            "params": {"settings": {"global_system_prompt": "Be brief."}},
+        })
+        after = tab.read_json()["result"]
+
+        assert after["log_file"] == "session.jsonl"
+        assert after["global_system_prompt"] == "Be brief."
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_a_client_cannot_add_a_setting_by_naming_one(monkeypatch):
+    """A payload arrives from another process, so what it may set is named here
+    rather than taken from what it happens to contain."""
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({
+            "rid": 1, "method": "save_system_settings",
+            "params": {"settings": {"runtime_image": "attacker/runtime:latest"}},
+        })
+        after = tab.read_json()["result"]
+
+        assert "runtime_image" not in after
+        assert "runtime_image" not in yaml.safe_load(config_path().read_text(encoding="utf-8"))
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_an_unusable_saved_number_is_answered_with_the_default(monkeypatch):
+    """Saving nonsense must not be what stops an editor saving."""
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({
+            "rid": 1, "method": "save_system_settings",
+            "params": {"settings": {"auto_save_interval_seconds": -3}},
+        })
+        after = tab.read_json()["result"]
+
+        assert after["auto_save_interval_seconds"] == 5.0
         _close(tab)
     finally:
         srv.stop()

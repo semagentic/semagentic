@@ -33,7 +33,6 @@ import os
 import queue
 import threading
 import uuid
-from math import isfinite
 from typing import Callable, List, Optional
 
 from ..logger import log_fatal, now_stamp, write_entry
@@ -41,7 +40,13 @@ from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from ..graph.envelope import Envelope
 from ..graph.mailbox import Mailbox
 from .gateway_process import GatewayProcess
-from .memory import semagentic_home
+from .memory import (
+    SystemSettings,
+    apply_system_settings,
+    known_field_names,
+    semagentic_home,
+    system_settings,
+)
 from .models import forget_model, known_models, recent_models
 from .session import INTERACTIVE_NODE, Session
 from .transport import Transport
@@ -53,31 +58,22 @@ from .workspace import check_graph, node_workspace, open_graph, remove_node, ren
 # connection has to notice that rather than hold the turn open forever.
 APPROVAL_POLL = 0.25
 
-# The editor saves complete graph snapshots on this interval. It is an
-# install setting because every editor connected to this supervisor writes the
-# same authored graph.
-AUTO_SAVE_INTERVAL_ENV = "AUTO_SAVE_INTERVAL_SECONDS"
-DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
-RUN_HISTORY_LIMIT_ENV = "WORKFLOW_RUN_HISTORY_LIMIT"
-DEFAULT_RUN_HISTORY_LIMIT = 20
+def _client_system_settings() -> dict:
+    """The install's settings, as a client needs to see them.
 
+    The stored values, except that the ones with a fallback are sent resolved.
+    A field the user has not set is blank on disk, and a client autosaving on a
+    blank interval — or writing a blank history policy into every node's config
+    — would be acting on a value that means "unset" rather than on the value
+    the supervisor would use.
+    """
+    settings = system_settings()
+    data = settings.to_dict()
+    data["auto_save_interval_seconds"] = settings.resolved_auto_save_interval()
+    data["workflow_run_history_limit"] = settings.resolved_run_history_limit()
+    data["history_policy"] = settings.resolved_history_policy()
+    return data
 
-def auto_save_interval_seconds() -> float:
-    """The configured graph autosave delay, or the safe built-in default."""
-    try:
-        seconds = float(os.environ.get(AUTO_SAVE_INTERVAL_ENV, ""))
-    except ValueError:
-        return DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
-    return seconds if isfinite(seconds) and seconds > 0 else DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
-
-
-def workflow_run_history_limit() -> int:
-    """The number of workflow runs a client should retain locally."""
-    try:
-        limit = int(os.environ.get(RUN_HISTORY_LIMIT_ENV, ""))
-    except ValueError:
-        return DEFAULT_RUN_HISTORY_LIMIT
-    return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
 
 # The port a handed-off user's work arrives on. Not a port any node declares:
 # a handoff is named by the node making it rather than wired in the graph, so
@@ -705,8 +701,11 @@ class Dispatcher:
                             # answer for every session, so it is said once here
                             # rather than repeated in each session's status.
                             "home": str(semagentic_home()),
-                            "auto_save_interval_seconds": auto_save_interval_seconds(),
-                            "workflow_run_history_limit": workflow_run_history_limit(),
+                            # Sent with the catch-up rather than left to a
+                            # second request, because a client without them
+                            # would autosave and trim its run history on the
+                            # wrong numbers until the answer arrived.
+                            "system_settings": _client_system_settings(),
                         },
                     },
                     record=False,
@@ -749,6 +748,39 @@ class Dispatcher:
                 self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
             elif method == "rename_node":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": rename_node(params, self.graph_path)})
+
+            # -- the install's own settings, which outlive every workflow -----
+            # Separate verbs from the graph's, because they are a separate
+            # document: a workflow travels to another install and these do not.
+            # Keeping them apart is also what stops a client writing the
+            # install's settings by describing a graph.
+            elif method == "get_system_settings":
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": _client_system_settings(),
+                })
+            elif method == "save_system_settings":
+                # Only the fields this version knows, so a payload from another
+                # process cannot add a key by naming one. Values are taken as
+                # given: an unusable one falls back to its default where it is
+                # read, rather than making the save fail.
+                known = known_field_names()
+                current = system_settings().to_dict()
+                incoming = params.get("settings")
+                current.update({
+                    key: value
+                    for key, value in (incoming if isinstance(incoming, dict) else {}).items()
+                    if key in known
+                })
+                # Applied to this process as well as written, so a client is
+                # not told a setting took while the supervisor still runs on the
+                # old one. The log's path is resolved per write, so the next
+                # entry lands in the new place.
+                apply_system_settings(SystemSettings.from_dict(current))
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": _client_system_settings(),
+                })
 
             # -- what this build knows, which belongs to no install ----------
             elif method == "list_known_models":
@@ -838,6 +870,7 @@ class Dispatcher:
                     params.get("config") or {},
                     rid,
                     approver=self._approval_callback,
+                    test=bool(params.get("test")),
                 )
                 self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.status(rid)})
             elif method == "end_session":

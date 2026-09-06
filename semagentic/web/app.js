@@ -518,6 +518,10 @@ const session = {
   // Where the supervisor keeps its files, as `attach` reported it. The same
   // answer for every session, so it is asked for once and not per session.
   home: "",
+  // What the supervisor said this install runs with. Held here rather than
+  // read by the panel that shows it, because the autosave timer and the history
+  // cap are set from it as soon as this page attaches, before any panel exists.
+  systemSettings: {},
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
@@ -534,6 +538,36 @@ const chat = { msgs: null, input: null, send: null, generation: 0 };
 /** Where this supervisor keeps its files. Read by the Settings panel. */
 function installHome() {
   return session.home || "";
+}
+
+/** What this install runs with. Read by the System settings panel. */
+function systemSettings() {
+  return session.systemSettings || {};
+}
+
+/** Save what changed, and run with what comes back.
+ *
+ * One field at a time, as it is edited. The supervisor answers with all of the
+ * settings as they stand after the write, so a value it adjusted — an unusable
+ * interval falling back to its default — reaches this page rather than leaving
+ * the two disagreeing.
+ */
+async function saveSystemSettings(changed) {
+  if (!session.conn) return;
+  try {
+    const saved = await session.conn.request("save_system_settings", { settings: changed });
+    applySystemSettings(saved);
+    render();
+  } catch (e) {
+    saveState("bad", String(e.message || e));
+  }
+}
+
+/** Take the supervisor's settings, and everything on this page that follows them. */
+function applySystemSettings(settings) {
+  session.systemSettings = settings || {};
+  configureAutoSave(session.systemSettings.auto_save_interval_seconds);
+  configureRunHistoryLimit(session.systemSettings.workflow_run_history_limit);
 }
 
 /** The status the supervisor last reported. Read by the Settings panel. */
@@ -741,8 +775,7 @@ async function enterApp() {
     setState("working", "attaching");
     const caughtUp = await conn.request("attach", { after: 0 });
     session.home = caughtUp.home || "";
-    configureAutoSave(caughtUp.auto_save_interval_seconds);
-    configureRunHistoryLimit(caughtUp.workflow_run_history_limit);
+    applySystemSettings(caughtUp.system_settings);
     if (caughtUp.workflow_run_id) {
       session.runs = session.runs.filter(
         (cached) => cached.kind !== "workflow" || cached.runId !== caughtUp.workflow_run_id
@@ -1285,14 +1318,6 @@ function renderTestTab(task) {
 }
 
 function renderTestSetup(task, content) {
-  const inputs = task.inputs.map(
-    (port) =>
-      '<div style="margin-bottom:8px"><div class="io-label"><b>' + esc(port.name) + "</b>" +
-      "<span>" + (port.required ? "required" : "optional") + "</span></div>" +
-      '<textarea class="test-input" spellcheck="false" ' +
-      'placeholder="Paste or type what arrives on this port…"></textarea></div>'
-  ).join("");
-
   // The one thing that really makes this button do nothing. An empty system
   // prompt is refused too, by the supervisor — but it is refused with a
   // sentence saying so, which is a better answer than a button greyed out for
@@ -1305,9 +1330,6 @@ function renderTestSetup(task, content) {
     (task.authored
       ? 'Starts a chat session to test the agent in <span style="font-family:var(--font-mono)">workflow.yaml</span>, the chat history will not be preserved. '
       : 'This node is already in your graph, so nothing here is written over it. ') + "</div>" +
-    (task.inputs.length
-      ? '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Mock inputs</div>" + inputs
-      : "") +
     '<button class="chat-btn" id="startTestBtn"' + (blocked ? ' disabled title="' + esc(blocked) + '"' : "") + ">" +
     icon("message-chatbot") + " Chat</button>" +
     (blocked ? '<div class="empty" style="margin-top:8px">' + esc(blocked) + "</div>" : "") +
@@ -1544,6 +1566,14 @@ async function resetWorkspace() {
     // and saving from here writes the workflow out fresh.
     graphIntoWorkflow({});
     workflow.recentModels = [];
+    // The settings file went with the rest of the install. Asked for again
+    // rather than assumed back to the defaults, because the supervisor is what
+    // knows the values it is now running with.
+    try {
+      applySystemSettings(await session.conn.request("get_system_settings", {}));
+    } catch (e) {
+      // A reset that succeeded is not undone by a settings read that did not.
+    }
     render();
     // The folder is named on the panel the button is on, so the line that
     // reports the click says what happened rather than repeating the path.
@@ -1651,6 +1681,7 @@ async function startTest(task) {
     setState("working", "starting " + task.node);
     session.status = await session.conn.request("start_session", {
       node: task.node,
+      test: true,
       // Only what belongs to the run. The model, its limits and the tools are
       // the node's own and were just written into its spec, so sending them
       // here as well would be a second, session-wide copy that the next task's
@@ -1660,13 +1691,6 @@ async function startTest(task) {
     await refreshRecentModels(session.conn);
     session.node = task.node;
     session.replay = null;
-    session.runs.unshift({
-      node: task.node,
-      model: session.status.model,
-      ok: true,
-      when: new Date().toLocaleTimeString(),
-    });
-    persistRunHistory();
     setState("live", "session live");
     renderDetail();
     say(
@@ -1675,13 +1699,6 @@ async function startTest(task) {
       "system"
     );
   } catch (e) {
-    session.runs.unshift({
-      node: task.node,
-      model: task.agent.model,
-      ok: false,
-      when: new Date().toLocaleTimeString(),
-    });
-    persistRunHistory();
     setState("error", "could not start");
     renderDetail();
     testProblem(String(e.message || e));

@@ -38,14 +38,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
+from ..constants import EGRESS_PROXY_IMAGE
+from ..egress import effective_allowlist
 from ..home import semagentic_home
 from ..runtime.errors import EigenError
+from ..system_settings import system_settings
 from .launcher import SESSION_LABEL, container_cli, no_docker
 
-PROXY_URL_ENV = "EGRESS_PROXY_URL"
-PROXY_IMAGE_ENV = "EGRESS_PROXY_IMAGE"
-
-DEFAULT_IMAGE = "semagentic/proxy:dev"
+DEFAULT_IMAGE = EGRESS_PROXY_IMAGE
 
 # The proxy's own names. Fixed rather than per-run: one proxy serves every
 # session, and a name the next supervisor can find is what lets it adopt or
@@ -91,6 +91,21 @@ def log_dir() -> Path:
     return semagentic_home() / "logs" / "proxy"
 
 
+def apply_workflow_allowlist(proxy: Optional["EgressProxy"], settings) -> None:
+    """Set the managed proxy's policy to what the workflow about to run declares.
+
+    One proxy serves the whole install, so this is install-wide policy set per
+    run. Two workflows running at once leave the later one's allowlist standing
+    for both.
+
+    Under an org proxy this does nothing: that proxy decides what a node may
+    reach, and a workflow's list is not enforced anywhere.
+    """
+    if proxy is None or not proxy.managed:
+        return
+    proxy.set_allowlist(effective_allowlist(settings.egress_allowlist if settings else ()))
+
+
 def session_network(session_id: str) -> str:
     return "semagentic-s-" + (_UNSAFE.sub("-", session_id)[:48] or "session")
 
@@ -105,10 +120,12 @@ class EgressProxy:
         url: Optional[str] = None,
     ):
         self.docker = docker or container_cli()
-        self.image = image or os.environ.get(PROXY_IMAGE_ENV, DEFAULT_IMAGE)
+        self.image = image or DEFAULT_IMAGE
         # An address this install did not start. Its presence is the whole of
         # the decision: everything below is skipped.
-        self.url = (url if url is not None else os.environ.get(PROXY_URL_ENV, "")).strip()
+        self.url = (
+            url if url is not None else system_settings().resolved_egress_proxy_url()
+        ).strip()
         # What the running squid was configured against. A gateway that has
         # restarted is listening on another port, and a proxy still holding an
         # ACL for the old one refuses every tunnel — which presents as every

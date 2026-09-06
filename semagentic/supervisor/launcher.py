@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import List, Optional, Tuple
 
 from ..config import AgentConfig
+from ..constants import AGENT_RUNTIME_IMAGE, CONTAINER_CLI
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
@@ -26,17 +27,13 @@ _WORKSPACE = "/workspace"
 # container; until then this is the local equivalent.
 _HOST_ALIAS = "host.docker.internal"
 
-_DEFAULT_IMAGE = "semagentic/runtime:dev"
+_DEFAULT_IMAGE = AGENT_RUNTIME_IMAGE
 
 # What marks a container or a network as this session's, so a supervisor that
 # crashed can find what it orphaned and remove it on the next start (§3.6).
 # Shared with the egress proxy, which labels a session's network with it.
 SESSION_LABEL = "semagentic.session"
 
-# The dev override: bind a working tree over the source baked into the image so
-# a runtime edit is testable without a rebuild. Named here so the settings
-# layer can recognize it and clear it when no file asks for it.
-RUNTIME_SOURCE_ENV = "DEBUG_AGENT_RUNTIME_SOURCE"
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -95,8 +92,8 @@ def _container_name(session_id: str) -> str:
 
 
 def container_cli() -> str:
-    """The container command this install drives, ``docker`` unless told otherwise."""
-    return os.environ.get("CONTAINER_CLI", "docker")
+    """The container command this install drives."""
+    return CONTAINER_CLI
 
 
 def no_docker(docker: str) -> EigenError:
@@ -132,9 +129,12 @@ class ContainerLauncher(Launcher):
         docker: Optional[str] = None,
         source: Optional[str] = None,
     ):
-        self.image = image or os.environ.get("AGENT_RUNTIME_IMAGE", _DEFAULT_IMAGE)
+        self.image = image or _DEFAULT_IMAGE
         self.docker = docker or container_cli()
-        self.source = source if source is not None else os.environ.get(RUNTIME_SOURCE_ENV)
+        # A working tree bound over the source baked into the image, so a
+        # runtime edit is testable without a rebuild. Passed by a caller doing
+        # that; there is no install setting for it.
+        self.source = source
         self._name: Optional[str] = None
 
     # -- what the runtime is told ------------------------------------------

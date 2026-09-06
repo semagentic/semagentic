@@ -34,16 +34,16 @@ import sys
 import threading
 from typing import Any, Callable, Optional
 
-from .home import semagentic_home
+from .constants import DEFAULT_LOG_OUTPUT_TYPE, LOG_OUTPUT_FILE, LOG_OUTPUT_NONE
 
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 _STATUS_SEND = "send"
 _STATUS_RECEIVE = "receive"
 _STATUS_FATAL = "fatal"
 _STATUSES = {_STATUS_SEND, _STATUS_RECEIVE, _STATUS_FATAL}
-_OUTPUT_FILE = "file"
+_OUTPUT_FILE = LOG_OUTPUT_FILE
 _OUTPUT_STREAM = "stream"
-_OUTPUT_NONE = "none"
+_OUTPUT_NONE = LOG_OUTPUT_NONE
 
 
 def _now_utc() -> str:
@@ -94,36 +94,22 @@ def _to_pacific(s: str) -> datetime:
 _FILE_LOCK = threading.Lock()
 
 
-# Where the log goes, in two parts: the directory and the file in it. Two
-# variables rather than one path, so moving the log somewhere else and naming it
-# something else are separate decisions — a second install writing beside the
-# first needs only the name.
-LOG_DIR_ENV = "LOG_PATH"
-LOG_FILE_ENV = "LOG_FILE"
-_LOG_DIR = "logs"
-_DEFAULT_LOG_FILE = "log.jsonl"
-
-
-def _default_log_dir() -> Path:
-    """``<install>/logs``, so the log sits with everything else this install keeps.
-
-    Not the directory the process was started in: the supervisor writes the log
-    and can be started from anywhere — under a service manager, from a shell in
-    any folder — and a log that lands wherever that happened to be is a log
-    nobody can find twice.
-    """
-    return semagentic_home() / _LOG_DIR
-
-
 def process_log_path() -> Path:
-    directory = os.environ.get(LOG_DIR_ENV, "").strip()
-    name = os.environ.get(LOG_FILE_ENV, "").strip()
-    # ``Path(name).name`` because this is a file name and not a path: a value
-    # with a directory in it — or an absolute one — would otherwise decide where
-    # the log goes, which is the other variable's business.
-    path = (Path(directory) if directory else _default_log_dir()) / (
-        Path(name).name if name else _DEFAULT_LOG_FILE
-    )
+    """Where this process would write, if it is the one that writes.
+
+    The directory and the file name are two settings rather than one path, so
+    moving the log somewhere else and naming it something else are separate
+    decisions: a second install writing beside the first needs only the name.
+
+    :mod:`semagentic.system_settings` is imported here rather than at the top of
+    the file. This module runs in the sandboxed runtime, which streams its
+    entries to the supervisor and never asks where a file goes, so the install's
+    settings stay out of the sandbox image (architecture §1.2).
+    """
+    from .system_settings import system_settings
+
+    settings = system_settings()
+    path = settings.resolved_log_dir() / settings.resolved_log_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -136,9 +122,28 @@ def process_log_path() -> Path:
 # its child processes to force their output to be on a certain channel e.g.
 # both the gateway and the agent processes would set it to "stream" so that
 # the logging messages are sent to the supervisor via stderr. On the other
-# hand, the supervisor process must not use this option, but instead use the
-# LOG_OUTPUT_TYPE environment variable to determine where to write the log entries.
+# hand, the supervisor process must not use this option, but instead writes
+# wherever ``_OUTPUT_TYPE`` says.
 _FORCED_OUTPUT: Optional[str] = None
+
+# Whether the supervisor writes the log file at all. Compiled in rather than
+# configured: it decides whether there is a record of a run to read afterwards,
+# which is not something a run should be able to turn off for itself.
+# :func:`set_output_type` moves it for one process, which is how a test that
+# reads the log declares it wants one.
+_OUTPUT_TYPE: str = DEFAULT_LOG_OUTPUT_TYPE
+
+
+def set_output_type(output_type: Optional[str]) -> None:
+    """Point this process's log output at ``file`` or ``none``.
+
+    Anything unrecognised — ``None`` included — restores the compiled default
+    rather than failing, since a bad value here must not be the reason a
+    session cannot start.
+    """
+    global _OUTPUT_TYPE
+    chosen = str(output_type or "").strip().lower()
+    _OUTPUT_TYPE = chosen if chosen in {_OUTPUT_FILE, _OUTPUT_NONE} else DEFAULT_LOG_OUTPUT_TYPE
 
 
 def force_stream_output() -> None:
@@ -157,16 +162,11 @@ def _output_type() -> str:
     ``file`` writes ``logs/log.jsonl``; ``none`` writes nothing. ``none`` does
     not stop entries being made or carried — children still stream to the
     supervisor and the client still sends — it only stops the supervisor
-    producing anything the user can read. Anything unrecognised falls back to
-    the default rather than failing, since a bad value here must not be the
-    reason a session cannot start.
+    producing anything the user can read.
     """
     if _FORCED_OUTPUT is not None:
         return _FORCED_OUTPUT
-    raw = os.environ.get("LOG_OUTPUT_TYPE", _OUTPUT_FILE).strip().lower()
-    if raw in {_OUTPUT_FILE, _OUTPUT_NONE}:
-        return raw
-    return _OUTPUT_FILE
+    return _OUTPUT_TYPE
 
 
 # Where this process's entries go instead of its own output, if anywhere.

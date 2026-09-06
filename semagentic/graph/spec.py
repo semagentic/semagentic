@@ -695,7 +695,7 @@ def delete_node(
     either end — an edge to a node that is gone is not an edge, and leaving one
     behind would make the next ``load_graph`` report a fault nobody caused.
 
-    **The workspace is left.** ``workspace/<name>/`` is what the node *did* —
+    **The workspace is left.** ``mount/<name>/`` is what the node *did* —
     files it wrote, a repository it cloned — rather than what it was, and this
     package does not know where it is (:mod:`semagentic.supervisor.workspace`
     resolves that). Removing a node's definition is not a reason to delete its

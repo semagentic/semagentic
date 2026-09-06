@@ -5,7 +5,8 @@ documents one of these paths should agree with it, and a change to the shape of
 the tree belongs here first.
 
 ```
-~/.semagentic/                  the install. Moved by SEMAGENTIC_HOME.
+~/.semagentic/                  the install. Moved by the supervisor's --home
+                                flag.
                                 The supervisor's, in full: it is not sandboxed
                                 and reads and writes all of this directly. No
                                 sandbox is ever given this level.
@@ -28,12 +29,13 @@ the tree belongs here first.
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
 
-    memory/supervisor.json      The install's own settings — runtime image,
-                                workspace root, proxy allowlist, log
-                                destination. Not a node's config: these describe
-                                the machine, not any agent on it.
+    system/settings.yaml        The install's own settings: global prompt,
+                                history policy, egress proxy URL, log
+                                destination, autosave interval, and run-history
+                                limit. Not a node's config: these describe the
+                                machine, not any agent on it.
 
-    memory/models.json          NOTICED, not authored. The model ids this
+    system/last_models.json     NOTICED, not authored. The model ids this
                                 install has been asked to run, most recent
                                 first, so a client can offer the ids it could
                                 not have been built knowing. Nothing reads it to
@@ -41,19 +43,18 @@ the tree belongs here first.
 
     logs/log.jsonl              The one log, written by the supervisor alone.
                                 Every other process streams its entries to it.
-                                Moved by LOG_PATH, renamed by LOG_FILE, and
-                                turned off by LOG_OUTPUT_TYPE=none.
+                                Moved or renamed by system/settings.yaml, and
+                                turned off in process by LOG_OUTPUT_TYPE=none.
 
-    workspace/                  One folder per node, created on that node's first
-                                run and never deleted. Moved by
-                                AGENT_WORKSPACE_ROOT.
+    mount/                      One host-side mount point per node, created on
+                                that node's first run and never deleted.
 
         <name>/                 <<< THE MOUNT. This folder, and nothing else in
                                 this tree, is bind-mounted into node <name>'s
                                 sandbox, where it appears as /workspace. A node
                                 cannot see the install above it, cannot read
                                 workflow.yaml, and cannot reach another
-                                node's workspace.
+                                node's mount point.
 
             spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
                                 node.json and prompt.md — the same pair as the
@@ -81,7 +82,7 @@ the tree belongs here first.
                                 keep. Nothing here is read by the system.
 ```
 
-**Who owns which half.** This module owns everything below `workspace/<name>/`
+**Who owns which half.** This module owns everything below `mount/<name>/`
 and is handed the path to it. Turning `~/.semagentic` into paths is
 :mod:`semagentic.supervisor.workspace`, because deciding what a node can reach
 is the supervisor's job and never the sandbox's — nothing importable from a
@@ -95,22 +96,22 @@ file at the same moment. ``state/`` and the working area are left alone, which
 is the whole difference between them.
 
 **One mount, so parts of this are a layout rather than a boundary.** Everything
-under ``workspace/<name>/`` is inside the single bind mount and therefore
+under ``mount/<name>/`` is inside the single bind mount and therefore
 visible to the node, including ``spec/``. ``WorkspacePath`` refuses file-tool
 writes into ``spec/``, but ``Bash`` is not path-guarded, so a determined node
-can write anywhere under its own workspace. Two things make that acceptable
+can write anywhere under its own mount point. Two things make that acceptable
 rather than a hole:
 
 * **Nothing there is a secret.** A node's spec and prompt are its own, and it is
-  about to be given the prompt anyway. No credential is ever written into a
-  workspace.
+    about to be given the prompt anyway. No credential is ever written into a
+    mount point.
 * **Nothing there is authoritative.** The node snapshot in ``spec/`` is a copy;
     the authored workflow lives outside every workspace and is copied in again
     before every run, so a node that rewrites its copy has changed nothing about
     the next one. The same is true of its inbox: what arrives next is whatever
     the supervisor delivers after clearing it.
 
-What a node genuinely cannot do is reach *another* node's workspace, which is a
+What a node genuinely cannot do is reach *another* node's mount point, which is a
 different mount it was never given. Holding ``spec/`` and ``inbox/`` read-only
 against ``Bash`` too would take a second bind mount, mounted read-only.
 
@@ -134,6 +135,7 @@ from .workflow_settings import WorkflowSettings
 
 NODE_FILE = "node.json"
 PROMPT_FILE = "prompt.md"
+GLOBAL_PROMPT_FILE = "global_prompt.md"
 WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
@@ -150,6 +152,10 @@ def node_file(workspace: Path) -> Path:
 
 def prompt_file(workspace: Path) -> Path:
     return spec_dir(workspace) / PROMPT_FILE
+
+
+def global_prompt_file(workspace: Path) -> Path:
+    return spec_dir(workspace) / GLOBAL_PROMPT_FILE
 
 
 def workflow_settings_file(workspace: Path) -> Path:
@@ -171,7 +177,10 @@ def state_dir(workspace: Path) -> Path:
 
 
 def prepare_workspace(
-    workspace: Path, spec: NodeSpec, settings: Optional[WorkflowSettings] = None
+    workspace: Path,
+    spec: NodeSpec,
+    settings: Optional[WorkflowSettings] = None,
+    global_prompt: str = "",
 ) -> Path:
     """Make the workspace ready for one run of ``spec``, and return it.
 
@@ -180,7 +189,11 @@ def prepare_workspace(
     directory the daemon finds missing it creates as root, leaving the node a
     workspace it cannot write in.
 
-    ``settings`` is the graph-wide configuration this node may read at runtime.
+    ``settings`` is the graph-wide configuration this node may read at runtime,
+    and ``global_prompt`` the install's own instructions for every node. Both
+    are copied in rather than looked up at runtime, for the same reason the
+    node's prompt is: the runtime may be in a container, which can reach neither
+    the workflow document nor the install's settings file.
     """
     workspace = Path(workspace)
     try:
@@ -199,6 +212,7 @@ def prepare_workspace(
             json.dumps(spec.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
+        global_prompt_file(workspace).write_text(global_prompt or "", encoding="utf-8")
         workflow_settings_file(workspace).write_text(
             json.dumps((settings or WorkflowSettings()).to_dict(), indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
@@ -238,6 +252,18 @@ def read_node_spec(workspace: Path) -> NodeSpec:
     spec = NodeSpec.from_dict(str(data.get("name") or Path(workspace).name), data)
     spec.prompt = read_prompt(workspace)
     return spec
+
+
+def read_global_prompt(workspace: Path) -> str:
+    """The install's instructions for every node, as copied into this workspace.
+
+    A workspace with no such file reads as no instructions rather than as an
+    error, so a node prepared without one still runs.
+    """
+    try:
+        return global_prompt_file(workspace).read_text(encoding="utf-8")
+    except OSError:
+        return ""
 
 
 def read_workflow_settings(workspace: Path) -> WorkflowSettings:

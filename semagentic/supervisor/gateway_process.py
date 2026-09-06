@@ -16,13 +16,12 @@ exist, so anything able to ask for one could issue itself a grant.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import threading
 from typing import List, Optional, Set, Tuple
 
-from ..gateway.bind import DEFAULT_BIND_HOST, GATEWAY_BIND_ENV
+from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
 
 from ..logger import log_message
 from ..runtime.errors import FatalError, GatewayClientError
@@ -103,15 +102,17 @@ class GatewayProcess:
 
         ``bind_host`` comes from the backend, which is the only thing that
         knows whether the runtime will be connecting from inside a container.
-        It is passed in the environment rather than appended to the command
-        line so that a caller who supplied its own command still receives it.
+        It is appended to the command rather than put in the environment: a
+        variable a shell could also set would let something outside this
+        install decide who can reach the gateway, and the worker could not tell
+        the two apart. A caller who supplied its own command receives the flag
+        the same way.
         """
         if self.is_running():
             return
         try:
             self._proc = subprocess.Popen(
-                self.command,
-                env={**os.environ, GATEWAY_BIND_ENV: bind_host},
+                self.command + bind_host_argv(bind_host),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 # Captured rather than inherited: this is the gateway's log

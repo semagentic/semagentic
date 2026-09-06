@@ -18,6 +18,7 @@ user runs starts a supervisor this way.
 
 from __future__ import annotations
 
+import argparse
 import socket
 import sys
 from pathlib import Path
@@ -26,14 +27,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.supervisor import Supervisor  # noqa: E402
 from semagentic.supervisor.backends import build_backend  # noqa: E402
-from semagentic.supervisor.memory import apply_settings_to_environment  # noqa: E402
+from semagentic.supervisor.memory import load_system_settings, set_home  # noqa: E402
 from semagentic.supervisor.transport import ServerSideRemoteTransport  # noqa: E402
 
 
 def main() -> int:
-    # As a supervisor does before anything else, so this child composes its
-    # settings from the install's files the way the real one would.
-    apply_settings_to_environment()
+    parser = argparse.ArgumentParser(prog="serve_one_client")
+    # The install to run against. Passed on the command line because that is
+    # the only way in: the home locates the settings file, so nothing a shell
+    # sets can choose it, and a child of the suite runs against the suite's
+    # temporary install rather than the developer's own.
+    parser.add_argument("--home", metavar="DIR", default=None)
+    parser.add_argument("--log-output-type", metavar="TYPE", default=None)
+    args = parser.parse_args()
+
+    # In the order a supervisor does it: the home says where the settings file
+    # is, and the settings say where the log goes.
+    if args.home:
+        set_home(args.home)
+    load_system_settings()
+    if args.log_output_type:
+        from semagentic.logger import set_output_type
+
+        set_output_type(args.log_output_type)
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))

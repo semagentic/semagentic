@@ -25,11 +25,12 @@ so editing the copy achieves nothing.
 
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 from typing import Optional
 
+from ..constants import WORKSPACE_DIR
+from ..system_settings import system_settings
 from ..graph.layout import prepare_workspace
 from ..graph.spec import (
     GraphSpec,
@@ -41,17 +42,12 @@ from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
 from .memory import semagentic_home
 
-WORKSPACE_ROOT_ENV = "AGENT_WORKSPACE_ROOT"
-
 WORKFLOW_FILE = "workflow.yaml"
 
 
 def workspace_root() -> Path:
     """The folder the per-node workspaces sit under."""
-    override = os.environ.get(WORKSPACE_ROOT_ENV)
-    if override:
-        return Path(override).expanduser()
-    return semagentic_home() / "workspace"
+    return semagentic_home() / WORKSPACE_DIR
 
 
 def node_workspace(name: str) -> Path:
@@ -208,7 +204,7 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     because a client holding half a graph must not delete the other half.
     Removing a node is therefore something a client asks for by name.
 
-    Its workspace is reported rather than deleted. ``workspace/<name>/`` is what
+    Its workspace is reported rather than deleted. ``mount/<name>/`` is what
     the node did rather than what it was, and this is the layer that knows where
     it is — so it is named here, and left, so nothing is quietly thrown away
     with the definition.
@@ -245,7 +241,7 @@ def reset_workspace() -> dict:
     """Empty the install: delete everything under ``~/.semagentic``.
 
     Everything, not the authored files alone — the graph and every node's spec
-    and prompt, each node's workspace and what it wrote there, the log, and the
+    and prompt, each node's mount point and what it wrote there, the log, and the
     install's own settings and the ids it noticed. What is left is the folder
     itself, empty, which is the state a machine that has never run this is in.
     A caller that only wants one node gone has :func:`remove_node`.
@@ -254,8 +250,7 @@ def reset_workspace() -> dict:
     where every other path in this module is resolved against, and it may be a
     mount point on the host: deleting it would be a different act from emptying
     it. For the same reason this empties the install folder and not wherever a
-    setting points away from it: a workspace root moved by
-    ``AGENT_WORKSPACE_ROOT`` is somewhere the user chose, and is left.
+    setting points away from it.
 
     Names go back, not paths. What the caller reports is that the install was
     emptied, and the full paths are the ones it was already told at the door.
@@ -288,11 +283,15 @@ def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] 
     runtime started as a plain process needs the folder just as much: it roots
     its file tools there.
 
-    ``settings`` is the graph-wide configuration this node may read.
+    ``settings`` is the graph-wide configuration this node may read. The
+    install's global prompt is copied in beside it, because the runtime may be
+    in a container, which cannot reach the settings file it comes from.
     """
     path = node_workspace(spec.name)
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
-    return prepare_workspace(path, spec, settings)
+    return prepare_workspace(
+        path, spec, settings, global_prompt=system_settings().global_system_prompt
+    )

@@ -608,12 +608,19 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 
 .prop-input:focus { outline: none; border-color: var(--text-accent); }
 .prop-input.mono { font-family: var(--font-mono); font-size: 14px; }
-.prop-input[type="number"] {
+/* A number field is typed into, not stepped through. The browser draws its
+   spinner in its own colours rather than the theme's, so the arrows are hidden
+   and the box matches the text fields beside it. `type="number"` stays, which
+   is what keeps the numeric keyboard and the `min`. */
+.prop-input[type="number"],
+.settings-input[type="number"] {
   appearance: textfield;
   -moz-appearance: textfield;
 }
 .prop-input[type="number"]::-webkit-inner-spin-button,
-.prop-input[type="number"]::-webkit-outer-spin-button {
+.prop-input[type="number"]::-webkit-outer-spin-button,
+.settings-input[type="number"]::-webkit-inner-spin-button,
+.settings-input[type="number"]::-webkit-outer-spin-button {
   margin: 0;
   -webkit-appearance: none;
 }
@@ -863,7 +870,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   user-select: none;
 }
 
-/* -- settings, variables, history ---------------------------------------- */
+/* -- settings and history ------------------------------------------------ */
 
 .panel-card {
   background: var(--surface-1);
@@ -941,6 +948,22 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* What cannot be undone, kept apart from what can. The heading and the red
    outline are the whole of the separation, and both are needed: a card that
    only differed in colour would still read as one more group of settings. */
+/* A heading for a group of settings inside a panel. The same shape as the
+   danger heading below, in the ordinary text colour, so the groups read as
+   peers and only the one that cannot be undone is coloured as a warning. */
+.panel-hdr {
+  margin: 22px 0 8px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.panel-hdr .ic { font-size: 17px; }
+
 .danger-hdr {
   margin: 22px 0 8px;
   font-size: 16px;

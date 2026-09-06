@@ -24,7 +24,7 @@ grant with it and revokes that on the way out, and nothing more.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig
@@ -36,6 +36,7 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
 from .models import remember_model
+from .proxy_process import apply_workflow_allowlist
 from .runner import GraphRunner, mint_session_id, mint_session_token
 from .workspace import (
     node_workspace,
@@ -140,7 +141,9 @@ class Session:
 
     # -- what a client asks of one node's session ---------------------------
 
-    def start_node(self, node: str, overrides: dict, rid: int, approver) -> None:
+    def start_node(
+        self, node: str, overrides: dict, rid: int, approver, test: bool = False
+    ) -> None:
         """Run ``node``, with ``overrides`` on top of what its files say.
 
         Naming nothing asks for a session with no graph behind it, which is a
@@ -151,6 +154,8 @@ class Session:
         graph = read_graph(self.graph_path) if node else None
         settings = graph.settings if graph else WorkflowSettings()
         self._workflow_defaults = graph.defaults if graph else {}
+        if test:
+            spec = replace(spec, inputs=())
         self._start_session(spec, rid, approver, settings)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
@@ -329,6 +334,12 @@ class Session:
         graph = read_graph(params.get("graph") or self.graph_path)
         self._workflow_defaults = graph.defaults
         seeds = _seeds_from(params.get("inputs") or {})
+
+        # Before any node starts, so a node's first tool call is already under
+        # this workflow's policy. Left until later, a node could egress under
+        # the previous run's allowlist and reach a host this workflow does not
+        # name.
+        apply_workflow_allowlist(self.proxy, graph.settings)
 
         if self.backend_factory is None and graph.settings.max_parallel > 1:
             # One backend hosts one session. Without a way to make more, running

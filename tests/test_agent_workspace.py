@@ -135,8 +135,12 @@ def _serve(backend, requests):
     return transport.sent
 
 
-def _start(node: str = "solo", config: dict = None) -> dict:
-    return {"rid": 1, "method": "start_session", "params": {"node": node, "config": config or {}}}
+def _start(node: str = "solo", config: dict = None, test: bool = False) -> dict:
+    return {
+        "rid": 1,
+        "method": "start_session",
+        "params": {"node": node, "config": config or {}, "test": test},
+    }
 
 
 # -- where a node works ----------------------------------------------------
@@ -323,6 +327,16 @@ def test_the_node_is_told_what_it_is_inside_its_own_workspace():
     assert json.loads(node_file(workspace).read_text(encoding="utf-8"))["name"] == "researcher"
 
 
+def test_a_test_session_does_not_carry_graph_inputs_into_its_mount():
+    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+
+    _serve(CapturingBackend(), [_start(node="researcher", test=True)])
+
+    spec = json.loads(node_file(node_workspace("researcher")).read_text(encoding="utf-8"))
+    assert spec["inputs"] == []
+    assert [port["name"] for port in spec["outputs"]] == ["draft"]
+
+
 def test_no_other_nodes_prompt_is_anywhere_in_its_workspace():
     """A node's objective is private to it: one mount, and only its own spec in it."""
     declare_graph(
@@ -405,8 +419,9 @@ def test_the_supervisor_owned_fields_are_named_once():
 
 
 def test_the_workspace_root_is_under_the_users_home(monkeypatch):
-    monkeypatch.delenv("SEMAGENTIC_HOME", raising=False)
-    monkeypatch.delenv("AGENT_WORKSPACE_ROOT", raising=False)
+    from semagentic import home as home_mod
+
+    monkeypatch.setattr(home_mod, "_home", None)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/someone")))
 
-    assert workspace_root() == Path("/home/someone/.semagentic/workspace")
+    assert workspace_root() == Path("/home/someone/.semagentic/mount")
