@@ -5,7 +5,8 @@ documents one of these paths should agree with it, and a change to the shape of
 the tree belongs here first.
 
 ```
-~/.semagentic/                  the install. Moved by SEMAGENTIC_HOME.
+~/.semagentic/                  the install. Moved by the supervisor's --home
+                                flag.
                                 The supervisor's, in full: it is not sandboxed
                                 and reads and writes all of this directly. No
                                 sandbox is ever given this level.
@@ -28,12 +29,13 @@ the tree belongs here first.
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
 
-    memory/supervisor.json      The install's own settings — runtime image,
-                                workspace root, proxy allowlist, log
-                                destination. Not a node's config: these describe
-                                the machine, not any agent on it.
+    system/settings.yaml        The install's own settings: global prompt,
+                                history policy, egress proxy URL, log
+                                destination, autosave interval, and run-history
+                                limit. Not a node's config: these describe the
+                                machine, not any agent on it.
 
-    memory/models.json          NOTICED, not authored. The model ids this
+    system/last_models.json     NOTICED, not authored. The model ids this
                                 install has been asked to run, most recent
                                 first, so a client can offer the ids it could
                                 not have been built knowing. Nothing reads it to
@@ -41,19 +43,18 @@ the tree belongs here first.
 
     logs/log.jsonl              The one log, written by the supervisor alone.
                                 Every other process streams its entries to it.
-                                Moved by LOG_PATH, renamed by LOG_FILE, and
-                                turned off by LOG_OUTPUT_TYPE=none.
+                                Moved or renamed by system/settings.yaml, and
+                                turned off in process by LOG_OUTPUT_TYPE=none.
 
-    workspace/                  One folder per node, created on that node's first
-                                run and never deleted. Moved by
-                                AGENT_WORKSPACE_ROOT.
+    mount/                      One host-side mount point per node, created on
+                                that node's first run and never deleted.
 
         <name>/                 <<< THE MOUNT. This folder, and nothing else in
                                 this tree, is bind-mounted into node <name>'s
                                 sandbox, where it appears as /workspace. A node
                                 cannot see the install above it, cannot read
                                 workflow.yaml, and cannot reach another
-                                node's workspace.
+                                node's mount point.
 
             spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
                                 node.json and prompt.md — the same pair as the
@@ -81,7 +82,7 @@ the tree belongs here first.
                                 keep. Nothing here is read by the system.
 ```
 
-**Who owns which half.** This module owns everything below `workspace/<name>/`
+**Who owns which half.** This module owns everything below `mount/<name>/`
 and is handed the path to it. Turning `~/.semagentic` into paths is
 :mod:`semagentic.supervisor.workspace`, because deciding what a node can reach
 is the supervisor's job and never the sandbox's — nothing importable from a
@@ -95,22 +96,22 @@ file at the same moment. ``state/`` and the working area are left alone, which
 is the whole difference between them.
 
 **One mount, so parts of this are a layout rather than a boundary.** Everything
-under ``workspace/<name>/`` is inside the single bind mount and therefore
+under ``mount/<name>/`` is inside the single bind mount and therefore
 visible to the node, including ``spec/``. ``WorkspacePath`` refuses file-tool
 writes into ``spec/``, but ``Bash`` is not path-guarded, so a determined node
-can write anywhere under its own workspace. Two things make that acceptable
+can write anywhere under its own mount point. Two things make that acceptable
 rather than a hole:
 
 * **Nothing there is a secret.** A node's spec and prompt are its own, and it is
-  about to be given the prompt anyway. No credential is ever written into a
-  workspace.
+    about to be given the prompt anyway. No credential is ever written into a
+    mount point.
 * **Nothing there is authoritative.** The node snapshot in ``spec/`` is a copy;
     the authored workflow lives outside every workspace and is copied in again
     before every run, so a node that rewrites its copy has changed nothing about
     the next one. The same is true of its inbox: what arrives next is whatever
     the supervisor delivers after clearing it.
 
-What a node genuinely cannot do is reach *another* node's workspace, which is a
+What a node genuinely cannot do is reach *another* node's mount point, which is a
 different mount it was never given. Holding ``spec/`` and ``inbox/`` read-only
 against ``Bash`` too would take a second bind mount, mounted read-only.
 

@@ -20,9 +20,9 @@ from ..system_settings import (  # noqa: F401  (re-exported)
     config_path,
     known_field_names,
     load,
-    memory_dir,
     save,
     set_system_settings,
+    system_dir,
     system_settings,
 )
 

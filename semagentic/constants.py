@@ -21,10 +21,10 @@ from __future__ import annotations
 # and the supervisor's ``--home`` flag is the only thing that calls it.
 HOME_DIR_NAME = ".semagentic"
 
-# The subfolder of the install that per-node workspaces are created under. Each
+# The subfolder of the install that per-node mount points are created under. Each
 # node gets ``<root>/<name>``, which the container backend mounts at
 # ``/workspace``.
-WORKSPACE_DIR = "workspace"
+WORKSPACE_DIR = "mount"
 
 # -- containers --------------------------------------------------------------
 

@@ -196,17 +196,18 @@ versioned YAML document under `~/.semagentic`:
 
 ```
 ~/.semagentic/
-  workflow.yaml       the complete versioned workflow configuration
-  memory/models.json  the model ids this install has run, offered in the picker
-  workspace/<name>/   that node's own storage — the one folder it can reach
+  workflow.yaml             the complete versioned workflow configuration
+  system/settings.yaml      this install's system settings
+  system/last_models.json   the model ids this install has run, offered in the picker
+  mount/<name>/             that node's host-side mount point — the one folder it can reach
 ```
 
 The editor writes this file as well, so a workflow authored in the page and one
 authored by hand use the same format. Model history and each node's workspace
 remain supervisor-managed data outside the workflow document.
 
-A node is given `workspace/<name>/` and nothing else: it cannot read
-`workflow.yaml` or reach another node's workspace. A copy of its own node
+A node is given `mount/<name>/` and nothing else: it cannot read
+`workflow.yaml` or reach another node's mount point. A copy of its own node
 configuration and prompt is placed inside its workspace before each run, so
 editing that copy changes nothing. The supervisor is the only thing that sees
 the complete workflow, which is what lets it carry an output from one node to
@@ -382,7 +383,7 @@ wrote, or had a coding agent write. It imports nothing from this project:
 ```
 
 ```python
-# ~/.semagentic/workspace/scorer/fn/score.py
+# ~/.semagentic/mount/scorer/fn/score.py
 def score(inputs):
     """inputs maps each port to a list of {node, port, id, content_type, text}."""
     return {"score": str(len(inputs["draft"][0]["text"]))}
@@ -400,7 +401,7 @@ same tools.
 ### Inside a node's workspace
 
 ```
-workspace/<name>/
+mount/<name>/
   spec/          what this node is: its spec and its prompt, written before it
                  runs and read by the node itself — where it gets its prompt
   inbox/<port>/  what was delivered for this run
@@ -666,7 +667,7 @@ be tested on its own from its Test tab.
 The **System** section below it holds what is not this workflow's: **Settings**
 has the global prompt, the history policy, the egress proxy URL, where the log
 goes, the autosave interval and the run-history limit — all of them written to
-`~/.semagentic/memory/supervisor.json` as you change them. Two rows in it stay
+`~/.semagentic/system/settings.yaml` as you change them. Two rows in it stay
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
 outright — and the **Local model URL** that seeds the address box for the next
@@ -704,7 +705,7 @@ The trash can beside a task's name deletes it: the task, its
 dependency on it. You are asked first, because a system prompt is something you
 wrote and there is no way back. What the task wrote in its own workspace is
 kept — that is its work rather than its definition, and it stays at
-`workspace/<name>/`. A task you have never saved has no files yet, so deleting
+`mount/<name>/`. A task you have never saved has no files yet, so deleting
 one is nothing but closing it.
 
 The page saves graph changes in the background. If it could not read the graph
@@ -856,7 +857,7 @@ reasoning parsers set.
 
 ## Permissions and the workspace
 
-Each node works in a folder of its own, `~/.semagentic/workspace/<name>`,
+Each node works in a folder of its own, `~/.semagentic/mount/<name>`,
 created the first time that node runs. File tools are confined to it, and paths
 that resolve outside it are rejected. Under the `container` backend it is the one
 host folder mounted into the sandbox, at `/workspace`; the node is told nothing
@@ -932,7 +933,7 @@ Example `~/.semagentic/defaults.json`:
 ## System settings
 
 These are the install's settings. They live in one file,
-`~/.semagentic/memory/supervisor.json`, and the easiest way to change them is the
+`~/.semagentic/system/settings.yaml`, and the easiest way to change them is the
 **System → Settings** panel in the editor, which writes that file for you.
 
 Nothing here is read from an environment variable. A value in your shell is

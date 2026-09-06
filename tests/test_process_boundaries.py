@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -386,9 +387,9 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
 
     home = semagentic_home()
     log = tmp_path / "interrupt.jsonl"
-    (home / "memory").mkdir(parents=True, exist_ok=True)
-    (home / "memory" / "supervisor.json").write_text(
-        json.dumps({"log_path": str(tmp_path), "log_file": log.name}),
+    (home / "system").mkdir(parents=True, exist_ok=True)
+    (home / "system" / "settings.yaml").write_text(
+        yaml.safe_dump({"log_path": str(tmp_path), "log_file": log.name}, sort_keys=True),
         encoding="utf-8",
     )
     # The real supervisor below reads the real files, so the node this session

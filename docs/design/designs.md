@@ -295,7 +295,7 @@ the name is attached to at once: both authored files, the entry in the graph
 file, and every edge at either end of it — an edge to a node that is gone would
 be a fault reported against a graph nobody broke.
 
-Its **workspace is reported and left**. `workspace/<name>/` is what the node did
+Its **workspace is reported and left**. `mount/<name>/` is what the node did
 rather than what it was, and removing a definition is not a reason to throw away
 a repository it cloned. There is no matching `add_node`: a node that does not
 exist yet appears in the next `save_graph`, so adding one is already expressed,
@@ -409,11 +409,11 @@ take it, and a node that sets it by hand still gets it.
 
 **A model id is typed, not picked, so the supervisor remembers.**
 `Session._start_session` records the id the config chain ended on — what
-actually ran, not what a client asked for — in `memory/models.json`, and
+actually ran, not what a client asked for — in `system/last_models.json`, and
 `recent_models` hands the list to whichever client connects next. It is the
 machine's list rather than a tab's, which is why it is not in browser storage:
 the ids belong to the host the models run on. Noticed rather than configured,
-which is what keeps it out of `supervisor.json`, and losing it costs one retyped
+which is what keeps it out of `settings.yaml`, and losing it costs one retyped
 id. The picker shows the last three: it is the shortcut to what was just used,
 not a history to read.
 
@@ -1376,7 +1376,7 @@ One folder holds everything this install keeps: `~/.semagentic`, moved by
 `home.set_home()` and so by `semagentic-supervisor --home`. All of it belongs to
 the supervisor, which is not sandboxed
 and reads and writes it directly. Exactly one subtree of it is ever handed to a
-sandbox — `workspace/<name>/`, bind-mounted into that node's container at
+sandbox — `mount/<name>/`, bind-mounted into that node's container at
 `/workspace`, one node at a time.
 
 **The tree itself is not repeated here.** It is written out once, with what
@@ -1451,7 +1451,7 @@ the client's guess at it, since every field would be present in the payload.
 **Three levels of configuration.** A node's own config (`AgentConfig`) is
 per-session and goes to the runtime. A workflow's settings (`WorkflowSettings`)
 are written into the workflow document, so a workflow opened on another install
-runs with the same answers. `memory/supervisor.json` carries what the *install*
+runs with the same answers. `system/settings.yaml` carries what the *install*
 runs with, and travels nowhere. There is nothing in it to remember: which node
 runs is the user's graph to say, per run.
 
@@ -1615,7 +1615,7 @@ asserted in prose:
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. Also that a node run gets its own network rather than a name for this machine, and that the proxy credential never reaches the command line, which is the same property the session token has and for the same reason. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
-| `tests/test_supervisor_memory.py` | That a setting in `supervisor.json` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
+| `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
@@ -1644,10 +1644,10 @@ semagentic/
     session.py      one node's session: its runtime, and what it runs with
     backends.py     the container backend, which starts and drives the runtime
     runner.py       scheduling a graph, and carrying data along its edges
-    memory.py       supervisor.json: the settings this install runs with
+    memory.py       settings.yaml: the settings this install runs with
     proxy_process.py  the egress proxy container: its lifetime, the session
                     file it is read from, and one network per node run
-    models.py       the curated model ids, and models.json: what this install ran
+    models.py       the curated model ids, and last_models.json: what this install ran
     workspace.py    the install's files, and the per-node workspaces
     transport.py    the client seam: a child's pipes, a socket, or a WebSocket
     websocket.py    the handshake and frame codec a browser client needs

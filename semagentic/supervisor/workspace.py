@@ -204,7 +204,7 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     because a client holding half a graph must not delete the other half.
     Removing a node is therefore something a client asks for by name.
 
-    Its workspace is reported rather than deleted. ``workspace/<name>/`` is what
+    Its workspace is reported rather than deleted. ``mount/<name>/`` is what
     the node did rather than what it was, and this is the layer that knows where
     it is — so it is named here, and left, so nothing is quietly thrown away
     with the definition.
@@ -241,7 +241,7 @@ def reset_workspace() -> dict:
     """Empty the install: delete everything under ``~/.semagentic``.
 
     Everything, not the authored files alone — the graph and every node's spec
-    and prompt, each node's workspace and what it wrote there, the log, and the
+    and prompt, each node's mount point and what it wrote there, the log, and the
     install's own settings and the ids it noticed. What is left is the folder
     itself, empty, which is the state a machine that has never run this is in.
     A caller that only wants one node gone has :func:`remove_node`.
@@ -250,8 +250,7 @@ def reset_workspace() -> dict:
     where every other path in this module is resolved against, and it may be a
     mount point on the host: deleting it would be a different act from emptying
     it. For the same reason this empties the install folder and not wherever a
-    setting points away from it: a workspace root moved by
-    ``AGENT_WORKSPACE_ROOT`` is somewhere the user chose, and is left.
+    setting points away from it.
 
     Names go back, not paths. What the caller reports is that the install was
     emptied, and the full paths are the ones it was already told at the door.

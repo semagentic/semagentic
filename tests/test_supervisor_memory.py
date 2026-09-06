@@ -1,6 +1,6 @@
 """The install's own file: what this install runs with.
 
-``~/.semagentic/memory/supervisor.json`` outlives every session and every node.
+``~/.semagentic/system/settings.yaml`` outlives every session and every node.
 A reader takes the field it wants from it; nothing is copied into the
 environment on the way, so no value in this system can arrive from a shell.
 Several tests below hold that down one setting at a time.
@@ -11,11 +11,11 @@ per run, so this file carries settings and only settings.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -28,8 +28,8 @@ from semagentic.supervisor.memory import (  # noqa: E402
     known_field_names,
     load,
     load_system_settings,
-    memory_dir,
     semagentic_home,
+    system_dir,
     system_settings,
 )
 from semagentic.supervisor.workspace import workspace_root  # noqa: E402
@@ -37,7 +37,7 @@ from semagentic.supervisor.workspace import workspace_root  # noqa: E402
 
 def _write(data: dict) -> None:
     config_path().parent.mkdir(parents=True, exist_ok=True)
-    config_path().write_text(json.dumps(data), encoding="utf-8")
+    config_path().write_text(yaml.safe_dump(data, sort_keys=True), encoding="utf-8")
 
 
 # -- where it lives --------------------------------------------------------
@@ -48,9 +48,9 @@ def test_everything_this_install_keeps_is_under_one_folder(monkeypatch):
 
     home = Path("/home/someone/.semagentic")
     assert semagentic_home() == home
-    assert memory_dir() == home / "memory"
-    assert config_path() == home / "memory" / "supervisor.json"
-    assert workspace_root() == home / "workspace"
+    assert system_dir() == home / "system"
+    assert config_path() == home / "system" / "settings.yaml"
+    assert workspace_root() == home / "mount"
 
 
 def test_the_home_is_not_read_from_the_environment(monkeypatch):
@@ -69,7 +69,7 @@ def test_set_home_moves_the_whole_install(monkeypatch, tmp_path):
     home_mod.set_home(tmp_path / "install")
 
     assert semagentic_home() == tmp_path / "install"
-    assert config_path() == tmp_path / "install" / "memory" / "supervisor.json"
+    assert config_path() == tmp_path / "install" / "system" / "settings.yaml"
 
 
 # -- configuration ---------------------------------------------------------
@@ -202,7 +202,7 @@ def test_the_container_image_and_cli_are_not_configurable(monkeypatch):
 def test_the_workspace_root_is_not_configurable(monkeypatch):
     monkeypatch.setenv("AGENT_WORKSPACE_ROOT", "/tmp/somewhere-else")
 
-    assert workspace_root() == semagentic_home() / "workspace"
+    assert workspace_root() == semagentic_home() / "mount"
 
 
 def test_a_provider_base_url_is_not_read_from_the_environment(monkeypatch):
@@ -325,7 +325,7 @@ def test_saving_writes_the_file_and_this_process_runs_with_it():
 
     apply_system_settings(SystemSettings.from_dict({"log_file": "after.jsonl"}))
 
-    assert json.loads(config_path().read_text(encoding="utf-8"))["log_file"] == "after.jsonl"
+    assert yaml.safe_load(config_path().read_text(encoding="utf-8"))["log_file"] == "after.jsonl"
     assert system_settings().resolved_log_file() == "after.jsonl"
 
 

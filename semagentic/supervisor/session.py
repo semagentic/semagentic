@@ -24,7 +24,7 @@ grant with it and revokes that on the way out, and nothing more.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig
@@ -141,7 +141,9 @@ class Session:
 
     # -- what a client asks of one node's session ---------------------------
 
-    def start_node(self, node: str, overrides: dict, rid: int, approver) -> None:
+    def start_node(
+        self, node: str, overrides: dict, rid: int, approver, test: bool = False
+    ) -> None:
         """Run ``node``, with ``overrides`` on top of what its files say.
 
         Naming nothing asks for a session with no graph behind it, which is a
@@ -152,6 +154,8 @@ class Session:
         graph = read_graph(self.graph_path) if node else None
         settings = graph.settings if graph else WorkflowSettings()
         self._workflow_defaults = graph.defaults if graph else {}
+        if test:
+            spec = replace(spec, inputs=())
         self._start_session(spec, rid, approver, settings)
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:

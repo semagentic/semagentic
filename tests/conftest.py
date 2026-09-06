@@ -34,7 +34,7 @@ def semagentic_home_under_tmp(monkeypatch, tmp_path_factory):
     ``~/.semagentic`` holds the install's settings and every agent's workspace.
     Starting a session reads those settings, mints an agent into the install if
     it is empty, and creates a folder the runtime may write in — so without this
-    the suite would rewrite the developer's ``supervisor.json`` and work in the
+    the suite would rewrite the developer's system settings and work in the
     folder their own agent works in. ``reset_workspace`` deletes everything
     under it, which is the reason this is not optional.
 

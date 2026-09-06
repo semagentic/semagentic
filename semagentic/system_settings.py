@@ -1,6 +1,6 @@
 """The settings this install runs with, and the file they live in.
 
-One file, ``~/.semagentic/memory/supervisor.json``. It survives every session
+One file, ``~/.semagentic/system/settings.yaml``. It survives every session
 and every node, because what it records is the install rather than a run of it:
 where the log goes, how often an editor saves, the global prompt every node is
 given, the egress proxy this install did not start.
@@ -24,29 +24,30 @@ supervisor into the sandbox image behind it.
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, fields
 from math import isfinite
 from pathlib import Path
 from typing import Optional
 
+import yaml
+
 from .config import CONTEXT_COMPACTION, CONTEXT_DEFAULT, context_mode
 from .home import semagentic_home
 
-_MEMORY_DIR = "memory"
-_CONFIG_FILE = "supervisor.json"
+_SYSTEM_DIR = "system"
+_CONFIG_FILE = "settings.yaml"
 
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
 DEFAULT_RUN_HISTORY_LIMIT = 20
 DEFAULT_LOG_FILE = "log.jsonl"
 
 
-def memory_dir() -> Path:
-    return semagentic_home() / _MEMORY_DIR
+def system_dir() -> Path:
+    return semagentic_home() / _SYSTEM_DIR
 
 
 def config_path() -> Path:
-    return memory_dir() / _CONFIG_FILE
+    return system_dir() / _CONFIG_FILE
 
 
 @dataclass
@@ -168,8 +169,8 @@ def load() -> SystemSettings:
     file the user may never have opened.
     """
     try:
-        data = json.loads(config_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = yaml.safe_load(config_path().read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
         return SystemSettings()
     return SystemSettings.from_dict(data if isinstance(data, dict) else None)
 
@@ -182,9 +183,10 @@ def save(settings: SystemSettings) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps(settings.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            yaml.safe_dump(settings.to_dict(), sort_keys=True, allow_unicode=False, width=100),
+            encoding="utf-8",
         )
-    except OSError as e:
+    except (OSError, yaml.YAMLError) as e:
         raise EigenError(f"could not write the system settings at {path}: {e}")
 
 

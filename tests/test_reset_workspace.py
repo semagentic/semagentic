@@ -1,10 +1,10 @@
 """Emptying the install, which is what a client's Danger Zone asks for.
 
 Everything under ``~/.semagentic`` goes at once: the authored graph and every
-node's spec and prompt, each node's workspace and what it wrote there, the log,
+node's spec and prompt, each node's mount point and what it wrote there, the log,
 and the install's own settings and the ids it noticed. That is a different act
 from :func:`~semagentic.supervisor.workspace.remove_node`, which takes one node
-out of a graph and deliberately leaves its workspace — this is the user saying
+out of a graph and deliberately leaves its mount point — this is the user saying
 the install should be as it was before they ran anything.
 
 The folder itself stays. Every other path in the supervisor is resolved against
@@ -67,7 +67,7 @@ def test_everything_under_the_install_goes_and_the_folder_stays():
     assert home.is_dir()
     assert list(home.iterdir()) == []
     assert result["home"] == str(home)
-    assert "workflow.yaml" in result["removed"] and "workspace" in result["removed"]
+    assert "workflow.yaml" in result["removed"] and "mount" in result["removed"]
     assert not graph_file().exists()
     assert recent_models() == {"models": []}
 

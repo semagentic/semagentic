@@ -870,6 +870,7 @@ class Dispatcher:
                     params.get("config") or {},
                     rid,
                     approver=self._approval_callback,
+                    test=bool(params.get("test")),
                 )
                 self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.status(rid)})
             elif method == "end_session":

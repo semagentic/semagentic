@@ -1318,14 +1318,6 @@ function renderTestTab(task) {
 }
 
 function renderTestSetup(task, content) {
-  const inputs = task.inputs.map(
-    (port) =>
-      '<div style="margin-bottom:8px"><div class="io-label"><b>' + esc(port.name) + "</b>" +
-      "<span>" + (port.required ? "required" : "optional") + "</span></div>" +
-      '<textarea class="test-input" spellcheck="false" ' +
-      'placeholder="Paste or type what arrives on this port…"></textarea></div>'
-  ).join("");
-
   // The one thing that really makes this button do nothing. An empty system
   // prompt is refused too, by the supervisor — but it is refused with a
   // sentence saying so, which is a better answer than a button greyed out for
@@ -1338,9 +1330,6 @@ function renderTestSetup(task, content) {
     (task.authored
       ? 'Starts a chat session to test the agent in <span style="font-family:var(--font-mono)">workflow.yaml</span>, the chat history will not be preserved. '
       : 'This node is already in your graph, so nothing here is written over it. ') + "</div>" +
-    (task.inputs.length
-      ? '<div class="sect-hdr">' + icon("arrow-bar-to-right") + " Mock inputs</div>" + inputs
-      : "") +
     '<button class="chat-btn" id="startTestBtn"' + (blocked ? ' disabled title="' + esc(blocked) + '"' : "") + ">" +
     icon("message-chatbot") + " Chat</button>" +
     (blocked ? '<div class="empty" style="margin-top:8px">' + esc(blocked) + "</div>" : "") +
@@ -1692,6 +1681,7 @@ async function startTest(task) {
     setState("working", "starting " + task.node);
     session.status = await session.conn.request("start_session", {
       node: task.node,
+      test: true,
       // Only what belongs to the run. The model, its limits and the tools are
       // the node's own and were just written into its spec, so sending them
       // here as well would be a second, session-wide copy that the next task's
@@ -1701,13 +1691,6 @@ async function startTest(task) {
     await refreshRecentModels(session.conn);
     session.node = task.node;
     session.replay = null;
-    session.runs.unshift({
-      node: task.node,
-      model: session.status.model,
-      ok: true,
-      when: new Date().toLocaleTimeString(),
-    });
-    persistRunHistory();
     setState("live", "session live");
     renderDetail();
     say(
@@ -1716,13 +1699,6 @@ async function startTest(task) {
       "system"
     );
   } catch (e) {
-    session.runs.unshift({
-      node: task.node,
-      model: task.agent.model,
-      ok: false,
-      when: new Date().toLocaleTimeString(),
-    });
-    persistRunHistory();
     setState("error", "could not start");
     renderDetail();
     testProblem(String(e.message || e));

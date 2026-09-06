@@ -8,7 +8,7 @@ runtime routes to, and every client that connects should offer the same one —
 a browser tab, and whatever speaks these verbs next.
 
 The **noticed** list is what this install has actually been asked to run, kept
-in ``~/.semagentic/memory/models.json`` beside the supervisor's settings and
+in ``~/.semagentic/system/last_models.json`` beside the supervisor's settings and
 deliberately not in them: a setting is something the user chose and the install
 obeys, while this is something the install noticed. Nobody edits it, nothing
 reads it to decide anything, and losing it costs a user one retyped id. It
@@ -31,9 +31,9 @@ from pathlib import Path
 from typing import List
 
 from ..runtime.providers import LOCAL_ENGINES
-from .memory import memory_dir
+from .memory import system_dir
 
-MODELS_FILE = "models.json"
+MODELS_FILE = "last_models.json"
 
 # The hosted model ids this build knows, in the order a picker shows them:
 # grouped by the provider that serves them, newest family first within a
@@ -57,7 +57,7 @@ LIMIT = 20
 
 
 def models_path() -> Path:
-    return memory_dir() / MODELS_FILE
+    return system_dir() / MODELS_FILE
 
 
 def known_models() -> dict:

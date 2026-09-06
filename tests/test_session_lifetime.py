@@ -18,6 +18,8 @@ import threading
 import time
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -241,7 +243,7 @@ def test_a_client_reads_and_writes_the_installs_settings(monkeypatch):
         assert after["global_system_prompt"] == "Introduce yourself first."
         assert after["auto_save_interval_seconds"] == 12.5
         # On disk, so the next supervisor to start runs with it too.
-        assert json.loads(config_path().read_text(encoding="utf-8"))[
+        assert yaml.safe_load(config_path().read_text(encoding="utf-8"))[
             "global_system_prompt"
         ] == "Introduce yourself first."
         # And in this process, so it does not keep answering with the old one.
@@ -287,7 +289,7 @@ def test_a_client_cannot_add_a_setting_by_naming_one(monkeypatch):
         after = tab.read_json()["result"]
 
         assert "runtime_image" not in after
-        assert "runtime_image" not in json.loads(config_path().read_text(encoding="utf-8"))
+        assert "runtime_image" not in yaml.safe_load(config_path().read_text(encoding="utf-8"))
         _close(tab)
     finally:
         srv.stop()

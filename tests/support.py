@@ -22,15 +22,17 @@ def declare_settings(**values) -> None:
     This process is pointed at them too, so a test that declares a setting and
     reads it in-process gets the same answer the child would.
     """
-    import json
+    import yaml
 
     from semagentic.system_settings import load, set_system_settings
 
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(data, dict):
+        data = {}
     data.update(values)
-    path.write_text(json.dumps(data), encoding="utf-8")
+    path.write_text(yaml.safe_dump(data, sort_keys=True), encoding="utf-8")
     set_system_settings(load())
 
 

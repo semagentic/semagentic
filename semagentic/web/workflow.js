@@ -1692,7 +1692,7 @@ function renderSystemSettingsPanel(panel) {
     esc(settings.egress_proxy_url || "") + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Global prompt</span>" +
     '<span class="settings-val"><textarea class="settings-input" id="sysGlobalPrompt" rows="3" ' +
-    'placeholder="Instructions every task is given">' +
+    'placeholder="Instructions every task is given.">' +
     esc(settings.global_system_prompt || "") + "</textarea></span></div>" +
     "</div>" +
 

@@ -7,7 +7,7 @@ build can know. They belong to the machine the models run on, not to the tab
 that named one.
 
 The noticed list is noticed rather than authored, which is what keeps it out of
-``memory/supervisor.json``: nothing reads it to decide anything, and losing it
+``system/settings.yaml``: nothing reads it to decide anything, and losing it
 costs a user one retyped id.
 """
 
