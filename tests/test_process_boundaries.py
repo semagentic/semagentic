@@ -382,15 +382,13 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     Fakes cannot hold this down: it is about which processes a signal reaches,
     so it is the real three, one real group signal, and the log as evidence.
     """
-    home = Path(os.environ["SEMAGENTIC_HOME"])
+    from semagentic.home import semagentic_home
+
+    home = semagentic_home()
     log = tmp_path / "interrupt.jsonl"
     (home / "memory").mkdir(parents=True, exist_ok=True)
     (home / "memory" / "supervisor.json").write_text(
-        json.dumps({
-            "log_output_type": "file",
-            "log_path": str(tmp_path),
-            "log_file": log.name,
-        }),
+        json.dumps({"log_path": str(tmp_path), "log_file": log.name}),
         encoding="utf-8",
     )
     # The real supervisor below reads the real files, so the node this session
@@ -398,7 +396,14 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     declare_one_node()
 
     supervisor = subprocess.Popen(
-        [sys.executable, "-m", "semagentic.supervisor", "--listen", "127.0.0.1:0"],
+        # Told which install to run against on the command line, because that
+        # is the only way in: the home locates the settings file, so nothing
+        # this process's environment holds can point the child at it.
+        [
+            sys.executable, "-m", "semagentic.supervisor",
+            "--home", str(home),
+            "--listen", "127.0.0.1:0",
+        ],
         stderr=subprocess.PIPE,
         text=True,
         cwd=str(REPO_ROOT),

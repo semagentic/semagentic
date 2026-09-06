@@ -64,7 +64,7 @@ def test_a_prepared_workspace_holds_what_the_node_is_and_where_its_work_goes(tmp
 def test_a_prepared_workspace_holds_its_workflow_settings(tmp_path):
     settings = WorkflowSettings(
         input="Discord",
-        global_system_prompt="Introduce your assigned task.",
+        egress_allowlist=("docs.example.com",),
     )
     workspace = prepare_workspace(tmp_path / "researcher", _spec("researcher"), settings)
 

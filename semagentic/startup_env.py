@@ -1,8 +1,11 @@
-"""Reading a local ``KEY=value`` startup file.
+"""Reading a local ``KEY=value`` file.
 
-Parsing only. Nothing here merges a file into the environment: which variables
-this project recognizes, and what happens to one no file declares, is decided
-in :mod:`semagentic.supervisor.memory`.
+Parsing only, and nothing here puts a value in the environment. The one file
+this reads is ``.secrets.local``, whose names
+``tools/import_secrets_to_os_keychain.py`` copies into the OS keychain — which
+is where a secret lives, and the reason it is read once by a tool rather than
+at every startup. Settings are not read this way at all: they are in
+:mod:`semagentic.system_settings`.
 
 Standard library only, so it can run before the rest of the application imports
 anything that may depend on secrets.

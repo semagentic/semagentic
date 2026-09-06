@@ -9,10 +9,10 @@ provider-agnostic.
 from __future__ import annotations
 
 import json
-import os
 from urllib.parse import urlparse
 from typing import Iterator, List
 
+from ...constants import OPENAI_BASE_URL
 from ..errors import EigenError, ProviderError
 from ..types import (
     Message,
@@ -39,7 +39,7 @@ from . import (
 )
 from .requester import HttpRequester
 
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_BASE_URL = OPENAI_BASE_URL
 
 _requester = HttpRequester()
 
@@ -51,7 +51,7 @@ class OpenAIProvider(Provider):
         # Keep provider startup side-effect free: resolve secrets lazily
         # only when a request actually needs OpenAI auth.
         self.api_key: str | None = None
-        self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
 
     # -- wire translation ---------------------------------------------------
 

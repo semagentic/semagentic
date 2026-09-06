@@ -30,10 +30,9 @@ from datetime import datetime
 from typing import Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import read_node_spec, read_workflow_settings
+from ..graph.layout import read_global_prompt, read_node_spec
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
-from ..graph.workflow_settings import WorkflowSettings
 from . import gateway_link
 from .agent import (
     Agent,
@@ -118,15 +117,17 @@ def serialize_agent_event(ev) -> dict:
 
 
 def build_system_prompt(
-    node_prompt: str, tool_names: List[str], settings: Optional[WorkflowSettings] = None
+    node_prompt: str, tool_names: List[str], global_prompt: str = ""
 ) -> str:
     """A node's system prompt: global context, its own objective, plus context about this run.
 
-    The global system prompt, if provided, is prepended first. It contains semagentic-wide
-    instructions such as agent introduction greetings that apply to every node.
+    The global prompt, if there is one, comes first. It is the install's own
+    instruction to every node: an operator saying what holds on this machine.
+    It comes from the system settings rather than from the workflow, so a
+    workflow authored elsewhere can neither bring one in nor replace this one.
 
     The node's prompt is its own objective. There is no shared base text underneath it
-    (other than the workflow settings), because a base prompt describes one agent and this
+    (other than the global prompt above), because a base prompt describes one agent and this
     system runs several with different scopes — a bookkeeping node told it is a
     coding assistant is being told something false, and every node would carry
     instructions about work that is not theirs.
@@ -142,10 +143,10 @@ def build_system_prompt(
     """
     parts = []
 
-    # Global system prompt comes first, if provided.
-    global_sys = (settings or WorkflowSettings()).global_system_prompt.strip()
-    if global_sys:
-        parts.append(global_sys)
+    # The install's instructions for every node, if it has any.
+    preamble = (global_prompt or "").strip()
+    if preamble:
+        parts.append(preamble)
 
     # Node-specific objective
     objective = (node_prompt or "").strip()
@@ -206,9 +207,10 @@ class RuntimeServer:
 
         agent = None
         if self.spec.kind is NodeKind.AGENT:
-            settings = read_workflow_settings(cfg.working_dir)
             system = build_system_prompt(
-                self.spec.prompt, self.registry.names() + self.gateway_catalog.names(), settings
+                self.spec.prompt,
+                self.registry.names() + self.gateway_catalog.names(),
+                read_global_prompt(cfg.working_dir),
             )
             agent = Agent.build(
                 cfg,

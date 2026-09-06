@@ -8,29 +8,40 @@ as a process, and wrong for one in a container, because a container's
 
 The supervisor picks the address: it is the only process that knows which
 backend is about to run, and it starts the gateway before any session exists.
-It passes the choice in an environment variable so that a caller who supplied
-its own gateway command still gets it.
+It passes the choice on the worker's command line rather than in the
+environment, so that nothing outside this install can decide who reaches the
+gateway.
 
 This is a separate module so the supervisor and the gateway worker can agree on
-the variable name without importing each other.
-
-The variable is ``DEBUG_``-prefixed because it is not a setting. The supervisor
-overwrites it on every gateway it starts, so a value put in the environment by
-hand reaches only a worker started the same way — while debugging one.
+the flag without importing each other.
 """
 
 from __future__ import annotations
 
-import os
+from typing import List, Optional, Sequence
 
-GATEWAY_BIND_ENV = "DEBUG_GATEWAY_BIND_HOST"
+from ..constants import DEFAULT_GATEWAY_BIND_HOST
 
-# Only processes on this machine can connect to a socket bound to 127.0.0.1,
-# which is what the local and subprocess backends need. The container backend
-# overrides it, because a container's own 127.0.0.1 is the container, not this
-# host.
-DEFAULT_BIND_HOST = "127.0.0.1"
+BIND_HOST_FLAG = "--bind-host"
+
+DEFAULT_BIND_HOST = DEFAULT_GATEWAY_BIND_HOST
 
 
-def resolve_bind_host() -> str:
-    return os.environ.get(GATEWAY_BIND_ENV, "").strip() or DEFAULT_BIND_HOST
+def bind_host_argv(bind_host: str) -> List[str]:
+    """The arguments that tell a worker to bind ``bind_host``."""
+    host = (bind_host or "").strip()
+    return [BIND_HOST_FLAG, host] if host else []
+
+
+def resolve_bind_host(argv: Optional[Sequence[str]] = None) -> str:
+    """The address named on the command line, or the local-only default."""
+    if argv is None:
+        import sys
+
+        argv = sys.argv[1:]
+    for index, arg in enumerate(argv):
+        if arg == BIND_HOST_FLAG and index + 1 < len(argv):
+            return argv[index + 1].strip() or DEFAULT_BIND_HOST
+        if arg.startswith(BIND_HOST_FLAG + "="):
+            return arg.split("=", 1)[1].strip() or DEFAULT_BIND_HOST
+    return DEFAULT_BIND_HOST

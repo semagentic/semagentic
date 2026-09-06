@@ -254,21 +254,24 @@ def test_a_node_is_dialled_at_the_address_it_names():
         assert build_provider(ollama.model, ollama).base_url == "http://otherbox:11434"
 
 
-def test_a_node_that_names_no_address_keeps_the_install_wide_one():
-    """Unset is what every node had before there was a field, so it must not move.
-
-    An empty string is unset too: a client clearing a box has named no address,
-    not an address of ``""``.
+def test_a_node_that_names_no_address_gets_the_providers_own():
+    """An empty string is unset: a client clearing a box has named no address,
+    not an address of ``""``. Either way the answer is the hosted API, because
+    nothing here guesses a port for a server it was never told about.
     """
-    with mock.patch.dict(os.environ, {"OPENAI_BASE_URL": "http://elsewhere/v1"}, clear=True):
-        for cfg in (AgentConfig(model="vllm/Qwen3.6"), AgentConfig(model="vllm/Qwen3.6", base_url="")):
-            assert build_provider(cfg.model, cfg).base_url == "http://elsewhere/v1"
-
-    # And with neither, the provider's own default — which is the hosted API,
-    # because nothing here guesses a port for a server it was never told about.
-    with mock.patch.dict(os.environ, {}, clear=True):
-        cfg = AgentConfig(model="gpt-5.6-luna")
+    for cfg in (AgentConfig(model="vllm/Qwen3.6"), AgentConfig(model="vllm/Qwen3.6", base_url="")):
         assert build_provider(cfg.model, cfg).base_url == "https://api.openai.com/v1"
+
+    cfg = AgentConfig(model="gpt-5.6-luna")
+    assert build_provider(cfg.model, cfg).base_url == "https://api.openai.com/v1"
+
+
+def test_the_shell_cannot_redirect_a_nodes_model_requests(monkeypatch):
+    """Where an API key is sent is not something the environment may decide."""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://elsewhere/v1")
+
+    cfg = AgentConfig(model="gpt-5.6-luna")
+    assert build_provider(cfg.model, cfg).base_url == "https://api.openai.com/v1"
 
 
 def test_a_local_address_is_not_forced_on_a_hosted_provider():

@@ -22,7 +22,7 @@ from semagentic.runtime.errors import (  # noqa: E402
 from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
-from support import RunningGateway  # noqa: E402
+from support import RunningGateway, log_into  # noqa: E402
 
 
 def test_gateway_worker_ping_and_shutdown():
@@ -286,8 +286,7 @@ def test_the_gateway_labels_each_hop_by_the_channel_it_arrived_on(monkeypatch, t
     rather than from anything the sender said about itself.
     """
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     gw = RunningGateway()
     try:

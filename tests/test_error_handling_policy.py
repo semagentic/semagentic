@@ -21,6 +21,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from support import log_into  # noqa: E402
+
 import semagentic.logger as logger_mod  # noqa: E402
 from semagentic.runtime import errors as errors_mod  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
@@ -122,8 +124,7 @@ def test_exit_codes_separate_a_bad_turn_from_a_dead_session():
 def test_log_fatal_writes_a_boolean_fatal_and_the_error_text(monkeypatch):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "log.jsonl"
-        monkeypatch.setenv("LOG_PATH", str(Path(d)))
-        monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+        log_into(monkeypatch, str(Path(d)))
 
         logger_mod.log_fatal("super", "keychain access failed: unavailable")
 

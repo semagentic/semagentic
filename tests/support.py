@@ -12,20 +12,50 @@ from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 from semagentic.supervisor.memory import config_path  # noqa: E402
 
 def declare_settings(**values) -> None:
-    """Put install settings where a process this suite starts will read them.
+    """Put system settings where a process this suite starts will read them.
 
-    Setting the variable is not enough for those: a supervisor composes its
-    settings from the files and clears every recognized variable the files do
-    not declare, which is the behaviour under test everywhere else. The
-    ``SEMAGENTIC_HOME`` fixture points this at a temporary file.
+    Written to the file rather than set on this process, because the reader is
+    often elsewhere: a supervisor started as a subprocess loads the file at its
+    own entry point and inherits nothing from here. The home fixture points that
+    file at a temporary install.
+
+    This process is pointed at them too, so a test that declares a setting and
+    reads it in-process gets the same answer the child would.
     """
     import json
+
+    from semagentic.system_settings import load, set_system_settings
 
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     data.update(values)
     path.write_text(json.dumps(data), encoding="utf-8")
+    set_system_settings(load())
+
+
+def log_into(monkeypatch, directory=None, name=None, output_type="file") -> None:
+    """Point this process's log at ``directory``, for a test that reads it.
+
+    The suite logs nowhere by default (see ``conftest``), so a test asserting on
+    the log has to ask for one. Two things decide where entries land: the
+    settings say which file, and the output type says whether it is written.
+    """
+    from semagentic import logger, system_settings as settings_mod
+    from semagentic.constants import DEFAULT_LOG_OUTPUT_TYPE
+
+    settings = settings_mod.SystemSettings.from_dict(
+        {
+            "log_path": "" if directory is None else str(directory),
+            "log_file": "" if name is None else str(name),
+        }
+    )
+    monkeypatch.setattr(settings_mod, "_settings", settings)
+    # ``None`` asks for the compiled default, which is what a supervisor
+    # nobody has configured writes with.
+    monkeypatch.setattr(
+        logger, "_OUTPUT_TYPE", DEFAULT_LOG_OUTPUT_TYPE if output_type is None else output_type
+    )
 
 
 def declare_graph(nodes: dict, edges=None, **graph) -> None:

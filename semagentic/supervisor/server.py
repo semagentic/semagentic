@@ -54,7 +54,7 @@ from ..runtime.errors import (
     EigenError,
     PeerGoneError,
 )
-from ..egress import effective_allowlist, install_allowlist
+from ..egress import effective_allowlist
 from .backends import (
     SandboxBackend,
     CONTAINER,
@@ -62,7 +62,7 @@ from .backends import (
     gateway_bind_host_for,
 )
 from .gateway_process import GatewayProcess
-from .memory import apply_settings_to_environment
+from .memory import load_system_settings, set_home
 from .dispatcher import Dispatcher
 from .proxy_process import EgressProxy, egress_proxy_for
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
@@ -102,7 +102,12 @@ def gateway_bind_host_for_name(name: str, proxy: Optional[EgressProxy]) -> str:
     return gateway_bind_host_for(name)
 
 
-def start_proxy(proxy: Optional[EgressProxy], gateway: GatewayProcess, rid: int = 0) -> None:
+def start_proxy(
+    proxy: Optional[EgressProxy],
+    gateway: GatewayProcess,
+    rid: int = 0,
+    allowlist=None,
+) -> None:
     """Start the egress proxy against the gateway that is already running.
 
     In that order and not the other: the ACL that lets a sandbox tunnel to the
@@ -110,11 +115,17 @@ def start_proxy(proxy: Optional[EgressProxy], gateway: GatewayProcess, rid: int 
     bound. Called again after a gateway restart, where it notices the port
     changed and re-renders rather than leaving an ACL pointing at a socket that
     is gone.
+
+    ``allowlist`` is the running workflow's, when there is one. The proxy comes
+    up before any workflow does, so it starts on semagentic's own hosts and
+    :func:`~semagentic.supervisor.proxy_process.apply_workflow_allowlist` sets
+    the workflow's policy when a run begins.
     """
     if proxy is None or not proxy.managed:
         return
     host, port = gateway.get_endpoint(rid)
-    proxy.start(host, port, allowlist=effective_allowlist(install_allowlist()))
+    proxy.start(host, port, allowlist=effective_allowlist(allowlist))
+
 
 
 class Supervisor:
@@ -655,11 +666,17 @@ DEFAULT_LISTEN_ADDRESS = f"127.0.0.1:{DEFAULT_SUPERVISOR_PORT}"
 
 
 def main(argv=None) -> int:
-    # Before the arguments are read, and before any child process is started,
-    # because they are given this environment rather than the file.
-    apply_settings_to_environment()
-
     parser = argparse.ArgumentParser(prog="semagentic-supervisor")
+
+    # Which install to run against. A flag rather than a variable, because this
+    # locates the settings file itself: anything that could set it from outside
+    # would be choosing which install every other setting is read from.
+    parser.add_argument(
+        "--home",
+        metavar="DIR",
+        default=None,
+        help="the install folder to run against (default: ~/.semagentic)",
+    )
 
     # Serving is the whole of what this process is for, so it serves whether
     # or not an address was named — the flag says *where*, not *whether*.
@@ -675,6 +692,13 @@ def main(argv=None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+
+    # In this order, and before anything resolves a path or an interval. The
+    # home says where the settings file is; the settings say where the log goes
+    # and what every node is told.
+    if args.home:
+        set_home(args.home)
+    load_system_settings()
 
     try:
         return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS)

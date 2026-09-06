@@ -405,8 +405,9 @@ def test_the_supervisor_owned_fields_are_named_once():
 
 
 def test_the_workspace_root_is_under_the_users_home(monkeypatch):
-    monkeypatch.delenv("SEMAGENTIC_HOME", raising=False)
-    monkeypatch.delenv("AGENT_WORKSPACE_ROOT", raising=False)
+    from semagentic import home as home_mod
+
+    monkeypatch.setattr(home_mod, "_home", None)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/someone")))
 
     assert workspace_root() == Path("/home/someone/.semagentic/workspace")

@@ -13,7 +13,7 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 - [Models and providers](#models-and-providers)
 - [Permissions and the workspace](#permissions-and-the-workspace)
 - [Settings](#settings)
-- [Environment variables](#environment-variables)
+- [System settings](#system-settings)
 - [Logs](#logs)
 - [Troubleshooting](#troubleshooting)
 
@@ -23,7 +23,7 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 | --- | --- |
 | Python | 3.9 or newer |
 | Packages | `keyring`, plus `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
-| Container runtime | Docker, or another Docker-compatible CLI named by `CONTAINER_CLI`. Required for the agent runtime and the managed egress proxy. On macOS and Windows, Docker Desktop is the tested path. |
+| Container runtime | Docker. Required for the agent runtime and the managed egress proxy. On macOS and Windows, Docker Desktop is the tested path. |
 | Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](#windows). |
 | A model to talk to | An Anthropic or OpenAI API key, an [Ollama](https://ollama.com) install, or an OpenAI-compatible server such as vLLM. |
 
@@ -134,7 +134,7 @@ key into one store and read from another.
 A WSL2 distribution is Linux, so it is that row: the keys live in a keyring file
 inside the distribution, and Windows Credential Manager holds nothing.
 
-To use a store not listed here, set `PYTHON_KEYRING_BACKEND` to a `keyring`
+To use a store not listed here, call `configure_secret_backend()` with a `keyring`
 backend's dotted class path before the process starts, and `keyring`'s own
 selection is used instead.
 
@@ -224,7 +224,7 @@ defaults:
   max_tokens: 8192
 settings:
   max_parallel: 4
-  global_system_prompt: ''
+  egress_allowlist: []
 nodes:
 - name: researcher
   kind: agent
@@ -323,7 +323,7 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `nodes` | The names in play. Omit it and every spec in `nodes/` is used, which is how a spec is kept on disk without being in the graph. |
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
-| `global_system_prompt` | Instructions prepended to every agent node's prompt. Empty by default; the workflow editor supplies its initial value for new workflows. |
+| `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
 ### nodes/&lt;name&gt;.json
 
@@ -549,7 +549,7 @@ it again, because that is a new gateway with a store it has not opened.
 The log follows the same lifetime: `logs/log.jsonl` is emptied when the server
 starts and then holds every session it serves, rather than being emptied by each
 client in turn. It has no rotation, so a server left running for a long time
-keeps growing — `LOG_OUTPUT_TYPE=none` turns the writing off. A CLI run, which
+keeps growing. A CLI run, which
 is one session in one process, still starts a fresh log each time.
 
 #### Tasks
@@ -656,16 +656,23 @@ tab. A graph authored by hand keeps its own port names: they are read back with
 the graph and written out again unchanged.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, history policy, global
-prompt, the permission mode every session starts with (`ask`, `auto` or `plan`,
-the same three as `--permissions`), the colour **Theme** — `System`, which
-follows the device and changes with it while the page is open, or `Light` or
-`Dark` outright — and the folder this supervisor keeps its files in — the graph,
-every node's spec and prompt, and the per-node workspaces under it. Which model
-and provider a session is actually running is on the chat itself, where it
-applies. **Variables** and **Run history** are there too. **Run workflow** shows
-the unified task transcript; a task can still be tested on its own from its Test
-tab.
+**Settings** has the workflow's name, input channel, the permission mode every
+session starts with (`ask`, `auto` or `plan`, the same three as
+`--permissions`), and the egress allowlist. Which model and provider a session
+is actually running is on the chat itself, where it applies. **Run history** is
+there too. **Run workflow** shows the unified task transcript; a task can still
+be tested on its own from its Test tab.
+
+The **System** section below it holds what is not this workflow's: **Settings**
+has the global prompt, the history policy, the egress proxy URL, where the log
+goes, the autosave interval and the run-history limit — all of them written to
+`~/.semagentic/memory/supervisor.json` as you change them. Two rows in it stay
+in this browser instead: the colour **Theme** — `System`, which follows the
+device and changes with it while the page is open, or `Light` or `Dark`
+outright — and the **Local model URL** that seeds the address box for the next
+task you give one to. It also shows the folder this supervisor keeps its files
+in — the graph, every task's spec and prompt, and the per-task workspaces under
+it — and holds **Reset workspace**.
 
 Under those rows is the **Danger Zone**, and its one entry is **Reset
 workspace**: it deletes everything under the folder named above it — the graph,
@@ -676,8 +683,7 @@ is no going back and nothing is backed up first, so it opens a dialog that
 wants you to type `yes` — the button in it does nothing until you have — and it
 is refused while a session is running: end
 the session first, because a running task's workspace is mounted into its
-sandbox. A workspace root moved with `AGENT_WORKSPACE_ROOT` is somewhere you
-chose and is left where it is.
+sandbox.
 
 #### Saving, and what is loaded when you open the page
 
@@ -706,8 +712,8 @@ when it connected, it does not save rather than replacing files it never saw.
 An agent task without a system prompt remains a draft until its prompt is
 written, then the next background save writes the graph.
 
-Two things are not saved yet, because `graph.json` has nowhere to keep them: the
-workflow's name and its variables. They are the page's until then.
+One thing is not saved yet, because `graph.json` has nowhere to keep it: the
+workflow's name. It is the page's until then.
 
 The theme is not saved there either, and not on the supervisor at all: it is
 remembered by the browser you chose it in. A theme is a fact about where you are
@@ -810,8 +816,8 @@ A model id routes to a provider by prefix:
 
 Anything unrecognized is treated as a local Ollama tag, which is what makes
 `codellama:13b` work without a prefix. Every routed provider is reached at the
-node's own `base_url` when it names one; Ollama otherwise falls back to
-`OLLAMA_BASE_URL` and then `http://localhost:11434`.
+node's own `base_url` when it names one; Ollama otherwise uses
+`http://localhost:11434`.
 
 ### Local models on vLLM or SGLang
 
@@ -831,22 +837,16 @@ so no port can be inferred from a prefix — and a graph may well hold a vLLM on
 one port and an SGLang on another, which one address for the whole install
 cannot be.
 
-A node that names none falls back to `OPENAI_BASE_URL` (or `OLLAMA_BASE_URL`
-for an Ollama id) and then to the provider's own default, which for the
-OpenAI-compatible provider is the hosted API. So a `vllm/…` node with neither
-`base_url` nor `OPENAI_BASE_URL` reaches `api.openai.com` rather than your
-server; name the address, or export one for the whole install:
+A node that names none gets the provider's own default, which for the
+OpenAI-compatible provider is the hosted API. So a `vllm/…` node with no
+`base_url` reaches `api.openai.com` rather than your server — name the address.
+There is no install-wide setting for it, because a graph may hold two nodes on
+two engines on two ports and one value cannot be both. The editor's **System →
+Settings** panel has a **Local model URL**, but that only seeds the box for the
+next node you give one to; the node's own `base_url` is what is dialled.
 
-```bash
-export OPENAI_BASE_URL=http://localhost:8000/v1
-python -m semagentic
-```
-
-`OPENAI_BASE_URL` is a startup variable applied by the supervisor settings
-layer. `base_url` travels in the node's config instead, so it is the better
-choice when only one node should use a local server. Either way the request is
-made by the gateway on this machine, so `localhost` means this machine and not
-the container. Gateway requests to `localhost` and literal loopback addresses
+The request is made by the gateway on this machine, so `localhost` means this
+machine and not the container. Gateway requests to `localhost` and literal loopback addresses
 bypass the egress proxy; all other model hosts, including cloud providers, use
 the session proxy and its allowlist.
 
@@ -903,7 +903,7 @@ API keys are never read from these files.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `model` | `claude-sonnet-5` | Model id; routes the provider by prefix. |
-| `base_url` | *(unset)* | Where the server serving `model` listens, for a model served on this machine. Unset falls back to `OPENAI_BASE_URL` / `OLLAMA_BASE_URL` and then the provider's default. |
+| `base_url` | *(unset)* | Where the server serving `model` listens, for a model served on this machine. Unset uses the provider's own default. |
 | `max_tokens` | `8192` | Max output tokens per turn. |
 | `thinking` | `true` | Whether the model may reason before answering. `false` asks the provider for none, rather than leaving it to the model. |
 | `permissions` | `ask` | `ask`, `auto`, or `plan`. |
@@ -929,71 +929,64 @@ Example `~/.semagentic/defaults.json`:
 }
 ```
 
-## Environment variables
+## System settings
 
-These are the install's settings. Each one is read from an environment variable,
-but **you do not set them in your shell** — a value there is ignored. They are
-declared in one of two files, highest first:
+These are the install's settings. They live in one file,
+`~/.semagentic/memory/supervisor.json`, and the easiest way to change them is the
+**System → Settings** panel in the editor, which writes that file for you.
 
-1. `~/.semagentic/memory/supervisor.json`, under the key that names each one —
-   the table is in [designs.md](../design/designs.md)
-2. `.env.local` in the directory you run from, as `NAME=value`, which fills in
-   what the file above leaves unset
-3. Otherwise the built-in default below
+Nothing here is read from an environment variable. A value in your shell is
+ignored, and there is no `.env.local` for settings — the file above is the only
+place a setting comes from. Anything the file does not set uses the built-in
+default below.
 
-A variable neither file declares is *removed* from the environment at startup, so
-the built-in default applies. That is the point: a value inherited from whatever
-shell happened to launch the command is an input nobody declared, and one of
-these decides whether the agent runs in a container at all.
-
-The code reads three more, all prefixed `DEBUG_`. They take the system off its
-normal path while it is being worked on rather than configuring it, they follow
-the same rule — `.env.local` or nothing — and they are documented for people
-changing the code in [designs.md](../design/designs.md).
-
-`SEMAGENTIC_HOME` is the exception, and has to be: it says where the files are,
-so it is read before them and only from the environment.
-
-Each variable below names the process that reads it: the client CLI starts the
-supervisor, which starts the gateway and the agent runtime, and all three inherit
-what the entry point composed. The runtime container passes none of it on (see
-the notes).
-
-### The container and the workspaces
-
-| Variable | Allowed values | Default | Meaning |
+| Key | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `AGENT_RUNTIME_IMAGE` | a container image reference | `semagentic/runtime:dev` | The image the `container` backend runs. It must already exist locally: the supervisor inspects it first and reports the `build` command to run, rather than letting `docker` write pull progress into the stream the runtime protocol uses. |
-| `CONTAINER_CLI` | executable name or path of a Docker-compatible CLI | `docker` | The command used for `run`, `stop`, `image inspect` and `network inspect`, e.g. `podman`. |
-| `AGENT_WORKSPACE_ROOT` | a directory path | `<SEMAGENTIC_HOME>/workspace` | The folder the per-node workspaces are created under. Each node gets `<root>/<name>`, and the `container` backend mounts that at `/workspace`. Read in the supervisor process, which is what makes it a per-install setting rather than something a session can move. |
-| `SEMAGENTIC_HOME` | a directory path | `~/.semagentic` | Where this install keeps everything: the agents' workspaces in `workspace/`, and what the supervisor remembers between runs in `memory/`. Moving it moves both. |
+| `global_system_prompt` | any text | empty | Instructions prepended to every agent task's prompt, on every workflow this install runs. It belongs to the install rather than to a workflow, so a workflow you open from somewhere else cannot bring its own in or replace yours. |
+| `log_path` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
+| `log_file` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `log_path`'s business. |
+| `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
+| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Run history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+| `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
+| `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 
-### Gateway and egress
+### Where the install lives
 
-| Variable | Allowed values | Default | Meaning |
-| --- | --- | --- | --- |
-| `EGRESS_PROXY_ALLOWLIST` | comma-separated host patterns; `*` and `?` glob, matching is case-insensitive | empty | Additional hosts the managed Squid proxy may reach. Semagentic always allows its hosted-provider and built-in WebSearch hosts, plus each configured non-loopback model endpoint; this setting adds destinations such as a site the `WebFetch` tool may visit. Gateway requests to `localhost` and literal loopback addresses are direct so locally served models do not need an entry. Blank entries are ignored. Ignored when `EGRESS_PROXY_URL` points at an org proxy; that proxy owns destination policy. |
-| `EGRESS_PROXY_URL` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no Semagentic-managed allowlist enforcement. Nodes are pointed at this address and what they may reach is whatever that proxy allows. |
-| `EGRESS_PROXY_IMAGE` | a container image reference | `semagentic/proxy:dev` | The image the managed egress proxy runs. Like the runtime image it must already exist locally, and the supervisor reports the `build` command rather than letting `docker` pull into the middle of a session. |
+`~/.semagentic` holds everything: the workflow document, each task's workspace,
+the log, and the settings file above. It is fixed, and deliberately not settable
+from the environment — it is what locates the settings file, so anything that
+could change it from outside would be choosing which install every other setting
+is read from.
 
-### Providers
+To run against a different one, pass it on the command line:
 
-| Variable | Allowed values | Default | Meaning |
-| --- | --- | --- | --- |
-| `OPENAI_BASE_URL` | base URL of an OpenAI-compatible API, including any `/v1` suffix | `https://api.openai.com/v1` | Where `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` and `sglang/…` requests are sent, for a node that names no `base_url` of its own. A trailing slash is stripped. Read in the agent runtime process. |
-| `ANTHROPIC_BASE_URL` | base URL of an Anthropic-compatible API | `https://api.anthropic.com` | Where `claude-*` requests are sent. A trailing slash is stripped. Read in the agent runtime process. |
-| `OLLAMA_BASE_URL` | base URL of an Ollama server | `http://localhost:11434` | Where Ollama models are reached. `localhost` is resolved by the gateway, which is the process that makes the request, so it means this machine and not the container. A trailing slash is stripped. Read in the agent runtime process. |
+```bash
+semagentic-supervisor --home /path/to/install --listen
+```
 
-### Secrets, logging and settings
+### What you cannot configure
 
-| Variable | Allowed values | Default | Meaning |
-| --- | --- | --- | --- |
-| `PYTHON_KEYRING_BACKEND` | dotted class path of a `keyring` backend | unset | `keyring`'s own variable, read by that library rather than by this code, which is why it must be set before the process starts. Setting it hands the store choice back to `keyring` instead of the platform default pinned here. |
-| `LOG_OUTPUT_TYPE` | `file`, `none` | `file` | Whether the supervisor writes the log file. `none` does not stop entries being made or carried — children still stream theirs to the supervisor — it only stops anything being written. An unrecognized value falls back to `file`, so a typo here cannot be the reason a session fails to start. The gateway and runtime processes force streaming to their parent and ignore this. |
-| `LOG_PATH` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
-| `LOG_FILE` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `LOG_PATH`'s business. |
-| `AUTO_SAVE_INTERVAL_SECONDS` | a positive number of seconds | `5` | How often an open graph editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
-| `WORKFLOW_RUN_HISTORY_LIMIT` | a positive whole number | `20` | The maximum number of recent runs retained by the browser's Run history cache. Existing cached entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+Some values are fixed at the version rather than per install: the container
+image and CLI, the workspace folder name, the provider base URLs, the address
+the tool gateway binds, and whether a log is written at all. They decide things
+like whether an agent runs in a container and where your API key is sent, so
+they are not left to a file or a variable. They are in `semagentic/constants.py`
+if you need to read them.
+
+A task that needs a model at another address sets `base_url` on the task itself,
+in **Agent → Model**. That is the level that can differ: one workflow may hold
+two tasks on two engines on two ports.
+
+### What a workflow carries instead
+
+These travel with the workflow document, so a workflow you share runs the same
+way on somebody else's install. They are in the editor's **Workflow → Settings**
+panel.
+
+| Setting | Meaning |
+| --- | --- |
+| Name, Input, Permissions | What the whole workflow runs with. |
+| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
 
 ### Notes
 
@@ -1005,20 +998,18 @@ own, for a process whose stdout the supervisor reads a line at a time and whose
 root filesystem is read-only. The session token is not there either; it arrives in
 the `start_session` frame.
 
-API keys are not environment variables. The names in `.secrets.local` are read
-from that file by `tools/import_secrets_to_os_keychain.py` and stored in the OS
-keychain. Nothing reads them from the environment at run time, and only the
-gateway process reads them from the keychain.
-
-`.env.local` is for these startup variables only. Nothing loads a secret from it.
+API keys are not settings. The names in `.secrets.local` are read from that file
+by `tools/import_secrets_to_os_keychain.py` and stored in the OS keychain.
+Nothing reads them from the environment at run time, and only the gateway
+process reads them from the keychain.
 
 ## Logs
 
 One JSONL file, written only by the supervisor, at `~/.semagentic/logs/log.jsonl`.
 It sits with everything else the install keeps rather than in whatever directory
 the supervisor was started from — under a service manager that could be
-anywhere. `LOG_PATH` moves the directory and `LOG_FILE` renames the file;
-`LOG_OUTPUT_TYPE=none` stops it being written.
+anywhere. The `log_path` system setting moves the directory and `log_file`
+renames the file.
 
 It is emptied when the process that writes it starts, so it covers one
 supervisor run — every client it served, in order,
@@ -1081,11 +1072,11 @@ first; it is what creates the store.
 `docker build` command in the error.
 
 **A node cannot reach a host it should be able to.** With the managed proxy,
-`EGRESS_PROXY_ALLOWLIST` is the whole of what the install may reach. The proxy writes every allowed and refused request to
-`~/.semagentic/logs/proxy/access.log`, one line each, naming the node — a refusal
-appears there as `TCP_DENIED/403` against the host that was asked for. Remember
-that the model's own provider is an outbound host like any other: an install
-allowlist that names no provider makes every node unable to think.
+the running workflow's egress allowlist decides what its nodes may reach. Add
+the host under **Workflow → Settings → Egress allowlist**. The proxy writes every
+allowed and refused request to `~/.semagentic/logs/proxy/access.log`, one line
+each, naming the node — a refusal appears there as `TCP_DENIED/403` against the
+host that was asked for.
 
 **Everything a node does fails at once, with a proxy error.** The proxy is
 configured against the tool gateway's address, and the gateway takes a fresh port
@@ -1093,8 +1084,11 @@ each time it starts. A proxy left over from an earlier run is re-pointed
 automatically when the supervisor restarts the gateway; if one is somehow
 stranded, `docker rm -f semagentic-proxy` and restart the supervisor.
 
-**`'docker' is not installed`** — install a container runtime, or name a
-different one with `CONTAINER_CLI`.
+**`'docker' is not installed`** — install Docker or another container runtime
+that provides a `docker` command.
 
-**The model is unreachable with an allowlist set** — `EGRESS_PROXY_ALLOWLIST`
-covers provider traffic too. Add the provider host to it.
+**The model is unreachable with an allowlist set** — the curated baseline
+already names the hosted providers, so a workflow's own list does not have to.
+If your model is served somewhere else, add that host to the workflow's egress
+allowlist. Requests to `localhost` and literal loopback addresses go direct and
+need no entry.

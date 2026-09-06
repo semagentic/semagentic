@@ -48,7 +48,6 @@ SERVICE_NAME = "semagentic"
 # ``keyring``'s own variable, read by the library at import time. This module
 # never sets it; it only checks whether the user did, in which case
 # ``keyring``'s selection stands and no backend is pinned here.
-KEYRING_BACKEND_ENV = "PYTHON_KEYRING_BACKEND"
 
 # Central registry of secret names used by the keychain backend.
 # The keys are the environment variable names used by the app, and the values
@@ -256,8 +255,7 @@ class WindowsKeyringSecret(KeyringSecret):
 
 CRYPTFILE_BACKEND_HINT = (
     "The encrypted keyring file backend is unavailable. Install it with "
-    "`pip install keyrings.cryptfile`, or name another keyring backend in "
-    f"{KEYRING_BACKEND_ENV} before starting the process."
+    "`pip install keyrings.cryptfile`."
 )
 
 
@@ -381,14 +379,12 @@ def default_secret_backend() -> Secret:
     """Return the secret backend appropriate for the current platform.
 
     Windows and Linux pin a store; macOS takes ``keyring``'s own choice, which
-    is the login Keychain. Setting ``PYTHON_KEYRING_BACKEND`` hands the choice
-    back to ``keyring`` on every platform but Windows, where writing API keys
-    to some other store is the failure the pin exists to prevent.
+    is the login Keychain. A caller that wants another store passes it to
+    :func:`configure_secret_backend` rather than naming one here, so the
+    process that writes an API key is always the one that chose where it goes.
     """
     if sys.platform == "win32":
         return WindowsKeyringSecret()
-    if os.environ.get(KEYRING_BACKEND_ENV, "").strip():
-        return KeyringSecret()
     if sys.platform.startswith("linux"):
         return CryptFileKeyringSecret()
     return KeyringSecret()

@@ -130,11 +130,12 @@ def test_provider_kind_credential_flags():
 def test_no_config_or_settings_path_loads_a_dotenv_secret(monkeypatch):
     """Neither layer that reads files may carry a key out of one.
 
-    ``.env.local`` is read by the settings layer, so this is the one file on
-    disk a key could plausibly ride in on. It carries declared settings only,
-    and no secret name is one.
+    A key lives in the OS keychain, put there by
+    ``tools/import_secrets_to_os_keychain.py``. Loading the settings and
+    building a config are the two things a startup does that read files, and
+    neither may pick a key up from one sitting in the working directory.
     """
-    from semagentic.supervisor.memory import apply_settings_to_environment
+    from semagentic.supervisor.memory import load_system_settings
 
     old, fake = _swap_keyring()
     monkeypatch.setattr(os, "environ", dict(os.environ))
@@ -143,12 +144,15 @@ def test_no_config_or_settings_path_loads_a_dotenv_secret(monkeypatch):
             Path(d, ".env.local").write_text(
                 "ANTHROPIC_API_KEY=from-env-file\n", encoding="utf-8"
             )
+            Path(d, ".secrets.local").write_text(
+                "ANTHROPIC_API_KEY=from-secrets-file\n", encoding="utf-8"
+            )
             os.environ.pop("ANTHROPIC_API_KEY", None)
-            # From inside the directory holding it, so anything reading the
-            # current one finds this file.
+            # From inside the directory holding them, so anything reading the
+            # current one finds these files.
             monkeypatch.chdir(d)
 
-            apply_settings_to_environment()
+            load_system_settings()
             AgentConfig()
 
             assert os.environ.get("ANTHROPIC_API_KEY") is None
@@ -202,7 +206,6 @@ def test_unlocked_encrypted_backend_missing_secret_is_not_error():
 
 def test_each_platform_gets_its_own_store():
     old_platform = sys.platform
-    previous = os.environ.pop(secrets_mod.KEYRING_BACKEND_ENV, None)
     try:
         sys.platform = "win32"
         assert isinstance(
@@ -216,31 +219,37 @@ def test_each_platform_gets_its_own_store():
         backend = secrets_mod.default_secret_backend()
         assert type(backend) is secrets_mod.KeyringSecret
     finally:
-        if previous is not None:
-            os.environ[secrets_mod.KEYRING_BACKEND_ENV] = previous
         sys.platform = old_platform
 
 
-def test_naming_a_keyring_backend_hands_the_choice_back_to_keyring():
-    """PYTHON_KEYRING_BACKEND is the escape hatch to a store not pinned here."""
+def test_the_shell_cannot_choose_where_api_keys_are_stored(monkeypatch):
+    """``keyring``'s own variable, and the store it names would be the one an
+    API key is written to. The platform's pinned store answers instead."""
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
     old_platform = sys.platform
-    previous = os.environ.get(secrets_mod.KEYRING_BACKEND_ENV)
     try:
-        os.environ[secrets_mod.KEYRING_BACKEND_ENV] = "keyring.backends.null.Keyring"
         sys.platform = "linux"
-        assert type(secrets_mod.default_secret_backend()) is secrets_mod.KeyringSecret
-        # Windows is the exception: writing API keys to whatever store the
-        # variable names is the failure the pin is there to prevent.
+        assert isinstance(
+            secrets_mod.default_secret_backend(), secrets_mod.CryptFileKeyringSecret
+        )
         sys.platform = "win32"
         assert isinstance(
             secrets_mod.default_secret_backend(), secrets_mod.WindowsKeyringSecret
         )
     finally:
-        if previous is None:
-            os.environ.pop(secrets_mod.KEYRING_BACKEND_ENV, None)
-        else:
-            os.environ[secrets_mod.KEYRING_BACKEND_ENV] = previous
         sys.platform = old_platform
+
+
+def test_another_store_is_chosen_in_process_and_not_by_a_variable():
+    """The one way to a store not pinned here, and it is a call: the process
+    that writes an API key is the one that chose where it goes."""
+    original = secrets_mod.active_secret_backend()
+    chosen = secrets_mod.KeyringSecret()
+    secrets_mod.configure_secret_backend(chosen)
+    try:
+        assert secrets_mod.active_secret_backend() is chosen
+    finally:
+        secrets_mod.configure_secret_backend(original)
 
 
 def test_the_linux_store_is_resolved_lazily():

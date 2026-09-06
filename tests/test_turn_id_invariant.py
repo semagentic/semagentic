@@ -29,6 +29,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from support import log_into  # noqa: E402
+
 import semagentic.logger as logger_mod  # noqa: E402
 
 # The work is real; no turn caused it.
@@ -136,8 +138,7 @@ def test_the_fatal_entry_writes_its_null_rather_than_omitting_it(monkeypatch, tm
     """
     logger = importlib.reload(logger_mod)
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger.log_fatal("gate", "keychain access failed: MAC check failed")
 

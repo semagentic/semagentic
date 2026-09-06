@@ -216,8 +216,7 @@ forwarding each frame, so a client has one ordered transcript for the whole
 pass (one complete graph traversal) rather than a separate channel per sandbox.
 
 **Workflow settings.** `WorkflowSettings` groups settings that apply to the
-whole run, such as scheduling, input channel, history policy and the global
-system prompt. It is owned by the `GraphSpec` for that run, so concurrent graphs
+whole run, such as scheduling, input channel and the egress allowlist. It is owned by the `GraphSpec` for that run, so concurrent graphs
 cannot read one another's settings. Before any sandbox starts, the supervisor
 writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
@@ -310,8 +309,6 @@ install's own settings and the ids it noticed — leaving the folder itself, whi
 is where every other path is resolved against and may be a mount point on the
 host. It is the user saying the install should be as it was before they ran
 anything, which is why it takes the workspaces `delete_node` deliberately keeps.
-A workspace root moved by `AGENT_WORKSPACE_ROOT` is somewhere the user chose and
-is left where it is.
 
 It is **refused while a session is running**: that node's workspace is
 bind-mounted into a live sandbox, and taking the files out from under it leaves
@@ -890,7 +887,7 @@ rather than in the user's environment:
 | Platform | Backend class | Store | Pinned? |
 | --- | --- | --- | --- |
 | Windows | `WindowsKeyringSecret` | Credential Manager (`WinVaultKeyring`) | Yes, unconditionally |
-| Linux | `CryptFileKeyringSecret` | `keyrings.cryptfile` encrypted file | Yes, unless `PYTHON_KEYRING_BACKEND` is set |
+| Linux | `CryptFileKeyringSecret` | `keyrings.cryptfile` encrypted file | Yes |
 | macOS, other | `KeyringSecret` | whatever `keyring` selects, which is the login Keychain | No |
 
 The Windows row is reached only by a process running on Windows itself, which a
@@ -914,10 +911,12 @@ harness is expected to run. The file has no such requirement, so one store cover
 desktop and headless alike.
 
 `PYTHON_KEYRING_BACKEND` is `keyring`'s own variable, read by that library at
-import time; this code never sets it. It is only checked, and only to step aside:
-when the user has named a backend, `KeyringSecret` is used so `keyring`'s selection
-stands. Windows ignores it, because writing API keys into an unexpected store is
-exactly what the pin is there to prevent.
+import time. This code neither sets it nor consults it: where an API key is
+stored is not something the environment may decide, for the reason above — a key
+written to one store and read from another reports a missing credential rather
+than failing loudly. A caller that wants a different store passes one to
+`configure_secret_backend()`, so the process writing the key is the one that
+chose where it goes.
 
 Both pinned backends resolve lazily. `default_secret_backend()` runs at import in
 every process that imports the module, and resolving there would open — or create
@@ -1055,13 +1054,13 @@ healthy, and one that has gone quiet for two is not.
 
 There is one egress boundary: the configured proxy. The gateway controls
 capabilities and credentials, but destination policy belongs to the proxy. When
-Semagentic runs its bundled Squid proxy, Semagentic writes the proxy's install
-allowlist. When `EGRESS_PROXY_URL` points at an org proxy, that proxy's external
-policy is authoritative.
+Semagentic runs its bundled Squid proxy, Semagentic writes the proxy's
+allowlist. When the `egress_proxy_url` system setting points at an org proxy,
+that proxy's external policy is authoritative.
 
 The managed policy always starts with Semagentic's curated hosted-provider and
-built-in search-backend hosts. User `EGRESS_PROXY_ALLOWLIST` entries extend that
-baseline rather than replacing it. A session also adds its configured
+built-in search-backend hosts. The running workflow's `egress_allowlist` entries
+extend that baseline rather than replacing it. A session also adds its configured
 non-loopback model endpoint, which comes from supervisor-resolved configuration
 and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
 
@@ -1143,12 +1142,18 @@ connection is served on one thread, so the session a frame carries is the sessio
 for the whole of its handling. `WebFetch` and `WebSearch` go through the same
 opener, which keeps their traffic on the configured proxy.
 
-### What the install is allowed
+### What a workflow is allowed
 
-With the managed proxy, `EGRESS_PROXY_ALLOWLIST` is the install-level allowlist.
-An empty list allows everything, which is the default. Provider API calls are
-outbound requests too, so a non-empty list must include provider hosts as well as
-any sites tools should fetch.
+With the managed proxy, the running workflow's `egress_allowlist` is the
+allowlist. An empty list allows everything, which is the default. Provider API
+calls are outbound requests too, but the curated baseline already covers them,
+so a list only has to name the sites a workflow's tools should fetch.
+
+It belongs to the workflow rather than to a node because the proxy enforces one
+policy for the whole run and cannot tell which node a request came from. One
+proxy also serves the whole install, so this is install-wide policy set per run:
+`apply_workflow_allowlist` installs it in `run_graph` before any node starts, and
+two workflows running at once leave the later one's list standing for both.
 
 The matcher itself is `semagentic/egress.py` and nothing else, copied into the
 proxy image so Semagentic's bundled Squid helper applies one host syntax rather
@@ -1156,9 +1161,10 @@ than squid's `dstdomain` convention.
 
 ### When the install points at somebody else's proxy
 
-`EGRESS_PROXY_URL` names a proxy this install did not start. The managed proxy
-does not run: no proxy container, no session networks, no Semagentic allowlist,
-because the ACLs belong to whoever runs that proxy. Runtimes and gateway-owned
+The `egress_proxy_url` system setting names a proxy this install did not start.
+The managed proxy does not run: no proxy container, no session networks, no
+Semagentic allowlist, because the ACLs belong to whoever runs that proxy. A
+workflow's own `egress_allowlist` is not enforced anywhere while it is set. Runtimes and gateway-owned
 HTTP clients are pointed at it, and the user guide says the org proxy owns
 destination policy rather than implying a boundary Semagentic does not control.
 
@@ -1367,7 +1373,8 @@ the system prompt exactly the text the user authored.
 ## The install's files, and a node's workspace
 
 One folder holds everything this install keeps: `~/.semagentic`, moved by
-`SEMAGENTIC_HOME`. All of it belongs to the supervisor, which is not sandboxed
+`home.set_home()` and so by `semagentic-supervisor --home`. All of it belongs to
+the supervisor, which is not sandboxed
 and reads and writes it directly. Exactly one subtree of it is ever handed to a
 sandbox — `workspace/<name>/`, bind-mounted into that node's container at
 `/workspace`, one node at a time.
@@ -1441,73 +1448,80 @@ client sends only what a run named explicitly rather than a resolved
 `AgentConfig` — a full config from that end would overwrite the node's own with
 the client's guess at it, since every field would be present in the payload.
 
-**Settings versus the graph.** `memory/supervisor.json` carries what the
-*install* runs with, and there is nothing in it to remember: which node runs is
-the user's graph to say, per run. Every setting in `memory.SETTINGS` is resolved
-through the environment: `apply_to_environment` fills in the variables nothing has
-already set, at the client and supervisor entry points. That is one rule with two
-consequences — an explicit variable still wins over the file, and a setting
-reaches a reader in another process by being inherited, so neither the gateway
-nor the runtime has to know the file exists.
+**Three levels of configuration.** A node's own config (`AgentConfig`) is
+per-session and goes to the runtime. A workflow's settings (`WorkflowSettings`)
+are written into the workflow document, so a workflow opened on another install
+runs with the same answers. `memory/supervisor.json` carries what the *install*
+runs with, and travels nowhere. There is nothing in it to remember: which node
+runs is the user's graph to say, per run.
 
-Written, and also unwritten. `apply_to_environment` composes each recognized
-variable from the two files that may declare one — this file, and `.env.local`
-in the directory the command was run from, which fills in what this one leaves
-unset — and **removes** any it finds no declaration for. Removing is the half
-that matters: a variable left standing is one the shell set, and the reader
-cannot tell the difference. Clearing it puts the reader on a compiled default,
-which is a value this project chose.
+**Nothing is configured through the environment.** `system_settings.load()`
+reads the file and `system_settings()` hands it to whoever asks; a reader takes
+the field it wants. No setting is copied into a variable on the way, so no value
+in this system can arrive from the shell that launched the command. The settings
+file is the only place a user changes one, and `constants.py` holds what a user
+does not change at all.
 
-`.env.local` loses to this file deliberately. It is a file in whatever directory
-the command was run from, and a directory must not be able to overrule the
-machine's own settings; what it is good for is declaring what the install file
-does not mention.
+The settings, and what each one decides:
 
-`SEMAGENTIC_HOME` is the one variable outside the scheme, and has to be: it
-locates the files, so clearing it would saw off the branch. It is why
-`RECOGNIZED` lists the settings and the three `DEBUG_` variables and nothing
-else.
-
-The settings, and the variable each one fills in:
-
-| Key | Variable |
+| Key | Meaning |
 | --- | --- |
-| `workspace_root` | `AGENT_WORKSPACE_ROOT` |
-| `runtime_image` | `AGENT_RUNTIME_IMAGE` |
-| `container_cli` | `CONTAINER_CLI` |
-| `egress_allowlist` | `EGRESS_PROXY_ALLOWLIST` |
-| `egress_proxy_url` | `EGRESS_PROXY_URL` |
-| `egress_proxy_image` | `EGRESS_PROXY_IMAGE` |
-| `openai_base_url` | `OPENAI_BASE_URL` |
-| `anthropic_base_url` | `ANTHROPIC_BASE_URL` |
-| `ollama_base_url` | `OLLAMA_BASE_URL` |
-| `keyring_backend` | `PYTHON_KEYRING_BACKEND` |
-| `log_output_type` | `LOG_OUTPUT_TYPE` |
-| `log_path` | `LOG_PATH` |
-| `log_file` | `LOG_FILE` |
+| `global_system_prompt` | Prepended to every agent node's prompt, on every workflow this install runs. |
+| `log_path` | The directory the log is written in. Empty means `<install>/logs`. |
+| `log_file` | The name of that file. A bare name; `resolved_log_file` discards any directory in it, since a path there would overrule `log_path`. |
+| `auto_save_interval_seconds` | How often an open editor saves the graph. |
+| `workflow_run_history_limit` | How many runs a client keeps in its history cache. |
+| `history_policy` | What is done with a conversation that outgrows the context window. The editor writes it into every node's `context_management` as it saves, which is where it takes effect. |
+| `egress_proxy_url` | An organisation's proxy this install did not start. Setting it stops semagentic running one of its own. |
 
-An empty value counts as unset, and keys this version does not recognize survive
-being rewritten — a `save()` keeps the whole dict, because an unknown key is one
-a later version wrote.
+An empty value counts as unset. A key this version does not recognize is ignored
+rather than fatal, and `load()` treats an unreadable or malformed file as absent
+for the same reason: these are settings, and refusing to start over a stray
+character would make every run depend on a file nobody may have opened.
 
-`load()` treats an unreadable or malformed file as absent rather than fatal. It
-carries defaults, and refusing to start over a stray character would make every
-run depend on a file nobody may have opened.
+A bad value is answered for where it is read, not where it is written. The
+`resolved_*` methods fall back to a compiled default for an interval that is not
+a positive number, or a history limit that is not a positive whole one, so
+saving a nonsense value cannot be what stops an editor saving.
 
-**The debug variables.** A `DEBUG_` prefix marks a variable outside that
-surface: it takes the system off its normal path while the code is being worked
-on rather than configuring it. None is a setting — a key in the settings file
-for one would say the opposite of what the prefix says — and none appears in the
-user guide, which documents what a user configures. They are here instead, and
-this is the whole list:
+**The install's location is a flag, not a variable.** `home.semagentic_home()`
+answers `~/.semagentic` unless `home.set_home()` has been called. It has to work
+that way: the home locates the settings file, so it is resolved before any
+setting exists, and anything settable from outside the process would be choosing
+which install every other setting is read from. `semagentic-supervisor --home`
+is the one caller in the product; the test suite is the other, which is what
+keeps `reset_workspace` from deleting a developer's real install.
 
-| Variable | Read by | What it bypasses |
-| --- | --- | --- |
-| `DEBUG_AGENT_RUNTIME_SOURCE` | `ContainerLauncher` | The image as the artifact. Bind-mounts a working tree read-only over `/app/semagentic`, so a runtime edit is testable without a rebuild. |
-| `DEBUG_GATEWAY_BIND_HOST` | `gateway.bind.GATEWAY_BIND_ENV` | The address the supervisor chose. It is the supervisor's channel for telling a gateway what to bind, overwritten on every gateway it starts, so a value set by hand reaches only a worker started by hand. |
+**A client edits these over the wire.** `get_system_settings` and
+`save_system_settings` are separate dispatcher verbs from the graph's, because
+they are a separate document — and keeping them apart is what stops a client
+writing the install's settings by describing a graph. A save takes only the
+fields `known_field_names()` names, writes the file, and applies the result to
+the running supervisor, so a client is never told a setting took while the
+supervisor still runs on the old one. The settings ride along with the `attach`
+reply as well: a client without them would autosave and trim its run history on
+the wrong numbers until a second request answered.
 
-`tests/test_supervisor_memory.py` holds the rule rather than leaving it to
-care: no `DEBUG_`-prefixed variable may appear in `memory.SETTINGS`.
+**What is compiled in.** `constants.py` holds the values that are the same for
+every run of a version: the runtime and proxy images, the container CLI, the
+workspace subdirectory, the three provider base URLs, the gateway's default bind
+address, and whether the supervisor writes a log at all. These decide things
+like whether the agent runs in a container, and where an API key is sent — the
+tier the design is about rather than a preference. `constants.py` imports
+nothing from the rest of the package, because the logger and the sandboxed
+runtime both read it and an import reaching into the supervisor would pull the
+supervisor into the sandbox image.
+
+Two values that were once configurable are now neither a setting nor a constant.
+The gateway's bind address is passed on the worker's command line
+(`gateway.bind.BIND_HOST_FLAG`), because it is the supervisor telling its own
+child what to bind rather than anything a user chooses. A working tree bound
+over the image's source is a constructor argument to `ContainerLauncher`, passed
+by whoever is doing that.
+
+`tests/test_supervisor_memory.py` holds the rule rather than leaving it to care:
+no module may read one of these names from `os.environ`, and no module may keep
+a constant naming one.
 
 **What the client is told.** The host path is never given to the runtime — inside
 the container the node sees `/workspace` and nothing else — so the runtime cannot
@@ -1550,10 +1564,10 @@ supervisor that crashed can find and remove what it orphaned (§3.6).
 
 One JSONL file, at `~/.semagentic/logs/log.jsonl` — inside the install rather
 than beside whatever directory the supervisor was launched from, which under a
-service manager is nowhere in particular. `LOG_PATH` is the directory and
-`LOG_FILE` the name in it, split so that moving the log and renaming it are
-separate decisions; `logger.process_log_path` treats `LOG_FILE` as a bare name,
-since a path there would silently overrule the other variable.
+service manager is nowhere in particular. The `log_path` system setting is the
+directory and `log_file` the name in it, split so that moving the log and
+renaming it are separate decisions; `resolved_log_file` treats `log_file` as a
+bare name, since a path there would silently overrule the other setting.
 
 It is written by the supervisor alone. The gateway and the runtime call
 `force_stream_output()` in their `__main__` guards and emit entries as JSON lines
@@ -1608,8 +1622,8 @@ asserted in prose:
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_request_preparer.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
-| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that an empty allowlist allows everything, and that the install allowlist is read from `EGRESS_PROXY_ALLOWLIST`. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
-| `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the install allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, and that a second caller cannot interleave on one link. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
@@ -1669,7 +1683,9 @@ semagentic/
   secrets.py        the Secret contract and the per-platform stores
   config.py         AgentConfig and layered settings resolution
   logger.py         JSONL entries, redaction, per-process output mode
-  startup_env.py    .env.local loading, standard library only
+  constants.py      what this build is fixed at, standard library only
+  system_settings.py  what the install runs with, and the file it lives in
+  startup_env.py    .secrets.local parsing, standard library only
 Dockerfile        the agent runtime image
 Dockerfile.proxy  the egress proxy image: squid, plus the helpers that answer
 docs/

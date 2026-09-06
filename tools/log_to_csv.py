@@ -46,16 +46,17 @@ def default_input() -> Path:
     """The log this install actually writes.
 
     Asked of the install rather than assumed, and asked the way the supervisor
-    asks: settings are applied to the environment first, because ``LOG_PATH``
-    and ``LOG_FILE`` may be declared in ``supervisor.json`` or ``.env.local``
-    rather than exported by a shell. Guessing a path instead reads whatever
-    happens to sit there — an old log from a run configured differently, which
-    is converted without complaint because it is a perfectly good file.
+    asks: the settings are loaded first, because ``log_path`` and ``log_file``
+    are two of them, so where the log went is a fact about this install rather
+    than something to guess at. Guessing a path instead reads
+    whatever happens to sit there — an old log from a run configured
+    differently, which is converted without complaint because it is a perfectly
+    good file.
     """
     from semagentic.logger import process_log_path
-    from semagentic.supervisor.memory import apply_settings_to_environment
+    from semagentic.supervisor.memory import load_system_settings
 
-    apply_settings_to_environment()
+    load_system_settings()
     return process_log_path()
 
 CSV_HEADER = [

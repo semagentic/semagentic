@@ -17,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
 
-from support import declare_settings  # noqa: E402
+from support import declare_settings, log_into  # noqa: E402
+
+from semagentic import home as home_mod  # noqa: E402
 
 import semagentic.logger as logger_mod  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
@@ -72,8 +74,7 @@ def _reload_logger():
 def test_process_logging_writes_required_fields(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     payload = {"id": 7, "method": "run_turn", "params": {"prompt": "hello"}}
     logger.log_message("cli", "super", payload, "send")
@@ -100,8 +101,7 @@ def test_session_tokens_never_reach_the_log(monkeypatch, tmp_path):
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     payload = {
         "rid": 0,
@@ -134,8 +134,7 @@ def test_a_keychain_passphrase_never_reaches_the_log(monkeypatch, tmp_path):
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger.log_message(
         "cli", "super",
@@ -162,8 +161,7 @@ def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
     # The caller is logging a live frame on its way to another process. A
     # scrub that mutated it in place would send "<redacted>" over the wire.
     logger = _reload_logger()
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     payload = {"token": "still-needed", "nested": [{"password": "hunter2"}]}
     logger.log_message("super", "gate", payload, "send")
@@ -175,8 +173,7 @@ def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
 def test_process_logging_ignores_invalid_status(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger.log_message("cli", "super", {"id": 1}, "invalid")
 
@@ -184,22 +181,23 @@ def test_process_logging_ignores_invalid_status(monkeypatch, tmp_path):
 
 
 def test_process_logging_defaults_to_the_file(monkeypatch, tmp_path):
+    """A supervisor nobody has configured still leaves a record of its run."""
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.delenv("LOG_OUTPUT_TYPE", raising=False)
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
+    log_into(monkeypatch, str(tmp_path), output_type=None)
 
+    assert logger._output_type() == logger.LOG_OUTPUT_FILE
     logger.log_message("cli", "super", {"id": 1}, "send")
 
     assert json.loads(log_path.read_text(encoding="utf-8"))["message"] == {"id": 1}
 
 
 def test_an_unrecognised_output_type_falls_back_to_the_file(monkeypatch, tmp_path):
-    # A typo in one variable must not be the reason a session cannot start.
+    # A typo must not be the reason a session cannot start.
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "flie")
+    log_into(monkeypatch, str(tmp_path))
+    logger.set_output_type("flie")
 
     logger.log_message("cli", "super", {"id": 1}, "send")
 
@@ -215,8 +213,7 @@ def test_none_produces_no_output_but_stops_nothing(monkeypatch, tmp_path, capsys
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "none")
+    log_into(monkeypatch, str(tmp_path), output_type="none")
 
     logger.log_message("cli", "super", {"id": 1}, "send")
     logger.write_entry(
@@ -240,8 +237,7 @@ def test_none_produces_no_output_but_stops_nothing(monkeypatch, tmp_path, capsys
 def test_clear_log_removes_file_in_file_mode(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger.log_message("cli", "super", {"id": 1}, "send")
     assert log_path.exists()
@@ -258,11 +254,9 @@ def test_the_log_defaults_into_the_install_and_not_the_current_directory(monkeyp
     twice, so the default is the install's own folder.
     """
     logger = _reload_logger()
-    monkeypatch.setenv("SEMAGENTIC_HOME", str(tmp_path / "install"))
+    home_mod.set_home(tmp_path / "install")
     monkeypatch.chdir(tmp_path / "elsewhere" if (tmp_path / "elsewhere").mkdir() is None else tmp_path)
-    monkeypatch.delenv("LOG_PATH", raising=False)
-    monkeypatch.delenv("LOG_FILE", raising=False)
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch)
 
     logger.log_message("cli", "super", {"id": 1}, "send")
 
@@ -272,9 +266,8 @@ def test_the_log_defaults_into_the_install_and_not_the_current_directory(monkeyp
 
 def test_process_log_path_creates_the_directory_it_will_write_in(monkeypatch, tmp_path):
     logger = _reload_logger()
-    monkeypatch.setenv("SEMAGENTIC_HOME", str(tmp_path))
-    monkeypatch.delenv("LOG_PATH", raising=False)
-    monkeypatch.delenv("LOG_FILE", raising=False)
+    home_mod.set_home(tmp_path)
+    log_into(monkeypatch)
 
     path = logger.process_log_path()
 
@@ -283,30 +276,28 @@ def test_process_log_path_creates_the_directory_it_will_write_in(monkeypatch, tm
 
 
 def test_the_directory_and_the_file_name_are_separate_choices(monkeypatch, tmp_path):
+    """A second install writing beside the first needs only the name."""
     logger = _reload_logger()
-    monkeypatch.setenv("SEMAGENTIC_HOME", str(tmp_path / "install"))
-    monkeypatch.delenv("LOG_PATH", raising=False)
-    monkeypatch.setenv("LOG_FILE", "session.jsonl")
+    home_mod.set_home(tmp_path / "install")
+    log_into(monkeypatch, name="session.jsonl")
 
     assert logger.process_log_path() == tmp_path / "install" / "logs" / "session.jsonl"
 
-    monkeypatch.setenv("LOG_PATH", str(tmp_path / "elsewhere"))
+    log_into(monkeypatch, tmp_path / "elsewhere", name="session.jsonl")
     assert logger.process_log_path() == tmp_path / "elsewhere" / "session.jsonl"
 
 
 def test_the_log_file_is_a_name_and_cannot_move_the_log(monkeypatch, tmp_path):
-    """Where the log goes is the other variable's business."""
+    """Where the log goes is the other setting's business."""
     logger = _reload_logger()
-    monkeypatch.setenv("LOG_PATH", str(tmp_path / "logs"))
-    monkeypatch.setenv("LOG_FILE", "../../escaped.jsonl")
+    log_into(monkeypatch, tmp_path / "logs", name="../../escaped.jsonl")
 
     assert logger.process_log_path() == tmp_path / "logs" / "escaped.jsonl"
 
 
 def test_file_mode_clears_once_then_appends_within_session(monkeypatch, tmp_path):
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger = _reload_logger()
     log_path.write_text("old line\n", encoding="utf-8")
@@ -337,8 +328,7 @@ def test_stream_mode_emits_one_whole_json_line_on_stderr(monkeypatch, tmp_path, 
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
     logger.force_stream_output()
 
     body = "x" * 4000
@@ -362,8 +352,7 @@ def test_write_entry_keeps_the_producing_process_time_and_tags(monkeypatch, tmp_
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger.write_entry(
         {
@@ -386,8 +375,7 @@ def test_write_entry_keeps_the_producing_process_time_and_tags(monkeypatch, tmp_
 def test_write_entry_ignores_anything_that_is_not_an_entry(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger.write_entry({"status": "send", "from": "cli", "to": "super"})  # no message
     logger.write_entry({"message": {}, "status": "chatter"})              # not a status
@@ -404,8 +392,7 @@ def test_a_sink_takes_entries_instead_of_the_file(monkeypatch, tmp_path):
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     seen = []
     logger.set_sink(seen.append)
@@ -425,8 +412,7 @@ def test_log_frames_are_never_themselves_logged(monkeypatch, tmp_path):
 
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     server_sock, client_sock = socket.socketpair()
     transport = ServerSideRemoteTransport(server_sock)
@@ -460,8 +446,7 @@ def test_an_approval_decision_is_logged_when_the_runtime_reads_it(monkeypatch, t
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     from semagentic.runtime.__main__ import _Session
 
@@ -502,7 +487,15 @@ def _one_client_supervisor():
     boundary at all.
     """
     proc = subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve().parent / "serve_one_client.py")],
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parent / "serve_one_client.py"),
+            # Its own process, so it inherits nothing of what this one is
+            # running with. It is told which install to read and whether to
+            # write a log the way a supervisor is told: on the command line.
+            "--home", str(home_mod.semagentic_home()),
+            "--log-output-type", "file",
+        ],
         stdout=subprocess.PIPE,
         text=True,
         bufsize=1,
@@ -536,11 +529,10 @@ def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
-    # The supervisor started below is a separate process, and it takes these
-    # from the files rather than from what it inherited.
-    declare_settings(log_output_type="file", log_path=str(tmp_path))
+    log_into(monkeypatch, str(tmp_path))
+    # The supervisor below is a separate process and reads the settings file
+    # for itself, so where it writes has to be in the file.
+    declare_settings(log_path=str(tmp_path))
 
     served = _one_client_supervisor()
     client, proc = next(served)
@@ -579,8 +571,7 @@ def test_timestamps_can_order_hops_that_share_a_second(monkeypatch, tmp_path):
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     for i in range(20):
         logger.log_message("gate", "super", {"rid": i}, "send")
@@ -604,9 +595,8 @@ def test_the_clients_own_entries_reach_the_log(monkeypatch, tmp_path):
     on the status rather than on the pair of tags is what makes that visible.
     """
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
-    declare_settings(log_output_type="file", log_path=str(tmp_path))
+    log_into(monkeypatch, str(tmp_path))
+    declare_settings(log_path=str(tmp_path))
 
     served = _one_client_supervisor()
     client, proc = next(served)
@@ -653,8 +643,7 @@ def test_concurrent_writers_never_lose_or_tear_an_entry(monkeypatch, tmp_path):
     """
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     writers, per_writer = 8, 60
 
@@ -740,8 +729,7 @@ def test_the_client_holds_its_entries_until_the_supervisor_is_reading(monkeypatc
 
 def test_file_mode_clears_again_after_module_reload(monkeypatch, tmp_path):
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     logger = _reload_logger()
     logger.log_message("cli", "super", {"id": 1}, "send")

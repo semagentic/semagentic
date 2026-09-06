@@ -36,6 +36,7 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
 from .models import remember_model
+from .proxy_process import apply_workflow_allowlist
 from .runner import GraphRunner, mint_session_id, mint_session_token
 from .workspace import (
     node_workspace,
@@ -329,6 +330,12 @@ class Session:
         graph = read_graph(params.get("graph") or self.graph_path)
         self._workflow_defaults = graph.defaults
         seeds = _seeds_from(params.get("inputs") or {})
+
+        # Before any node starts, so a node's first tool call is already under
+        # this workflow's policy. Left until later, a node could egress under
+        # the previous run's allowlist and reach a host this workflow does not
+        # name.
+        apply_workflow_allowlist(self.proxy, graph.settings)
 
         if self.backend_factory is None and graph.settings.max_parallel > 1:
             # One backend hosts one session. Without a way to make more, running

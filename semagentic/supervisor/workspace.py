@@ -25,11 +25,12 @@ so editing the copy achieves nothing.
 
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 from typing import Optional
 
+from ..constants import WORKSPACE_DIR
+from ..system_settings import system_settings
 from ..graph.layout import prepare_workspace
 from ..graph.spec import (
     GraphSpec,
@@ -41,17 +42,12 @@ from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
 from .memory import semagentic_home
 
-WORKSPACE_ROOT_ENV = "AGENT_WORKSPACE_ROOT"
-
 WORKFLOW_FILE = "workflow.yaml"
 
 
 def workspace_root() -> Path:
     """The folder the per-node workspaces sit under."""
-    override = os.environ.get(WORKSPACE_ROOT_ENV)
-    if override:
-        return Path(override).expanduser()
-    return semagentic_home() / "workspace"
+    return semagentic_home() / WORKSPACE_DIR
 
 
 def node_workspace(name: str) -> Path:
@@ -288,11 +284,15 @@ def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] 
     runtime started as a plain process needs the folder just as much: it roots
     its file tools there.
 
-    ``settings`` is the graph-wide configuration this node may read.
+    ``settings`` is the graph-wide configuration this node may read. The
+    install's global prompt is copied in beside it, because the runtime may be
+    in a container, which cannot reach the settings file it comes from.
     """
     path = node_workspace(spec.name)
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
-    return prepare_workspace(path, spec, settings)
+    return prepare_workspace(
+        path, spec, settings, global_prompt=system_settings().global_system_prompt
+    )

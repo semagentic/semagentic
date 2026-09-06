@@ -18,6 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from support import log_into  # noqa: E402
+
 import semagentic.supervisor.log_drain as log_drain_mod  # noqa: E402
 from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 from semagentic.supervisor.log_drain import LogDrain  # noqa: E402
@@ -123,8 +125,7 @@ def test_gateway_entries_reach_the_supervisors_log(monkeypatch, tmp_path):
     whole claim: one writer, every process's entries.
     """
     log_path = tmp_path / "log.jsonl"
-    monkeypatch.setenv("LOG_PATH", str(tmp_path))
-    monkeypatch.setenv("LOG_OUTPUT_TYPE", "file")
+    log_into(monkeypatch, str(tmp_path))
 
     link = GatewayProcess()
     link.start()

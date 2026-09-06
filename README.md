@@ -102,7 +102,7 @@ Each node works in a folder of its own, `~/.semagentic/workspace/<name>`, and fi
 
 | | |
 | --- | --- |
-| [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, settings, environment variables, logs, troubleshooting. |
+| [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
 | [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, target topology, and the staged plan. |
 

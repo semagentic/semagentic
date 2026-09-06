@@ -24,8 +24,8 @@ from semagentic.egress import (  # noqa: E402
     effective_allowlist,
     host_allowed,
     host_matches,
-    install_allowlist,
 )
+from semagentic.graph.workflow_settings import normalized_allowlist  # noqa: E402
 from semagentic.proxy import session_acl, session_auth  # noqa: E402
 from semagentic.proxy.sessions import SessionFile  # noqa: E402
 from semagentic.supervisor.proxy_process import EgressProxy, sessions_path  # noqa: E402
@@ -55,13 +55,20 @@ def test_a_non_empty_allowlist_refuses_what_it_does_not_name():
     assert not host_allowed("evil.example", ["api.anthropic.com"])
 
 
-# -- install allowlist -------------------------------------------------------
+# -- a workflow's allowlist --------------------------------------------------
 
 
-def test_install_allowlist_comes_from_the_proxy_setting(monkeypatch):
-    monkeypatch.setenv("EGRESS_PROXY_ALLOWLIST", "API.Example.com, *.wikipedia.org")
+def test_a_workflow_allowlist_is_lowercased_and_blank_entries_dropped():
+    """What the editor sends is what a user typed, spacing and capitals and all."""
+    assert normalized_allowlist(["API.Example.com ", "", "  ", "*.wikipedia.org"]) == [
+        "api.example.com",
+        "*.wikipedia.org",
+    ]
 
-    assert install_allowlist() == ["api.example.com", "*.wikipedia.org"]
+
+def test_a_workflow_with_no_allowlist_narrows_nothing():
+    assert normalized_allowlist(None) == []
+    assert effective_allowlist(normalized_allowlist([])) == list(KNOWN_EGRESS_HOSTS)
 
 
 def test_effective_allowlist_keeps_known_hosts_and_adds_user_entries():
@@ -70,6 +77,32 @@ def test_effective_allowlist_keeps_known_hosts_and_adds_user_entries():
     assert set(KNOWN_EGRESS_HOSTS).issubset(allowed)
     assert allowed.count("api.openai.com") == 1
     assert "docs.example.com" in allowed
+
+
+def test_the_running_workflows_allowlist_becomes_the_proxy_policy(tmp_path):
+    """A workflow declares what its tasks may reach; the proxy is what enforces it."""
+    from semagentic.graph.workflow_settings import WorkflowSettings
+    from semagentic.supervisor.proxy_process import apply_workflow_allowlist
+
+    proxy = EgressProxy(url="")
+    apply_workflow_allowlist(proxy, WorkflowSettings(egress_allowlist=("docs.example.com",)))
+
+    allowed = json.loads(sessions_path().read_text(encoding="utf-8"))["allow"]
+    assert "docs.example.com" in allowed
+    # The curated hosts are still there, so a workflow naming one site does not
+    # cut its own tasks off from the model they run on.
+    assert set(KNOWN_EGRESS_HOSTS).issubset(allowed)
+
+
+def test_an_org_proxy_is_not_given_a_workflows_allowlist(tmp_path):
+    """That proxy decides what a node may reach, and semagentic enforces nothing."""
+    from semagentic.graph.workflow_settings import WorkflowSettings
+    from semagentic.supervisor.proxy_process import apply_workflow_allowlist
+
+    proxy = EgressProxy(url="http://proxy.example:8080")
+    apply_workflow_allowlist(proxy, WorkflowSettings(egress_allowlist=("docs.example.com",)))
+
+    assert not sessions_path().exists()
 
 
 def test_gateway_and_sandbox_reach_a_managed_proxy_at_their_own_addresses():
@@ -86,8 +119,7 @@ def test_an_org_proxy_has_one_address_for_gateway_and_sandbox():
     assert proxy.gateway_proxy_url("sid", "token") == "http://proxy.example:8080"
 
 
-def test_a_configured_provider_host_is_added_but_loopback_is_not(tmp_path, monkeypatch):
-    monkeypatch.setenv("SEMAGENTIC_HOME", str(tmp_path))
+def test_a_configured_provider_host_is_added_but_loopback_is_not(tmp_path):
     proxy = EgressProxy(url="")
     proxy.set_allowlist(["api.openai.com"])
     proxy.allow_provider_url("https://models.example.com/v1")

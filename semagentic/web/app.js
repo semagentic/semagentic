@@ -518,6 +518,10 @@ const session = {
   // Where the supervisor keeps its files, as `attach` reported it. The same
   // answer for every session, so it is asked for once and not per session.
   home: "",
+  // What the supervisor said this install runs with. Held here rather than
+  // read by the panel that shows it, because the autosave timer and the history
+  // cap are set from it as soon as this page attaches, before any panel exists.
+  systemSettings: {},
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
@@ -534,6 +538,36 @@ const chat = { msgs: null, input: null, send: null, generation: 0 };
 /** Where this supervisor keeps its files. Read by the Settings panel. */
 function installHome() {
   return session.home || "";
+}
+
+/** What this install runs with. Read by the System settings panel. */
+function systemSettings() {
+  return session.systemSettings || {};
+}
+
+/** Save what changed, and run with what comes back.
+ *
+ * One field at a time, as it is edited. The supervisor answers with all of the
+ * settings as they stand after the write, so a value it adjusted — an unusable
+ * interval falling back to its default — reaches this page rather than leaving
+ * the two disagreeing.
+ */
+async function saveSystemSettings(changed) {
+  if (!session.conn) return;
+  try {
+    const saved = await session.conn.request("save_system_settings", { settings: changed });
+    applySystemSettings(saved);
+    render();
+  } catch (e) {
+    saveState("bad", String(e.message || e));
+  }
+}
+
+/** Take the supervisor's settings, and everything on this page that follows them. */
+function applySystemSettings(settings) {
+  session.systemSettings = settings || {};
+  configureAutoSave(session.systemSettings.auto_save_interval_seconds);
+  configureRunHistoryLimit(session.systemSettings.workflow_run_history_limit);
 }
 
 /** The status the supervisor last reported. Read by the Settings panel. */
@@ -741,8 +775,7 @@ async function enterApp() {
     setState("working", "attaching");
     const caughtUp = await conn.request("attach", { after: 0 });
     session.home = caughtUp.home || "";
-    configureAutoSave(caughtUp.auto_save_interval_seconds);
-    configureRunHistoryLimit(caughtUp.workflow_run_history_limit);
+    applySystemSettings(caughtUp.system_settings);
     if (caughtUp.workflow_run_id) {
       session.runs = session.runs.filter(
         (cached) => cached.kind !== "workflow" || cached.runId !== caughtUp.workflow_run_id
@@ -1544,6 +1577,14 @@ async function resetWorkspace() {
     // and saving from here writes the workflow out fresh.
     graphIntoWorkflow({});
     workflow.recentModels = [];
+    // The settings file went with the rest of the install. Asked for again
+    // rather than assumed back to the defaults, because the supervisor is what
+    // knows the values it is now running with.
+    try {
+      applySystemSettings(await session.conn.request("get_system_settings", {}));
+    } catch (e) {
+      // A reset that succeeded is not undone by a settings read that did not.
+    }
     render();
     // The folder is named on the panel the button is on, so the line that
     // reports the click says what happened rather than repeating the path.
