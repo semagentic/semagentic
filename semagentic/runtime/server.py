@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import read_global_prompt, read_node_spec
+from ..graph.layout import read_global_prompt, read_memory, read_node_spec, write_memory
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
 from . import gateway_link
@@ -43,7 +43,6 @@ from .agent import (
     ToolCallEvent,
     ToolResultEvent,
     TurnDone,
-    UserHandoffEvent,
 )
 from .errors import EigenError
 from .gateway_catalog import GatewayToolCatalog
@@ -101,12 +100,6 @@ def serialize_agent_event(ev) -> dict:
         }
     if isinstance(ev, Notice):
         return {"type": "notice", "text": ev.text}
-    if isinstance(ev, UserHandoffEvent):
-        return {
-            "type": "user_handoff",
-            "target_node": ev.target_node,
-            "work_state": ev.work_state,
-        }
     if isinstance(ev, TurnDone):
         return {
             "type": "turn_done",
@@ -221,12 +214,24 @@ class RuntimeServer:
                 approver=approver,
             )
         self.node = build_node(self.spec, mailbox, agent)
+        # What this node said earlier in the same conversation. A firing is its
+        # own process with its own session, so without this every one of them
+        # would start cold — and a node asked to do anything across more than
+        # one turn could not, however its prompt was written.
+        self.node.remember(read_memory(cfg.working_dir))
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         if self.node is None:
             raise EigenError("session not started")
-        for ev in self.node.run(rid, prompt):
-            yield serialize_agent_event(ev)
+        try:
+            for ev in self.node.run(rid, prompt):
+                yield serialize_agent_event(ev)
+        finally:
+            # Written even when the turn ends badly. What the node said before
+            # it failed is still what it said, and the firing that follows a
+            # failure is the one that most needs to know how it got here.
+            if self.cfg is not None and self.cfg.working_dir:
+                write_memory(self.cfg.working_dir, self.node.memory())
 
     def stop_session(self) -> None:
         """Drop the session's own state.

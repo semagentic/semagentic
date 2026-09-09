@@ -126,7 +126,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from ..runtime.errors import GraphError
 from ..runtime.workspace_path import RESERVED_DIR as SPEC_DIR
@@ -140,6 +140,7 @@ WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
 STATE = "state"
+MEMORY_FILE = "memory.json"
 
 
 def spec_dir(workspace: Path) -> Path:
@@ -170,6 +171,51 @@ def inbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
 def outbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
     base = Path(workspace) / OUTBOX
     return base if port is None else base / port
+
+
+def memory_file(workspace: Path) -> Path:
+    """Where a node's conversation is kept between firings.
+
+    Beside the mailboxes rather than in ``state/``, because it has a lifetime of
+    its own: ``state/`` is what the node made and outlives everything, the
+    mailboxes are one firing, and this is one conversation. It survives a
+    firing, and the supervisor drops it when the conversation ends.
+    """
+    return Path(workspace) / MEMORY_FILE
+
+
+def read_memory(workspace: Path) -> List[dict]:
+    """The messages a node has exchanged so far in this conversation.
+
+    An unreadable file reads as no memory rather than as a failure. A node that
+    has lost its history can still answer what is in front of it, which is a
+    better outcome than a conversation that cannot continue at all.
+    """
+    path = memory_file(workspace)
+    if not path.is_file():
+        return []
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return held if isinstance(held, list) else []
+
+
+def write_memory(workspace: Path, messages: List[dict]) -> None:
+    """Keep what the node has said, for the next firing to carry on from."""
+    try:
+        memory_file(workspace).write_text(
+            json.dumps(messages, indent=2) + "\n", encoding="utf-8"
+        )
+    except (OSError, ValueError):
+        # A node that could not save its memory has still done its work. The
+        # next firing starts cold, which is the behaviour without any of this.
+        pass
+
+
+def clear_memory(workspace: Path) -> None:
+    """Forget the conversation. Called when one ends, and never between turns."""
+    memory_file(workspace).unlink(missing_ok=True)
 
 
 def state_dir(workspace: Path) -> Path:
@@ -209,7 +255,7 @@ def prepare_workspace(
             outbox_dir(workspace, port).mkdir(parents=True, exist_ok=True)
 
         node_file(workspace).write_text(
-            json.dumps(spec.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(spec.to_workspace_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
         global_prompt_file(workspace).write_text(global_prompt or "", encoding="utf-8")
@@ -220,6 +266,24 @@ def prepare_workspace(
     except OSError as e:
         raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}")
     return workspace
+
+
+def empty_inbox(workspace: Path) -> None:
+    """Drop everything waiting in a node's inbox.
+
+    One turn is one firing, and a firing reads what it was handed rather than
+    that and everything handed over before it.
+    """
+    _empty(inbox_dir(workspace))
+
+
+def empty_outbox(workspace: Path) -> None:
+    """Drop everything a node produced. Paired with :func:`empty_inbox`.
+
+    What a node said in one turn is that turn's answer. Left in place it would
+    be read again as the next turn's, which is how one reply becomes two.
+    """
+    _empty(outbox_dir(workspace))
 
 
 def _empty(directory: Path) -> None:

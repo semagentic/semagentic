@@ -34,8 +34,33 @@ class EmitTool(Tool):
 
     @property
     def description(self) -> str:
+        """What the model is told this tool is for, and where each port goes.
+
+        Which port leaves the workflow is said outright, without saying what is
+        on the other end. It may be a person in a chat, a schedule that started
+        the pass, or another system — the node cannot tell and does not need to.
+        What it does need is to know that this port is not another agent, so it
+        does not write a hand-off note where an answer belongs.
+        """
+        outward = {p.name for p in self.spec.open_outputs()}
+
+        def says(port) -> str:
+            if port.name in outward:
+                return " — leaves this workflow, and goes to whoever asked it to run"
+            if port.returns:
+                # What makes dispatching work different from answering. A node
+                # told only that a port goes somewhere has to treat every send
+                # as final; told that the answer comes back to it, it can hand
+                # work over and pick it up again.
+                return (
+                    " — goes to another task, whose answer comes back to you on "
+                    + ", ".join("'" + name + "'" for name in port.returns)
+                )
+            return " — goes to another task"
+
         ports = ", ".join(
-            p.name + (f" ({p.description})" if p.description else "") for p in self.spec.outputs
+            p.name + says(p) + (f" ({p.description})" if p.description else "")
+            for p in self.spec.outputs
         )
         return (
             "Produce one of this node's outputs. What you emit is delivered to whatever "
@@ -52,7 +77,10 @@ class EmitTool(Tool):
                     "enum": self.spec.output_names(),
                     "description": "Which output port to produce on",
                 },
-                "content": {"type": "string", "description": "The output itself"},
+                "content": {
+                    "type": "string",
+                    "description": "The message itself — the whole text to produce on that port",
+                },
                 "content_type": {
                     "type": "string",
                     "description": f"Media type of the content (default {TEXT})",
@@ -66,12 +94,23 @@ class EmitTool(Tool):
         if not self.spec.has_output(port):
             raise ToolError(
                 f"'{port}' is not one of this node's output ports "
-                f"({', '.join(self.spec.output_names()) or 'none'})"
+                f"({', '.join(self.spec.output_names()) or 'none'}). Emit is for "
+                "producing a message on a port; ending your turn is not something "
+                "you emit"
             )
 
         content = input.get("content")
         if not isinstance(content, str):
-            raise ToolError("missing or non-string required parameter: 'content'")
+            # What was actually passed, named. A caller that reached for the
+            # wrong parameter has written the whole message and lost it to one
+            # word, and an error that only restates the schema leaves it
+            # guessing which word — so the guess it made is spelled out.
+            given = ", ".join("'" + str(key) + "'" for key in input if key != "port")
+            raise ToolError(
+                "missing or non-string required parameter: 'content'. It holds the "
+                "message itself"
+                + (f"; this call passed {given} instead" if given else "")
+            )
 
         content_type = input.get("content_type")
         envelope = self.mailbox.emit(

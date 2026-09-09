@@ -1,35 +1,50 @@
-"""Running a graph: scheduling the nodes, and carrying data along the edges.
+"""Running a graph: firing the nodes, and carrying messages along the edges.
 
-The supervisor's part in a run is to start it, schedule each node once what it
-depends on has produced something, and collect the outcome when the last one is
-done. It does not do any node's work — every node runs in a sandbox, and this
-process only ever holds the two ends of an edge.
+The supervisor's part in a pass is to start it, fire each node once its ports
+hold what it needs, and collect what came out. It does not do any node's work —
+every node runs in a sandbox, and this process only ever holds the two ends of
+an edge.
 
-**Scheduling is the dependency graph and nothing else.** A node is ready when
-every node upstream of it has finished; ready nodes run at the same time, up to
-``max_parallel``. There is no queue order to tune and no priority: the edges are
-the schedule.
+**A node is not scheduled, it fires.** There is no order to walk. A node fires
+when all of its wired input ports hold a message; a message on an open port
+fires it on its own, because an open port is the outside speaking and the
+outside does not wait its turn. Both are read off the wiring — the author
+declares neither — and a node with no inputs at all fires once, at the start,
+because nothing will ever arrive to fire it later.
 
-**An edge is a copy between two workspaces.** When a node finishes, its outbox is
-harvested and each envelope is written into the inbox of every node its output
-ports feed. Two edges from one port is fan-out, and each consumer gets its own
-copy, so nothing a consumer does can affect what its siblings read. This process
-is the only one that touches both workspaces; the two sandboxes never address
-each other (architecture §1.5, §1.6 rule 4).
+**A node may fire many times in one pass.** That is what makes feedback
+ordinary: a reviewer sending work back to a drafter is an edge like any other,
+and the drafter fires again. Each firing takes one message per port and those
+messages are gone, which is what keeps a cycle from going round on work it has
+already done. ``max_firings`` stops a loop whose condition is never met; it is
+not what normally ends a pass.
 
-**Every node run is its own session.** Its own id, its own token, its own grant
-at the gateway, registered before the sandbox starts and revoked after it stops —
-the ordering a single session already kept, now kept several times over. That is
-what makes the gateway able to tell one node's calls from another's.
+**The pass ends when nothing can fire.** Not when every node has run: with a
+cycle there is no such moment, and without one the two agree anyway.
 
-**A failed node fails its descendants, not the run.** Nodes on other branches
-have nothing to do with it and keep going; the ones that were waiting on its
-output are reported as skipped, because there is nothing for them to read.
+**An edge is a copy between two workspaces, by way of a queue.** A firing's
+outbox is harvested and each envelope parked where its consumer will pick it up.
+The queue is outside every mount point because a producer may fire again before
+its consumer does, and preparing it for that empties the outbox a reference
+would have pointed into. Two edges under one name is fan-out, and each consumer
+gets its own copy, so nothing a consumer does can affect what its siblings read.
+This process is the only one that touches both workspaces; the two sandboxes
+never address each other (architecture §1.5, §1.6 rule 4).
+
+**Every firing is its own session.** Its own id, its own token, its own grant at
+the gateway, registered before the sandbox starts and revoked after it stops.
+That is what makes the gateway able to tell one node's calls from another's.
+
+**A failed node stops firing; nothing is skipped.** What made it fail is still
+true, so it is not offered again. Its consumers are not marked anything: they
+were never scheduled, and a node waiting for a message that never came is the
+ordinary state of a node with nothing to do.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -37,7 +52,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..config import AgentConfig
-from ..graph.envelope import Envelope
+from ..graph.envelope import Envelope, read_envelope, write_envelope
 from ..graph.layout import outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import GraphSpec, NodeSpec
@@ -47,11 +62,48 @@ from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .models import remember_model
-from .workspace import node_workspace, prepare_node_workspace
+from .workspace import node_queue, node_workspace, prepare_node_workspace, queue_root
+
+def _clear_queue() -> None:
+    """Empty every node's queue. Done at the start of a pass, not the end.
+
+    At the end there is nothing to distinguish a message that was never picked
+    up from one still on its way, and a pass that failed part-way is one a user
+    may want to look at.
+    """
+    root = queue_root()
+    if root.is_dir():
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _enqueue(node: str, port: str, envelope: Envelope, source: Optional[Path]) -> None:
+    """Park one message where ``node`` will pick it up on ``port``.
+
+    The payload is copied now rather than referenced where it lies. The producer
+    may fire again before its consumer does, and preparing it for that empties
+    the outbox any reference would have pointed into.
+    """
+    directory = node_queue(node, port)
+    payload = None
+    if source is not None:
+        path = envelope.payload_path(Path(source))
+        if path is not None:
+            try:
+                payload = path.read_bytes()
+            except OSError as e:
+                raise GraphError(
+                    f"could not read the payload of envelope {envelope.id} at {path}: {e}"
+                )
+    write_envelope(directory, envelope, payload=payload)
+
+
+def _payload_beside(path: Path, envelope: Envelope) -> Optional[Path]:
+    """The file holding ``envelope``'s payload, if it has one on disk."""
+    return envelope.payload_path(path.parent)
+
 
 OK = "ok"
 FAILED = "failed"
-SKIPPED = "skipped"
 
 
 def mint_session_id() -> str:
@@ -77,6 +129,7 @@ class NodeOutcome:
     name: str
     status: str
     detail: str = ""
+    fired: int = 0
     produced: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -84,6 +137,7 @@ class NodeOutcome:
             "node": self.name,
             "status": self.status,
             "detail": self.detail,
+            "fired": self.fired,
             "produced": self.produced,
         }
 
@@ -110,7 +164,18 @@ class GraphRunner:
         self.send = send
         self.approver = approver
         self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
+        self.max_firings = max(1, int(graph.settings.max_firings))
         self.outcomes: Dict[str, NodeOutcome] = {}
+        # A node that failed is not offered again: what made it fail is still
+        # true, so a second firing is the same failure at a later moment.
+        self.failed: set = set()
+        # Which nodes have fired at all, which is the whole of what a node with
+        # no input ports waits for.
+        self.fired_once: set = set()
+        # Sink output as it is produced. Collected here rather than read out of
+        # the outboxes at the end: a node fires more than once in a pass and its
+        # outbox holds only the last firing, so the end is too late to look.
+        self.produced_outputs: List[dict] = []
 
     # -- the run -----------------------------------------------------------
 
@@ -138,18 +203,16 @@ class GraphRunner:
 
         problems = self.graph.problems(seeded=tuple(seeds))
         if problems:
-            raise GraphError("this graph cannot run:\n  " + "\n  ".join(problems))
+            raise GraphError("this workflow cannot run:\n  " + "\n  ".join(problems))
 
         # Names this run in the result, so a caller showing several can tell
         # them apart. Nothing on disk is keyed by it.
         run_id = uuid.uuid4().hex[:12]
 
-        # Every workspace is prepared before any node runs, which is what lets a
-        # producer deliver into a consumer's inbox the moment it finishes:
-        # preparing clears the mailboxes, so doing it later would throw away
-        # what had already been delivered.
-        for spec in self.graph.nodes.values():
-            prepare_node_workspace(spec, self.graph.settings)
+        # Last pass's leavings are not this pass's input. A message still queued
+        # when a pass ended is one nothing could fire on, and letting it survive
+        # would start this pass part-way through the last one.
+        _clear_queue()
         self._sow(seeds)
 
         self._schedule(rid)
@@ -163,112 +226,208 @@ class GraphRunner:
         return result
 
     def _check_seeds(self, seeds: Dict[str, List[str]]) -> None:
-        """Every input this run supplies has to be an input some node has."""
+        """Every input a pass supplies has to be an open input of some node.
+
+        A wired port is not one of them. The graph promised to fill it from
+        inside, and a pass filling it too would be a second producer nobody
+        drew.
+        """
+        open_now = set(self.graph.open_inputs())
         for endpoint in seeds:
-            name, _, port = endpoint.partition(":")
-            spec = self.graph.nodes.get(name)
-            if spec is None or not spec.has_input(port):
-                raise GraphError(f"nothing in this graph has an input at '{endpoint}'")
+            if endpoint not in open_now:
+                where = ", ".join(sorted(open_now)) or "none"
+                raise GraphError(
+                    f"nothing in this workflow has an open input at '{endpoint}' "
+                    f"(it has: {where})"
+                )
 
     def _sow(self, seeds: Dict[str, List[str]]) -> None:
-        """Deliver what the run itself supplies to the graph's open inputs."""
+        """Queue what the pass itself supplies for the graph's open inputs."""
         for endpoint, values in seeds.items():
             name, _, port = endpoint.partition(":")
-            mailbox = Mailbox(node_workspace(name), name)
             for seq, value in enumerate(values, start=1):
-                # Attributed to the run rather than to a node, because that is
+                # Attributed to the pass rather than to a node, because that is
                 # what it is: a consumer reading two envelopes on one port can
-                # tell which came from upstream and which the run supplied.
-                mailbox.deliver(Envelope.new(node="run", port=port, seq=seq, text=value), port)
+                # tell which came from upstream and which the pass supplied.
+                _enqueue(name, port, Envelope.new(node="run", port=port, seq=seq, text=value), None)
 
     def _schedule(self, rid: int) -> None:
-        """Run nodes as their dependencies clear, several at a time."""
-        waiting = {name: set(self.graph.upstream(name)) for name in self.graph.nodes}
+        """Fire nodes as their messages arrive, several at a time.
+
+        **A node is not scheduled, it fires.** There is no order to walk: a node
+        with wired inputs fires once every one of them holds a message, and a
+        node with a message on an open port fires on that alone. Both fall out of
+        the wiring, so nothing declares which it is.
+
+        **A node may fire many times in one pass.** That is what makes feedback
+        ordinary — a reviewer sending work back to a drafter is an edge like any
+        other, and the drafter fires again. Each firing picks up one message per
+        port and those messages are gone, which is what keeps a cycle from going
+        round on work it has already done.
+
+        **The pass ends when nothing can fire.** Not when every node has run:
+        with a cycle in the graph there is no such moment, and without one the
+        two conditions agree anyway. ``max_firings`` is a stop for a loop that
+        never settles, not the thing that normally ends a pass.
+        """
+        fired: Dict[str, int] = {name: 0 for name in self.graph.nodes}
         running: Dict[Future, str] = {}
 
         with ThreadPoolExecutor(max_workers=self.max_parallel) as pool:
-            while waiting or running:
-                for name in sorted(n for n, deps in waiting.items() if not deps):
-                    del waiting[name]
-                    running[pool.submit(self._run_node, rid, self.graph.nodes[name])] = name
+            while True:
+                for name in self._ready(fired, set(running.values())):
+                    if len(running) >= self.max_parallel:
+                        break
+                    fired[name] += 1
+                    taken = self._take(name)
+                    running[pool.submit(self._fire, rid, self.graph.nodes[name], taken)] = name
 
                 if not running:
-                    # Nothing runnable and nothing running: what is left is
-                    # waiting on a node that failed, and was marked skipped when
-                    # it did.
+                    # Nothing in flight and nothing ready: every queue that is
+                    # still occupied is waiting on a port that will never fill.
                     break
 
                 finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
                 for future in finished:
                     name = running.pop(future)
-                    self._settle(name, future, waiting)
+                    self._settle(name, future, fired[name])
 
-    def _settle(self, name: str, future: Future, waiting: Dict[str, set]) -> None:
-        """Record what a node did, and unblock or skip what was waiting on it."""
+    def _ready(self, fired: Dict[str, int], busy: set) -> List[str]:
+        """The nodes that may fire now, in a stable order.
+
+        A node already running is passed over rather than queued behind itself:
+        one node is one workspace and one session, so a second firing would be
+        two runtimes writing the same mailbox.
+        """
+        ready = []
+        for name in sorted(self.graph.nodes):
+            if name in busy or name in self.failed:
+                continue
+            if fired[name] >= self.max_firings:
+                continue
+            if self._can_fire(name):
+                ready.append(name)
+        return ready
+
+    def _can_fire(self, name: str) -> bool:
+        """Whether ``name`` has what it needs to run.
+
+        The three cases are the firing rule, and each is read off the wiring
+        rather than off anything the author declared:
+
+        * a message waiting on an open port fires the node on its own, because
+          an open port is the outside speaking and the outside does not wait;
+        * otherwise every wired input port must hold a message, which is what
+          makes a node with two suppliers a join and a node with one a relay;
+        * a node with no input ports at all fires once, at the start, because
+          nothing will ever arrive to fire it later.
+        """
+        spec = self.graph.nodes[name]
+        open_ports = {p.name for p in spec.open_inputs()}
+        wired = [p.name for p in spec.inputs if p.name not in open_ports]
+
+        if any(self._queued(name, port) for port in open_ports):
+            return True
+        if wired:
+            return all(self._queued(name, port) for port in wired)
+        return not open_ports and name not in self.fired_once
+
+    def _queued(self, name: str, port: str) -> List[Path]:
+        """The messages waiting for ``name`` on ``port``, oldest first."""
+        directory = node_queue(name, port)
+        if not directory.is_dir():
+            return []
+        return sorted(p for p in directory.glob("*.json") if p.is_file())
+
+    def _take(self, name: str) -> Dict[str, List[Envelope]]:
+        """Move one message per occupied port out of the queue and into the node.
+
+        The node's mailbox is emptied first, so what it reads is this firing and
+        not the last one's leavings. Everything still queued stays queued, which
+        is how a port with a backlog fires the node again rather than handing it
+        the backlog all at once.
+        """
+        spec = self.graph.nodes[name]
+        workspace = node_workspace(name)
+        prepare_node_workspace(spec, self.graph.settings)
+        mailbox = Mailbox(workspace, name)
+
+        taken: Dict[str, List[Envelope]] = {}
+        for port in spec.input_names():
+            waiting = self._queued(name, port)
+            if not waiting:
+                continue
+            path = waiting[0]
+            envelope = read_envelope(path)
+            payload = _payload_beside(path, envelope)
+            mailbox.deliver(envelope, port, path.parent)
+            taken.setdefault(port, []).append(envelope)
+            path.unlink(missing_ok=True)
+            if payload is not None:
+                payload.unlink(missing_ok=True)
+        return taken
+
+    def _settle(self, name: str, future: Future, firings: int) -> None:
+        """Record what a firing did, and queue what it produced.
+
+        A node that failed is done for this pass: it is recorded as failed and
+        not offered again, because the thing that made it fail is still true and
+        firing it a second time would be the same failure at a different moment.
+        """
+        self.fired_once.add(name)
         try:
             produced = future.result()
         except EigenError as e:
-            # A node that failed for a reason it declared is a failed node. An
-            # error nobody declared is deliberately not caught: it happened in
-            # this process rather than in the sandbox, so it goes to the
-            # supervisor's fatal boundary like any other unknown.
-            self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=str(e))
+            self.failed.add(name)
+            self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=str(e), fired=firings)
             self.send(name, {"type": "agent_finished", "status": FAILED, "detail": str(e)})
-            self._skip_downstream(name, waiting)
             return
 
-        self.outcomes[name] = NodeOutcome(
-            name=name,
-            status=OK,
-            produced={port: len(envelopes) for port, envelopes in produced.items() if envelopes},
-        )
+        previous = self.outcomes.get(name)
+        counts = dict(previous.produced) if previous else {}
+        for port, envelopes in produced.items():
+            if envelopes:
+                counts[port] = counts.get(port, 0) + len(envelopes)
+        self.outcomes[name] = NodeOutcome(name=name, status=OK, produced=counts, fired=firings)
+
+        self._keep_outputs(name, produced)
         self._deliver(name, produced)
         self.send(name, {"type": "agent_finished", "status": OK})
-        for deps in waiting.values():
-            deps.discard(name)
         for edge in self.graph.edges_from(name):
-            self.send(name, {"type": "work_transitioned", "to_node": edge.target})
+            if produced.get(edge.name):
+                self.send(name, {"type": "work_transitioned", "to_node": edge.target})
 
     def _deliver(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
-        """Copy what a node produced into the inbox of everything it feeds."""
+        """Queue what a firing produced for everything it feeds.
+
+        The payload is copied out of the producer's outbox now rather than
+        referenced where it lies. The producer may fire again before its consumer
+        does, and preparing it for that empties the outbox the reference would
+        have pointed into.
+        """
         source_workspace = node_workspace(name)
         for edge in self.graph.edges_from(name):
-            envelopes = produced.get(edge.source_port) or []
-            mailbox = Mailbox(node_workspace(edge.target), edge.target)
-            for envelope in envelopes:
-                mailbox.deliver(envelope, edge.target_port, outbox_dir(source_workspace, edge.source_port))
-
-    def _skip_downstream(self, name: str, waiting: Dict[str, set]) -> None:
-        """Mark everything that was waiting on a failed node, and their dependents.
-
-        Reported rather than silently omitted: a node that never ran because its
-        input never arrived is a different thing from one that ran and produced
-        nothing, and only one of them is a bug in the graph.
-        """
-        frontier = [name]
-        while frontier:
-            current = frontier.pop()
-            for edge in self.graph.edges_from(current):
-                target = edge.target
-                if target in self.outcomes or target not in waiting:
-                    continue
-                del waiting[target]
-                self.outcomes[target] = NodeOutcome(
-                    name=target,
-                    status=SKIPPED,
-                    detail=f"'{current}' did not produce what it depends on",
+            for envelope in produced.get(edge.name) or []:
+                _enqueue(
+                    edge.target,
+                    edge.name,
+                    envelope,
+                    outbox_dir(source_workspace, edge.name),
                 )
-                self.send(
-                    target,
-                    {
-                        "type": "agent_finished",
-                        "status": SKIPPED,
-                        "detail": f"'{current}' did not produce what it depends on",
-                    },
-                )
-                frontier.append(target)
+
 
     # -- one node ----------------------------------------------------------
+
+    def _fire(
+        self, rid: int, spec: NodeSpec, taken: Dict[str, List[Envelope]]
+    ) -> Dict[str, List[Envelope]]:
+        """One firing of one node.
+
+        ``taken`` is what this firing was given, already in the node's inbox. It
+        is passed rather than re-read so the record of a firing and the messages
+        it consumed are the same thing.
+        """
+        return self._run_node(rid, spec)
 
     def _run_node(self, rid: int, spec: NodeSpec) -> Dict[str, List[Envelope]]:
         """Start a sandbox for one node, run its turn, and harvest what it made.
@@ -280,18 +439,6 @@ class GraphRunner:
         """
         workspace = node_workspace(spec.name)
         mailbox = Mailbox(workspace, spec.name)
-
-        # Before a sandbox is started, because there is nothing for one to do.
-        # A producer that ran and emitted nothing on a port leaves its consumer
-        # with no work and no way to say so — reported here as the consumer
-        # failing for a named reason, rather than as a container that starts and
-        # immediately refuses.
-        missing = [p.name for p in spec.required_inputs() if not mailbox.inbox(p.name)]
-        if missing:
-            raise GraphError(
-                f"node '{spec.name}' cannot run: nothing arrived on its required "
-                f"input port(s): {', '.join(missing)}"
-            )
 
         cfg = self.config_for(spec)
         remember_model(cfg.model)
@@ -358,32 +505,34 @@ class GraphRunner:
 
     # -- the outcome -------------------------------------------------------
 
-    def _collect(self) -> List[dict]:
-        """The run's result: every output port no edge carries away.
+    def _keep_outputs(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
+        """Keep, and announce, anything a firing put on an open output port.
 
-        Read out of the sink nodes' outboxes and returned to whoever asked for
-        the run. Nothing is filed anywhere: this process keeps no archive of
-        past runs, because the result is the answer to a request and the caller
-        is the one who decides whether it is worth keeping.
-
-        Until that node is scheduled again its outbox still holds the same
-        envelopes, so the supervisor can also read them back on request — which
-        is the reason a copy elsewhere would only ever be a second, staler one.
+        Announced as it happens rather than only at the end, because an open
+        output is somebody outside waiting: a node that says something in the
+        middle of a pass has said it, and holding that back until the pass drains
+        would be holding back half of the conversation the graph is having.
         """
-        collected = []
-        for name, port in self.graph.sink_outputs():
-            outcome = self.outcomes.get(name)
-            if outcome is None or outcome.status != OK:
-                continue
-            workspace = node_workspace(name)
-            for envelope in Mailbox(workspace, name).outbox(port):
-                collected.append(
-                    {
-                        "node": name,
-                        "port": port,
-                        "id": envelope.id,
-                        "content_type": envelope.content_type,
-                        "text": envelope.read_text(outbox_dir(workspace, port)),
-                    }
-                )
-        return collected
+        spec = self.graph.nodes[name]
+        source_workspace = node_workspace(name)
+        for port in [p.name for p in spec.open_outputs()]:
+            for envelope in produced.get(port) or []:
+                message = {
+                    "node": name,
+                    "port": port,
+                    "id": envelope.id,
+                    "content_type": envelope.content_type,
+                    "text": envelope.read_text(outbox_dir(source_workspace, port)),
+                }
+                self.produced_outputs.append(message)
+                self.send(name, {"type": "output", "output": message})
+
+    def _collect(self) -> List[dict]:
+        """Everything this pass put on an open output port, in the order it was.
+
+        Kept as each firing produced it rather than read out of the outboxes at
+        the end. A node fires more than once in a pass and preparing it for its
+        next firing empties its outbox, so by the end there is nothing left there
+        but the last thing it said.
+        """
+        return list(self.produced_outputs)

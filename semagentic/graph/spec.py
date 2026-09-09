@@ -7,10 +7,17 @@ against the graph they came from. It is what stands between a bad graph and a
 run that half-starts.
 
 **A node is not always an agent.** The two kinds differ in what runs, not in how
-they are scheduled or how their inputs and outputs travel — an agent, or a
-python function, both consume envelopes on input ports and produce them on
-output ports. That is what lets the runner treat them alike and what lets a
-graph mix them.
+they are fired or how their inputs and outputs travel — an agent, or a python
+function, both consume envelopes on input ports and produce them on output
+ports. That is what lets the runner treat them alike and what lets a graph mix
+them.
+
+**A port is an edge, named.** Nothing declares one. Every edge carries a name
+and that name is the port at both of its ends, so two edges sharing a name are
+one port and two edges with different names are two — which is the whole of how
+an author says whether a node joins its inputs or fires on either. The one kind
+a node does declare is an open port, because there is no edge to name it: it is
+where the graph meets whatever is outside it.
 
 **A node's name is its identity.** It names the spec file, the prompt file, the
 workspace folder, and both ends of every edge. Nothing is minted, so a node is
@@ -21,7 +28,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -34,11 +41,24 @@ from .workflow_settings import WorkflowSettings
 # this runs on rather than to what JSON allows.
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
-# How an edge endpoint is written: ``node:port``.
-_ENDPOINT = re.compile(r"^([^:]+):([^:]+)$")
-
 def valid_node_name(name: str) -> bool:
     return isinstance(name, str) and bool(_NAME.match(name)) and len(name) <= 64
+
+
+def _dedup(ports: List["Port"]) -> List["Port"]:
+    """Ports by name, first mention winning.
+
+    Two edges naming one port is the ordinary case rather than a fault, so this
+    is how a name becomes one port however many edges carry it.
+    """
+    seen = set()
+    kept = []
+    for port in ports:
+        if port.name in seen:
+            continue
+        seen.add(port.name)
+        kept.append(port)
+    return kept
 
 
 class NodeKind(str, Enum):
@@ -58,26 +78,41 @@ class NodeKind(str, Enum):
     FUNCTION = "function"
 
 
+# What a node's two communication ports are called. They are where the workflow
+# meets whatever is outside it, and the names are deliberately channel-neutral:
+# a prompt typed by a person is the channel bound to them today, but a schedule
+# firing or a message arriving from somewhere else is the same port and the same
+# envelope. The node cannot tell which, and does not need to.
+COMM_IN = "input"
+COMM_OUT = "result"
+
+
 @dataclass(frozen=True)
 class Port:
     """One named input or output of a node.
 
-    ``required`` is asked of input ports only, and asks whether the node can run
-    without anything having arrived on it.
+    A port is not declared anywhere — it *is* the edges that reach it, named.
+    Every edge carrying the same name at the same node is the same port, which
+    is what makes a join and a shared queue two wirings rather than two
+    concepts. The exception is a communication port, which has no edge to name
+    it because the thing on its other end is outside the graph; those come from
+    ``can_interact`` and from nothing else.
     """
 
     name: str
-    required: bool = True
     description: str = ""
+    # Output ports only: the input ports of this same node that what leaves here
+    # can come back on. Derived from the wiring, because a node reads its own
+    # spec and no edges — without it a task cannot tell that dispatching work
+    # will fire it again, and cannot plan past the turn it is in.
+    returns: Tuple[str, ...] = ()
 
     @staticmethod
     def from_data(data) -> "Port":
         """Accept ``"draft"`` as well as ``{"name": "draft", ...}``.
 
         A port is usually just a name, so the short form is what most specs
-        hold; the object form is there for the two things a port can also carry.
-        Accepting both keeps the common case short without making the
-        descriptive case a different concept.
+        hold; the object form is there for the one thing a port can also carry.
         """
         if isinstance(data, str):
             return Port(name=data)
@@ -88,12 +123,16 @@ class Port:
             raise GraphError("a port needs a name")
         return Port(
             name=name,
-            required=bool(data.get("required", True)),
             description=str(data.get("description", "")),
+            returns=tuple(str(p) for p in (data.get("returns") or [])),
         )
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "required": self.required, "description": self.description}
+        return {
+            "name": self.name,
+            "description": self.description,
+            "returns": list(self.returns),
+        }
 
 
 @dataclass
@@ -119,11 +158,13 @@ class NodeSpec:
     description: str = ""
     prompt: str = ""
     entrypoint: str = ""            # function nodes: "<path in workspace>:<callable>"
+    # Derived. Filled in by the graph this node belongs to, and written into the
+    # node's workspace for the runtime to read: it is what decides whether the
+    # node is offered an Emit tool and what its briefing describes.
     inputs: Tuple[Port, ...] = ()
     outputs: Tuple[Port, ...] = ()
     config: dict = field(default_factory=dict)
-    can_interact: bool = True       # whether users can be handed off to this node
-    context_sharing: str = "none"   # "none" | "summary" | "full": what context to pass on handoff/edge
+    can_interact: bool = False      # whether a counterpart may be bound to this node
 
     # -- accessors ---------------------------------------------------------
 
@@ -139,8 +180,25 @@ class NodeSpec:
     def has_input(self, port: str) -> bool:
         return any(p.name == port for p in self.inputs)
 
-    def required_inputs(self) -> List[Port]:
-        return [p for p in self.inputs if p.required]
+    def open_inputs(self) -> List[Port]:
+        """The ports outside the graph may deliver to. Only an interactive node
+        has any, and it has them by being one.
+
+        **A workflow's interface is its interactive nodes and nothing else.**
+        Every other port is an edge, so it has a supplier inside the graph and
+        a consumer inside it. That is what makes "what reaches the outside" a
+        question with one answer rather than a rule about which dangling port
+        counts, and it is why nothing here is authored: a node opens onto the
+        outside because somebody said it may be spoken to.
+        """
+        if not self.can_interact:
+            return []
+        return [Port(name=COMM_IN, description="what arrives from outside this workflow")]
+
+    def open_outputs(self) -> List[Port]:
+        if not self.can_interact:
+            return []
+        return [Port(name=COMM_OUT, description="what leaves this workflow")]
 
     # -- serialization -----------------------------------------------------
 
@@ -156,13 +214,13 @@ class NodeSpec:
         move.
         """
         if not isinstance(data, dict):
-            raise GraphError(f"node '{name}': the spec must be a JSON object")
+            raise GraphError(f"task '{name}': the spec must be a JSON object")
 
         for key in ("prompt", "prompt_file"):
             if key in data:
                 raise GraphError(
-                    f"node '{name}': '{key}' is not read from a spec file. A node's "
-                    f"prompt is the file prompts/{name}.md, found by the node's name."
+                    f"task '{name}': '{key}' is not read from a spec file. A task's "
+                    f"prompt is the file prompts/{name}.md, found by the task's name."
                 )
 
         raw_kind = str(data.get("kind", NodeKind.AGENT.value))
@@ -170,25 +228,21 @@ class NodeSpec:
             kind = NodeKind(raw_kind)
         except ValueError:
             kinds = ", ".join(k.value for k in NodeKind)
-            raise GraphError(f"node '{name}': unknown kind '{raw_kind}' (expected one of: {kinds})")
+            raise GraphError(f"task '{name}': unknown kind '{raw_kind}' (expected one of: {kinds})")
 
         config = data.get("config") or {}
         if not isinstance(config, dict):
-            raise GraphError(f"node '{name}': 'config' must be an object")
+            raise GraphError(f"task '{name}': 'config' must be an object")
 
+        # The derived ports, when this is the copy written into a node's
+        # workspace rather than the authored file. Read back rather than
+        # recomputed because the runtime has no graph to recompute them from —
+        # it can see one workspace, which is the whole point of the boundary.
         try:
             inputs = tuple(Port.from_data(p) for p in (data.get("inputs") or []))
             outputs = tuple(Port.from_data(p) for p in (data.get("outputs") or []))
         except GraphError as e:
-            raise GraphError(f"node '{name}': {e}")
-
-        # Validate context_sharing
-        context_sharing = str(data.get("context_sharing", "none"))
-        if context_sharing not in ("none", "summary", "full"):
-            raise GraphError(
-                f"node '{name}': context_sharing must be 'none', 'summary', or 'full', "
-                f"not '{context_sharing}'"
-            )
+            raise GraphError(f"task '{name}': {e}")
 
         return NodeSpec(
             name=name,
@@ -198,8 +252,7 @@ class NodeSpec:
             inputs=inputs,
             outputs=outputs,
             config=config,
-            can_interact=bool(data.get("can_interact", True)),
-            context_sharing=context_sharing,
+            can_interact=bool(data.get("can_interact", False)),
         )
 
     @staticmethod
@@ -219,8 +272,18 @@ class NodeSpec:
         way.
         """
         if not isinstance(data, dict):
-            raise GraphError(f"a node must be an object, not {type(data).__name__}")
-        spec = NodeSpec.from_dict(str(data.get("name") or ""), data.get("spec") or {})
+            raise GraphError(f"a task must be an object, not {type(data).__name__}")
+        raw = data.get("spec") or {}
+        name = str(data.get("name") or "")
+        if isinstance(raw, dict):
+            for key in ("inputs", "outputs", "open_inputs", "open_outputs"):
+                if key in raw:
+                    raise GraphError(
+                        f"task '{name}': '{key}' is not authored. A task's ports are the "
+                        "names of the edges that reach it, plus the two that "
+                        "'can_interact' opens onto whatever is outside the workflow"
+                    )
+        spec = NodeSpec.from_dict(name, raw)
         spec.prompt = str(data.get("prompt") or "")
         return spec
 
@@ -238,12 +301,22 @@ class NodeSpec:
             "kind": self.kind.value,
             "description": self.description,
             "entrypoint": self.entrypoint,
-            "inputs": [p.to_dict() for p in self.inputs],
-            "outputs": [p.to_dict() for p in self.outputs],
             "config": self.config,
             "can_interact": self.can_interact,
-            "context_sharing": self.context_sharing,
         }
+
+    def to_workspace_dict(self) -> dict:
+        """This node as its own workspace holds it: the authored fields, and the
+        ports the graph derived for it.
+
+        The derived ports are written down here and nowhere else that a node can
+        reach. A runtime sees one workspace and no graph, so a port it was not
+        told about is one it cannot have.
+        """
+        data = self.to_dict()
+        data["inputs"] = [p.to_dict() for p in self.inputs]
+        data["outputs"] = [p.to_dict() for p in self.outputs]
+        return data
 
     # -- validation --------------------------------------------------------
 
@@ -252,32 +325,25 @@ class NodeSpec:
         found: List[str] = []
         if not valid_node_name(self.name):
             found.append(
-                f"node '{self.name}': a name must be lowercase letters, digits, '-' or '_', "
+                f"task '{self.name}': a name must be lowercase letters, digits, '-' or '_', "
                 "start with a letter or digit, and be at most 64 characters"
             )
 
-        for label, ports in (("input", self.inputs), ("output", self.outputs)):
-            seen = set()
-            for port in ports:
-                if port.name in seen:
-                    found.append(f"node '{self.name}': duplicate {label} port '{port.name}'")
-                seen.add(port.name)
-
         if check_prompt and self.kind is NodeKind.AGENT and not self.prompt.strip():
             found.append(
-                f"node '{self.name}': an agent node needs a prompt — write one in "
+                f"task '{self.name}': an agent task needs a prompt — write one in "
                 f"prompts/{self.name}.md. Its own objective is the whole of its system "
                 "prompt, so there is no default to fall back on"
             )
         if self.kind is NodeKind.FUNCTION and not self.entrypoint.strip():
             found.append(
-                f"node '{self.name}': a function node needs an entrypoint, as "
-                "'<path in the node's workspace>:<callable>'"
+                f"task '{self.name}': a function task needs an entrypoint, as "
+                "'<path in the task's workspace>:<callable>'"
             )
         if self.kind is NodeKind.FUNCTION and ":" not in self.entrypoint:
             if self.entrypoint.strip():
                 found.append(
-                    f"node '{self.name}': entrypoint '{self.entrypoint}' names no callable "
+                    f"task '{self.name}': entrypoint '{self.entrypoint}' names no callable "
                     "(expected '<path>:<callable>')"
                 )
 
@@ -286,40 +352,62 @@ class NodeSpec:
 
 @dataclass(frozen=True)
 class Edge:
-    """One dependency: what ``source`` produced on a port reaches ``target``.
+    """One connection: what ``source`` produces under ``name`` reaches ``target``.
 
-    Two edges out of the same output port is fan-out — the same envelope is
-    delivered to both consumers, which is how one node hands N others the same
-    thing to work on.
+    The name is the edge's, and it is the port at both ends. That is the whole
+    of how ports come to exist, and it is what lets one name do the work several
+    separate declarations used to:
+
+    * Two edges leaving one node under the same name are one output port. The
+      producer emits once and every destination gets a copy — fan-out.
+    * Two edges arriving at one node under *different* names are two input
+      ports, and the node waits for both — a join.
+    * Two edges arriving at one node under the *same* name are one input port
+      fed from two places, and whichever arrives first fires the node. That is
+      also how feedback closes a cycle without adding a port the first pass
+      would deadlock waiting on.
     """
 
+    name: str
     source: str
-    source_port: str
     target: str
-    target_port: str
 
     @staticmethod
     def from_dict(data: dict) -> "Edge":
         if not isinstance(data, dict):
-            raise GraphError("an edge must be a JSON object with 'from' and 'to'")
-        source, source_port = _endpoint(data.get("from"), "from")
-        target, target_port = _endpoint(data.get("to"), "to")
-        return Edge(source=source, source_port=source_port, target=target, target_port=target_port)
+            raise GraphError("an edge must be a JSON object with 'name', 'from' and 'to'")
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise GraphError("an edge needs a 'name', which is the port at both of its ends")
+        return Edge(
+            name=name.strip(),
+            source=_node_end(data.get("from"), "from"),
+            target=_node_end(data.get("to"), "to"),
+        )
 
     def to_dict(self) -> dict:
-        return {"from": f"{self.source}:{self.source_port}", "to": f"{self.target}:{self.target_port}"}
+        return {"name": self.name, "from": self.source, "to": self.target}
 
     def __str__(self) -> str:
-        return f"{self.source}:{self.source_port} -> {self.target}:{self.target_port}"
+        return f"{self.source} -{self.name}-> {self.target}"
 
 
-def _endpoint(raw, side: str) -> Tuple[str, str]:
-    if not isinstance(raw, str):
-        raise GraphError(f"an edge's '{side}' must be written as 'node:port'")
-    match = _ENDPOINT.match(raw.strip())
-    if match is None:
-        raise GraphError(f"'{raw}' is not a 'node:port' endpoint")
-    return match.group(1).strip(), match.group(2).strip()
+def _node_end(raw, side: str) -> str:
+    """One end of an edge, which is a task name and nothing more.
+
+    The port is the edge's name, so an endpoint that still carries one is a
+    workflow written against the older shape rather than a typo — worth saying
+    so, because the fix is to move the port name onto the edge.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        raise GraphError(f"an edge's '{side}' must name a task")
+    end = raw.strip()
+    if ":" in end:
+        raise GraphError(
+            f"an edge's '{side}' is a task name, not '{end}': the port is the edge's "
+            "own name, carried by both of its ends"
+        )
+    return end
 
 
 @dataclass
@@ -342,49 +430,89 @@ class GraphSpec:
     def upstream(self, node: str) -> List[str]:
         return sorted({e.source for e in self.edges_into(node)})
 
-    def open_inputs(self) -> List[str]:
-        """The ``node:port`` inputs no edge feeds, so a run has to supply them.
+    # -- ports, which are the edges named --------------------------------
 
-        Reported rather than refused: a graph is meant to have entry points, and
-        which ones they are is something the user should be told before they are
-        asked for them.
+    def wired_inputs(self, node: str) -> List[Port]:
+        """The input ports of ``node``: one per distinct name arriving at it."""
+        return _dedup([Port(name=e.name) for e in self.edges_into(node)])
+
+    def wired_outputs(self, node: str) -> List[Port]:
+        return _dedup([Port(name=e.name) for e in self.edges_from(node)])
+
+    def _downstream(self, start: str) -> set:
+        """Every task the work reaches from ``start``, following the edges."""
+        seen = set()
+        frontier = [start]
+        while frontier:
+            node = frontier.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            for edge in self.edges_from(node):
+                frontier.append(edge.target)
+        return seen
+
+    def returns_on(self, node: str, port: str) -> Tuple[str, ...]:
+        """The input ports of ``node`` that what it sends on ``port`` may return on.
+
+        A task reads its own spec and no edges, so without this it cannot tell a
+        connection that goes away from one that comes round. That is the
+        difference between dispatching work and starting a loop, and between
+        answering now and answering when the answer arrives.
+
+        Only what is reachable counts as a return. Two connections may both
+        leave and both arrive without either being an answer to the other; what
+        makes this one a round trip is that following it leads back here.
         """
-        fed = {(e.target, e.target_port) for e in self.edges}
+        reached = set()
+        for edge in self.edges_from(node):
+            if edge.name == port:
+                reached |= self._downstream(edge.target)
+        if node not in reached:
+            return ()
+        return tuple(sorted({e.name for e in self.edges_into(node) if e.source in reached}))
+
+    def derive_ports(self) -> "GraphSpec":
+        """Give every node the ports its wiring implies, and return this graph.
+
+        Called wherever a graph is built, so no caller can hold one whose nodes
+        disagree with its edges. The wired ports come first and the open ones
+        after, so a node reads as what the graph asks of it and then what the
+        outside does.
+
+        An open port whose name an edge also carries is dropped rather than
+        duplicated, and reported by :meth:`problems`: the author meant one port,
+        and which of the two they meant is not for this to guess.
+        """
+        for name, spec in self.nodes.items():
+            spec.inputs = tuple(_dedup(self.wired_inputs(name) + spec.open_inputs()))
+            spec.outputs = tuple(
+                replace(port, returns=self.returns_on(name, port.name))
+                for port in _dedup(self.wired_outputs(name) + spec.open_outputs())
+            )
+        return self
+
+    def open_inputs(self) -> List[str]:
+        """The ``node:port`` inputs no edge feeds, so a pass has to supply them.
+
+        Declared rather than deduced. A port with no edge on it used to be
+        indistinguishable from wiring the author had not finished; now a port
+        exists because an edge named it, so the ones left are the ones somebody
+        asked for on purpose.
+        """
         return [
             f"{name}:{port.name}"
             for name, spec in sorted(self.nodes.items())
-            for port in spec.inputs
-            if (name, port.name) not in fed
+            for port in spec.open_inputs()
         ]
 
     def sink_outputs(self) -> List[Tuple[str, str]]:
         """The output ports no edge carries away — the outcome of a run."""
-        consumed = {(e.source, e.source_port) for e in self.edges}
         return [
             (name, port.name)
             for name, spec in sorted(self.nodes.items())
-            for port in spec.outputs
-            if (name, port.name) not in consumed
+            for port in spec.open_outputs()
         ]
-
-    def order(self) -> List[str]:
-        """Node names in an order that respects every edge.
-
-        Raises if the graph has a cycle, which ``problems`` reports first — this
-        is for a graph already checked.
-        """
-        remaining = {name: set(self.upstream(name)) for name in self.nodes}
-        ordered: List[str] = []
-        while remaining:
-            ready = sorted(n for n, deps in remaining.items() if not deps)
-            if not ready:
-                raise GraphError("the graph has a cycle: " + ", ".join(sorted(remaining)))
-            for name in ready:
-                ordered.append(name)
-                del remaining[name]
-            for deps in remaining.values():
-                deps.difference_update(ready)
-        return ordered
 
     # -- validation --------------------------------------------------------
 
@@ -403,45 +531,59 @@ class GraphSpec:
         for name in sorted(self.nodes):
             found.extend(self.nodes[name].problems())
 
+        # An edge names the port at both of its ends, so there is no port for it
+        # to disagree with. What is left to check is that both ends name a task,
+        # and that no two edges are the same edge.
         seen = set()
         for edge in self.edges:
             if edge in seen:
-                found.append(f"duplicate edge: {edge}")
+                found.append(f"duplicate connection: {edge}")
             seen.add(edge)
 
-            source = self.nodes.get(edge.source)
-            target = self.nodes.get(edge.target)
-            if source is None:
-                found.append(f"edge {edge}: no node named '{edge.source}'")
-            elif not source.has_output(edge.source_port):
-                found.append(
-                    f"edge {edge}: '{edge.source}' has no output port '{edge.source_port}' "
-                    f"(it has: {', '.join(source.output_names()) or 'none'})"
-                )
-            if target is None:
-                found.append(f"edge {edge}: no node named '{edge.target}'")
-            elif not target.has_input(edge.target_port):
-                found.append(
-                    f"edge {edge}: '{edge.target}' has no input port '{edge.target_port}' "
-                    f"(it has: {', '.join(target.input_names()) or 'none'})"
-                )
+            if edge.source not in self.nodes:
+                found.append(f"connection {edge}: no task named '{edge.source}'")
+            if edge.target not in self.nodes:
+                found.append(f"connection {edge}: no task named '{edge.target}'")
 
-        try:
-            self.order()
-        except GraphError as e:
-            found.append(str(e))
+        # An edge named like a communication port is two intentions on one port:
+        # the graph says it is fed from inside, `can_interact` says it is fed
+        # from outside. Only the author knows which they meant.
+        for name in sorted(self.nodes):
+            spec = self.nodes[name]
+            for side, declared, wired in (
+                ("input", spec.open_inputs(), self.wired_inputs(name)),
+                ("output", spec.open_outputs(), self.wired_outputs(name)),
+            ):
+                clash = {p.name for p in declared} & {p.name for p in wired}
+                for port in sorted(clash):
+                    found.append(
+                        f"task '{name}': '{port}' is both its communication {side} port and "
+                        f"the name of a connection reaching it. Rename the connection, or "
+                        f"turn off 'can_interact'"
+                    )
+
+        # A workflow with no interactive task has no interface. Nothing outside
+        # it has anywhere to deliver, and nothing it produces has anywhere to go
+        # — every port is an edge, so every message it makes is consumed inside
+        # it. Such a graph may still fire, which is exactly why this is checked
+        # rather than left to be noticed: it runs, and then nobody is told
+        # anything.
+        if self.nodes and not any(spec.can_interact for spec in self.nodes.values()):
+            found.append(
+                "this workflow has no interactive task, so nothing can reach it and "
+                "nothing it produces can leave. Turn on 'can_interact' for the task the "
+                "work arrives at and leaves from"
+            )
 
         if seeded is not None:
-            supplied = set(seeded)
-            fed = {(e.target, e.target_port) for e in self.edges}
-            for name in sorted(self.nodes):
-                for port in self.nodes[name].required_inputs():
-                    endpoint = f"{name}:{port.name}"
-                    if (name, port.name) not in fed and endpoint not in supplied:
-                        found.append(
-                            f"node '{name}': required input '{port.name}' has no incoming edge "
-                            "and was not supplied for this run"
-                        )
+            open_now = set(self.open_inputs())
+            for endpoint in sorted(set(seeded)):
+                if endpoint not in open_now:
+                    where = ", ".join(sorted(open_now)) or "none"
+                    found.append(
+                        f"this pass was given '{endpoint}', which is not one of this "
+                        f"workflow's open inputs ({where})"
+                    )
         return found
 
 
@@ -464,33 +606,33 @@ class GraphSpec:
         with two sets of files.
         """
         if not isinstance(data, dict):
-            raise GraphError(f"a graph must be an object, not {type(data).__name__}")
+            raise GraphError(f"a workflow must be an object, not {type(data).__name__}")
 
         raw_nodes = data.get("nodes")
         if raw_nodes is None:
             raw_nodes = []
         if not isinstance(raw_nodes, list):
-            raise GraphError("a graph's 'nodes' must be a list of nodes")
+            raise GraphError("a workflow's 'nodes' must be a list of tasks")
         nodes: Dict[str, NodeSpec] = {}
         for raw in raw_nodes:
             spec = NodeSpec.from_authored(raw)
             if spec.name in nodes:
                 raise GraphError(
-                    f"two nodes are called '{spec.name}'. A node's name is its identity: "
+                    f"two tasks are called '{spec.name}'. A task's name is its identity: "
                     "one name is one spec, one prompt and one workspace"
                 )
             nodes[spec.name] = spec
 
         raw_edges = data.get("edges") or []
         if not isinstance(raw_edges, list):
-            raise GraphError("a graph's 'edges' must be a list")
+            raise GraphError("a workflow's 'edges' must be a list")
 
         return GraphSpec(
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             settings=WorkflowSettings.from_data(data, "a graph"),
             defaults=dict(data.get("defaults") or {}),
-        )
+        ).derive_ports()
 
     def to_authored(self) -> dict:
         """This graph in the shape :meth:`from_authored` reads.
@@ -531,6 +673,9 @@ class GraphSpec:
                     "description": spec.description,
                     "inputs": spec.input_names(),
                     "outputs": spec.output_names(),
+                    "open_inputs": [p.name for p in spec.open_inputs()],
+                    "open_outputs": [p.name for p in spec.open_outputs()],
+                    "can_interact": spec.can_interact,
                 }
                 for name, spec in sorted(self.nodes.items())
             ],
@@ -560,9 +705,9 @@ def load_node(path: Path, prompts_dir: Optional[Path] = None) -> NodeSpec:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise GraphError(f"could not read the spec for node '{name}' at {path}: {e}")
+        raise GraphError(f"could not read the spec for task '{name}' at {path}: {e}")
     except json.JSONDecodeError as e:
-        raise GraphError(f"node '{name}': {path} is not valid JSON ({e})")
+        raise GraphError(f"task '{name}': {path} is not valid JSON ({e})")
 
     spec = NodeSpec.from_dict(name, data)
 
@@ -572,7 +717,7 @@ def load_node(path: Path, prompts_dir: Optional[Path] = None) -> NodeSpec:
         try:
             spec.prompt = prompt_path.read_text(encoding="utf-8")
         except OSError as e:
-            raise GraphError(f"node '{name}': could not read {prompt_path}: {e}")
+            raise GraphError(f"task '{name}': could not read {prompt_path}: {e}")
     return spec
 
 
@@ -590,7 +735,7 @@ def load_graph(
         try:
             data = json.loads(graph_file.read_text(encoding="utf-8"))
         except OSError as e:
-            raise GraphError(f"could not read the graph at {graph_file}: {e}")
+            raise GraphError(f"could not read the workflow at {graph_file}: {e}")
         except json.JSONDecodeError as e:
             raise GraphError(f"{graph_file} is not valid JSON ({e})")
     if not isinstance(data, dict):
@@ -601,13 +746,13 @@ def load_graph(
         paths = sorted(nodes_dir.glob("*.json")) if nodes_dir.is_dir() else []
     else:
         if not isinstance(named, list):
-            raise GraphError(f"{graph_file}: 'nodes' must be a list of node names")
+            raise GraphError(f"{graph_file}: 'nodes' must be a list of task names")
         paths = []
         for name in named:
             path = nodes_dir / f"{name}.json"
             if not path.is_file():
                 raise GraphError(
-                    f"the graph names node '{name}', but there is no spec for it at {path}"
+                    f"the workflow names task '{name}', but there is no spec for it at {path}"
                 )
             paths.append(path)
 
@@ -625,7 +770,7 @@ def load_graph(
         nodes=nodes,
         edges=edges,
         settings=WorkflowSettings.from_data(data, str(graph_file)),
-    )
+    ).derive_ports()
 
 
 # -- authoring -------------------------------------------------------------
@@ -675,7 +820,7 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
         )
         (prompts_dir / f"{spec.name}.md").write_text(spec.prompt, encoding="utf-8")
     except OSError as e:
-        raise GraphError(f"could not write node '{spec.name}' under {nodes_dir}: {e}")
+        raise GraphError(f"could not write task '{spec.name}' under {nodes_dir}: {e}")
     return path
 
 
@@ -706,7 +851,7 @@ def delete_node(
     """
     if not valid_node_name(name):
         raise GraphError(
-            f"'{name}' is not a node name. A name is lowercase letters, digits, '-' or "
+            f"'{name}' is not a task name. A name is lowercase letters, digits, '-' or "
             "'_', starting with a letter or digit"
         )
 
@@ -717,7 +862,7 @@ def delete_node(
                 path.unlink()
                 removed.append(str(path))
     except OSError as e:
-        raise GraphError(f"could not delete node '{name}': {e}")
+        raise GraphError(f"could not delete task '{name}': {e}")
 
     edges_removed = _forget_in_graph(graph_file, name)
     return {"name": name, "removed": removed, "edges_removed": edges_removed}
@@ -760,7 +905,7 @@ def _forget_in_graph(graph_file: Path, name: str) -> int:
     try:
         graph_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError as e:
-        raise GraphError(f"could not update the graph at {graph_file}: {e}")
+        raise GraphError(f"could not update the workflow at {graph_file}: {e}")
     return dropped
 
 
@@ -810,5 +955,5 @@ def write_graph(
         graph_file.parent.mkdir(parents=True, exist_ok=True)
         graph_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError as e:
-        raise GraphError(f"could not write the graph at {graph_file}: {e}")
+        raise GraphError(f"could not write the workflow at {graph_file}: {e}")
     return graph_file

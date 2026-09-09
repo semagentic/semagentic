@@ -8,6 +8,7 @@ from typing import List, Tuple
 from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
+DEFAULT_MAX_FIRINGS = 64
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,11 @@ class WorkflowSettings:
     """
 
     max_parallel: int = DEFAULT_MAX_PARALLEL
+    # How many times one node may fire in a pass. A pass normally ends because
+    # nothing can fire, not because of this; it is the stop for a feedback loop
+    # whose condition is never met, so that a reviewer who never approves costs
+    # a bounded number of turns rather than an unbounded one.
+    max_firings: int = DEFAULT_MAX_FIRINGS
     input: str = "Prompt"
     # The hosts this workflow's nodes may reach through the managed egress
     # proxy, on top of the ones semagentic always allows. An empty list narrows
@@ -33,6 +39,7 @@ class WorkflowSettings:
     def from_data(cls, data: dict, where: str) -> "WorkflowSettings":
         return cls(
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
+            max_firings=_max_firings(data.get("max_firings", DEFAULT_MAX_FIRINGS), where),
             input=str(data.get("input", "Prompt")),
             egress_allowlist=_egress_allowlist(data.get("egress_allowlist"), where),
         )
@@ -40,6 +47,7 @@ class WorkflowSettings:
     def to_dict(self) -> dict:
         return {
             "max_parallel": self.max_parallel,
+            "max_firings": self.max_firings,
             "input": self.input,
             "egress_allowlist": list(self.egress_allowlist),
         }
@@ -51,6 +59,14 @@ def _max_parallel(raw, where: str) -> int:
         return max(1, int(raw))
     except (TypeError, ValueError):
         raise GraphError(f"{where}: 'max_parallel' must be a whole number")
+
+
+def _max_firings(raw, where: str) -> int:
+    """How many times one node may fire in a pass. One is the floor."""
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        raise GraphError(f"{where}: 'max_firings' must be a whole number")
 
 
 def normalized_allowlist(entries) -> List[str]:

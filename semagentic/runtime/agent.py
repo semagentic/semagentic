@@ -96,16 +96,6 @@ class Notice(AgentEvent):
     text: str
 
 
-@dataclass
-class UserHandoffEvent(AgentEvent):
-    """Agent requests to hand off the user to another node.
-    
-    This is a supervisor-only event, not sent to the client.
-    """
-    target_node: str
-    work_state: Optional[dict] = None
-
-
 # Approval callback: (request_id, tool_name, input_dict) -> bool.
 # Return False to deny.
 Approver = Callable[[int, str, dict], bool]

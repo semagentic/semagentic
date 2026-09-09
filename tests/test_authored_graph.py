@@ -43,8 +43,10 @@ from semagentic.supervisor.transport import SupervisorListener  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     check_graph,
     graph_file,
+    node_workspace,
     remove_node,
     open_graph,
+    rename_node,
     save_graph,
 )
 
@@ -87,22 +89,14 @@ def test_a_saved_node_is_embedded_in_the_workflow_document():
     assert spec.problems() == []
 
 
-def test_ports_survive_the_round_trip():
-    save_graph(
-        _graph(
-            _node(
-                spec={
-                    "kind": "agent",
-                    "inputs": [{"name": "brief", "required": True, "description": "what to draft"}],
-                    "outputs": [{"name": "draft", "required": True, "description": ""}],
-                    "config": {},
-                }
-            )
-        )
-    )
+def test_the_communication_ports_survive_the_round_trip():
+    """Nothing about a port is saved. The wired ones are the wiring's and are
+    worked out again on every load; these two are the flag's."""
+    save_graph(_graph(_node(spec={"kind": "agent", "can_interact": True, "config": {}})))
+
     spec = load_workflow(graph_file()).nodes["drafter"]
-    assert spec.input_names() == ["brief"]
-    assert spec.output_names() == ["draft"]
+    assert spec.input_names() == ["input"]
+    assert spec.output_names() == ["result"]
 
 
 def test_saving_the_same_node_again_replaces_it():
@@ -112,17 +106,100 @@ def test_saving_the_same_node_again_replaces_it():
     assert load_workflow(graph_file()).nodes["drafter"].prompt == "You draft it differently."
 
 
+def _wired_graph() -> dict:
+    """Two nodes and the edge between them, which is what a rename has to carry."""
+    return {
+        "nodes": [
+            _node(spec={"kind": "agent", "can_interact": True, "config": {}}),
+            _node(name="critic", prompt="You judge it.", spec={"kind": "agent", "config": {}}),
+        ],
+        "edges": [{"name": "draft", "from": "drafter", "to": "critic"}],
+        "defaults": {"model": "gpt-5.6-luna"},
+    }
+
+
 def test_renaming_a_saved_node_updates_the_graph_and_workspace_files():
     """A saved task change must move both the node identity and the workspace it lives in."""
     save_graph(_graph(_node()))
-
-    from semagentic.supervisor.workspace import rename_node
 
     result = rename_node({"from": "drafter", "to": "test-task"})
 
     assert result["from"] == "drafter"
     assert result["to"] == "test-task"
     assert open_graph()["nodes"][0]["name"] == "test-task"
+
+
+def test_renaming_a_node_carries_the_edges_that_name_it():
+    """Both ends of an edge name a node, so a rename that misses one breaks the graph.
+
+    Asserted through ``check_graph`` as well as the document: an edge left
+    pointing at the old name reads as a connection to a node that is not there,
+    which is a graph that cannot run.
+    """
+    save_graph(_wired_graph())
+
+    rename_node({"from": "drafter", "to": "writer"})
+
+    graph = open_graph()
+    assert sorted(node["name"] for node in graph["nodes"]) == ["critic", "writer"]
+    assert [edge["from"] for edge in graph["edges"]] == ["writer"]
+    assert check_graph()["problems"] == []
+
+
+def test_renaming_a_node_keeps_the_graph_defaults():
+    """Everything the document holds beside the nodes survives the rewrite."""
+    save_graph(_wired_graph())
+
+    rename_node({"from": "drafter", "to": "writer"})
+
+    assert open_graph()["defaults"] == {"model": "gpt-5.6-luna"}
+
+
+def test_renaming_a_node_moves_its_workspace():
+    """A node's mount folder is named for it, so its kept state follows the name."""
+    save_graph(_graph(_node()))
+    kept = node_workspace("drafter") / "state" / "notes.md"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("what the last run left", encoding="utf-8")
+
+    rename_node({"from": "drafter", "to": "writer"})
+
+    assert not node_workspace("drafter").exists()
+    assert (node_workspace("writer") / "state" / "notes.md").read_text(
+        encoding="utf-8"
+    ) == "what the last run left"
+
+
+def test_renaming_onto_a_name_the_graph_already_uses_is_refused():
+    """Two nodes of one name would be one node, so the second silently replaces the first."""
+    save_graph(_wired_graph())
+
+    with pytest.raises(GraphError):
+        rename_node({"from": "drafter", "to": "critic"})
+
+    assert sorted(node["name"] for node in open_graph()["nodes"]) == ["critic", "drafter"]
+
+
+def test_renaming_onto_a_workspace_left_behind_is_refused_before_anything_moves():
+    """``remove_node`` leaves a mount folder, so a free name is not a free folder.
+
+    Renaming into it would hand the node another node's kept state. Refused
+    before the document is written, so the graph is not left naming a node whose
+    workspace never moved.
+    """
+    save_graph(_graph(_node(), _node(name="writer", prompt="You write it.")))
+    orphan = node_workspace("writer") / "state" / "notes.md"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text("somebody else's", encoding="utf-8")
+    node_workspace("drafter").mkdir(parents=True)
+    remove_node({"name": "writer"})
+
+    with pytest.raises(GraphError):
+        rename_node({"from": "drafter", "to": "writer"})
+
+    assert open_graph()["nodes"][0]["name"] == "drafter"
+    assert node_workspace("drafter").exists()
+    assert orphan.read_text(encoding="utf-8") == "somebody else's"
 
 
 def test_changing_one_node_of_two_saves_the_graph_both_are_in():
@@ -204,14 +281,14 @@ def test_the_wiring_survives_the_round_trip():
     save_graph(
         {
             "nodes": [
-                _node(spec={"kind": "agent", "outputs": ["draft"]}),
-                _node(name="critic", prompt="You judge it.", spec={"kind": "agent", "inputs": ["draft"]}),
+                _node(spec={"kind": "agent", "can_interact": True}),
+                _node(name="critic", prompt="You judge it.", spec={"kind": "agent"}),
             ],
-            "edges": [{"from": "drafter:draft", "to": "critic:draft"}],
+            "edges": [{"name": "draft", "from": "drafter", "to": "critic"}],
         }
     )
 
-    assert open_graph()["edges"] == [{"from": "drafter:draft", "to": "critic:draft"}]
+    assert open_graph()["edges"] == [{"name": "draft", "from": "drafter", "to": "critic"}]
 
 
 def test_an_install_with_no_graph_yet_opens_an_empty_one():
@@ -227,6 +304,7 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "nodes": [],
         "edges": [],
         "max_parallel": 4,
+        "max_firings": 64,
         "input": "Prompt",
         "egress_allowlist": [],
     }
@@ -258,18 +336,21 @@ def test_deleting_a_node_takes_its_files_and_its_edges_with_it():
     save_graph(
         {
             "nodes": [
-                _node(spec={"kind": "agent", "outputs": ["draft"]}),
-                _node(name="critic", prompt="You judge it.", spec={"kind": "agent", "inputs": ["draft"]}),
+                _node(spec={"kind": "agent", "can_interact": True}),
+                _node(name="critic", prompt="You judge it.", spec={"kind": "agent"}),
             ],
-            "edges": [{"from": "drafter:draft", "to": "critic:draft"}],
+            "edges": [{"name": "draft", "from": "drafter", "to": "critic"}],
         }
     )
 
-    result = remove_node({"name": "drafter"})
+    # The worker, not the front door: removing the one interactive task would
+    # leave a workflow with no interface, which is a fault of its own and would
+    # mask the one this test is about.
+    result = remove_node({"name": "critic"})
 
     assert len(result["removed"]) == 1
     assert result["edges_removed"] == 1
-    assert "drafter" not in load_workflow(graph_file()).nodes
+    assert "critic" not in load_workflow(graph_file()).nodes
     # An edge to a node that is gone is not an edge, and one left behind would
     # be a fault reported against a graph nobody broke.
     assert open_graph()["edges"] == []
@@ -390,7 +471,12 @@ def test_starting_a_second_node_ends_the_first_and_drops_its_transcript():
     a live gateway grant, and the record a later client is caught up from is
     the running session's rather than a mixture of two.
     """
-    declare_graph({"drafter": {"config": {}}, "critic": {"config": {}}})
+    # Interactive, because a session is a conversation and only an interactive
+    # node has the port a typed turn arrives on.
+    declare_graph({
+        "drafter": {"config": {}, "can_interact": True},
+        "critic": {"config": {}, "can_interact": True},
+    })
     listener, thread, backends = _serving()
     try:
         client = BrowserLikeClient(listener.port, listener.token)
@@ -438,14 +524,14 @@ def test_a_client_authors_the_graph_over_the_seam():
                 "method": "save_graph",
                 "params": {
                     "nodes": [
-                        _node(spec={"kind": "agent", "outputs": ["draft"]}),
+                        _node(spec={"kind": "agent", "can_interact": True}),
                         _node(
                             name="critic",
                             prompt="You judge it.",
-                            spec={"kind": "agent", "inputs": ["draft"], "outputs": ["review"]},
+                            spec={"kind": "agent"},
                         ),
                     ],
-                    "edges": [{"from": "drafter:draft", "to": "critic:draft"}],
+                    "edges": [{"name": "draft", "from": "drafter", "to": "critic"}],
                 },
             }
         )
@@ -461,7 +547,9 @@ def test_a_client_authors_the_graph_over_the_seam():
         client.send_json({"rid": 3, "method": "check_graph", "params": {}})
         checked = client.read_json()["result"]
         assert checked["problems"] == []
-        assert checked["outputs"] == ["critic:review"]
+        # The workflow's result is the front door's, because only an
+        # interactive task has a port onto the outside at all.
+        assert checked["outputs"] == ["drafter:result"]
 
         client.send_json({"rid": 4, "method": "shutdown", "params": {}})
         assert client.read_json()["result"] == {"bye": True}

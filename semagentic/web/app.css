@@ -414,6 +414,12 @@ body {
   flex: none;
 }
 
+/* Pushed to the far end of a header, past whatever titles it. */
+.dt-hdr-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+
+/* A toggle that is currently on. */
+.icon-btn.on { background: var(--bg-accent); color: var(--text-accent); }
+
 .dt-hdr .sb-icon {
   width: 28px;
   height: 28px;
@@ -669,6 +675,33 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .tag-dep { background: var(--bg-accent); color: var(--text-accent); }
 
+/* The connection's name, carried on the tag beside the task it comes from.
+   It is the port at both ends, so it is shown rather than left to be read out
+   of the graph: two tags wearing one name are one port. */
+.dep-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.72;
+  padding-left: 4px;
+  border-left: 1px solid currentColor;
+  margin-left: 2px;
+}
+
+/* The same name while it is being typed, sized to sit inside the tag so a
+   dependency being named looks like the one it is about to become. */
+.dep-label-input {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  width: 9ch;
+  margin-left: 4px;
+  padding: 0 2px;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: 3px;
+  outline: none;
+}
+
 .add-dep-btn {
   font-size: 18px;
   color: var(--text-muted);
@@ -796,7 +829,20 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* Top-aligned rather than stretched: a graph given the panel's full height
    is scaled to it by `preserveAspectRatio`, which floats a three-node
    workflow in the middle of an empty tab. */
+/* The graph tab's pane. It holds the drawing and the zoom control, which is
+   pinned to the corner rather than scrolled with the drawing — a control that
+   scrolls out of reach when you zoom in is one you cannot zoom back out with. */
 .graph-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* The drawing scrolls, not the pane: zoomed in it is larger than the pane, and
+   the whole of it has to stay reachable. */
+.graph-scroll {
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -805,6 +851,49 @@ option { background: var(--surface-2); color: var(--text-primary); }
   flex: 1;
   min-height: 0;
 }
+
+.graph-zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  border: 0.5px solid var(--border);
+}
+
+.graph-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.graph-zoom-btn:hover { background: var(--surface-2); color: var(--text-accent); }
+.graph-zoom-btn .ic { font-size: 15px; }
+
+.graph-zoom-pct {
+  min-width: 42px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.graph-zoom-pct:hover { color: var(--text-accent); }
 
 .graph-node { cursor: pointer; }
 .graph-node:hover rect { stroke-width: 1.5; }
@@ -931,8 +1020,23 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .run-row[data-run-id] { cursor: pointer; }
 .run-row[data-run-id]:hover { background: var(--surface-2); }
 
-.run-id { font-family: var(--font-mono); color: var(--text-primary); font-weight: 500; }
-.run-when { color: var(--text-muted); margin-left: auto; }
+/* One line per run, however long the prompt was. The prompt takes its own width
+   and shrinks with an ellipsis when there is not enough of it, so the outcome
+   sits against the text it belongs to rather than out in a column of its own. */
+.run-id {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The time is the one thing held to the far edge, so the rows end evenly. */
+.run-when { color: var(--text-muted); white-space: nowrap; flex: none; margin-left: auto; }
+.run-row .pill { flex: none; }
 
 .pill {
   font-size: 13px;
@@ -1028,6 +1132,26 @@ option { background: var(--surface-2); color: var(--text-primary); }
   color: var(--text-secondary);
   margin-bottom: 12px;
   flex: none;
+}
+
+/* Guidance sitting under a field, styled as the placeholder text in an empty
+   one: the same monospace face the fields use, dimmed, and no heavier than what
+   it is explaining. It says what to type, so it must not outweigh what is
+   typed. */
+.field-note {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
+/* A name called out inside the guidance. Set apart by colour rather than by
+   weight: bold at this size is what makes a note shout over the field it is
+   explaining. */
+.field-note b {
+  font-weight: inherit;
+  color: var(--text-secondary);
 }
 
 /* -- test tab ------------------------------------------------------------ */
@@ -1203,6 +1327,13 @@ option { background: var(--surface-2); color: var(--text-primary); }
   gap: 10px;
 }
 
+/* The conversation on its own: what was asked, and what a task put on a
+   communication port. Everything else a run produces — tool calls, their
+   results, a task thinking aloud, the notices that mark one starting — is
+   hidden rather than dropped, so turning this off brings it all back without
+   the run being replayed. */
+.chat-msgs.conversation-only > *:not(.user):not(.spoken) { display: none; }
+
 .chat-msg { display: flex; gap: 8px; align-items: flex-start; }
 
 .chat-avatar {
@@ -1245,9 +1376,14 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border-radius: var(--radius);
   padding: 9px 11px;
   font-family: var(--font-sans);
-  resize: none;
+  /* Draggable, like the system prompt box. It grows on its own while the user
+     leaves it alone; the moment they drag the corner the height is theirs and
+     the growing stops. The cap is generous rather than tight so a long prompt
+     can be worked on, and low enough that the box cannot swallow the
+     transcript above it. */
+  resize: vertical;
   min-height: 40px;
-  max-height: 30vh;
+  max-height: 60vh;
   overflow-y: auto;
   line-height: 1.5;
 }
@@ -1418,6 +1554,22 @@ option { background: var(--surface-2); color: var(--text-primary); }
   font-size: 14px;
   border-left: 2px solid var(--border);
   padding-left: 10px;
+}
+
+/* What a task wrote outside a tool call: its own working, narrated. Set apart
+   from the reply for the same reason the reasoning is — nobody was addressed —
+   and apart from the reasoning because it is prose the model chose to write
+   rather than the stream it thinks in. Without this it wears the same bubble as
+   the reply, which tells the reader the two are the same kind of thing while
+   the conversation filter treats them as opposites. */
+.msg.agent.aside {
+  align-self: stretch;
+  max-width: 100%;
+  background: none;
+  border-radius: 0;
+  border-left: 2px solid var(--border);
+  padding: 0 0 0 10px;
+  color: var(--text-muted);
 }
 
 .msg.system {

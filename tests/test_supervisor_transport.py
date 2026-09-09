@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from supervisor_client import SupervisorClient  # noqa: E402
 from semagentic.config import AgentConfig  # noqa: E402
+from semagentic.graph.envelope import read_envelopes  # noqa: E402
+from semagentic.graph.layout import inbox_dir  # noqa: E402
 from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
     EXIT_FATAL,
@@ -116,20 +118,40 @@ class ScriptedTransport(Transport):
         self.closed = True
 
 
+def _inbox_text(workspace) -> str:
+    """Everything waiting in a node's inbox, as one string."""
+    if workspace is None:
+        return ""
+    said = []
+    for port in sorted(p.name for p in (inbox_dir(workspace).iterdir() if inbox_dir(workspace).is_dir() else [])):
+        for envelope in read_envelopes(inbox_dir(workspace, port)):
+            said.append(envelope.read_text(inbox_dir(workspace, port)))
+    return "\n".join(said)
+
+
 class FakeBackend(SandboxBackend):
+    """A sandbox that records what its node was handed, the way a runtime reads it.
+
+    What the user typed reaches a node as a message in its inbox rather than as
+    the turn's prompt, so that is what this reads. A fake that recorded the
+    prompt would be recording the one channel a real node does not have.
+    """
+
     def __init__(self):
         self.started = False
         self.stopped = False
         self.prompts = []
         self.gateway = None
+        self.workspace = None
         self.hold: threading.Event | None = None
 
     def start_session(self, cfg: AgentConfig, approver, gateway, rid: int, network=None):
         self.started = True
         self.gateway = gateway
+        self.workspace = Path(cfg.working_dir) if cfg.working_dir else None
 
     def run_turn(self, rid: int, prompt: str):
-        self.prompts.append(prompt)
+        self.prompts.append(_inbox_text(self.workspace))
         yield {"type": "notice", "text": "turn"}
         # Held open, for a test that needs something else to reach the session
         # while a turn is running. Nothing waits when nothing is set.

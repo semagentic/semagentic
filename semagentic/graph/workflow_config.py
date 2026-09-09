@@ -95,7 +95,7 @@ def _graph_from_document(raw: Any, where: str) -> GraphSpec:
         edges=tuple(Edge.from_dict(edge) for edge in edges),
         settings=WorkflowSettings.from_data(settings, where),
         defaults=dict(defaults),
-    )
+    ).derive_ports()
 
 
 def _document_from_graph(graph: GraphSpec) -> dict:

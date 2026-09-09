@@ -74,10 +74,18 @@ class ScriptedBackend(SandboxBackend):
     the real path.
     """
 
-    def __init__(self, script: dict, recorder: Recorder, hold: threading.Event = None):
+    # Every backend in one run shares this unless a test hands over its own.
+    # A backend is built per firing, so a count kept per instance would read one
+    # forever and a script that answers differently the second time never would.
+    counts: dict = {}
+
+    def __init__(self, script: dict, recorder: Recorder, hold: threading.Event = None, counts=None):
         self.script = script
         self.recorder = recorder
         self.hold = hold
+        # How often each node has fired. Shared, because a backend is built per
+        # firing — a count kept on the instance would always read one.
+        self.counts = counts if counts is not None else ScriptedBackend.counts
         self.node = None
         self.workspace = None
 
@@ -94,18 +102,26 @@ class ScriptedBackend(SandboxBackend):
             spec = read_node_spec(self.workspace)
             # What this node could see when it ran, which is how a test tells a
             # delivery that arrived in time from one that did not.
-            self.recorder.inboxes[self.node] = {
+            # The first firing's, not the last. A node fires more than once and
+            # a test asking what it was given means the message it was started
+            # on, which a later firing would otherwise overwrite.
+            self.recorder.inboxes.setdefault(self.node, {
                 port: [mailbox.text_of(e, port) for e in mailbox.inbox(port)]
                 for port in spec.input_names()
-            }
+            })
             if self.hold is not None and self.node in ("critic", "scorer"):
                 # Both consumers wait for the other to have started, so a run
                 # that serialized them would deadlock rather than pass slowly.
                 self.hold.wait(timeout=5)
 
+            self.counts[self.node] = self.counts.get(self.node, 0) + 1
             action = self.script.get(self.node)
             if isinstance(action, Exception):
                 raise action
+            # A script entry may depend on the firing number, which is how a
+            # test writes a node that answers differently the second time.
+            if callable(action):
+                action = action(self.counts[self.node])
             for port, text in action or []:
                 mailbox.emit(port, text)
             yield {"type": "turn_done", "stop_reason": "end_turn", "usage": {}}
@@ -163,6 +179,19 @@ class FakeGateway:
             self.live.discard(session_id)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_firing_counts():
+    """One test's firings are not the next one's.
+
+    The count is shared across a run's backends because a backend is built per
+    firing; shared across *tests* it would carry a graph's history into the next
+    one's first firing.
+    """
+    ScriptedBackend.counts = {}
+    yield
+    ScriptedBackend.counts = {}
+
+
 def _spec(name, **spec) -> NodeSpec:
     prompt = spec.pop("prompt", f"you are {name}")
     node = NodeSpec.from_dict(name, spec)
@@ -170,11 +199,18 @@ def _spec(name, **spec) -> NodeSpec:
     return node
 
 
-# The graph these tests run: one producer, two consumers of the same output.
+# The graph these tests run: an interactive front door, one producer, and two
+# consumers of the same output whose answers come back to the front door.
+#
+# The front door is what makes this a workflow rather than a fragment. Only an
+# interactive task has ports onto the outside, so it is the only way in and the
+# only way anything gets out — a worker with a dangling output would have
+# nowhere to put it.
 _SPECS = {
-    "researcher": _spec("researcher", inputs=["brief"], outputs=["draft"]),
-    "critic": _spec("critic", inputs=["draft"], outputs=["review"]),
-    "scorer": _spec("scorer", inputs=["draft"], outputs=["score"]),
+    "operator": _spec("operator", can_interact=True),
+    "researcher": _spec("researcher"),
+    "critic": _spec("critic"),
+    "scorer": _spec("scorer"),
 }
 
 
@@ -182,26 +218,30 @@ def _graph(max_parallel: int = 4) -> GraphSpec:
     return GraphSpec(
         nodes=dict(_SPECS),
         edges=(
-            Edge("researcher", "draft", "critic", "draft"),
-            Edge("researcher", "draft", "scorer", "draft"),
+            Edge("brief", "operator", "researcher"),
+            Edge("draft", "researcher", "critic"),
+            Edge("draft", "researcher", "scorer"),
+            Edge("review", "critic", "operator"),
+            Edge("score", "scorer", "operator"),
         ),
         settings=WorkflowSettings(max_parallel=max_parallel),
-    )
+    ).derive_ports()
 
 
 def _run(script, graph=None, seeds=None, hold=None, gateway=None, events=None):
     graph = graph or _graph()
     recorder = Recorder()
+    counts: dict = {}
     gateway = gateway if gateway is not None else FakeGateway()
     runner = GraphRunner(
         graph=graph,
-        backend_factory=lambda: ScriptedBackend(script, recorder, hold),
+        backend_factory=lambda: ScriptedBackend(script, recorder, hold, counts),
         gateway=gateway,
         config_for=lambda spec: AgentConfig(),
         send=(lambda node, event: events.append((node, event))) if events is not None else (lambda n, e: None),
         max_parallel=graph.settings.max_parallel,
     )
-    result = runner.run(rid=1, seeds=seeds if seeds is not None else {"researcher:brief": ["the brief"]})
+    result = runner.run(rid=1, seeds=seeds if seeds is not None else {"operator:input": ["the brief"]})
     return result, recorder, gateway
 
 
@@ -227,6 +267,9 @@ def test_graph_is_ready_for_input_before_the_first_prompt():
 
 
 _PIPELINE = {
+    # Dispatches on the first firing, reports on the second — the two edges back
+    # are different labels, so the second firing waits for both.
+    "operator": lambda n: [("brief", "look into Q3")] if n == 1 else [("result", "all done")],
     "researcher": [("draft", "the draft")],
     "critic": [("review", "sharp")],
     "scorer": [("score", "7")],
@@ -238,9 +281,11 @@ _PIPELINE = {
 def test_a_node_runs_only_after_what_it_depends_on():
     _, recorder, _ = _run(_PIPELINE)
 
-    assert recorder.finished[0] == "researcher"
-    assert set(recorder.started[1:]) == {"critic", "scorer"}
-    assert recorder.started.index("researcher") == 0
+    # The front door goes first because the pass's own input is what fires it,
+    # and the researcher only once the front door has dispatched.
+    assert recorder.started[:2] == ["operator", "researcher"]
+    assert recorder.finished[1] == "researcher"
+    assert {"critic", "scorer"} <= set(recorder.started[2:])
 
 
 def test_independent_nodes_run_at_the_same_time():
@@ -274,7 +319,7 @@ def test_independent_nodes_run_at_the_same_time():
         config_for=lambda spec: AgentConfig(),
         send=lambda node, event: None,
         max_parallel=2,
-    ).run(rid=1, seeds={"researcher:brief": ["the brief"]})
+    ).run(rid=1, seeds={"operator:input": ["the brief"]})
     watcher.join(timeout=5)
 
     assert recorder.most_at_once == 2
@@ -285,7 +330,7 @@ def test_one_at_a_time_is_still_a_correct_run():
     result, recorder, _ = _run(_PIPELINE, graph=_graph(max_parallel=1))
 
     assert recorder.most_at_once == 1
-    assert [o["status"] for o in result["nodes"]] == ["ok", "ok", "ok"]
+    assert [o["status"] for o in result["nodes"]] == ["ok", "ok", "ok", "ok"]
 
 
 # -- the edges --------------------------------------------------------------
@@ -304,9 +349,9 @@ def test_fan_out_delivers_the_same_output_to_every_consumer():
 
 
 def test_what_the_run_supplies_reaches_the_node_with_no_incoming_edge():
-    _, recorder, _ = _run(_PIPELINE, seeds={"researcher:brief": ["look into Q3"]})
+    _, recorder, _ = _run(_PIPELINE, seeds={"operator:input": ["look into Q3"]})
 
-    assert recorder.inboxes["researcher"]["brief"] == ["look into Q3"]
+    assert recorder.inboxes["operator"]["input"] == ["look into Q3"]
 
 
 def test_a_run_that_supplies_an_input_no_node_has_says_so():
@@ -327,10 +372,10 @@ def test_a_run_without_any_seed_starts_in_the_ready_state():
 
 
 def test_a_run_does_not_read_the_previous_runs_deliveries():
-    _run(_PIPELINE, seeds={"researcher:brief": ["first brief"]})
-    _, recorder, _ = _run(_PIPELINE, seeds={"researcher:brief": ["second brief"]})
+    _run(_PIPELINE, seeds={"operator:input": ["first brief"]})
+    _, recorder, _ = _run(_PIPELINE, seeds={"operator:input": ["second brief"]})
 
-    assert recorder.inboxes["researcher"]["brief"] == ["second brief"]
+    assert recorder.inboxes["operator"]["input"] == ["second brief"]
 
 
 # -- sessions ---------------------------------------------------------------
@@ -338,10 +383,13 @@ def test_a_run_does_not_read_the_previous_runs_deliveries():
 def test_every_node_run_is_its_own_session_with_its_own_token():
     _, recorder, gateway = _run(_PIPELINE)
 
+    # One per *firing*, not one per node: the front door fires twice, so five
+    # sessions for four tasks — which is the point, since two firings of one
+    # node are two sandboxes the gateway has to tell apart.
     ids = [session for _, session, _ in recorder.sessions]
     tokens = [token for _, _, token in recorder.sessions]
-    assert len(set(ids)) == 3
-    assert len(set(tokens)) == 3
+    assert len(set(ids)) == 5
+    assert len(set(tokens)) == 5
     assert sorted(gateway.registered) == sorted(ids)
 
 
@@ -380,7 +428,7 @@ def test_grants_for_nodes_running_together_are_live_together():
         config_for=lambda spec: AgentConfig(),
         send=lambda node, event: None,
         max_parallel=2,
-    ).run(rid=1, seeds={"researcher:brief": ["the brief"]})
+    ).run(rid=1, seeds={"operator:input": ["the brief"]})
     watcher.join(timeout=5)
 
     assert gateway.most_at_once == 2
@@ -388,44 +436,262 @@ def test_grants_for_nodes_running_together_are_live_together():
 
 # -- failure ----------------------------------------------------------------
 
-def test_a_failed_node_is_reported_and_its_dependents_are_skipped():
+def test_a_failed_node_is_reported_and_what_it_feeds_never_fires():
+    """Nothing is skipped, because nothing was scheduled to begin with.
+
+    A consumer fires when a message reaches it. A producer that failed sent
+    none, so its consumers simply never come up — there is no pass through the
+    graph for them to be passed over in.
+    """
     result, recorder, _ = _run({**_PIPELINE, "researcher": ProviderError("provider unreachable")})
 
     outcomes = {o["node"]: o for o in result["nodes"]}
     assert outcomes["researcher"]["status"] == "failed"
     assert "provider unreachable" in outcomes["researcher"]["detail"]
-    assert outcomes["critic"]["status"] == "skipped"
-    assert outcomes["scorer"]["status"] == "skipped"
-    assert recorder.started == ["researcher"]
+    assert "critic" not in outcomes
+    assert "scorer" not in outcomes
+    # The front door fired to dispatch the work; nothing downstream of the
+    # failure came up at all.
+    assert recorder.started == ["operator", "researcher"]
 
 
 def test_a_failure_on_one_branch_leaves_the_other_running():
     graph = GraphSpec(
         nodes={
+            "operator": _SPECS["operator"],
             "researcher": _SPECS["researcher"],
             "critic": _SPECS["critic"],
-            "loner": _spec("loner", outputs=["note"]),
+            # No inputs at all, so it fires once at the start of the pass and
+            # owes nothing to the branch that failed.
+            "loner": _spec("loner"),
         },
-        edges=(Edge("researcher", "draft", "critic", "draft"),),
-    )
-    script = {"researcher": ProviderError("gone"), "critic": [], "loner": [("note", "still here")]}
+        edges=(
+            Edge("brief", "operator", "researcher"),
+            Edge("draft", "researcher", "critic"),
+            Edge("note", "loner", "operator"),
+        ),
+    ).derive_ports()
+    script = {
+        "operator": lambda n: [("brief", "go")] if n == 1 else [],
+        "researcher": ProviderError("gone"),
+        "critic": [],
+        "loner": [("note", "still here")],
+    }
 
-    result, recorder, _ = _run(script, graph=graph)
+    result, recorder, _ = _run(script, graph=graph, seeds={"operator:input": ["b"]})
 
     outcomes = {o["node"]: o["status"] for o in result["nodes"]}
-    assert outcomes == {"researcher": "failed", "critic": "skipped", "loner": "ok"}
+    assert outcomes["researcher"] == "failed"
+    assert outcomes["loner"] == "ok"
+    assert "critic" not in outcomes
     assert "loner" in recorder.finished
 
 
-def test_a_node_whose_required_input_never_arrived_is_not_run():
-    """Producing nothing on a port is not the same as failing, and the consumer
-    has to be told which it was."""
+def test_a_node_that_produced_nothing_leaves_its_consumers_unfired():
+    """Producing nothing is not failing, and it is not an error downstream.
+
+    The consumer is waiting for a message that never came, which is the ordinary
+    state of a node with nothing to do rather than a fault to report.
+    """
     result, recorder, _ = _run({**_PIPELINE, "researcher": []})
 
     outcomes = {o["node"]: o for o in result["nodes"]}
     assert outcomes["researcher"]["status"] == "ok"
-    assert outcomes["critic"]["status"] == "failed"
-    assert "draft" in outcomes["critic"]["detail"]
+    assert "critic" not in outcomes
+    assert "scorer" not in outcomes
+    assert recorder.started == ["operator", "researcher"]
+
+
+# -- firing -----------------------------------------------------------------
+
+class CountingBackend(ScriptedBackend):
+    """A sandbox whose script may depend on how often its node has fired.
+
+    A script entry may be a callable taking the firing number, which is what
+    lets a test write a node that answers differently the second time — a
+    reviewer that approves, a drafter that revises.
+    """
+
+    def __init__(self, script, recorder, counts):
+        super().__init__(script, recorder, None)
+        self.counts = counts
+
+    def run_turn(self, rid: int, prompt: str):
+        self.recorder.enter(self.node)
+        try:
+            mailbox = Mailbox(self.workspace, self.node)
+            spec = read_node_spec(self.workspace)
+            self.counts[self.node] = self.counts.get(self.node, 0) + 1
+            self.recorder.inboxes.setdefault(self.node, []).append({
+                port: [mailbox.text_of(e, port) for e in mailbox.inbox(port)]
+                for port in spec.input_names()
+            })
+            action = self.script.get(self.node)
+            if callable(action):
+                action = action(self.counts[self.node])
+            for port, text in action or []:
+                mailbox.emit(port, text)
+            yield {"type": "turn_done", "stop_reason": "end_turn", "usage": {}}
+        finally:
+            self.recorder.leave(self.node)
+
+
+def _fire(graph, script, seeds):
+    """Run `graph` with a backend that can answer differently each firing."""
+    recorder = Recorder()
+    counts: dict = {}
+    runner = GraphRunner(
+        graph=graph,
+        backend_factory=lambda: CountingBackend(script, recorder, counts),
+        gateway=FakeGateway(),
+        config_for=lambda spec: AgentConfig(),
+        send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+    return runner.run(rid=1, seeds=seeds), recorder, counts
+
+
+def test_a_node_waits_for_every_wired_input_before_it_fires():
+    """Two edge names arriving is a join, and nothing had to declare it so."""
+    graph = GraphSpec(
+        nodes={
+            "front": _spec("front", can_interact=True),
+            "left": _spec("left"),
+            "right": _spec("right"),
+            "join": _spec("join"),
+        },
+        edges=(
+            # One label leaving twice: both get the same go-ahead.
+            Edge("go", "front", "left"), Edge("go", "front", "right"),
+            Edge("a", "left", "join"), Edge("b", "right", "join"),
+            Edge("both", "join", "front"),
+        ),
+    ).derive_ports()
+    script = {
+        "front": lambda n: [("go", "start")] if n == 1 else [("result", "reported")],
+        "left": [("a", "L")], "right": [("b", "R")], "join": [("both", "joined")],
+    }
+
+    result, _, counts = _fire(graph, script, {"front:input": ["x"]})
+
+    # Once, not twice: it waited for the second message rather than firing on
+    # the first and again on the other.
+    assert counts["join"] == 1
+    assert [o["text"] for o in result["outputs"]] == ["reported"]
+
+
+def test_one_edge_name_from_two_places_fires_the_node_on_either():
+    """Same label, one port, one queue — so each arrival is its own firing."""
+    graph = GraphSpec(
+        nodes={
+            "front": _spec("front", can_interact=True),
+            "left": _spec("left"),
+            "right": _spec("right"),
+            "sink": _spec("sink"),
+        },
+        edges=(
+            Edge("go", "front", "left"), Edge("go", "front", "right"),
+            Edge("work", "left", "sink"), Edge("work", "right", "sink"),
+            Edge("noted", "sink", "front"),
+        ),
+    ).derive_ports()
+    script = {
+        "front": lambda n: [("go", "start")] if n == 1 else [],
+        "left": [("work", "L")], "right": [("work", "R")], "sink": [("noted", "got one")],
+    }
+
+    _, recorder, counts = _fire(graph, script, {"front:input": ["x"]})
+
+    assert counts["sink"] == 2
+    assert sorted(sum((list(f["work"]) for f in recorder.inboxes["sink"]), [])) == ["L", "R"]
+
+
+def test_a_message_on_an_open_port_fires_a_node_that_is_also_wired():
+    """The outside does not wait its turn.
+
+    An interactive node has a wired input from the work it delegated and an open
+    one the person speaks on. Firing on the open port alone is the whole of what
+    makes it able to answer while the work is still going.
+    """
+    graph = GraphSpec(
+        nodes={
+            "operator": _spec("operator", can_interact=True),
+            "worker": _spec("worker"),
+        },
+        edges=(Edge("investigate", "operator", "worker"), Edge("outcome", "worker", "operator")),
+    ).derive_ports()
+    script = {
+        # Speaks on the first firing, and again when the result comes back.
+        "operator": lambda n: [("result", "one moment"), ("investigate", "look")] if n == 1
+        else [("result", "here it is")],
+        "worker": [("outcome", "found it")],
+    }
+
+    result, _, counts = _fire(graph, script, {"operator:input": ["my order never arrived"]})
+
+    assert counts["operator"] == 2
+    assert [o["text"] for o in result["outputs"]] == ["one moment", "here it is"]
+
+
+def test_feedback_fires_a_node_again_and_the_pass_ends_when_it_settles():
+    """A reviewer sending work back is an edge like any other."""
+    graph = GraphSpec(
+        nodes={
+            "drafter": _spec("drafter", can_interact=True),
+            "reviewer": _spec("reviewer"),
+        },
+        edges=(Edge("work", "drafter", "reviewer"), Edge("verdict", "reviewer", "drafter")),
+    ).derive_ports()
+    script = {
+        # Drafts on the way in and again on the revision, then reports.
+        "drafter": lambda n: [("work", "a draft")] if n <= 2 else [("result", "good")],
+        # Sends it back once, then approves — which is what ends the pass, since
+        # the drafter answers an approval by reporting rather than redrafting.
+        "reviewer": lambda n: [("verdict", "again please")] if n == 1 else [("verdict", "approved")],
+    }
+
+    result, _, counts = _fire(graph, script, {"drafter:input": ["write it"]})
+
+    assert counts["drafter"] == 3
+    assert counts["reviewer"] == 2
+    assert [o["text"] for o in result["outputs"]] == ["good"]
+
+
+def test_a_loop_that_never_settles_stops_at_max_firings():
+    """The bound is a stop for a condition that is never met, not the thing that
+    normally ends a pass."""
+    graph = GraphSpec(
+        nodes={
+            "drafter": _spec("drafter", can_interact=True),
+            "reviewer": _spec("reviewer"),
+        },
+        edges=(Edge("work", "drafter", "reviewer"), Edge("revision", "reviewer", "drafter")),
+        settings=WorkflowSettings(max_firings=3),
+    ).derive_ports()
+    script = {"drafter": [("work", "a draft")], "reviewer": [("revision", "never good enough")]}
+
+    result, _, counts = _fire(graph, script, {"drafter:input": ["write it"]})
+
+    assert counts["drafter"] == 3
+    assert {o["node"]: o["fired"] for o in result["nodes"]}["drafter"] == 3
+
+
+def test_a_firing_reads_the_messages_it_was_given_and_no_others():
+    """One firing is one message per port. A backlog fires the node again rather
+    than arriving all at once, or a node could not tell two items apart."""
+    graph = GraphSpec(
+        nodes={"fan": _spec("fan", can_interact=True), "sink": _spec("sink")},
+        edges=(Edge("item", "fan", "sink"), Edge("noted", "sink", "fan")),
+    ).derive_ports()
+    script = {
+        "fan": lambda n: [("item", "one"), ("item", "two")] if n == 1 else [],
+        "sink": [("noted", "ok")],
+    }
+
+    _, recorder, counts = _fire(graph, script, {"fan:input": ["x"]})
+
+    assert counts["sink"] == 2
+    assert [f["item"] for f in recorder.inboxes["sink"]] == [["one"], ["two"]]
 
 
 # -- the outcome ------------------------------------------------------------
@@ -433,8 +699,10 @@ def test_a_node_whose_required_input_never_arrived_is_not_run():
 def test_the_run_collects_the_outputs_no_edge_carries_away():
     result, _, _ = _run(_PIPELINE)
 
+    # Only the front door's, because only an interactive task has a port onto
+    # the outside. The critic's and the scorer's answers went back to it.
     produced = {(o["node"], o["port"]): o["text"] for o in result["outputs"]}
-    assert produced == {("critic", "review"): "sharp", ("scorer", "score"): "7"}
+    assert produced == {("operator", "result"): "all done"}
 
 
 def test_the_run_keeps_no_archive_of_itself():
@@ -466,7 +734,7 @@ def test_every_nodes_events_say_which_node_sent_them():
     events = []
     _run(_PIPELINE, events=events)
 
-    assert {node for node, _ in events if node} == {"researcher", "critic", "scorer"}
+    assert {node for node, _ in events if node} == {"operator", "researcher", "critic", "scorer"}
 
 
 def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
@@ -474,6 +742,10 @@ def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
     _run(_PIPELINE, graph=_graph(max_parallel=1), events=events)
 
     assert [(node, event["type"]) for node, event in events] == [
+        ("operator", "agent_started"),
+        ("operator", "turn_done"),
+        ("operator", "agent_finished"),
+        ("operator", "work_transitioned"),
         ("researcher", "agent_started"),
         ("researcher", "turn_done"),
         ("researcher", "agent_finished"),
@@ -482,13 +754,22 @@ def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
         ("critic", "agent_started"),
         ("critic", "turn_done"),
         ("critic", "agent_finished"),
+        ("critic", "work_transitioned"),
         ("scorer", "agent_started"),
         ("scorer", "turn_done"),
         ("scorer", "agent_finished"),
+        ("scorer", "work_transitioned"),
+        # The front door fires again once both answers are in, and what it puts
+        # on its communication port is announced as it happens — that is the
+        # workflow speaking to whatever asked it to run.
+        ("operator", "agent_started"),
+        ("operator", "turn_done"),
+        ("operator", "output"),
+        ("operator", "agent_finished"),
         ("", "pass_complete"),
     ]
     transitions = [event for _, event in events if event["type"] == "work_transitioned"]
-    assert {event["to_node"] for event in transitions} == {"critic", "scorer"}
+    assert {event["to_node"] for event in transitions} == {"researcher", "critic", "scorer", "operator"}
 
 
 def test_a_node_works_in_its_own_workspace_and_no_other():
@@ -542,67 +823,77 @@ def _through_supervisor(request, script=None, recorder=None):
 def test_check_graph_reports_the_graph_without_running_anything():
     declare_graph(
         {
-            "researcher": {"inputs": ["brief"], "outputs": ["draft"]},
-            "critic": {"inputs": ["draft"], "outputs": ["review"]},
+            "operator": {"can_interact": True},
+            "researcher": {},
+            "critic": {},
         },
-        [{"from": "researcher:draft", "to": "critic:draft"}],
+        [
+            {"name": "brief", "from": "operator", "to": "researcher"},
+            {"name": "draft", "from": "researcher", "to": "critic"},
+            {"name": "review", "from": "critic", "to": "operator"},
+        ],
     )
 
     sent, recorder = _through_supervisor({"rid": 1, "method": "check_graph", "params": {}})
 
     report = sent[0]["result"]
-    assert [n["name"] for n in report["nodes"]] == ["critic", "researcher"]
+    assert [n["name"] for n in report["nodes"]] == ["critic", "operator", "researcher"]
     assert report["problems"] == []
-    assert report["open_inputs"] == ["researcher:brief"]
-    assert report["outputs"] == ["critic:review"]
+    assert report["open_inputs"] == ["operator:input"]
+    assert report["outputs"] == ["operator:result"]
     assert recorder.started == []
 
 
 def test_check_graph_names_what_is_wrong_rather_than_raising():
     declare_graph(
-        {"researcher": {"outputs": ["draft"]}, "critic": {"inputs": ["draft"]}},
-        [{"from": "researcher:draft", "to": "critic:brief"}],
+        {"operator": {"can_interact": True}, "critic": {}},
+        [{"name": "draft", "from": "operator", "to": "nobody"}],
     )
 
     sent, _ = _through_supervisor({"rid": 1, "method": "check_graph", "params": {}})
 
     assert sent[0]["ok"] is True                      # answering is not failing
-    assert any("brief" in p for p in sent[0]["result"]["problems"])
+    assert any("nobody" in p for p in sent[0]["result"]["problems"])
 
 
 def test_run_graph_streams_every_nodes_events_and_returns_the_outcome():
     declare_graph(
         {
-            "researcher": {"inputs": ["brief"], "outputs": ["draft"]},
-            "critic": {"inputs": ["draft"], "outputs": ["review"]},
+            "operator": {"can_interact": True},
+            "researcher": {},
+            "critic": {},
         },
-        [{"from": "researcher:draft", "to": "critic:draft"}],
+        [
+            {"name": "brief", "from": "operator", "to": "researcher"},
+            {"name": "draft", "from": "researcher", "to": "critic"},
+            {"name": "review", "from": "critic", "to": "operator"},
+        ],
     )
 
     sent, _ = _through_supervisor(
         {
             "rid": 1,
             "method": "run_graph",
-            "params": {"inputs": {"researcher:brief": "look into Q3"}},
+            "params": {"inputs": {"operator:input": "look into Q3"}},
         }
     )
 
     events = [f["event"] for f in sent if f.get("type") == "event"]
     assert events[0]["type"] == "workflow_prompt"
     assert events[0]["text"] == "look into Q3"
-    assert {e["node"] for e in events if e["node"]} == {"researcher", "critic"}
+    assert {e["node"] for e in events if e["node"]} == {"operator", "researcher", "critic"}
     assert events[-1]["type"] == "pass_complete"
     result = [f for f in sent if f.get("type") == "result"][-1]["result"]
-    assert [o["status"] for o in result["nodes"]] == ["ok", "ok"]
-    assert [o["text"] for o in result["outputs"]] == ["sharp"]
+    assert [o["status"] for o in result["nodes"]] == ["ok", "ok", "ok"]
+    assert [o["text"] for o in result["outputs"]] == ["all done"]
 
 
 def test_a_failed_node_marks_the_workflow_failed_for_reconnect():
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    declare_graph({"researcher": {"can_interact": True}})
     script = {"researcher": ProviderError("provider unavailable")}
     recorder = Recorder()
     transport = _ScriptedTransport([
-        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
         {"rid": 2, "method": "attach", "params": {"after": 0}},
     ])
     supervisor = Supervisor(
@@ -618,21 +909,21 @@ def test_a_failed_node_marks_the_workflow_failed_for_reconnect():
 
 
 def test_run_graph_takes_one_input_value_without_a_list_around_it():
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    declare_graph({"researcher": {"can_interact": True}})
 
     sent, recorder = _through_supervisor(
-        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}}
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}}
     )
 
     assert sent[-1]["ok"] is True
-    assert recorder.inboxes["researcher"]["brief"] == ["one"]
+    assert recorder.inboxes["researcher"]["input"] == ["one"]
 
 
 def test_ending_a_workflow_closes_its_active_view_for_reconnect():
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    declare_graph({"researcher": {"can_interact": True}})
     recorder = Recorder()
     transport = _ScriptedTransport([
-        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
         {"rid": 2, "method": "end_workflow", "params": {}},
         {"rid": 3, "method": "attach", "params": {"after": 0}},
     ])
@@ -652,11 +943,11 @@ def test_ending_a_workflow_closes_its_active_view_for_reconnect():
 
 
 def test_multiple_prompts_share_one_workflow_chat_transcript():
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    declare_graph({"researcher": {"can_interact": True}})
     recorder = Recorder()
     transport = _ScriptedTransport([
-        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "one"}}},
-        {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:brief": "two"}}},
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
+        {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:input": "two"}}},
         {"rid": 3, "method": "attach", "params": {"after": 0}},
     ])
     supervisor = Supervisor(
@@ -679,7 +970,7 @@ def test_multiple_prompts_share_one_workflow_chat_transcript():
 
 
 def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving():
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    declare_graph({"researcher": {"can_interact": True}})
 
     sent, recorder = _through_supervisor({"rid": 1, "method": "run_graph", "params": {}})
 
@@ -696,19 +987,24 @@ def test_without_a_backend_factory_a_run_is_held_to_one_node_at_a_time():
     rather than slow."""
     declare_graph(
         {
-            "researcher": {"inputs": ["brief"], "outputs": ["draft"]},
-            "critic": {"inputs": ["draft"], "outputs": ["review"]},
-            "scorer": {"inputs": ["draft"], "outputs": ["score"]},
+            "operator": {"can_interact": True},
+            "researcher": {},
+            "critic": {},
+            "scorer": {},
+            "operator": {"can_interact": True},
         },
         [
-            {"from": "researcher:draft", "to": "critic:draft"},
-            {"from": "researcher:draft", "to": "scorer:draft"},
+            {"name": "brief", "from": "operator", "to": "researcher"},
+            {"name": "draft", "from": "researcher", "to": "critic"},
+            {"name": "draft", "from": "researcher", "to": "scorer"},
+            {"name": "review", "from": "critic", "to": "operator"},
+            {"name": "score", "from": "scorer", "to": "operator"},
         ],
         max_parallel=4,
     )
     recorder = Recorder()
     transport = _ScriptedTransport(
-        [{"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "b"}}}]
+        [{"rid": 1, "method": "run_graph", "params": {"inputs": {"operator:input": "b"}}}]
     )
     Supervisor(
         ScriptedBackend(_PIPELINE, recorder),
@@ -717,4 +1013,6 @@ def test_without_a_backend_factory_a_run_is_held_to_one_node_at_a_time():
     ).serve()
 
     assert recorder.most_at_once == 1
-    assert len(recorder.finished) == 3
+    # Five firings for four tasks: the front door dispatches, then reports once
+    # both branches are back.
+    assert recorder.finished == ["operator", "researcher", "critic", "scorer", "operator"]

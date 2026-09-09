@@ -21,7 +21,15 @@ the supervisor's job and never the sandbox's.
 from __future__ import annotations
 
 from .envelope import Envelope, read_envelopes, write_envelope
-from .layout import prepare_workspace, read_node_spec, read_prompt
+from .layout import (
+    clear_memory,
+    empty_inbox,
+    prepare_workspace,
+    read_memory,
+    read_node_spec,
+    read_prompt,
+    write_memory,
+)
 from .mailbox import Mailbox
 from .spec import (
     Edge,
@@ -50,6 +58,10 @@ __all__ = [
     "delete_node",
     "load_graph",
     "load_node",
+    "clear_memory",
+    "empty_inbox",
+    "read_memory",
+    "write_memory",
     "prepare_workspace",
     "read_envelopes",
     "read_node_spec",

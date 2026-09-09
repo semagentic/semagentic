@@ -45,20 +45,30 @@ def _node(name, **spec) -> NodeSpec:
 
 
 def _graph(nodes, edges=()) -> GraphSpec:
-    return GraphSpec(nodes={n.name: n for n in nodes}, edges=tuple(edges))
+    return GraphSpec(nodes={n.name: n for n in nodes}, edges=tuple(edges)).derive_ports()
 
 
 def _pipeline() -> GraphSpec:
-    """researcher ─draft─▶ critic ─review─▶ ·, with scorer sharing the draft."""
+    """An interactive front door, then researcher ─draft─▶ critic and scorer.
+
+    One edge name leaving one node twice is one output port, which is what makes
+    this fan-out rather than two unrelated sends. The front door is what gives
+    the workflow a way in and a way out: only an interactive task has ports onto
+    the outside, so a worker with a dangling one would have nowhere to put it.
+    """
     return _graph(
         [
-            _node("researcher", inputs=["brief"], outputs=["draft"]),
-            _node("critic", inputs=["draft"], outputs=["review"]),
-            _node("scorer", inputs=["draft"], outputs=["score"]),
+            _node("operator", can_interact=True),
+            _node("researcher"),
+            _node("critic"),
+            _node("scorer"),
         ],
         [
-            Edge("researcher", "draft", "critic", "draft"),
-            Edge("researcher", "draft", "scorer", "draft"),
+            Edge("brief", "operator", "researcher"),
+            Edge("draft", "researcher", "critic"),
+            Edge("draft", "researcher", "scorer"),
+            Edge("review", "critic", "operator"),
+            Edge("score", "scorer", "operator"),
         ],
     )
 
@@ -141,99 +151,143 @@ def test_an_unknown_kind_is_refused_by_name():
     assert "agent" in str(excinfo.value)   # and what it could have been
 
 
-def test_two_ports_of_a_node_may_not_share_a_name():
-    problems = _node("researcher", outputs=["draft", "draft"]).problems()
+def test_an_edge_named_like_a_communication_port_is_refused():
+    """One port cannot be fed from inside the workflow and from outside it.
 
-    assert any("duplicate" in p for p in problems)
+    Which the author meant is not for the graph to guess, so it says both are
+    claimed rather than silently keeping one.
+    """
+    graph = _graph(
+        [_node("front", can_interact=True), _node("worker")],
+        [Edge("input", "worker", "front")],
+    )
+
+    assert any("'input'" in p and "communication" in p for p in graph.problems())
 
 
 # -- what an edge is --------------------------------------------------------
 
-def test_an_edge_that_is_not_node_colon_port_is_refused():
-    with pytest.raises(GraphError):
-        Edge.from_dict({"from": "researcher", "to": "critic:draft"})
+def test_an_edge_end_that_still_carries_a_port_is_refused():
+    """The port is the edge's own name, so an endpoint is a task and nothing more."""
+    with pytest.raises(GraphError) as excinfo:
+        Edge.from_dict({"name": "draft", "from": "researcher", "to": "critic:draft"})
+
+    assert "the port is the edge's" in str(excinfo.value)
 
 
-def test_an_edge_to_a_port_no_node_has_is_refused_by_name():
-    graph = _graph(
-        [_node("researcher", outputs=["draft"]), _node("critic", inputs=["draft"])],
-        [Edge("researcher", "draft", "critic", "brief")],
-    )
+def test_an_edge_without_a_name_is_refused():
+    with pytest.raises(GraphError) as excinfo:
+        Edge.from_dict({"from": "researcher", "to": "critic"})
 
-    problems = graph.problems()
-
-    assert len(problems) == 1
-    assert "critic" in problems[0] and "brief" in problems[0]
-    assert "draft" in problems[0]      # and what it does have
+    assert "port at both of its ends" in str(excinfo.value)
 
 
-def test_an_edge_from_an_output_no_node_has_is_refused():
-    graph = _graph(
-        [_node("researcher", outputs=["draft"]), _node("critic", inputs=["draft"])],
-        [Edge("researcher", "summary", "critic", "draft")],
-    )
+def test_an_edge_names_the_port_at_both_of_its_ends():
+    """A port is not declared beside an edge; it is the edge, named."""
+    graph = _graph([_node("researcher", can_interact=True), _node("critic")],
+                   [Edge("draft", "researcher", "critic")])
 
-    assert any("summary" in p for p in graph.problems())
+    assert graph.nodes["researcher"].output_names() == ["draft", "result"]
+    assert graph.nodes["critic"].input_names() == ["draft"]
+    assert graph.problems() == []
 
 
 def test_an_edge_naming_a_node_that_is_not_in_the_graph_is_refused():
-    graph = _graph(
-        [_node("researcher", outputs=["draft"])],
-        [Edge("researcher", "draft", "nobody", "draft")],
-    )
+    graph = _graph([_node("researcher")], [Edge("draft", "researcher", "nobody")])
 
     assert any("nobody" in p for p in graph.problems())
 
 
 def test_the_same_edge_twice_is_refused():
     """Two copies of one edge would deliver the same envelope twice."""
-    edge = Edge("researcher", "draft", "critic", "draft")
+    edge = Edge("draft", "researcher", "critic")
+    graph = _graph([_node("researcher", can_interact=True), _node("critic")], [edge, edge])
+
+    assert any("duplicate connection" in p for p in graph.problems())
+
+
+def test_a_cycle_is_allowed_because_feedback_is_ordinary():
+    """A reviewer sending work back is an edge like any other.
+
+    The drafter starts on its open input and comes round again on the wired one,
+    so neither firing waits on the other.
+    """
     graph = _graph(
-        [_node("researcher", outputs=["draft"]), _node("critic", inputs=["draft"])],
-        [edge, edge],
+        [_node("drafter", can_interact=True), _node("reviewer")],
+        [Edge("work", "drafter", "reviewer"), Edge("revision", "reviewer", "drafter")],
     )
 
-    assert any("duplicate edge" in p for p in graph.problems())
-
-
-def test_a_cycle_is_refused():
-    graph = _graph(
-        [
-            _node("a", inputs=["back"], outputs=["out"]),
-            _node("b", inputs=["out"], outputs=["back"]),
-        ],
-        [Edge("a", "out", "b", "out"), Edge("b", "back", "a", "back")],
-    )
-
-    problems = graph.problems()
-
-    assert any("cycle" in p for p in problems)
-    with pytest.raises(GraphError):
-        graph.order()
+    assert graph.problems() == []
+    assert graph.nodes["drafter"].input_names() == ["revision", "input"]
 
 
 # -- topology ---------------------------------------------------------------
 
-def test_the_order_respects_every_edge():
-    order = _pipeline().order()
-
-    assert order.index("researcher") < order.index("critic")
-    assert order.index("researcher") < order.index("scorer")
-
-
-def test_fan_out_is_two_edges_from_one_port():
+def test_one_edge_name_leaving_a_node_twice_is_one_output_port():
+    """Fan-out: the producer emits once and each consumer gets a copy."""
     graph = _pipeline()
 
     assert len(graph.edges_from("researcher")) == 2
+    assert graph.nodes["researcher"].output_names() == ["draft"]
     assert graph.upstream("critic") == ["researcher"]
 
 
-def test_the_inputs_no_edge_feeds_are_what_a_run_must_supply():
-    assert _pipeline().open_inputs() == ["researcher:brief"]
+def test_two_edge_names_arriving_at_a_node_are_two_input_ports():
+    """A join: the node waits for both, and nothing had to declare that."""
+    graph = _graph(
+        [_node("front", can_interact=True), _node("lookup"), _node("policy"), _node("resolve")],
+        [
+            Edge("go", "front", "lookup"), Edge("go", "front", "policy"),
+            Edge("record", "lookup", "resolve"), Edge("options", "policy", "resolve"),
+            Edge("outcome", "resolve", "front"),
+        ],
+    )
+
+    assert graph.nodes["resolve"].input_names() == ["record", "options"]
 
 
-def test_the_outputs_no_edge_carries_away_are_the_runs_result():
-    assert _pipeline().sink_outputs() == [("critic", "review"), ("scorer", "score")]
+def test_one_edge_name_arriving_from_two_places_is_one_input_port():
+    """Either supplier fires the node, which is how feedback shares a queue."""
+    graph = _graph(
+        [_node("planner", can_interact=True), _node("reviewer"), _node("drafter")],
+        [
+            Edge("work", "planner", "drafter"), Edge("work", "reviewer", "drafter"),
+            Edge("ask", "planner", "reviewer"), Edge("done", "drafter", "planner"),
+        ],
+    )
+
+    assert graph.nodes["drafter"].input_names() == ["work"]
+
+
+def test_the_open_inputs_are_the_ones_a_pass_must_supply():
+    assert _pipeline().open_inputs() == ["operator:input"]
+
+
+def test_an_interactive_node_has_its_two_ports_by_being_interactive():
+    """Nobody declares them. The flag is the whole of what brings them about."""
+    graph = _graph([_node("operator", can_interact=True)])
+
+    assert graph.nodes["operator"].input_names() == ["input"]
+    assert graph.nodes["operator"].output_names() == ["result"]
+    assert graph.open_inputs() == ["operator:input"]
+    assert graph.sink_outputs() == [("operator", "result")]
+
+
+def test_an_interactive_node_keeps_its_open_ports_beside_its_wired_ones():
+    graph = _graph(
+        [_node("operator", can_interact=True), _node("triage")],
+        [Edge("investigate", "operator", "triage"), Edge("outcome", "triage", "operator")],
+    )
+
+    operator = graph.nodes["operator"]
+    assert operator.input_names() == ["outcome", "input"]
+    assert operator.output_names() == ["investigate", "result"]
+
+
+def test_the_open_outputs_are_the_passs_result():
+    """Only the front door's. A worker has no port onto the outside at all, so
+    there is nowhere for its answer to go but back into the workflow."""
+    assert _pipeline().sink_outputs() == [("operator", "result")]
 
 
 def test_the_report_of_a_graph_holds_no_node_s_prompt():
@@ -245,37 +299,63 @@ def test_the_report_of_a_graph_holds_no_node_s_prompt():
     """
     report = _pipeline().describe()
 
-    assert [n["name"] for n in report["nodes"]] == ["critic", "researcher", "scorer"]
-    assert report["nodes"][1]["outputs"] == ["draft"]
-    assert report["edges"] == [{"from": "researcher:draft", "to": "critic:draft"},
-                               {"from": "researcher:draft", "to": "scorer:draft"}]
+    assert [n["name"] for n in report["nodes"]] == ["critic", "operator", "researcher", "scorer"]
+    assert report["nodes"][2]["outputs"] == ["draft"]   # researcher
+    assert {(e["name"], e["from"], e["to"]) for e in report["edges"]} == {
+        ("brief", "operator", "researcher"),
+        ("draft", "researcher", "critic"),
+        ("draft", "researcher", "scorer"),
+        ("review", "critic", "operator"),
+        ("score", "scorer", "operator"),
+    }
     assert report["problems"] == []
-    assert report["open_inputs"] == ["researcher:brief"]
-    assert report["outputs"] == ["critic:review", "scorer:score"]
+    assert report["open_inputs"] == ["operator:input"]
+    assert report["outputs"] == ["operator:result"]
     assert "do the work" not in json.dumps(report)
 
 
 def test_the_report_names_what_is_wrong_rather_than_refusing_to_describe_it():
     """A graph being authored is unrunnable most of the time, and still drawn."""
-    report = _graph([_node("critic", inputs=["draft"])],
-                    [Edge("ghost", "draft", "critic", "draft")]).describe()
+    report = _graph([_node("critic", can_interact=True)],
+                    [Edge("draft", "ghost", "critic")]).describe()
 
     assert [n["name"] for n in report["nodes"]] == ["critic"]
     assert any("ghost" in p for p in report["problems"])
 
 
-def test_a_required_input_with_no_edge_and_no_seed_is_refused_for_a_run():
+def test_a_pass_may_only_fill_an_open_input():
+    """A wired port has a supplier the graph named; a pass is not a second one."""
     graph = _pipeline()
 
-    assert graph.problems() == []                              # authoring is fine
-    assert graph.problems(seeded=("researcher:brief",)) == []   # supplied, fine
-    assert any("brief" in p for p in graph.problems(seeded=("something:else",)))
+    assert graph.problems() == []                               # authoring is fine
+    assert graph.problems(seeded=("operator:input",)) == []      # supplied, fine
+    problem = graph.problems(seeded=("critic:draft",))[0]
+    assert "critic:draft" in problem and "operator:input" in problem
 
 
-def test_an_input_that_is_not_required_needs_nothing():
-    graph = _graph([_node("solo", inputs=[{"name": "hint", "required": False}])])
+def test_a_workflow_with_no_interactive_task_is_refused():
+    """It has no interface at all.
 
-    assert graph.problems(seeded=("nothing:here",)) == []
+    Every port that is not an edge belongs to an interactive task, so a workflow
+    without one consumes everything it produces inside itself. It would fire
+    perfectly well and then tell nobody anything, which is why this is checked
+    rather than left to be discovered by running it.
+    """
+    graph = _graph([_node("a"), _node("b")], [Edge("x", "a", "b")])
+
+    assert any("no interactive task" in p for p in graph.problems())
+
+
+def test_one_interactive_task_is_enough_to_make_a_workflow():
+    graph = _graph([_node("a", can_interact=True), _node("b")],
+                   [Edge("x", "a", "b"), Edge("y", "b", "a")])
+
+    assert graph.problems() == []
+
+
+def test_an_empty_workflow_is_not_yet_a_broken_one():
+    """A graph nobody has authored anything in is where every editor starts."""
+    assert _graph([]).problems() == []
 
 
 # -- loading ----------------------------------------------------------------
@@ -366,23 +446,35 @@ def test_a_spec_round_trips_through_the_copy_left_in_a_workspace():
     Everything but the prompt, which travels as the file beside it — the same
     split the authored pair has, so neither file holds the other's half.
     """
-    spec = _node(
-        "researcher",
-        kind="agent",
-        inputs=[{"name": "brief", "required": False}],
-        outputs=["draft"],
-        config={"model": "m"},
-    )
+    spec = _node("researcher", kind="agent", prompt="", can_interact=True, config={"model": "m"})
+    # As the graph derived them. The runtime has no graph to work them out from,
+    # so the copy in the workspace is where they have to be written down.
+    spec.inputs = (Port("brief"),)
+    spec.outputs = (Port("draft"),)
 
-    written = spec.to_dict()
+    written = spec.to_workspace_dict()
     rebuilt = NodeSpec.from_dict("researcher", written)
 
     assert "prompt" not in written
     assert rebuilt.kind is NodeKind.AGENT
-    assert rebuilt.inputs == (Port("brief", required=False),)
-    assert rebuilt == _node("researcher", kind="agent", prompt="",
-                            inputs=[{"name": "brief", "required": False}],
-                            outputs=["draft"], config={"model": "m"})
+    assert rebuilt.can_interact is True
+    assert rebuilt.inputs == (Port("brief"),)
+    assert rebuilt.outputs == (Port("draft"),)
+    assert rebuilt == spec
+
+
+def test_the_authored_file_holds_no_ports_at_all():
+    """The wiring is the graph's to remember and the communication ports are the
+    flag's, so a node file that repeated either would be a second copy going
+    stale the moment somebody moved an edge."""
+    spec = _node("researcher", can_interact=True)
+    spec.outputs = (Port("draft"),)
+
+    written = spec.to_dict()
+    assert "inputs" not in written
+    assert "outputs" not in written
+    assert "open_inputs" not in written
+    assert written["can_interact"] is True
 
 
 # -- authoring --------------------------------------------------------------
@@ -398,7 +490,7 @@ def test_a_node_authored_whole_is_the_node_its_two_files_read_back_as(tmp_path):
     spec = NodeSpec.from_authored(
         {
             "name": "drafter",
-            "spec": {"kind": "agent", "outputs": ["draft"], "config": {"model": "m"}},
+            "spec": {"kind": "agent", "can_interact": True, "config": {"model": "m"}},
             "prompt": "You draft it.",
         }
     )
@@ -439,7 +531,7 @@ def test_a_whole_graph_is_written_and_read_back_as_the_same_graph(tmp_path):
 
     assert reread.to_authored() == graph.to_authored()
     assert json.loads((tmp_path / "graph.json").read_text(encoding="utf-8"))["nodes"] == [
-        "critic", "researcher", "scorer",
+        "critic", "operator", "researcher", "scorer",
     ]
     assert (tmp_path / "prompts" / "critic.md").read_text(encoding="utf-8") == "do the work"
 
@@ -468,7 +560,7 @@ def test_a_graph_may_be_saved_while_it_is_still_wrong(tmp_path):
     What is wrong *between* nodes is reported by ``problems``, not refused by
     the writer — unlike a node that could not be read back at all.
     """
-    graph = _graph([_node("critic", inputs=["draft"])], [Edge("ghost", "draft", "critic", "draft")])
+    graph = _graph([_node("critic", open_outputs=["review"])], [Edge("draft", "ghost", "critic")])
 
     write_graph(graph, tmp_path / "graph.json", tmp_path / "nodes", tmp_path / "prompts")
 

@@ -29,10 +29,11 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from ..constants import WORKSPACE_DIR
+from ..constants import QUEUE_DIR, WORKSPACE_DIR
 from ..system_settings import system_settings
 from ..graph.layout import prepare_workspace
 from ..graph.spec import (
+    Edge,
     GraphSpec,
     NodeSpec,
     valid_node_name,
@@ -53,6 +54,22 @@ def workspace_root() -> Path:
 def node_workspace(name: str) -> Path:
     """The folder node ``name`` works in. Does not create it."""
     return workspace_root() / name
+
+
+def queue_root() -> Path:
+    """The folder the supervisor parks undelivered messages under.
+
+    A sibling of the mount points rather than a folder inside one, because no
+    node may see another's queue and none may see its own: what is waiting for a
+    node is the supervisor's account of the pass, not the node's to read ahead
+    in or to edit.
+    """
+    return semagentic_home() / QUEUE_DIR
+
+
+def node_queue(name: str, port: str) -> Path:
+    """Where messages wait for node ``name`` on ``port``. Does not create it."""
+    return queue_root() / name / port
 
 
 def graph_file() -> Path:
@@ -149,7 +166,23 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
 
 
 def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
-    """Rename a saved node, including the graph file, the node's files and its workspace."""
+    """Rename a saved node: its entry in the graph, every edge naming it, and its mount point.
+
+    A node's name is its identity, and two things on disk are keyed by it — the
+    entry in ``workflow.yaml`` that both ends of every edge name, and
+    ``mount/<name>/``, which holds whatever the node kept between runs. Moving
+    one without the other leaves an edge pointing at a node that is not there,
+    or a node running against an empty workspace beside its own, so both move
+    here or neither does.
+
+    Everything that can refuse the rename is checked before anything is written,
+    because there is no single operation that moves a document and a directory
+    together: a name already taken, or a mount point already standing where this
+    one is going, has to stop the rename rather than half-complete it. A mount
+    point can outlive the node it belonged to — ``remove_node`` reports one
+    rather than deleting it — so a name free in the graph is not on its own
+    proof the folder is free too.
+    """
     from_name = str(params.get("from") or "")
     to_name = str(params.get("to") or "")
     if not from_name or not to_name:
@@ -166,6 +199,16 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
             f"'{to_name}' is not a node name. A name is lowercase letters, digits, '-' or "
             "'_', starting with a letter or digit"
         )
+    if to_name in graph.nodes:
+        raise GraphError(f"this graph already has a node called '{to_name}'")
+
+    old_workspace = node_workspace(from_name)
+    new_workspace = node_workspace(to_name)
+    if old_workspace.exists() and new_workspace.exists():
+        raise GraphError(
+            f"'{to_name}' already has a workspace at {new_workspace}, left by a node of that "
+            f"name. Move or delete it before renaming '{from_name}' into it"
+        )
 
     renamed = {}
     for name, spec in graph.nodes.items():
@@ -179,21 +222,27 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     for edge in graph.edges:
         src = to_name if edge.source == from_name else edge.source
         tgt = to_name if edge.target == from_name else edge.target
-        edges.append({"from": f"{src}:{edge.source_port}", "to": f"{tgt}:{edge.target_port}"})
+        edges.append(
+            Edge(name=edge.name, source=src, target=tgt)
+        )
 
     rewritten = GraphSpec(
         nodes=renamed,
-        edges=tuple(Edge.from_dict(raw) for raw in edges),
+        edges=tuple(edges),
         settings=graph.settings,
-    )
+        defaults=graph.defaults,
+    ).derive_ports()
     write_workflow(rewritten, path)
 
-    old_workspace = node_workspace(from_name)
-    new_workspace = node_workspace(to_name)
-    if old_workspace.exists() and not new_workspace.exists():
+    if old_workspace.exists():
         old_workspace.rename(new_workspace)
 
-    return {"from": from_name, "to": to_name, "renamed": True}
+    return {
+        "from": from_name,
+        "to": to_name,
+        "renamed": True,
+        "workspace": str(new_workspace),
+    }
 
 
 def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:

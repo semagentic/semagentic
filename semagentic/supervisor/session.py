@@ -28,7 +28,10 @@ from dataclasses import asdict, replace
 from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.spec import NodeKind, NodeSpec
+from ..graph.envelope import Envelope
+from ..graph.layout import clear_memory, empty_inbox, empty_outbox, outbox_dir
+from ..graph.mailbox import Mailbox
+from ..graph.spec import COMM_IN, NodeKind, NodeSpec
 from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import GraphError
 from ..runtime.providers import build_provider
@@ -44,24 +47,28 @@ from .workspace import (
     read_graph,
 )
 
-# The node a session runs when the caller names none: one agent, no ports, no
-# edges. It is a graph of one, which is what an interactive session is.
+# The node a session runs when the caller names none: one agent, its two
+# communication ports, no edges. It is a graph of one, which is what an
+# interactive session is.
 INTERACTIVE_NODE = "session"
 
 def interactive_node() -> NodeSpec:
     """The single-node graph a session with no node named runs.
 
     Constructed rather than looked up, so talking to one agent needs no authored
-    graph — but it is still an ordinary node in every other respect: its own
-    workspace, its own prompt, its own session, the same runtime. Nothing about
-    it is privileged, and nothing in a real graph refers to it.
+    graph — but it is an ordinary node in every respect, and that is the point.
+    It is interactive, which is the whole of what gives it the two ports it
+    receives and answers on; it has an Emit tool because it has an output port,
+    the same way every other node does. A node built without ports would be a
+    second kind of agent, answering in prose because nothing else was open to
+    it, and the same prompt would behave one way in a session and another in a
+    graph.
 
     If the user has included a node named ``session`` in ``workflow.yaml``, it
     is used like any other spec. That is how an interactive agent gets an
-    authored objective and model.
-    Absent both, it runs with no prompt. A node's prompt is the whole of its
-    system prompt, so text invented here would be a prompt every interactive
-    session carried without anyone having written it.
+    authored objective and model. Absent that, it runs with no prompt: a node's
+    prompt is the whole of its system prompt, so text invented here would be one
+    every interactive session carried without anyone having written it.
     """
     try:
         graph = read_graph()
@@ -69,7 +76,10 @@ def interactive_node() -> NodeSpec:
         graph = None
     if graph is not None and INTERACTIVE_NODE in graph.nodes:
         return graph.nodes[INTERACTIVE_NODE]
-    return NodeSpec(name=INTERACTIVE_NODE, kind=NodeKind.AGENT)
+    spec = NodeSpec(name=INTERACTIVE_NODE, kind=NodeKind.AGENT, can_interact=True)
+    spec.inputs = tuple(spec.open_inputs())
+    spec.outputs = tuple(spec.open_outputs())
+    return spec
 
 
 def _seeds_from(raw) -> dict:
@@ -122,17 +132,15 @@ class Session:
         # single answer to this and does not set it: every node it starts
         # carries its own name on every event it sends.
         self.node_name: Optional[str] = None
+        # The spec this session is on. Held because a typed turn is a message on
+        # one of its ports, and which port that is is a fact about the node.
+        self.node_spec: Optional[NodeSpec] = None
         # What this run asked for, on top of the files. Kept across the
         # session: each ``set_config`` names only what it changes, and a config
         # is rebuilt from the files every time, so a model chosen earlier would
         # be lost by a later change of permissions if it were not held here.
         self._overrides: dict = {}
         self._workflow_defaults: dict = {}
-        # User identity that persists across node transitions (handoffs).
-        # Minted on first start_node, preserved when handing off to another node.
-        self.user_id: Optional[str] = None
-        # History of nodes this user has visited, for audit trail.
-        self.node_history: List[str] = []
 
     @property
     def started(self) -> bool:
@@ -154,12 +162,98 @@ class Session:
         graph = read_graph(self.graph_path) if node else None
         settings = graph.settings if graph else WorkflowSettings()
         self._workflow_defaults = graph.defaults if graph else {}
-        if test:
-            spec = replace(spec, inputs=())
         self._start_session(spec, rid, approver, settings)
 
+    def forget(self) -> None:
+        """End the conversation: every task drops what it remembers of it.
+
+        Every task in the graph, not only the one that held the counterpart. A
+        worker remembers the conversation it worked on too, and a workflow whose
+        front door started clean while its back room still held the last
+        caller's case would be worse than one that forgot nothing.
+        """
+        try:
+            graph = read_graph(self.graph_path)
+        except GraphError:
+            graph = None
+        names = list(graph.nodes) if graph else []
+        if self.node_name and self.node_name not in names:
+            names.append(self.node_name)
+        for name in names:
+            clear_memory(node_workspace(name))
+
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
-        return self.backend.run_turn(rid, prompt)
+        """One turn of the node this session is on, given what the user typed.
+
+        **What arrives from outside is a message on a port, not a second way
+        in.** A node has one way to receive anything, and it is its inbox; a
+        prompt handed straight to the agent loop would be a channel no graph can
+        wire and no other node has. So the text is delivered as an envelope and
+        the turn itself is run with nothing, which is exactly what a graph pass
+        does — the same agent behaves the same way in a session and in a pass.
+
+        **Which port depends on what the node is.** An interactive node hears on
+        the communication port the flag opened for it. That port is the
+        workflow's way in, whether what comes through it is somebody typing, a
+        schedule firing, or a message from another system; a chat is the channel
+        bound to it here. A node that is not interactive has no way in from
+        outside, and the only reason to type at one is to try it out — so the
+        text arrives on the port its upstream would have used, which is the
+        message it is missing rather than a conversation it cannot hold.
+        """
+        if prompt.strip() and self.node_spec is not None:
+            self._deliver_turn(self.node_spec, prompt)
+        return self.backend.run_turn(rid, "")
+
+    def spoken(self) -> List[dict]:
+        """What the node put on a communication port in the turn just run.
+
+        A node's answer leaves it as an Emit, the same in a session as in a pass.
+        Nothing else it does is an answer — the tool call that produced it is a
+        step, and the text it may write alongside is thinking out loud — so this
+        is what a client showing the exchange has to draw.
+        """
+        spec = self.node_spec
+        if spec is None:
+            return []
+        workspace = node_workspace(spec.name)
+        mailbox = Mailbox(workspace, spec.name)
+        said = []
+        for port in [p.name for p in spec.open_outputs()]:
+            for envelope in mailbox.outbox(port):
+                said.append({
+                    "node": spec.name,
+                    "port": port,
+                    "id": envelope.id,
+                    "content_type": envelope.content_type,
+                    "text": envelope.read_text(outbox_dir(workspace, port)),
+                })
+        return said
+
+    def _deliver_turn(self, spec: NodeSpec, text: str) -> None:
+        """Put one typed message in the node's inbox, on the port that suits it.
+
+        The inbox is emptied first. A turn is a firing, and a firing reads the
+        messages it was given rather than those and everything said before.
+        """
+        port = self._turn_port(spec)
+        if port is None:
+            raise GraphError(
+                f"task '{spec.name}' has no input port to be given anything on. "
+                "Make it interactive, or open an input on it"
+            )
+        workspace = node_workspace(spec.name)
+        empty_inbox(workspace)
+        empty_outbox(workspace)
+        Mailbox(workspace, spec.name).deliver(
+            Envelope.new(node="user", port=port, seq=1, text=text), port
+        )
+
+    @staticmethod
+    def _turn_port(spec: NodeSpec) -> Optional[str]:
+        if spec.can_interact:
+            return COMM_IN
+        return spec.input_names()[0] if spec.inputs else None
 
     def clear_history(self, rid: int) -> None:
         self.backend.clear_history(rid)
@@ -242,13 +336,6 @@ class Session:
         if self.session_id is not None:
             self.teardown(rid)
 
-        # Initialize user_id on first start (not a handoff). Preserved across handoffs.
-        if self.user_id is None:
-            self.user_id = mint_session_id()
-
-        # Record this node in the user's trajectory.
-        self.node_history.append(spec.name)
-
         # Before either, because the mount, the runtime's file tools and the
         # node's own copy of its spec all need the folder to be there already.
         cfg = self._cfg_for(spec)
@@ -260,6 +347,7 @@ class Session:
         remember_model(cfg.model)
         cfg.working_dir = str(prepare_node_workspace(spec, settings))
         self.node_name = spec.name
+        self.node_spec = spec
         session_id = mint_session_id()
         token = mint_session_token()
         proxy_token = mint_session_token()
@@ -404,3 +492,4 @@ class Session:
         # and a name left behind would be reported to a client as the node of a
         # session that has ended.
         self.node_name = None
+        self.node_spec = None
