@@ -187,7 +187,7 @@ def test_an_edge_names_the_port_at_both_of_its_ends():
     graph = _graph([_node("researcher", can_interact=True), _node("critic")],
                    [Edge("draft", "researcher", "critic")])
 
-    assert graph.nodes["researcher"].output_names() == ["draft", "result"]
+    assert graph.nodes["researcher"].output_names() == ["draft", "output"]
     assert graph.nodes["critic"].input_names() == ["draft"]
     assert graph.problems() == []
 
@@ -268,9 +268,9 @@ def test_an_interactive_node_has_its_two_ports_by_being_interactive():
     graph = _graph([_node("operator", can_interact=True)])
 
     assert graph.nodes["operator"].input_names() == ["input"]
-    assert graph.nodes["operator"].output_names() == ["result"]
+    assert graph.nodes["operator"].output_names() == ["output"]
     assert graph.open_inputs() == ["operator:input"]
-    assert graph.sink_outputs() == [("operator", "result")]
+    assert graph.sink_outputs() == [("operator", "output")]
 
 
 def test_an_interactive_node_keeps_its_open_ports_beside_its_wired_ones():
@@ -281,13 +281,13 @@ def test_an_interactive_node_keeps_its_open_ports_beside_its_wired_ones():
 
     operator = graph.nodes["operator"]
     assert operator.input_names() == ["outcome", "input"]
-    assert operator.output_names() == ["investigate", "result"]
+    assert operator.output_names() == ["investigate", "output"]
 
 
 def test_the_open_outputs_are_the_passs_result():
     """Only the front door's. A worker has no port onto the outside at all, so
     there is nowhere for its answer to go but back into the workflow."""
-    assert _pipeline().sink_outputs() == [("operator", "result")]
+    assert _pipeline().sink_outputs() == [("operator", "output")]
 
 
 def test_the_report_of_a_graph_holds_no_node_s_prompt():
@@ -310,7 +310,7 @@ def test_the_report_of_a_graph_holds_no_node_s_prompt():
     }
     assert report["problems"] == []
     assert report["open_inputs"] == ["operator:input"]
-    assert report["outputs"] == ["operator:result"]
+    assert report["outputs"] == ["operator:output"]
     assert "do the work" not in json.dumps(report)
 
 

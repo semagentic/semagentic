@@ -266,6 +266,7 @@ class Agent:
 
             # Execute each tool call, collect tool_result blocks.
             result_blocks: List[ToolResult] = []
+            turn_ended = False
             for tu in tool_uses:
                 yield ToolCallEvent(id=tu.id, name=tu.name, input=tu.input)
                 content, is_error = self._dispatch(rid, tu)
@@ -275,9 +276,16 @@ class Agent:
                 yield ToolResultEvent(
                     id=tu.id, name=tu.name, output=content.to_text(), is_error=is_error
                 )
+                tool = self.registry.get(tu.name)
+                if tool is not None and not is_error and tool.ends_turn(tu.input):
+                    turn_ended = True
 
-            # Persist tool results as a user message, then loop.
+            # Persist tool results whether the next model call happens now or
+            # after a later incoming message.
             self.history.append(Message(role=Role.USER, content=list(result_blocks)))
+            if turn_ended:
+                yield TurnDone(stop_reason="end_turn", usage=cumulative)
+                return
 
         yield Notice(f"Stopping: hit max_iterations ({self.max_iterations}).")
         yield TurnDone(stop_reason="max_iterations", usage=cumulative)

@@ -1390,7 +1390,7 @@ function renderTestSetup(task, content) {
       : chats
         ? 'This task is interactive, so what you type arrives on its ' +
           '<span style="font-family:var(--font-mono)">input</span> port and what it ' +
-          'emits on <span style="font-family:var(--font-mono)">result</span> comes back. ' +
+          'emits on <span style="font-family:var(--font-mono)">output</span> comes back. ' +
           "The conversation is not kept."
         : 'This task is not interactive, so there is no conversation to have with it. ' +
           'What you type is delivered once on its ' +
@@ -1837,24 +1837,12 @@ function renderChat(task, content) {
   if (chat.input) chat.input.focus();
 }
 
-/** Grow the prompt box to fit what is being typed — until the user takes over.
- *
- * The box is draggable, and a drag sets its height directly. Growing it again
- * on the next keystroke would undo that, so the height this last set is
- * remembered on the element: if what is there now is not what was set, the user
- * moved it and the box is theirs from then on. Kept on the element rather than
- * beside it, so a panel redrawn with a fresh box starts growing again.
- */
+/** Grow the prompt box to fit what is being typed. */
 function resizeInput() {
   const box = chat.input;
   if (!box) return;
-  const grown = parseFloat(box.dataset.autoHeight || "0");
-  const height = parseFloat(box.style.height || "0");
-  if (grown && height && Math.abs(height - grown) > 1) return;
   box.style.height = "auto";
-  const fits = Math.min(box.scrollHeight, window.innerHeight * 0.3);
-  box.style.height = fits + "px";
-  box.dataset.autoHeight = String(fits);
+  box.style.height = box.scrollHeight + "px";
 }
 
 async function submit(text) {
@@ -2103,14 +2091,21 @@ function renderWorkflowRun(panel, historical = false) {
   chat.send = el("chatSend");
   if (chat.send && chat.input) {
     chat.send.onclick = () => runWorkflow();
+    chat.input.oninput = () => resizeInput();
     chat.input.onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         runWorkflow();
       }
     };
+    resizeInput();
   }
   const cleanToggle = el("cleanChat");
+  // A replay fills a newly created transcript from the top. Land on the latest
+  // message once the browser has laid out any rendered markdown.
+  requestAnimationFrame(() => {
+    if (chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
+  });
   if (cleanToggle) cleanToggle.onclick = () => {
     // Read from `view` rather than from what this render saw. The panel is not
     // redrawn on a toggle, so a value captured when it was drawn is the same

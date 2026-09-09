@@ -1376,15 +1376,11 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border-radius: var(--radius);
   padding: 9px 11px;
   font-family: var(--font-sans);
-  /* Draggable, like the system prompt box. It grows on its own while the user
-     leaves it alone; the moment they drag the corner the height is theirs and
-     the growing stops. The cap is generous rather than tight so a long prompt
-     can be worked on, and low enough that the box cannot swallow the
-     transcript above it. */
-  resize: vertical;
+    /* The input grows with its text. The transcript is the scrollable region,
+      so a long prompt never gains an independent, cramped scrollbar. */
+    resize: none;
   min-height: 40px;
-  max-height: 60vh;
-  overflow-y: auto;
+    overflow-y: hidden;
   line-height: 1.5;
 }
 

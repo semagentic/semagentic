@@ -51,6 +51,10 @@ class Tool:
         """Read-only, no-approval, no-shared-state → safe to run concurrently."""
         return False
 
+    def ends_turn(self, input: dict) -> bool:
+        """Whether a successful call completes the current agent turn."""
+        return False
+
     def to_def(self) -> ToolDef:
         return ToolDef(name=self.name, description=self.description, input_schema=self.input_schema())
 

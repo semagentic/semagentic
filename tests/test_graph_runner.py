@@ -11,8 +11,8 @@ Four claims:
   and independent nodes run at the same time.
 * **An edge is a copy between two workspaces**, so a consumer reads what its
   producer wrote, and fan-out gives each consumer its own copy.
-* **Every node run is its own session**, with its own token and its own grant,
-  registered before the sandbox starts and revoked after it stops.
+* **Every node owns one retained session per run**, with its own token and
+    grant, registered before its first firing and revoked when the run ends.
 * **A failed node fails its descendants, not the run.**
 """
 
@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import pytest  # noqa: E402
 
 from semagentic.config import AgentConfig  # noqa: E402
-from semagentic.graph.layout import read_node_spec  # noqa: E402
+from semagentic.graph.layout import read_node_spec, read_memory, write_memory  # noqa: E402
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
@@ -75,16 +75,16 @@ class ScriptedBackend(SandboxBackend):
     """
 
     # Every backend in one run shares this unless a test hands over its own.
-    # A backend is built per firing, so a count kept per instance would read one
-    # forever and a script that answers differently the second time never would.
+    # A node may fire more than once in its retained backend, and a count kept
+    # per instance would not be visible to the scripts for the other nodes.
     counts: dict = {}
 
     def __init__(self, script: dict, recorder: Recorder, hold: threading.Event = None, counts=None):
         self.script = script
         self.recorder = recorder
         self.hold = hold
-        # How often each node has fired. Shared, because a backend is built per
-        # firing — a count kept on the instance would always read one.
+        # How often each node has fired, including repeated turns on its
+        # retained backend.
         self.counts = counts if counts is not None else ScriptedBackend.counts
         self.node = None
         self.workspace = None
@@ -242,6 +242,7 @@ def _run(script, graph=None, seeds=None, hold=None, gateway=None, events=None):
         max_parallel=graph.settings.max_parallel,
     )
     result = runner.run(rid=1, seeds=seeds if seeds is not None else {"operator:input": ["the brief"]})
+    runner.close(rid=1)
     return result, recorder, gateway
 
 
@@ -269,7 +270,7 @@ def test_graph_is_ready_for_input_before_the_first_prompt():
 _PIPELINE = {
     # Dispatches on the first firing, reports on the second — the two edges back
     # are different labels, so the second firing waits for both.
-    "operator": lambda n: [("brief", "look into Q3")] if n == 1 else [("result", "all done")],
+    "operator": lambda n: [("brief", "look into Q3")] if n == 1 else [("output", "all done")],
     "researcher": [("draft", "the draft")],
     "critic": [("review", "sharp")],
     "scorer": [("score", "7")],
@@ -380,16 +381,16 @@ def test_a_run_does_not_read_the_previous_runs_deliveries():
 
 # -- sessions ---------------------------------------------------------------
 
-def test_every_node_run_is_its_own_session_with_its_own_token():
+def test_every_node_keeps_one_session_with_its_own_token_for_the_run():
     _, recorder, gateway = _run(_PIPELINE)
 
-    # One per *firing*, not one per node: the front door fires twice, so five
-    # sessions for four tasks — which is the point, since two firings of one
-    # node are two sandboxes the gateway has to tell apart.
+    # One per reached node, not one per firing: the front door fires twice but
+    # retains its runtime for the second turn.
     ids = [session for _, session, _ in recorder.sessions]
     tokens = [token for _, _, token in recorder.sessions]
-    assert len(set(ids)) == 5
-    assert len(set(tokens)) == 5
+    assert len(set(ids)) == 4
+    assert len(set(tokens)) == 4
+    assert [node for node, _, _ in recorder.sessions].count("operator") == 1
     assert sorted(gateway.registered) == sorted(ids)
 
 
@@ -431,7 +432,8 @@ def test_grants_for_nodes_running_together_are_live_together():
     ).run(rid=1, seeds={"operator:input": ["the brief"]})
     watcher.join(timeout=5)
 
-    assert gateway.most_at_once == 2
+    # Every reached node retains its gateway grant until the run completes.
+    assert gateway.most_at_once == 4
 
 
 # -- failure ----------------------------------------------------------------
@@ -568,7 +570,7 @@ def test_a_node_waits_for_every_wired_input_before_it_fires():
         ),
     ).derive_ports()
     script = {
-        "front": lambda n: [("go", "start")] if n == 1 else [("result", "reported")],
+        "front": lambda n: [("go", "start")] if n == 1 else [("output", "reported")],
         "left": [("a", "L")], "right": [("b", "R")], "join": [("both", "joined")],
     }
 
@@ -622,8 +624,8 @@ def test_a_message_on_an_open_port_fires_a_node_that_is_also_wired():
     ).derive_ports()
     script = {
         # Speaks on the first firing, and again when the result comes back.
-        "operator": lambda n: [("result", "one moment"), ("investigate", "look")] if n == 1
-        else [("result", "here it is")],
+        "operator": lambda n: [("output", "one moment"), ("investigate", "look")] if n == 1
+        else [("output", "here it is")],
         "worker": [("outcome", "found it")],
     }
 
@@ -644,7 +646,7 @@ def test_feedback_fires_a_node_again_and_the_pass_ends_when_it_settles():
     ).derive_ports()
     script = {
         # Drafts on the way in and again on the revision, then reports.
-        "drafter": lambda n: [("work", "a draft")] if n <= 2 else [("result", "good")],
+        "drafter": lambda n: [("work", "a draft")] if n <= 2 else [("output", "good")],
         # Sends it back once, then approves — which is what ends the pass, since
         # the drafter answers an approval by reporting rather than redrafting.
         "reviewer": lambda n: [("verdict", "again please")] if n == 1 else [("verdict", "approved")],
@@ -702,7 +704,7 @@ def test_the_run_collects_the_outputs_no_edge_carries_away():
     # Only the front door's, because only an interactive task has a port onto
     # the outside. The critic's and the scorer's answers went back to it.
     produced = {(o["node"], o["port"]): o["text"] for o in result["outputs"]}
-    assert produced == {("operator", "result"): "all done"}
+    assert produced == {("operator", "output"): "all done"}
 
 
 def test_the_run_keeps_no_archive_of_itself():
@@ -762,7 +764,6 @@ def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
         # The front door fires again once both answers are in, and what it puts
         # on its communication port is announced as it happens — that is the
         # workflow speaking to whatever asked it to run.
-        ("operator", "agent_started"),
         ("operator", "turn_done"),
         ("operator", "output"),
         ("operator", "agent_finished"),
@@ -840,7 +841,7 @@ def test_check_graph_reports_the_graph_without_running_anything():
     assert [n["name"] for n in report["nodes"]] == ["critic", "operator", "researcher"]
     assert report["problems"] == []
     assert report["open_inputs"] == ["operator:input"]
-    assert report["outputs"] == ["operator:result"]
+    assert report["outputs"] == ["operator:output"]
     assert recorder.started == []
 
 
@@ -919,6 +920,26 @@ def test_run_graph_takes_one_input_value_without_a_list_around_it():
     assert recorder.inboxes["researcher"]["input"] == ["one"]
 
 
+def test_a_successful_interactive_pass_waits_for_the_next_user_input():
+    declare_graph({"researcher": {"can_interact": True}})
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
+        {"rid": 2, "method": "attach", "params": {"after": 0}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend(_PIPELINE, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+    )
+
+    supervisor.serve()
+
+    attached = [frame for frame in transport.sent if frame.get("rid") == 2][0]
+    assert attached["result"]["workflow_status"] == "waiting_for_input"
+
+
 def test_ending_a_workflow_closes_its_active_view_for_reconnect():
     declare_graph({"researcher": {"can_interact": True}})
     recorder = Recorder()
@@ -940,6 +961,24 @@ def test_ending_a_workflow_closes_its_active_view_for_reconnect():
     assert result["workflow_run_id"] is None
     assert result["workflow_status"] == "idle"
     assert result["workflow_events"] == []
+
+
+def test_ending_an_inactive_workflow_clears_persisted_node_memory():
+    declare_graph({"researcher": {"can_interact": True}})
+    workspace = node_workspace("researcher")
+    workspace.mkdir(parents=True, exist_ok=True)
+    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "stale"}]}])
+    transport = _ScriptedTransport([{"rid": 1, "method": "end_workflow", "params": {}}])
+    supervisor = Supervisor(
+        ScriptedBackend(_PIPELINE, Recorder()),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, Recorder()),
+    )
+
+    supervisor.serve()
+
+    assert read_memory(workspace) == []
 
 
 def test_multiple_prompts_share_one_workflow_chat_transcript():
@@ -967,6 +1006,30 @@ def test_multiple_prompts_share_one_workflow_chat_transcript():
     ]
     assert prompts == ["one", "two"]
     assert results[0]["workflow_run_id"] == results[1]["workflow_run_id"]
+    assert len(recorder.sessions) == 1
+
+
+def test_each_workflow_turn_streams_events_on_its_own_request_id():
+    declare_graph({"researcher": {"can_interact": True}})
+    recorder = Recorder()
+    transport = _ScriptedTransport([
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
+        {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:input": "two"}}},
+    ])
+    supervisor = Supervisor(
+        ScriptedBackend({"researcher": [("output", "reply")]}, recorder),
+        transport=transport,
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend({"researcher": [("output", "reply")]}, recorder),
+    )
+
+    supervisor.serve()
+
+    outputs = [
+        frame for frame in transport.sent
+        if frame.get("type") == "event" and frame.get("event", {}).get("type") == "output"
+    ]
+    assert [frame["rid"] for frame in outputs] == [1, 2]
 
 
 def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving():
@@ -982,9 +1045,8 @@ def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving
     assert recorder.started == []
 
 
-def test_without_a_backend_factory_a_run_is_held_to_one_node_at_a_time():
-    """One backend hosts one session, so sharing it between two would be wrong
-    rather than slow."""
+def test_a_graph_run_requires_a_backend_factory_for_retained_node_runtimes():
+    """One backend cannot host the distinct retained runtimes of a workflow."""
     declare_graph(
         {
             "operator": {"can_interact": True},
@@ -1012,7 +1074,7 @@ def test_without_a_backend_factory_a_run_is_held_to_one_node_at_a_time():
         gateway=FakeGateway(),
     ).serve()
 
-    assert recorder.most_at_once == 1
-    # Five firings for four tasks: the front door dispatches, then reports once
-    # both branches are back.
-    assert recorder.finished == ["operator", "researcher", "critic", "scorer", "operator"]
+    result = [frame for frame in transport.sent if frame.get("type") == "result"][-1]
+    assert result["ok"] is False
+    assert "requires a backend factory" in result["error"]
+    assert recorder.started == []

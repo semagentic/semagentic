@@ -345,7 +345,7 @@ def test_a_task_under_test_is_the_task_the_graph_would_run():
 
     spec = json.loads(node_file(node_workspace("researcher")).read_text(encoding="utf-8"))
     assert [port["name"] for port in spec["inputs"]] == ["input"]
-    assert [port["name"] for port in spec["outputs"]] == ["result"]
+    assert [port["name"] for port in spec["outputs"]] == ["output"]
 
 
 def test_no_other_nodes_prompt_is_anywhere_in_its_workspace():

@@ -280,7 +280,7 @@ The remaining node fields are:
 | `description` | What this node is for. |
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
-| `can_interact` | Whether this node is the workflow's way in and out. Default `false`. Turning it on gives it an `input` port and a `result` port. |
+| `can_interact` | Whether this node is the workflow's way in and out. Default `false`. Turning it on gives it an `input` port and an `output` port. |
 | `prompt` | The complete prompt for an agent node. Function nodes need none. |
 
 You do not declare a node's other ports. **An edge carries a name, and that name
@@ -294,7 +294,7 @@ loop without adding a port the first pass would wait on forever.
 
 **A workflow's interface is its interactive nodes, and nothing else.** You never
 declare a port. Every port that is not an edge is one of the two `can_interact`
-opens: `input`, where everything from outside arrives, and `result`, which is
+opens: `input`, where everything from outside arrives, and `output`, which is
 what leaves. A worker node has neither, so its answer has nowhere to go but back
 into the workflow — which is what makes "what reaches the outside" a question
 with one answer instead of a rule about which dangling port counts.
@@ -378,7 +378,7 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `description` | What this node is for. |
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
-| `can_interact` | Whether this node is the workflow's way in and out. Default `false`; turning it on gives it an `input` port and a `result` port. |
+| `can_interact` | Whether this node is the workflow's way in and out. Default `false`; turning it on gives it an `input` port and an `output` port. |
 
 An **agent node** runs the agent loop and produces its outputs with the `Emit`
 tool. Its prompt is required: a node's prompt is the whole of its instruction,
@@ -688,7 +688,7 @@ picking a task from the `+` menu and cleared by clicking a tag.
 
 **Interactive** is `can_interact` in the node's spec, and it makes this task the
 workflow's front door. Turning it on opens two ports — `input`, where everything
-from outside arrives, and `result`, which is what leaves. Only an interactive
+from outside arrives, and `output`, which is what leaves. Only an interactive
 task holds a conversation. Every other task works from its wiring: it is handed
 messages on its input ports, does what its prompt says, and emits. Typing at a
 non-interactive task in the Test tab is not a chat — it delivers one message on
@@ -709,7 +709,7 @@ one because the turn it is in looks like its only chance. You do not have to
 describe any of that in a prompt — it comes from the connections you drew.
 
 A task's answer leaves it through the `Emit` tool, on whichever port you name.
-The workflow's own result is what its interactive task puts on `result`,
+The workflow's own output is what its interactive task puts on `output`,
 and a task without one is not asked to produce at all.
 
 Adding a dependency is two steps: name the task it depends on, then name the

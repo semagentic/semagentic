@@ -62,8 +62,8 @@ def _run(workspace, gateway, prompt: str = ""):
 # -- what a node is asked to do ---------------------------------------------
 
 
-def test_a_node_with_an_output_port_is_asked_to_produce_on_it(tmp_path):
-    """The turn carries what arrived and where the answer goes."""
+def test_a_turn_carries_only_what_arrived(tmp_path):
+    """Stable output rules belong to the session system prompt."""
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
@@ -74,79 +74,54 @@ def test_a_node_with_an_output_port_is_asked_to_produce_on_it(tmp_path):
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
     assert "the draft" in turn
-    assert "Produce your result with the Emit tool on:" in turn
-    assert "- verdict" in turn
-    assert "Do the work this node is for, then produce your result" in turn
+    assert "# Outputs" not in turn
+    assert "Emit tool" not in turn
 
 
-def test_a_task_is_told_it_will_run_again(tmp_path):
-    """Without this a turn looks like the only one a task will get.
-
-    An agent that cannot know it will be run again has to do everything it can
-    in the turn it has — answer a question it cannot yet answer, and hand work
-    onward in the same breath as asking for what that work needs.
-    """
+def test_a_short_external_message_reaches_the_model_verbatim(tmp_path):
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
-        tmp_path, "operator", can_interact=True, prompt="You take the call."
+        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
+        prompt="You take the call."
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="my microwave sparks"), "input")
 
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
-    assert "will run you again" in turn
-    assert "If you emitted nothing at all, nothing is lost" in turn
-    # Not "produce your result", which would contradict waiting: a task that has
-    # asked a question has nothing to say until it is answered.
-    assert "then produce your result with the Emit tool" not in turn
+    assert turn == "my microwave sparks"
 
 
-def test_the_ways_a_turn_ends_are_not_written_as_things_to_emit(tmp_path):
-    """A task read them as ports and tried to emit on one.
-
-    A short capitalised name in a list beside a list of ports reads as another
-    port. The endings are described rather than named, and the one that involves
-    no tool says so.
-    """
+def test_a_turn_does_not_restate_how_it_ends(tmp_path):
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
-        tmp_path, "operator", can_interact=True, prompt="You take the call."
+        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
+        prompt="You take the call."
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="hello"), "input")
 
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
-    assert "They are not things to do" in turn
-    assert "There is no tool for this and nothing to emit" in turn
-    for named in ("**Answered**", "**Delegated**", "**Waiting**"):
-        assert named not in turn
+    assert "# This turn" not in turn
+    assert "Emit" not in turn
 
 
-def test_an_interactive_task_is_told_that_speech_is_an_emit(tmp_path):
-    """Otherwise it writes the reply as ordinary text, which reaches nobody.
-
-    A reply written outside the tool reads exactly like a reply, so nothing
-    about the turn shows the task that it went nowhere. It is told twice
-    because the two are different facts: that emitting is what reaches the
-    counterpart, and which port does it.
-    """
+def test_an_interactive_turn_does_not_wrap_a_short_message(tmp_path):
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
-        tmp_path, "operator", can_interact=True, prompt="You take the call."
+        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
+        prompt="You take the call."
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="i want your manager"), "input")
 
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
-    assert "what you say in your own message does not reach them" in turn
-    assert "Emit tool on 'result'" in turn
-    assert "what you say in your own message reaches nobody" in turn
+    assert turn == "i want your manager"
 
 
-def test_the_inbox_paths_are_named_as_something_to_read(tmp_path):
+def test_a_long_message_names_its_read_path(tmp_path):
     """A bare path reads as a naming convention rather than an affordance.
 
     A task shown only where a message arrived completed the pattern in the
@@ -158,22 +133,19 @@ def test_the_inbox_paths_are_named_as_something_to_read(tmp_path):
 
     node, workspace, mailbox = _prepare(
         tmp_path, "operator", can_interact=True, prompt="You take the call.",
-        inputs=["input"], outputs=["result"],
+        inputs=["input"], outputs=["output"],
     )
-    mailbox.deliver(Envelope.new("user", "input", 1, text="hello"), "input")
+    mailbox.deliver(Envelope.new("user", "input", 1, text="x" * 2001), "input")
 
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
-    assert "for the Read tool" in turn
-    assert "produced with Emit, never by writing a file" in turn
+    assert "through the Read tool" in turn
     # And the path itself is still there, or a message longer than the preview
     # could not be read at all.
     assert "inbox/input/" in turn
 
 
-def test_a_task_is_told_which_of_its_ports_come_back_to_it(tmp_path):
-    """A connection that goes away and one that comes round read the same in a
-    spec. Which it is decides whether dispatching work starts a loop."""
+def test_a_turn_does_not_repeat_port_topology(tmp_path):
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
@@ -185,16 +157,10 @@ def test_a_task_is_told_which_of_its_ports_come_back_to_it(tmp_path):
 
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
-    assert "comes back to you on 'conclude'" in turn
+    assert "comes back to you" not in turn
 
 
-def test_a_node_with_no_output_port_is_still_told_to_work(tmp_path):
-    """A graph run passes an empty prompt, so the turn is all a node is asked.
-
-    The last node of a chain is the one with nothing downstream, and a node
-    handed its inbox and no instruction has nothing to answer with but the text
-    it was given — which reads as the node ignoring its objective.
-    """
+def test_a_node_with_no_output_port_receives_only_its_input(tmp_path):
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
@@ -205,7 +171,6 @@ def test_a_node_with_no_output_port_is_still_told_to_work(tmp_path):
     turn = AgentNode(node, mailbox, agent=None)._turn("")
 
     assert "the draft" in turn
-    assert "Do the work this node is for." in turn
     assert "Emit" not in turn
 
 

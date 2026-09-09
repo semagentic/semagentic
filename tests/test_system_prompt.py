@@ -18,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.runtime.server import build_system_prompt  # noqa: E402
+from semagentic.graph.spec import NodeSpec, Port  # noqa: E402
 
 
 def test_the_nodes_own_prompt_is_the_instruction():
@@ -51,6 +52,27 @@ def test_the_tools_a_node_has_are_named_and_no_others():
     prompt = build_system_prompt("anything", ["Read", "Emit"])
 
     assert "Read, Emit" in prompt
+
+
+def test_emit_rules_are_stable_system_instructions():
+    spec = NodeSpec(
+        name="operator",
+        can_interact=True,
+        inputs=(Port("input"), Port("research")),
+        outputs=(Port("triage", returns=("research",)), Port("output")),
+    )
+    prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
+
+    assert "Use the Emit tool for every message that must leave this node" in prompt
+    assert "Input ports receive messages:" in prompt
+    assert "- `input`: from outside this workflow" in prompt
+    assert "- `research`: from another node" in prompt
+    assert "- `triage`: sends work to another node; a response returns on `research`" in prompt
+    assert "- `output`: sends a message outside this workflow" in prompt
+    assert "Call the Emit tool with `port` and `content`" in prompt
+    assert "Never invent or probe port names" in prompt
+    assert "Do not emit a waiting or status placeholder" in prompt
+    assert "Do not invent missing facts" in prompt
 
 
 def test_nothing_is_added_to_a_node_that_asked_for_nothing():

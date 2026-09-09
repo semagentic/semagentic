@@ -80,9 +80,8 @@ class Node(ABC):
     def memory(self) -> List[dict]:
         """What this node has said so far, in a form that survives a restart.
 
-        A firing is its own process with its own session, so nothing carries
-        forward on its own. This is what is written down between firings and
-        read back at the start of the next one.
+        A workflow normally retains a node's runtime between firings, but this
+        is written after every turn so the conversation survives a restart.
         """
         return []
 
@@ -122,32 +121,10 @@ class AgentNode(Node):
             parts.append(briefing)
         if prompt.strip():
             parts.append(prompt.strip())
-        elif self.spec.can_interact:
-            # Not "produce your result", which would contradict waiting: this
-            # node may have asked a question and have nothing to say until it is
-            # answered. What it does need is the fact that speech is an Emit —
-            # a reply written as ordinary text reads like a reply and reaches
-            # nobody, and nothing else in the turn would tell it so.
-            outward = ", ".join("'" + p.name + "'" for p in self.spec.open_outputs())
-            parts.append(
-                "Do the work this node is for. Anything you want the counterpart "
-                f"to see has to go through the Emit tool on {outward} — what you "
-                "say in your own message does not reach them."
-            )
-        elif self.spec.outputs:
-            parts.append(
-                "Do the work this node is for, then produce your result with the Emit tool."
-            )
-        else:
-            # A graph run hands every node an empty prompt, so this branch is
-            # the whole of what a node with no output ports is asked to do.
-            # Without it such a node is given its inbox and no instruction, and
-            # restating what arrived is the only thing left to answer with.
-            parts.append("Do the work this node is for.")
         return "\n\n".join(parts)
 
     def _briefing(self) -> str:
-        """What arrived, where it is, and where this node's answer is expected.
+        """What arrived and where its complete content is available.
 
         A message from outside the workflow is said to be from outside it. Only
         an interactive node ever gets one, and it is the difference between
@@ -155,125 +132,31 @@ class AgentNode(Node):
         agent — the same words call for a different answer depending on which
         they are.
         """
-        sections = []
         outward_in = {p.name for p in self.spec.open_inputs()}
         waiting = self.inputs()
-        if any(waiting.values()):
-            reading = (
-                "What has arrived for you, cut short here if it is long. The path "
-                "under each one is where the whole of it is, for the Read tool."
+        received = [(port, envelope) for port, envelopes in waiting.items() for envelope in envelopes]
+        if len(received) == 1:
+            port, envelope = received[0]
+            text = self.mailbox.text_of(envelope, port)
+            if port in outward_in and len(text) <= _PREVIEW:
+                return text
+
+        lines = ["# Inputs"]
+        for port, envelope in received:
+            text = self.mailbox.text_of(envelope, port)
+            preview = text[:_PREVIEW]
+            lines.extend(
+                [
+                    f"\n## {port} — from {envelope.node}:{envelope.port}",
+                    preview,
+                ]
             )
-            if self.spec.outputs:
-                # Said where the paths are, because that is where the confusion
-                # starts: a task shown only where a message arrived completed the
-                # pattern the other way and wrote a file to send its reply.
-                reading += (
-                    " These are for reading: a message is produced with Emit, "
-                    "never by writing a file."
+            if len(text) > _PREVIEW:
+                lines.append(
+                    f"\nThe complete message is available through the Read tool at "
+                    f"inbox/{port}/{envelope.basename()}.json."
                 )
-            lines = ["# Inputs", "", reading]
-            for port, envelopes in waiting.items():
-                if not envelopes:
-                    continue
-                whose = " — from outside this workflow" if port in outward_in else ""
-                lines.append(f"\n## {port} ({len(envelopes)}){whose}")
-                for envelope in envelopes:
-                    lines.append(
-                        f"\nFrom {envelope.node}:{envelope.port} · {envelope.content_type} · "
-                        f"inbox/{port}/{envelope.basename()}.json"
-                    )
-                    lines.append(self.mailbox.text_of(envelope, port)[:_PREVIEW])
-            sections.append("\n".join(lines))
-
-        if self.spec.outputs:
-            outward_out = {p.name for p in self.spec.open_outputs()}
-            lines = ["# Outputs", "", "Produce your result with the Emit tool on:"]
-            for port in self.spec.outputs:
-                if port.name in outward_out:
-                    where = "leaves this workflow"
-                elif port.returns:
-                    where = "goes to another task, whose answer comes back to you on " + ", ".join(
-                        "'" + name + "'" for name in port.returns
-                    )
-                else:
-                    where = "goes to another task"
-                described = (
-                    f" — {port.description}"
-                    if port.description and port.name not in outward_out
-                    else ""
-                )
-                lines.append(f"- {port.name} — {where}{described}")
-            sections.append("\n".join(lines))
-
-        sections.append(self._turn_taking())
-        return "\n\n".join(section for section in sections if section)
-
-    def _turn_taking(self) -> str:
-        """What ending this turn means, and what happens after it.
-
-        A node runs in its own process and is given no view of the schedule, so
-        without this it has no way to know it will run again. That is what makes
-        an agent answer a question it cannot yet answer and dispatch work in the
-        same breath as asking for the details it needs: one turn looks like the
-        only one it will get, so it does everything it can in that turn.
-
-        Said every firing rather than written into the node's prompt, because it
-        is a fact about how the workflow runs and not about what this node is
-        for — and because a prompt describing it would be a second copy of the
-        wiring, going stale the moment a connection moved.
-        """
-        # Only the endings this node has the ports for. A node told it may answer
-        # when nothing it emits leaves the workflow has been told something that
-        # is not true of it, and a node with no output ports at all has one way
-        # for a turn to end rather than three.
-        #
-        # Written as what is true when the turn stops, not as named outcomes. A
-        # short capitalised name sitting beside a list of ports reads as another
-        # port, and a node that took one for a port tried to emit on it.
-        outward = {p.name for p in self.spec.open_outputs()}
-        inward = [p for p in self.spec.outputs if p.name not in outward]
-        endings = []
-        if outward:
-            endings.append(
-                "- If you used the Emit tool on "
-                + ", ".join("'" + name + "'" for name in sorted(outward))
-                + ", whoever is outside this workflow hears you. That is the only "
-                "way to say anything to them — what you say in your own message "
-                "reaches nobody."
-            )
-        if inward:
-            endings.append(
-                "- If you emitted only to other tasks, their answers come back to "
-                "you and you carry on then."
-            )
-        endings.append(
-            "- If you emitted nothing at all, nothing is lost. You will run again "
-            "when something arrives, still knowing what you know now. There is no "
-            "tool for this and nothing to emit — it is simply how a turn ends "
-            "when you have said all you have to say for now."
-        )
-
-        lines = [
-            "# This turn",
-            "",
-            "You are not answering once and for all. This workflow will run you "
-            "again whenever a message reaches one of your input ports, and you "
-            "will have this conversation in front of you when it does.",
-            "",
-            "These are the ways a turn can end. They are not things to do — they "
-            "describe what is true once you stop:",
-            "",
-        ] + endings
-        if self.spec.can_interact:
-            lines += [
-                "",
-                "You are the way in and out of this workflow. If you have asked "
-                "a question, end your turn and wait for the answer rather than "
-                "acting on a guess — the reply will reach you on "
-                + ", ".join("'" + p.name + "'" for p in self.spec.open_inputs())
-                + ".",
-            ]
-        return "\n".join(lines)
+        return "\n".join(lines) if received else ""
 
     # -- what a session reports --------------------------------------------
 

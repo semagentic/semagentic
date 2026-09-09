@@ -132,6 +132,10 @@ class Session:
         # single answer to this and does not set it: every node it starts
         # carries its own name on every event it sends.
         self.node_name: Optional[str] = None
+        # A workflow owns the runtimes for all nodes it has reached. Its
+        # scheduler survives subsequent user inputs so those runtimes and their
+        # in-memory conversations do too.
+        self._graph_runner: Optional[GraphRunner] = None
         # The spec this session is on. Held because a typed turn is a message on
         # one of its ports, and which port that is is a fact about the node.
         self.node_spec: Optional[NodeSpec] = None
@@ -429,25 +433,42 @@ class Session:
         # name.
         apply_workflow_allowlist(self.proxy, graph.settings)
 
-        if self.backend_factory is None and graph.settings.max_parallel > 1:
-            # One backend hosts one session. Without a way to make more, running
-            # two nodes at once would have them share it, so the run is held to
-            # one at a time instead — correct, and slower, rather than wrong.
-            max_parallel = 1
-        else:
-            max_parallel = params.get("max_parallel") or graph.settings.max_parallel
+        if self.backend_factory is None:
+            raise GraphError("running a workflow requires a backend factory for its node runtimes")
+        max_parallel = params.get("max_parallel") or graph.settings.max_parallel
 
-        runner = GraphRunner(
-            graph=graph,
-            backend_factory=self.backend_factory or (lambda: self.backend),
-            gateway=self.gateway,
-            config_for=lambda spec: self._cfg_for(spec, graph.defaults),
-            send=send,
-            approver=approver,
-            max_parallel=max_parallel,
-            proxy=self.proxy,
-        )
-        return runner.run(rid, seeds)
+        if self._graph_runner is None:
+            self._graph_runner = GraphRunner(
+                graph=graph,
+                backend_factory=self.backend_factory,
+                gateway=self.gateway,
+                config_for=lambda spec: self._cfg_for(spec, graph.defaults),
+                send=send,
+                approver=approver,
+                max_parallel=max_parallel,
+                proxy=self.proxy,
+            )
+        else:
+            # The runner retains node runtimes, but the client request that is
+            # currently observing them changes every turn. Its callbacks close
+            # over that request id, so keeping the first ones would stream later
+            # node events under a stale id that the client correctly ignores.
+            self._graph_runner.send = send
+            self._graph_runner.approver = approver
+        return self._graph_runner.run(rid, seeds)
+
+    def end_workflow(self, rid: int) -> None:
+        """Release retained graph runtimes and discard workflow memory."""
+        if self._graph_runner is not None:
+            self._graph_runner.close(rid)
+            self._graph_runner = None
+        self.forget()
+
+    def workflow_open_inputs(self) -> List[str]:
+        """The open inputs of the workflow currently held by this session."""
+        if self._graph_runner is None:
+            return []
+        return self._graph_runner.graph.open_inputs()
 
     def status(self, rid: int) -> dict:
         """The runtime's status, plus the fact only this process holds.
@@ -479,6 +500,8 @@ class Session:
                 pass
 
     def teardown(self, rid: Optional[int]) -> None:
+        if self._graph_runner is not None:
+            self.end_workflow(rid or 0)
         try:
             self.backend.stop_session(rid)
         except Exception:

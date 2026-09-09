@@ -84,7 +84,7 @@ class NodeKind(str, Enum):
 # firing or a message arriving from somewhere else is the same port and the same
 # envelope. The node cannot tell which, and does not need to.
 COMM_IN = "input"
-COMM_OUT = "result"
+COMM_OUT = "output"
 
 
 @dataclass(frozen=True)

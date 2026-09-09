@@ -89,6 +89,10 @@ class EmitTool(Tool):
             "required": ["port", "content"],
         }
 
+    def ends_turn(self, input: dict) -> bool:
+        """An external message completes this turn; internal work does not."""
+        return input.get("port") in {port.name for port in self.spec.open_outputs()}
+
     def call(self, input: dict) -> str:
         port = req_str(input, "port")
         if not self.spec.has_output(port):

@@ -1280,7 +1280,7 @@ separate decisions into one:
 
 **A workflow's interface is its interactive nodes, and nothing else.** No port is
 ever declared. Every port that is not an edge is one of the two `can_interact`
-opens — `input`, where everything from outside arrives, and `result`, which is
+opens — `input`, where everything from outside arrives, and `output`, which is
 what leaves — so a worker node has no port onto the outside at all and its answer
 has nowhere to go but back into the graph. That is what makes "what reaches the
 outside" a question with one answer rather than a rule about which dangling port
@@ -1326,7 +1326,7 @@ happened to use.
 
 `can_interact` makes a node the workflow's way in and out. It is the whole of the
 difference: a node with the flag has two ports nobody declared — `input`, where
-everything from outside arrives, and `result`, which is what leaves — and a node
+everything from outside arrives, and `output`, which is what leaves — and a node
 without it has no port onto the outside at all. Every other node works from its
 wiring, is handed messages on its input ports, and emits.
 
@@ -1342,12 +1342,12 @@ from outside to use, so the text is delivered once on the port the node's
 upstream would have used. That is what the Test tab offers for a worker: the
 message it is missing, rather than a conversation it cannot have.
 
-**A task remembers the conversation, not the turn.** Every firing is its own
-process with its own session, so a task keeps nothing on its own — and a task
-that keeps nothing cannot carry out any instruction spanning more than one turn.
-It answers a question it cannot yet answer and hands work onward in the same
-breath as asking for what that work needs, because the turn it is in looks like
 the only one it will get.
+**A task remembers the conversation, not the turn.** A workflow starts a node
+runtime lazily on its first firing and retains it until the workflow ends, so a
+task carries its in-memory conversation through later user messages and graph
+deliveries. The supervisor still writes `memory.json` after each turn, so a
+workflow restart or later resource-driven runtime eviction can restore it.
 
 So a firing loads `memory.json` from its own workspace before it runs and writes
 it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
@@ -1366,17 +1366,30 @@ nothing. A dropped connection is deliberately not an ending — a session outliv
 the clients watching it, so a closed tab must not hand the next caller an
 amnesiac.
 
-**A task is told it will run again, and which of its ports come back.** It reads
-its own spec and no edges, so a connection that goes away and one that comes
-round read identically — which is the difference between dispatching work and
-starting a loop. `GraphSpec.returns_on` derives, for each output port, the input
-ports of that same task the work can return on, and it travels in the port's own
-spec like any other fact about it. The briefing says the rest: that a message on
-any input port will run the task again, that it will have its conversation in
-front of it, and that a turn may end answered, delegated, or waiting. It is said
-every firing rather than written into a prompt, because it is a fact about how the
-workflow runs and not about what the task is for — and a prompt describing it
-would be a second copy of the wiring, going stale the moment a connection moved.
+**A settled interactive pass waits; it does not complete the conversation.** A
+successful pass in a workflow with an open input port reports
+`waiting_for_input`, keeping the workflow view and its retained node runtimes
+available for the next message. `completed` is reserved for a successful
+workflow that has no open input port.
+
+**A task receives stable rules once and new work per turn.** The system prompt
+states the delivery invariant: the Emit tool is the only way to communicate
+beyond the node, ordinary assistant text is not delivered, and missing
+information calls for a focused question rather than invention. It lists each
+input and output port, identifies external communication ports, and gives the
+exact Emit parameters: `port` and `content`. It also forbids probing invented
+port names and emitting waiting placeholders. The structured Emit definition is
+the authoritative port list. Each turn adds only newly arrived work. A single
+short message on an interactive node's external `input` port is passed through
+verbatim; internal, multiple, or shortened deliveries include only the metadata
+needed to distinguish them and a Read path when a preview is shortened.
+Topology and lifecycle rules are not repeated in user-role context.
+
+**An external Emit completes the turn.** Once a successful Emit call targets an
+external output port, the agent loop records its tool result and stops without
+asking the model for another completion. This prevents a response from being
+followed by duplicate messages or a waiting placeholder. Emits to internal
+ports remain ordinary tool calls, so a node can continue working in that turn.
 
 **What the node emits is the answer.** A tool call is a step; the Emit is the
 reply. `Dispatcher` sends what the node put on a communication port after the
@@ -1415,9 +1428,10 @@ fire again before its consumer does, so a message left in the producer's outbox
 would be erased by the producer itself — the supervisor copies the payload out at
 produce time and parks it under `queue/<node>/<port>/`, which no sandbox can see.
 
-**Every firing is its own session**, with its own id, token and grant, registered
-before the sandbox starts and revoked after it stops — the ordering a single
-session already kept (§3.5), now kept several times over.
+**Each reached node owns one session for the workflow.** Its id, token and grant
+are registered before its first firing and revoked when the workflow ends. The
+same live runtime receives later firings, while distinct nodes retain distinct
+sessions and grants.
 
 **A failed node stops firing; nothing is skipped.** What made it fail is still
 true, so it is not offered again and a second firing would be the same failure at

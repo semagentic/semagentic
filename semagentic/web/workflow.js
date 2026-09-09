@@ -424,7 +424,7 @@ function removeTask(node) {
 // port. The supervisor adds them from the same flag; they are here so the
 // editor can draw them.
 const COMM_IN = "input";
-const COMM_OUT = "result";
+const COMM_OUT = "output";
 
 /** The input ports of `task`: one per distinct label arriving at it.
  *
@@ -2038,7 +2038,7 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
     '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
     "</select></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("repeat") + " Max turns per task</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
     'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +

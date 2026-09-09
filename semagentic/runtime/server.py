@@ -110,7 +110,10 @@ def serialize_agent_event(ev) -> dict:
 
 
 def build_system_prompt(
-    node_prompt: str, tool_names: List[str], global_prompt: str = ""
+    node_prompt: str,
+    tool_names: List[str],
+    global_prompt: str = "",
+    node_spec: Optional[NodeSpec] = None,
 ) -> str:
     """A node's system prompt: global context, its own objective, plus context about this run.
 
@@ -156,7 +159,52 @@ def build_system_prompt(
     if tool_names:
         parts.append("# Available tools\n\n" + ", ".join(tool_names))
 
+    if node_spec is not None and node_spec.outputs:
+        parts.append(_node_communication(node_spec))
+
     return "\n\n---\n\n".join(parts)
+
+
+def _node_communication(spec: NodeSpec) -> str:
+    """The stable port contract a node needs before its first turn."""
+    open_inputs = {port.name for port in spec.open_inputs()}
+    open_outputs = {port.name for port in spec.open_outputs()}
+    lines = [
+        "# Node communication",
+        "",
+        "Use the Emit tool for every message that must leave this node; ordinary assistant text "
+        "is not delivered.",
+        "",
+        "Input ports receive messages:",
+    ]
+    for port in spec.inputs:
+        where = "from outside this workflow" if port.name in open_inputs else "from another node"
+        lines.append(f"- `{port.name}`: {where}")
+
+    lines.extend(["", "Output ports are the only valid `port` values for the Emit tool:"])
+    for port in spec.outputs:
+        if port.name in open_outputs:
+            where = "sends a message outside this workflow"
+        elif port.returns:
+            where = "sends work to another node; a response returns on " + ", ".join(
+                f"`{name}`" for name in port.returns
+            )
+        else:
+            where = "sends work to another node"
+        lines.append(f"- `{port.name}`: {where}")
+
+    lines.extend(
+        [
+            "",
+            "Call the Emit tool with `port` and `content`; `content` is the complete message. "
+            "Never invent or probe port names. Do not emit a waiting or status placeholder; "
+            "when waiting for another message, end the turn without another tool call.",
+            "When the objective is ambiguous or information needed to proceed is missing, ask "
+            "one focused question on an external output port when one is available. Do not invent "
+            "missing facts or silently change this node's role.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 class RuntimeServer:
@@ -204,6 +252,7 @@ class RuntimeServer:
                 self.spec.prompt,
                 self.registry.names() + self.gateway_catalog.names(),
                 read_global_prompt(cfg.working_dir),
+                node_spec=self.spec,
             )
             agent = Agent.build(
                 cfg,
@@ -214,10 +263,8 @@ class RuntimeServer:
                 approver=approver,
             )
         self.node = build_node(self.spec, mailbox, agent)
-        # What this node said earlier in the same conversation. A firing is its
-        # own process with its own session, so without this every one of them
-        # would start cold — and a node asked to do anything across more than
-        # one turn could not, however its prompt was written.
+        # Restore the conversation when a node runtime is starting after a
+        # workflow restart or later resource-driven resurrection.
         self.node.remember(read_memory(cfg.working_dir))
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:

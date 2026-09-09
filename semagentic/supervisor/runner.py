@@ -31,9 +31,10 @@ gets its own copy, so nothing a consumer does can affect what its siblings read.
 This process is the only one that touches both workspaces; the two sandboxes
 never address each other (architecture §1.5, §1.6 rule 4).
 
-**Every firing is its own session.** Its own id, its own token, its own grant at
-the gateway, registered before the sandbox starts and revoked after it stops.
-That is what makes the gateway able to tell one node's calls from another's.
+**A node owns one session for the run.** Its id, token and gateway grant are
+registered before its first firing and revoked after the graph run ends. A node
+can therefore receive follow-up work without rebuilding its runtime or losing
+its in-memory conversation.
 
 **A failed node stops firing; nothing is skipped.** What made it fail is still
 true, so it is not offered again. Its consumers are not marked anything: they
@@ -142,6 +143,16 @@ class NodeOutcome:
         }
 
 
+@dataclass
+class NodeRuntime:
+    """A live node backend and the grants that make that backend usable."""
+
+    backend: SandboxBackend
+    session_id: str
+    proxy_token: str
+    network: Optional[str]
+
+
 class GraphRunner:
     """One run of one graph."""
 
@@ -176,11 +187,16 @@ class GraphRunner:
         # the outboxes at the end: a node fires more than once in a pass and its
         # outbox holds only the last firing, so the end is too late to look.
         self.produced_outputs: List[dict] = []
+        # Backends are retained by node, not firing. One node has one workspace
+        # and one conversation, so concurrent firings of it are already ruled
+        # out by ``_ready``.
+        self.runtimes: Dict[str, NodeRuntime] = {}
 
     # -- the run -----------------------------------------------------------
 
     def run(self, rid: int, seeds: Dict[str, List[str]]) -> dict:
         """Run every node the graph can reach, and return what came out."""
+        self._begin_pass()
         # The run's own arguments first. A mistyped endpoint here is the user's
         # command being wrong rather than their graph, and checking the graph
         # first would report a missing input instead of the typo that caused it.
@@ -224,6 +240,17 @@ class GraphRunner:
         }
         self.send("", {"type": "pass_complete", "result": result})
         return result
+
+    def close(self, rid: int) -> None:
+        """Release the node runtimes retained for this workflow."""
+        self._stop_runtimes(rid)
+
+    def _begin_pass(self) -> None:
+        """Reset per-pass bookkeeping without discarding retained runtimes."""
+        self.outcomes = {}
+        self.failed = set()
+        self.fired_once = set()
+        self.produced_outputs = []
 
     def _check_seeds(self, seeds: Dict[str, List[str]]) -> None:
         """Every input a pass supplies has to be an open input of some node.
@@ -430,16 +457,21 @@ class GraphRunner:
         return self._run_node(rid, spec)
 
     def _run_node(self, rid: int, spec: NodeSpec) -> Dict[str, List[Envelope]]:
-        """Start a sandbox for one node, run its turn, and harvest what it made.
-
-        Registration before the sandbox and revocation after it, in that order:
-        a runtime whose first tool call reaches a gateway that has never heard
-        of its session gets a correct refusal, which presents as a permissions
-        bug (architecture §3.5).
-        """
+        """Run one turn in this node's retained sandbox and harvest its output."""
         workspace = node_workspace(spec.name)
         mailbox = Mailbox(workspace, spec.name)
 
+        runtime = self.runtimes.get(spec.name)
+        if runtime is None:
+            runtime = self._start_runtime(rid, spec, workspace)
+            self.runtimes[spec.name] = runtime
+            self.send(spec.name, {"type": "agent_started"})
+        for event in runtime.backend.run_turn(rid, ""):
+            self.send(spec.name, event)
+
+        return mailbox.harvest(spec.output_names())
+
+    def _start_runtime(self, rid: int, spec: NodeSpec, workspace: Path) -> NodeRuntime:
         cfg = self.config_for(spec)
         remember_model(cfg.model)
         cfg.working_dir = str(workspace)
@@ -448,60 +480,43 @@ class GraphRunner:
 
         session_id = mint_session_id()
         token = mint_session_token()
-        # A second credential, for the other enforcer. One per boundary, so a
-        # sandbox reading its own proxy address out of the environment learns
-        # nothing it could spend on the gateway.
         proxy_token = mint_session_token()
         backend = self.backend_factory()
-
-        # The gateway makes this session's outbound requests through the proxy
-        # as this session, using the host-published address.
         gateway_proxy = (
-            self.proxy.gateway_proxy_url(session_id, proxy_token)
-            if self.proxy is not None
-            else ""
+            self.proxy.gateway_proxy_url(session_id, proxy_token) if self.proxy is not None else ""
         )
         self.gateway.register_session(session_id, token, rid, proxy=gateway_proxy)
         network = None
         try:
             if self.proxy is not None:
-                # Before the sandbox, and in this order for the reason above:
-                # a runtime whose first request reaches a proxy that has never
-                # heard of it gets a refusal that reads like a network fault.
                 self.proxy.register_session(session_id, proxy_token, node=spec.name)
-                # Allocate a session network for the containerized runtime.
                 network = self.proxy.network_for(session_id)
             host, port = self.gateway.get_endpoint(rid)
-            proxy_url = (
-                self.proxy.proxy_url(session_id, proxy_token)
-                if self.proxy is not None
-                else ""
-            )
+            proxy_url = self.proxy.proxy_url(session_id, proxy_token) if self.proxy is not None else ""
             endpoint = GatewayEndpoint(
                 host, port, session_id, token, proxy=proxy_url, tunnel=network is not None
             )
             approver = self.approver(spec.name) if self.approver else None
             backend.start_session(cfg, approver, endpoint, rid, network)
-            self.send(spec.name, {"type": "agent_started"})
-            for event in backend.run_turn(rid, ""):
-                self.send(spec.name, event)
-        finally:
-            try:
-                backend.stop_session(rid)
-            except EigenError:
-                # Teardown is best-effort and must never mask what actually went
-                # wrong with the node.
-                pass
-            # Revoked after the sandbox has stopped calling, but unconditionally:
-            # a backend that failed to stop must not keep a usable grant.
+        except EigenError:
             self.gateway.end_session(session_id, rid)
             if self.proxy is not None:
                 self.proxy.end_session(session_id)
-                # After the grant, because the network is what the sandbox would
-                # have been reaching the proxy over.
                 self.proxy.release_network(session_id)
+            raise
+        return NodeRuntime(backend, session_id, proxy_token, network)
 
-        return mailbox.harvest(spec.output_names())
+    def _stop_runtimes(self, rid: int) -> None:
+        for runtime in self.runtimes.values():
+            try:
+                runtime.backend.stop_session(rid)
+            except EigenError:
+                pass
+            self.gateway.end_session(runtime.session_id, rid)
+            if self.proxy is not None:
+                self.proxy.end_session(runtime.session_id)
+                self.proxy.release_network(runtime.session_id)
+        self.runtimes.clear()
 
     # -- the outcome -------------------------------------------------------
 

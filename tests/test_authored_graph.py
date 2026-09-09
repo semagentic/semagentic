@@ -96,7 +96,7 @@ def test_the_communication_ports_survive_the_round_trip():
 
     spec = load_workflow(graph_file()).nodes["drafter"]
     assert spec.input_names() == ["input"]
-    assert spec.output_names() == ["result"]
+    assert spec.output_names() == ["output"]
 
 
 def test_saving_the_same_node_again_replaces_it():
@@ -549,7 +549,7 @@ def test_a_client_authors_the_graph_over_the_seam():
         assert checked["problems"] == []
         # The workflow's result is the front door's, because only an
         # interactive task has a port onto the outside at all.
-        assert checked["outputs"] == ["drafter:result"]
+        assert checked["outputs"] == ["drafter:output"]
 
         client.send_json({"rid": 4, "method": "shutdown", "params": {}})
         assert client.read_json()["result"] == {"bye": True}

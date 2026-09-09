@@ -43,7 +43,10 @@ from semagentic.runtime.providers import (  # noqa: E402
 )
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
+from semagentic.runtime.tools.emit import EmitTool  # noqa: E402
 from semagentic.runtime.types import Message, Role, ToolResult, ToolResultContent  # noqa: E402
+from semagentic.graph.mailbox import Mailbox  # noqa: E402
+from semagentic.graph.spec import NodeSpec, Port  # noqa: E402
 
 
 class ScriptedProvider(Provider):
@@ -187,6 +190,37 @@ def test_denied_mutation_is_reported_to_model():
         assert tool_results[0].is_error
         assert "denied" in tool_results[0].output.lower()
         assert not (Path(d) / "x.txt").exists()
+        assert done[0].stop_reason == "end_turn"
+
+
+def test_external_emit_ends_the_turn_without_a_follow_up_completion():
+    with tempfile.TemporaryDirectory() as d:
+        WorkspacePath.set_root(d)
+        spec = NodeSpec(
+            name="operator",
+            can_interact=True,
+            outputs=(Port("triage"), Port("output")),
+        )
+        registry = ToolRegistry.default()
+        registry.register(EmitTool(spec, Mailbox(Path(d), "operator")))
+        turns = [[
+            MessageStart(model="fake"),
+            ToolUseStart(id="emit-1", name="Emit"),
+            ToolUseDelta(partial_json='{"port": "output", "content": "Hello"}'),
+            ContentBlockStop(),
+            MessageStop(stop_reason="tool_use", usage=Usage()),
+        ]]
+        agent = Agent(
+            provider=ScriptedProvider(turns),
+            registry=registry,
+            system="test",
+            model="fake",
+            permissions="auto",
+        )
+
+        _, tool_results, done = _collect(agent, "hey")
+
+        assert [result.name for result in tool_results] == ["Emit"]
         assert done[0].stop_reason == "end_turn"
 
 

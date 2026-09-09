@@ -264,7 +264,7 @@ class Dispatcher:
             self._workflow_run_id = None
             self._workflow_status = "idle"
             self._workflow_transcript = []
-        self.session.forget()
+        self.session.end_workflow(self._last_rid or 0)
 
     @staticmethod
     def _dated(payload: dict) -> dict:
@@ -754,11 +754,12 @@ class Dispatcher:
                     pass
                 else:
                     outcomes = result.get("nodes") or []
-                    self._workflow_status = (
-                        "completed"
-                        if all(outcome.get("status") == "ok" for outcome in outcomes)
-                        else "failed"
-                    )
+                    if not all(outcome.get("status") == "ok" for outcome in outcomes):
+                        self._workflow_status = "failed"
+                    elif self.session.workflow_open_inputs():
+                        self._workflow_status = "waiting_for_input"
+                    else:
+                        self._workflow_status = "completed"
                 self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- one node's session -------------------------------------------
