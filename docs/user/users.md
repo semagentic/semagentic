@@ -187,7 +187,11 @@ starts one by running a graph of a single node, which is what its chat is.
 command you type: it schedules every node in the graph, streams what each one
 does, and returns what came out. **Run workflow** in the editor saves the
 authored graph and starts that run; its transcript labels each task as work
-transitions through the graph.
+transitions through the graph. A workflow whose input is **Prompt** starts from
+what you type in that transcript's prompt box, and that prompt goes to the one
+task nothing else feeds. Every other task has to be reachable from it: a second
+task with nothing wired into it has no input to run on, and the run is refused
+naming it.
 
 ## The graph
 
@@ -225,15 +229,20 @@ defaults:
   max_tokens: 8192
 settings:
   max_parallel: 4
+  max_firings: 64
   egress_allowlist: []
 nodes:
+- name: operator
+  kind: agent
+  description: the workflow's way in and out
+  can_interact: true
+  config:
+    model: claude-opus-5
+  prompt: |-
+    You take the request, hand the work to the researcher, and report back.
 - name: researcher
   kind: agent
   description: drafts the section
-  inputs: [brief]
-  outputs:
-  - name: draft
-    description: the section text
   config:
     model: claude-opus-5
     permissions: auto
@@ -242,8 +251,12 @@ nodes:
     Work only from what arrives on your inputs.
 
 edges:
-- from: researcher:draft
-  to: critic:draft
+- name: brief
+  from: operator
+  to: researcher
+- name: draft
+  from: researcher
+  to: operator
 ```
 
 `format` identifies the document type and `version` is mandatory. A future
@@ -252,21 +265,51 @@ at. `defaults` applies before each node's `config`; settings such as
 `max_parallel` apply to the workflow. Prompts use YAML block scalars so prose
 stays readable and multiline.
 
+| Setting | Meaning |
+| --- | --- |
+| `max_parallel` | How many tasks may run at once. Default 4. |
+| `max_firings` | How many times one task may fire in a pass. Default 64. A pass normally ends because nothing can fire; this stops a feedback loop whose condition is never met. |
+| `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
+| `egress_allowlist` | Host patterns this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. Empty narrows nothing. |
+
 The remaining node fields are:
 
 | Key | Meaning |
 | --- | --- |
 | `kind` | `agent` (default) or `function`. |
 | `description` | What this node is for. |
-| `inputs` | Input ports. `brief` or `{name: brief, required: false}`. |
-| `outputs` | Output ports. Same two forms. |
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
-| `can_interact` | Whether a user may be handed off to this node. Default `true`. |
-| `context_sharing` | `none` (default), `summary` or `full`. |
+| `can_interact` | Whether this node is the workflow's way in and out. Default `false`. Turning it on gives it an `input` port and an `output` port. |
 | `prompt` | The complete prompt for an agent node. Function nodes need none. |
 
-Edges use `node:port` endpoints. Two edges out of one output port is fan-out.
+You do not declare a node's other ports. **An edge carries a name, and that name
+is the port at both of its ends** — so a node's ports are the names of the edges
+that reach it. Two edges leaving one node under the same name are one output
+port, and the message is copied to every destination: that is fan-out. Two edges
+arriving under *different* names are two input ports, and the node waits for
+both. Two edges arriving under the *same* name are one port fed from two places,
+and whichever arrives first fires the node — which is also how feedback closes a
+loop without adding a port the first pass would wait on forever.
+
+**A workflow's interface is its interactive nodes, and nothing else.** You never
+declare a port. Every port that is not an edge is one of the two `can_interact`
+opens: `input`, where everything from outside arrives, and `output`, which is
+what leaves. A worker node has neither, so its answer has nowhere to go but back
+into the workflow — which is what makes "what reaches the outside" a question
+with one answer instead of a rule about which dangling port counts.
+
+**Every workflow needs at least one interactive node**, and one without any is
+refused: nothing can reach it, and nothing it produces can leave. A graph like
+that still fires — it would just run and tell nobody anything, which is why it is
+reported rather than left to be discovered. In the editor the first task you add
+is interactive for this reason; tasks after it are workers until you say
+otherwise.
+
+Those two ports are deliberately not called chat ports. What arrives on `input`
+may be somebody typing, a schedule firing, or a message from another system; a
+chat is the channel bound to them today. The node cannot tell which, and does not
+need to.
 
 ```yaml
 edges:
@@ -324,6 +367,7 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `nodes` | The names in play. Omit it and every spec in `nodes/` is used, which is how a spec is kept on disk without being in the graph. |
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
+| `max_firings` | How many times one node may fire in a pass. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
 ### nodes/&lt;name&gt;.json
@@ -332,12 +376,9 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | --- | --- |
 | `kind` | `agent` (default) or `function`. |
 | `description` | What this node is for. |
-| `inputs` | Input ports. `"brief"` or `{"name": "brief", "required": false}`. |
-| `outputs` | Output ports. Same two forms. |
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
-| `can_interact` | Whether a user may be handed off to this node. Default `true`; set it `false` for a node that only ever works in the background. |
-| `context_sharing` | How much of where a handoff came from arrives with it: `none` (default), `summary` or `full`. |
+| `can_interact` | Whether this node is the workflow's way in and out. Default `false`; turning it on gives it an `input` port and an `output` port. |
 
 An **agent node** runs the agent loop and produces its outputs with the `Emit`
 tool. Its prompt is required: a node's prompt is the whole of its instruction,
@@ -560,14 +601,20 @@ its own prompt, its own model, its own workspace. **Add task** makes one and
 puts the cursor in its title with the placeholder selected, so the next thing
 you type is what the task is called. Beside the title is the node name — the
 task's name in lowercase with dashes — and that name is the node's identity: it
-names `nodes/<name>.json`, `prompts/<name>.md`, the workspace folder and both
-ends of every edge.
+names the task's entry in `workflow.yaml`, its workspace folder under
+`mount/`, and both ends of every edge.
 
-It follows the task's name until the first save, and stops after. Before the
-save nothing answers to it, so a task renamed to **Chat** becomes the node
-`chat`; once the files exist, renaming the task changes only what you read,
-because the page has no way to delete the files the old name was given. Tasks
-that depend on a renamed one are rewired as it is renamed.
+It follows the task's name, before and after the first save: renaming a task to
+**Chat** makes it the node `chat`, and once the task has been saved the rename
+moves its entry in `workflow.yaml` and its `mount/` folder with it, so the state
+the task kept from its last run is still its own. Tasks that depend on a renamed
+one are rewired as it is renamed.
+
+A rename is refused, with the old name left in place, if another task is already
+called that, or if a folder under `mount/` is. Deleting a task leaves its
+workspace behind on purpose, so that second case is usually the leftovers of a
+task you deleted — delete or move `~/.semagentic/mount/<name>/` yourself and the
+rename goes through.
 
 Each task has these tabs:
 
@@ -639,30 +686,67 @@ sends the history as it stands and leaves the outcome to the provider.
 those, which is `allowed_tools` in the node's spec. **Depends on** is authored by
 picking a task from the `+` menu and cleared by clicking a tag.
 
-**Handoff policy** is what happens when a task hands the user on to another one.
-**Accept handoffs** is `can_interact` in the node's spec: leave it on for a task
-a user may end up talking to, and turn it off for one that only ever works in
-the background — a handoff naming it is refused rather than carried out, and the
-session stays where it is. **Context sharing** is `context_sharing`, and says how
-much of where a handoff came from arrives with it: `None` starts the task on the
-work alone, `Summary` adds an account of the conversation so far, and `Full`
-carries the whole transcript. It is the *receiving* task's setting, because what
-a task may be told is that task's to say.
+**Interactive** is `can_interact` in the node's spec, and it makes this task the
+workflow's front door. Turning it on opens two ports — `input`, where everything
+from outside arrives, and `output`, which is what leaves. Only an interactive
+task holds a conversation. Every other task works from its wiring: it is handed
+messages on its input ports, does what its prompt says, and emits. Typing at a
+non-interactive task in the Test tab is not a chat — it delivers one message on
+the port its upstream would have used, so you can see what the task makes of it.
 
-Naming a dependency is the whole of wiring two tasks together. The upstream task
-gets an output port — `out`, unless it already has one — the downstream gets an
-input port named after the upstream, and the edge between them is what
-`graph.json` records. Both appear under **Inputs** and **Outputs** on the Agent
-tab. A graph authored by hand keeps its own port names: they are read back with
-the graph and written out again unchanged.
+**A task remembers the conversation.** It carries what it has said from one turn
+to the next, so a prompt can describe a procedure that takes several — *ask for
+the details, wait for them, then file it, then answer* — and the task can
+actually carry it out. The memory lasts until the conversation ends: **End this
+chat**, and nothing shorter. Closing the tab does not end it, so a reload picks
+up where you left off. Every task forgets at that moment, not only the
+interactive one.
+
+Each task is also told, every turn, that it will run again whenever a message
+reaches one of its ports, and which of its output ports come back to it. So a
+task can hand work to another and wait for the answer, rather than guessing at
+one because the turn it is in looks like its only chance. You do not have to
+describe any of that in a prompt — it comes from the connections you drew.
+
+A task's answer leaves it through the `Emit` tool, on whichever port you name.
+The workflow's own output is what its interactive task puts on `output`,
+and a task without one is not asked to produce at all.
+
+Adding a dependency is two steps: name the task it depends on, then name the
+connection. **That second name is the port at both ends**, which is why you are
+asked for it rather than having one derived silently — give two connections the
+same name and they become one port fed from both places, give them different
+names and the task waits for both. A suggestion is filled in so the ordinary case
+is a click and Enter.
+
+The ports themselves are never authored. They appear under **Inputs** and
+**Outputs** on the Agent tab, each marked `wired` or `open`, and they are read
+off the connections every time the page draws them — so renaming a connection
+renames the port, and dropping the last connection wearing a name takes the port
+with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, the permission mode every
-session starts with (`ask`, `auto` or `plan`, the same three as
-`--permissions`), and the egress allowlist. Which model and provider a session
-is actually running is on the chat itself, where it applies. **Run history** is
-there too. **Run workflow** shows the unified task transcript; a task can still
-be tested on its own from its Test tab.
+**Settings** has the workflow's name, input channel, **Max turns per task**, the
+permission mode every session starts with (`ask`, `auto` or `plan`, the same
+three as `--permissions`), and the egress allowlist. Max turns per task is
+`max_firings`: how many times one task may run in a single pass. A pass normally
+ends because nothing is left to do; this is the stop for a feedback loop whose
+condition is never met, so a reviewer that never approves costs a bounded number
+of turns rather than an unbounded one. Which model and provider a session is
+actually running is on the chat itself, where it applies.
+
+**Run history** is there too. Selecting a past run shows its transcript, and the
+copy button in the corner puts the whole exchange on the clipboard — what was
+asked and what each task answered, without the tool calls in between. **Run
+workflow** shows the unified task transcript; the prompt box there can be
+dragged taller, and a task can still be tested on its own from its Test tab.
+
+Both views have a **conversation** toggle in the corner. On, the screen shows
+only what was asked and what a task put on a communication port — the exchange a
+caller would see. Off, it shows everything the run did: every tool call, every
+`Emit` and how many bytes it wrote, and each task thinking aloud. It hides
+nothing from the record, so a run copied while the toggle is on is still the
+whole run, and turning it back off brings the working back as it was.
 
 The **System** section below it holds what is not this workflow's: **Settings**
 has the global prompt, the history policy, the egress proxy URL, where the log

@@ -38,6 +38,7 @@ from ..graph.envelope import TEXT, Envelope
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
 from .agent import Agent, AgentEvent, ToolCallEvent, ToolResultEvent, TurnDone
+from .types import Message
 from .errors import GraphError
 from .providers import Usage
 from .workspace_path import WorkspacePath
@@ -76,6 +77,17 @@ class Node(ABC):
     def clear_history(self) -> None:
         return None
 
+    def memory(self) -> List[dict]:
+        """What this node has said so far, in a form that survives a restart.
+
+        A workflow normally retains a node's runtime between firings, but this
+        is written after every turn so the conversation survives a restart.
+        """
+        return []
+
+    def remember(self, messages: List[dict]) -> None:
+        return None
+
     def apply_config(self, cfg) -> None:
         return None
 
@@ -84,14 +96,6 @@ class Node(ABC):
     def inputs(self) -> Dict[str, List[Envelope]]:
         return self.mailbox.inbox_all(self.spec.input_names())
 
-    def _check_required_inputs(self) -> None:
-        waiting = self.inputs()
-        missing = [p.name for p in self.spec.required_inputs() if not waiting.get(p.name)]
-        if missing:
-            raise GraphError(
-                f"node '{self.spec.name}' cannot run: nothing arrived on its required "
-                f"input port(s): {', '.join(missing)}"
-            )
 
 
 class AgentNode(Node):
@@ -108,7 +112,6 @@ class AgentNode(Node):
         self.agent = agent
 
     def run(self, rid: int, prompt: str) -> Iterator[AgentEvent]:
-        self._check_required_inputs()
         yield from self.agent.run(rid, self._turn(prompt))
 
     def _turn(self, prompt: str) -> str:
@@ -118,39 +121,42 @@ class AgentNode(Node):
             parts.append(briefing)
         if prompt.strip():
             parts.append(prompt.strip())
-        elif self.spec.outputs:
-            parts.append(
-                "Do the work this node is for, then produce your result with the Emit tool."
-            )
         return "\n\n".join(parts)
 
     def _briefing(self) -> str:
-        """What arrived, where it is, and where this node's answer is expected."""
-        sections = []
-        waiting = self.inputs()
-        if any(waiting.values()):
-            lines = ["# Inputs"]
-            for port, envelopes in waiting.items():
-                if not envelopes:
-                    continue
-                lines.append(f"\n## {port} ({len(envelopes)})")
-                for envelope in envelopes:
-                    lines.append(
-                        f"\nFrom {envelope.node}:{envelope.port} · {envelope.content_type} · "
-                        f"inbox/{port}/{envelope.basename()}.json"
-                    )
-                    lines.append(self.mailbox.text_of(envelope, port)[:_PREVIEW])
-            sections.append("\n".join(lines))
+        """What arrived and where its complete content is available.
 
-        if self.spec.outputs:
-            ports = ", ".join(
-                f"{p.name}" + (f" — {p.description}" if p.description else "")
-                for p in self.spec.outputs
+        A message from outside the workflow is said to be from outside it. Only
+        an interactive node ever gets one, and it is the difference between
+        something asked of the whole workflow and a work item from another
+        agent — the same words call for a different answer depending on which
+        they are.
+        """
+        outward_in = {p.name for p in self.spec.open_inputs()}
+        waiting = self.inputs()
+        received = [(port, envelope) for port, envelopes in waiting.items() for envelope in envelopes]
+        if len(received) == 1:
+            port, envelope = received[0]
+            text = self.mailbox.text_of(envelope, port)
+            if port in outward_in and len(text) <= _PREVIEW:
+                return text
+
+        lines = ["# Inputs"]
+        for port, envelope in received:
+            text = self.mailbox.text_of(envelope, port)
+            preview = text[:_PREVIEW]
+            lines.extend(
+                [
+                    f"\n## {port} — from {envelope.node}:{envelope.port}",
+                    preview,
+                ]
             )
-            sections.append(
-                "# Outputs\n\nProduce your result with the Emit tool on: " + ports
-            )
-        return "\n\n".join(sections)
+            if len(text) > _PREVIEW:
+                lines.append(
+                    f"\nThe complete message is available through the Read tool at "
+                    f"inbox/{port}/{envelope.basename()}.json."
+                )
+        return "\n".join(lines) if received else ""
 
     # -- what a session reports --------------------------------------------
 
@@ -162,6 +168,25 @@ class AgentNode(Node):
 
     def clear_history(self) -> None:
         self.agent.history.clear()
+
+    def memory(self) -> List[dict]:
+        return [message.to_wire() for message in self.agent.history]
+
+    def remember(self, messages: List[dict]) -> None:
+        """Put a conversation back in front of the agent before it runs.
+
+        Whatever cannot be read back is dropped rather than failing the firing.
+        A node that has lost part of its history can still work on what is in
+        its inbox, and refusing to start would turn a lossy record into a
+        conversation that cannot continue at all.
+        """
+        history = []
+        for message in messages or []:
+            try:
+                history.append(Message.from_wire(message))
+            except (KeyError, TypeError, ValueError):
+                continue
+        self.agent.history = history
 
     def apply_config(self, cfg) -> None:
         self.agent.model = cfg.model
@@ -197,7 +222,6 @@ class FunctionNode(Node):
     """
 
     def run(self, rid: int, prompt: str) -> Iterator[AgentEvent]:
-        self._check_required_inputs()
         call_id = _event_id()
         payload = self._payload()
         yield ToolCallEvent(

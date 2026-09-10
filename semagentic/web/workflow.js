@@ -38,6 +38,10 @@ const USED_SECTION = "Recent";
 // this section is the shortcut to the last few and not a history to read.
 const RECENT_SHOWN = 3;
 
+// How many times one task may fire in a pass. `WorkflowSettings.max_firings`'s
+// own default, repeated here because a new workflow has to show a number.
+const DEFAULT_MAX_FIRINGS = 64;
+
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
 const DEFAULT_MODEL = "gpt-5.6-luna";
@@ -198,6 +202,11 @@ const workflow = {
   // through a load and a save rather than authored here yet — dropping it
   // would answer a question this page never asked.
   maxParallel: 4,
+  // How many times one task may fire in a pass. A pass normally ends because
+  // nothing can fire; this is the stop for a feedback loop whose condition is
+  // never met, so that a reviewer who never approves costs a bounded number of
+  // turns rather than an unbounded one.
+  maxFirings: DEFAULT_MAX_FIRINGS,
   // Whether `load_graph` has answered. Saving writes the graph it is given, so
   // a page that never learned what was on disk must not offer to replace it:
   // this is what the Save button is held to.
@@ -221,7 +230,17 @@ const view = {
   panel: "task",     // "task" | "settings" | "system" | "history" | "status"
   taskId: null,      // which task, when panel is "task"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
+  graphZoom: 1,      // how far the graph tab is zoomed in, 1 being life size
+  // Whether the run view is showing only the conversation. A view setting, not
+  // a workflow one: it changes what is on screen and nothing about the run.
+  cleanChat: false,
 };
+
+// What the graph may be zoomed to, and by how much a press or a wheel notch
+// moves it. Multiplicative, so a step out undoes a step in exactly.
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 4;
+const ZOOM_STEP = 1.15;
 
 let nextTaskNumber = 1;
 
@@ -244,9 +263,8 @@ function lookOf(node) {
 /** A node name from a display name: what `graph.spec.valid_node_name` allows.
  *
  * Lowercase, digits, `-` and `_`, starting with a letter or digit. A node's
- * name is its identity — it names the spec file, the prompt file and the
- * workspace folder — so it is minted once, when the task is made, and a later
- * rename of the display name leaves it alone.
+ * name is its identity — it names the task's entry in the workflow document and
+ * its mount folder — so `renameTask` moves both when the display name changes.
  */
 function slugify(text, fallback) {
   const slug = String(text)
@@ -276,17 +294,16 @@ function addTask() {
       context: DEFAULT_CONTEXT,
       prompt: "",
       tools: [],
-      // Handoff policy: new tasks accept user handoffs by default
-      canInteract: true,
-      // New tasks default to no context sharing on handoff
-      contextSharing: "none",
+      // Whether this task is the workflow's way in and out. The first task in
+      // an empty workflow is, because a workflow without one has no interface
+      // at all and would be reported as broken the moment it was made; every
+      // task after it is a worker until somebody says otherwise.
+      canInteract: !workflow.tasks.some((other) => other.authored && other.agent.canInteract),
     },
-    inputs: [{ name: "prompt", required: true, desc: "" }],
-    outputs: [],
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
-    // renaming the task renames the node; after, the name is what the files are
-    // called and stops following.
+    // a rename is this page's alone; after, it is the supervisor that moves the
+    // workflow entry and the mount folder named for it.
     saved: false,
     // Whether this task is part of the graph being authored. Every node the
     // load brought back is, prompt and config included. What is not is a node
@@ -335,17 +352,18 @@ function taskNameIsUnique(task, displayName) {
   });
 }
 
-/** Rename a task, and its node with it while nothing on disk answers to that name.
+/** Rename a task, and the node it stands for with it.
  *
- * A node's name is its identity — it names its workflow entry, workspace folder
- * and both ends of every edge — so it is fixed
- * from the moment those exist. Before then it is fixed to nothing, and a task
- * called "Chat" whose files would be `task-1.json` is a rename the user cannot
- * see the effect of.
+ * A node's name is its identity — it names the task's entry in the workflow
+ * document, both ends of every edge into and out of it, and the mount folder
+ * holding whatever it kept between runs. So the display name and the node name
+ * move together, and a task already on disk is renamed by the supervisor, which
+ * is the only side that can move the folder.
  *
- * So the node name follows the display name until the first save, and stops
- * following it after. Renaming later would leave the files it was named for
- * behind, and this page has no verb to delete them.
+ * The supervisor goes first, and this page changes nothing until it has
+ * answered. A rename it refuses — a name already taken, a mount folder standing
+ * where this one is going — would otherwise leave the page holding edges that
+ * name a task no longer in it, and the next autosave would write that graph out.
  */
 async function renameTask(task, displayName) {
   const next = displayName.trim();
@@ -353,40 +371,24 @@ async function renameTask(task, displayName) {
 
   const from = task.node;
   const to = uniqueNodeName(slugify(next, from), from);
-  const before = { name: task.name, node: task.node };
+  if (to !== from && task.saved && task.authored && session.conn) {
+    await session.conn.request("rename_node", { from, to });
+  }
 
   task.name = next;
-  if (to === from) {
-    task.name = next;
-    return true;
-  }
+  if (to === from) return true;
 
   task.node = to;
   Object.assign(task, lookOf(to));
+  // Only the end that names the task moves. An edge's label is the author's
+  // word for what travels on it, not a copy of either task's name — renaming a
+  // task that a label happens to match would rename somebody else's port.
   for (const other of workflow.tasks) {
     for (const dep of other.deps) {
-      if (dep.node !== from) continue;
-      dep.node = to;
-      const port = other.inputs.find((p) => p.name === dep.to);
-      if (port && dep.to === from) {
-        port.name = to;
-        dep.to = to;
-      }
+      if (dep.node === from) dep.node = to;
     }
   }
   if (view.taskId === from) view.taskId = to;
-
-  if (task.saved && task.authored && session.conn) {
-    try {
-      await session.conn.request("rename_node", { from, to });
-      return true;
-    } catch (e) {
-      task.name = before.name;
-      task.node = before.node;
-      Object.assign(task, lookOf(before.node));
-      throw e;
-    }
-  }
 
   return true;
 }
@@ -413,53 +415,141 @@ function removeTask(node) {
   render();
 }
 
-/* -- dependencies, and the ports they travel on -------------------------- */
+/* -- dependencies, which are the ports ----------------------------------- */
 
-// The output port a task is given when a dependency needs one and it has none.
-// A task produces one thing unless somebody says otherwise, and that thing has
-// to be called something for an edge to name it.
-const DEFAULT_OUT_PORT = "out";
+// The two communication ports an interactive task has by being one. They are
+// where the workflow meets whatever is outside it, and the names are
+// channel-neutral on purpose: somebody typing is the channel bound to them
+// today, but a schedule firing or a message from another system is the same
+// port. The supervisor adds them from the same flag; they are here so the
+// editor can draw them.
+const COMM_IN = "input";
+const COMM_OUT = "output";
 
-/** Make `task` depend on `node`, and give the edge between them its ports.
+/** The input ports of `task`: one per distinct label arriving at it.
  *
- * A dependency in this page is a task naming another; an edge in the graph is
- * `node:port` to `node:port`. The ports are settled here, when the dependency
- * is made, rather than derived again at save time — because a graph loaded from
- * disk brings its own port names, and re-deriving them would rename somebody
- * else's edges into whatever this page would have called them.
- *
- * The upstream produces on its first output port, and this task receives on a
- * port named after it. One port per dependency is what keeps "depends on" a
- * single act: naming a task is the whole of it, and no port picker stands
- * between the user and an edge.
+ * Derived on every read rather than stored. A port is the label of the edges
+ * that carry it, so keeping a second copy on the task would be a copy to keep
+ * in step with the wiring it was already written in.
  */
-function addDep(task, node) {
-  if (task.node === node || task.deps.some((d) => d.node === node)) return;
-  const up = taskByNode(node);
-  if (!up) return;
-  if (!up.outputs.length) {
-    up.outputs.push({ name: DEFAULT_OUT_PORT, required: true, desc: "what this task produces" });
+function inputsOf(task) {
+  const ports = [];
+  const seen = new Set();
+  for (const dep of task.deps) {
+    if (seen.has(dep.label)) continue;
+    seen.add(dep.label);
+    ports.push({ name: dep.label, desc: "from " + (taskByNode(dep.node) || {}).name });
   }
-  if (!task.inputs.some((p) => p.name === node)) {
-    task.inputs.push({ name: node, required: true, desc: "from " + up.name });
+  for (const port of openInputsOf(task)) {
+    if (seen.has(port.name)) continue;
+    seen.add(port.name);
+    ports.push(port);
   }
-  task.deps.push({ node: node, from: up.outputs[0].name, to: node });
+  return ports;
 }
 
-/** Drop a dependency, and the input port it brought with it.
- *
- * The upstream's output port stays: other tasks may be reading it, and a port
- * a task produces on is a fact about that task rather than about who listens.
- */
-function removeDep(task, node) {
-  const dropped = task.deps.filter((d) => d.node === node);
-  task.deps = task.deps.filter((d) => d.node !== node);
-  for (const dep of dropped) {
-    task.inputs = task.inputs.filter((p) => p.name !== dep.to);
+/** The output ports of `task`: one per distinct label leaving it. */
+function outputsOf(task) {
+  const ports = [];
+  const seen = new Set();
+  for (const other of workflow.tasks) {
+    for (const dep of other.deps) {
+      if (dep.node !== task.node || seen.has(dep.label)) continue;
+      seen.add(dep.label);
+      ports.push({ name: dep.label, desc: "to " + other.name });
+    }
   }
+  for (const port of openOutputsOf(task)) {
+    if (seen.has(port.name)) continue;
+    seen.add(port.name);
+    ports.push(port);
+  }
+  return ports;
+}
+
+/** The open ports of `task`, which only an interactive task has.
+ *
+ * **A workflow's interface is its interactive tasks and nothing else.** Every
+ * other port is an edge, so it has a supplier inside the workflow and a consumer
+ * inside it. That is what makes "what reaches the outside" a question with one
+ * answer rather than a rule about which dangling port counts, and it is why
+ * there is nothing to declare here: a task opens onto the outside because
+ * somebody said it may be spoken to.
+ */
+function openInputsOf(task) {
+  return task.agent.canInteract
+    ? [{ name: COMM_IN, desc: "what arrives from outside this workflow" }]
+    : [];
+}
+
+function openOutputsOf(task) {
+  return task.agent.canInteract
+    ? [{ name: COMM_OUT, desc: "what leaves this workflow" }]
+    : [];
+}
+
+// The dependency being named, if one is. A dependency is two answers — which
+// task, then what the connection is called — and this holds the first while the
+// author gives the second. Named here rather than on the task because it is not
+// part of the workflow until both are in.
+let pendingDep = null;
+
+/** The port a typed message reaches a non-interactive task on.
+ *
+ * Its first input, which is the one its upstream feeds. A task with none has no
+ * way to be given anything, which is what the test panel says rather than
+ * offering a box that goes nowhere.
+ */
+function firstInputPort(task) {
+  const ports = inputsOf(task);
+  return ports.length ? ports[0].name : "";
+}
+
+/** A label for a new edge from `node` into `task`, unused at that end.
+ *
+ * The upstream's name, because that is what the message is: a label is a name
+ * for what arrives, and where it came from is the first thing anyone would call
+ * it. It is only a default — the author renames it in the picker, and the
+ * wiring does not care which they choose, only that two edges meaning one port
+ * end up spelled the same.
+ */
+function defaultEdgeLabel(task, node) {
+  const taken = new Set(inputsOf(task).map((p) => p.name));
+  if (!taken.has(node)) return node;
+  for (let n = 2; ; n += 1) {
+    if (!taken.has(node + "-" + n)) return node + "-" + n;
+  }
+}
+
+/** Make `task` depend on `node` under `label`, which is the port at both ends.
+ *
+ * Two dependencies given the same label are one port, and that is the whole of
+ * how the author says so: a join is two labels arriving, a shared queue is one
+ * label arriving twice, and a fan-out is one label leaving twice.
+ */
+function addDep(task, node, label) {
+  if (task.node === node) return;
+  const up = taskByNode(node);
+  if (!up) return;
+  const name = String(label || "").trim() || defaultEdgeLabel(task, node);
+  if (task.deps.some((d) => d.node === node && d.label === name)) return;
+  task.deps.push({ node: node, label: name });
+}
+
+/** Drop a dependency. The port goes with it, if it was the last edge wearing it.
+ *
+ * Nothing has to be taken away by hand: the ports are read off the wiring, so
+ * removing the wiring removes them.
+ */
+function removeDep(task, node, label) {
+  task.deps = task.deps.filter(
+    (d) => !(d.node === node && (label === undefined || d.label === label))
+  );
 }
 
 function selectTask(node) {
+  // A dependency half-named on one task is not one the next task is adding.
+  pendingDep = null;
   view.panel = "task";
   view.taskId = node;
   view.tab = "agent";
@@ -511,20 +601,11 @@ function nodeSpec(task) {
   // `allowed_tools` already gets — so it is left unset rather than sent empty.
   if (task.agent.tools.length) config.allowed_tools = task.agent.tools.slice();
 
-  const asPort = (port) => ({
-    name: String(port.name || ""),
-    required: port.required !== false,
-    description: String(port.desc || ""),
-  });
-
   return {
     kind: "agent",
     description: task.name,
-    inputs: task.inputs.map(asPort),
-    outputs: task.outputs.map(asPort),
     config: config,
-    can_interact: task.agent.canInteract !== false,
-    context_sharing: task.agent.contextSharing || "none",
+    can_interact: task.agent.canInteract === true,
   };
 }
 
@@ -545,7 +626,7 @@ function workflowIntoGraph() {
   for (const task of authored) {
     for (const dep of task.deps) {
       if (!authored.some((other) => other.node === dep.node)) continue;
-      edges.push({ from: dep.node + ":" + dep.from, to: task.node + ":" + dep.to });
+      edges.push({ name: dep.label, from: dep.node, to: task.node });
     }
   }
   return {
@@ -556,6 +637,7 @@ function workflowIntoGraph() {
     })),
     edges: edges,
     max_parallel: workflow.maxParallel,
+    max_firings: workflow.maxFirings,
     input: workflow.input,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
@@ -565,11 +647,6 @@ function workflowIntoGraph() {
 function taskFromNode(node) {
   const spec = node.spec || {};
   const config = spec.config || {};
-  const port = (p) => ({
-    name: p.name,
-    required: p.required !== false,
-    desc: p.description || "",
-  });
   return {
     node: node.name,
     name: spec.description || node.name,
@@ -592,13 +669,9 @@ function taskFromNode(node) {
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
       tools: (config.allowed_tools || []).slice(),
-      // Handoff policy: whether users can be handed off to this node
-      canInteract: spec.can_interact !== false,
-      // Context sharing policy: what context to include on handoff
-      contextSharing: spec.context_sharing || "none",
+      // Whether a counterpart may be bound to this task.
+      canInteract: spec.can_interact === true,
     },
-    inputs: (spec.inputs || []).map(port),
-    outputs: (spec.outputs || []).map(port),
     deps: [],
     saved: true,
     authored: true,
@@ -615,21 +688,14 @@ function taskFromNode(node) {
 function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
+  workflow.maxFirings = graph.max_firings || workflow.maxFirings;
   workflow.input = graph.input || workflow.input;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
-    const from = splitEndpoint(edge.from);
-    const to = splitEndpoint(edge.to);
-    const task = taskByNode(to.node);
-    if (!task || !taskByNode(from.node)) continue;
-    if (task.deps.some((d) => d.node === from.node && d.to === to.port)) continue;
-    task.deps.push({ node: from.node, from: from.port, to: to.port });
-  }
-  if (workflow.input === "Prompt") {
-    for (const task of workflow.tasks) {
-      if (task.inputs.length || task.deps.length) continue;
-      task.inputs.push({ name: "prompt", required: true, desc: "" });
-    }
+    const task = taskByNode(edge.to);
+    if (!task || !taskByNode(edge.from)) continue;
+    if (task.deps.some((d) => d.node === edge.from && d.label === edge.name)) continue;
+    task.deps.push({ node: edge.from, label: edge.name });
   }
   workflow.loaded = true;
   // A task added after a load must not be called what one of these is called.
@@ -651,14 +717,6 @@ function contextMode(value) {
   if (text === "auto") return "compaction";
   if (text === "off") return "default";
   return CONTEXT_MODES.some((mode) => mode.value === text) ? text : DEFAULT_CONTEXT;
-}
-
-/** `node:port`, split the way `graph.spec` writes it. */
-function splitEndpoint(text) {
-  const at = String(text || "").indexOf(":");
-  return at === -1
-    ? { node: String(text || ""), port: "" }
-    : { node: text.slice(0, at), port: text.slice(at + 1) };
 }
 
 /* -- drawing helpers ----------------------------------------------------- */
@@ -693,7 +751,12 @@ function taskBadge(task, size) {
 }
 
 function closeDropdown() {
-  document.getElementById("dropdownPortal").innerHTML = "";
+  // The portal is in the page shell rather than in any panel, so a panel that
+  // has been redrawn still finds it. Guarded because `openDropdown` calls this
+  // first: without the guard a missing portal throws there, and a button whose
+  // handler threw is one that did nothing for no stated reason.
+  const portal = document.getElementById("dropdownPortal");
+  if (portal) portal.innerHTML = "";
 }
 
 // The least room a menu is drawn in, for one anchored so low that the window
@@ -772,7 +835,9 @@ function openDropdown(anchor, choices, chosen, remove) {
     }
     menu.append(row);
   }
-  document.getElementById("dropdownPortal").append(menu);
+  const portal = document.getElementById("dropdownPortal");
+  if (!portal) return;
+  portal.append(menu);
   setTimeout(() => document.addEventListener("click", closeDropdown, { once: true }), 0);
 }
 
@@ -852,9 +917,15 @@ function renderSidebar() {
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
+    // What stops a run from being started: nothing to run, nowhere to run it,
+    // one already running, or the run panel already on screen — that panel
+    // starts its own runs from the prompt box, and this button beside it would
+    // be a second way to do the one thing. `workflowStatusOpen` is not among
+    // them. It keeps the Status row in the sidebar once a run has been opened,
+    // which outlives the run itself: a run that has ended, failed included, is
+    // one the user may fix and start again.
     runBtn.disabled = Boolean(
       !workflow.tasks.length ||
-      session.workflowStatusOpen ||
       session.workflowRunning ||
       view.panel === "run" ||
       view.panel === "status" ||
@@ -872,7 +943,62 @@ function renderSidebar() {
 
 /* -- the detail panel ---------------------------------------------------- */
 
+// The elements whose focus a redraw hands back. A button that loses the focus
+// loses nothing the user can see, and putting it back on `deleteTaskBtn` would
+// leave a destructive control armed for the next Return.
+const FOCUS_HELD = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+/** The field the user is in, and where in it, or null.
+ *
+ * Identified by id because the element itself does not survive the redraw:
+ * the panel is written as markup, so every control in it is replaced by a new
+ * one answering to the same id.
+ */
+function heldFocus() {
+  const node = document.activeElement;
+  if (!node || !node.id || !FOCUS_HELD.has(node.tagName)) return null;
+  const held = { id: node.id };
+  // Only a control with a text selection has one to put back. A checkbox and
+  // a `<select>` answer `undefined` here and are focused without it.
+  if (typeof node.selectionStart === "number") {
+    held.start = node.selectionStart;
+    held.end = node.selectionEnd;
+  }
+  return held;
+}
+
+/** Put the user back in the field `heldFocus` found them in. */
+function restoreFocus(held) {
+  if (!held) return;
+  // Something just drawn may have claimed the focus on purpose — the chat box
+  // does — and that is the later answer to where the user is.
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const node = document.getElementById(held.id);
+  if (!node || !FOCUS_HELD.has(node.tagName)) return;
+  node.focus();
+  if (held.start !== undefined && typeof node.selectionStart === "number") {
+    node.setSelectionRange(held.start, held.end);
+  }
+}
+
+/** Draw the panel for whatever the sidebar has selected, and keep the caret.
+ *
+ * The panel is written as markup, so a redraw replaces every control in it and
+ * the focus goes with them. That is invisible while the redraw is the click's
+ * own doing. It is not when a field commits as it is left: the click that
+ * leaves the field is the same click that focuses the next control, and the
+ * save's redraw lands a round trip later — by which time the caret is in an
+ * element the redraw is about to replace. So the focused box is taken before
+ * the panel goes and put back once the new one is there.
+ */
 function renderDetail() {
+  const held = heldFocus();
+  drawDetail();
+  restoreFocus(held);
+}
+
+/** The panel itself, one function per thing the sidebar can select. */
+function drawDetail() {
   const panel = document.getElementById("detailPanel");
   if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
   if (view.panel === "history-run") return renderWorkflowRun(panel, true);
@@ -952,7 +1078,7 @@ function renderDetail() {
   const tabs = [{ key: "agent", icon: "robot", label: "Agent" }];
   // The Code tab is a task's own files, so a task that produces none has no
   // tab rather than an empty one.
-  if (task.outputs.some((port) => port.type === "file[]")) {
+  if (outputsOf(task).some((port) => port.type === "file[]")) {
     tabs.push({ key: "code", icon: "code", label: "Code" });
   }
   tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
@@ -1085,26 +1211,41 @@ function renderAgentTab(task) {
     );
   }).join("");
 
+  // A dependency is drawn as the task it names and the label the edge carries,
+  // because the label is the port at both ends and two dependencies sharing one
+  // are a single queue rather than two.
   const depTags = task.deps.map((dep) => {
     const up = taskByNode(dep.node);
     return up
-      ? '<span class="tool-tag tag-dep" data-removable data-dep="' + esc(dep.node) + '" title="Click to remove">' +
-        esc(up.name) + "</span>"
+      ? '<span class="tool-tag tag-dep" data-removable data-dep="' + esc(dep.node) +
+        '" data-label="' + esc(dep.label) + '" title="Click to remove">' +
+        esc(up.name) + '<span class="dep-label">' + esc(dep.label) + "</span></span>"
       : "";
   }).join("");
 
-  // A port is a name, whether it has to have arrived, and what it holds —
-  // `graph.spec.Port`'s three fields, because a port drawn with anything else
-  // would be a fourth thing to keep in step with the spec it is written into.
-  const ioRows = (ports, emptyText) =>
-    ports.length
+  // The dependency being named, drawn where its tag will be once it has one.
+  const pending = pendingDep && pendingDep.taskNode === task.node ? pendingDep : null;
+  const pendingFrom = pending ? (taskByNode(pending.node) || {}).name || pending.node : "";
+  const pendingRow = pending
+    ? '<span class="tool-tag tag-dep">' + esc(pendingFrom) +
+      '<input class="dep-label-input" id="depLabelInput" spellcheck="false" value="' +
+      esc(pending.label) + '"></span>'
+    : "";
+
+  // A port is a name and where it is fed from. Which of those two it is is the
+  // whole of what changes how it behaves: a wired port waits for the graph, an
+  // open one is fired by whatever is outside.
+  const ioRows = (ports, open, emptyText) => {
+    const isOpen = new Set(open.map((p) => p.name));
+    return ports.length
       ? ports.map(
           (port) =>
             '<div class="io-row"><span class="io-name">' + esc(port.name) + "</span>" +
-            '<span class="io-type">' + (port.required ? "required" : "optional") + "</span>" +
-            '<span class="io-desc">' + esc(port.desc) + "</span></div>"
+            '<span class="io-type">' + (isOpen.has(port.name) ? "open" : "wired") + "</span>" +
+            '<span class="io-desc">' + esc(port.desc || "") + "</span></div>"
         ).join("")
       : '<span class="empty">' + esc(emptyText) + "</span>";
+  };
 
   document.getElementById("tabContent").innerHTML =
     '<div class="prop-grid">' +
@@ -1125,16 +1266,10 @@ function renderAgentTab(task) {
     '<option value="on"' + (task.agent.thinking ? " selected" : "") + ">on</option>" +
     '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">off</option>" +
     "</select></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Accept input</div>" +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Interactive</div>" +
     '<select class="prop-input" id="acceptUserSelect">' +
-    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can accept input</option>" +
-    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No — this agent does not accept input</option>" +
-    "</select></div>" +
-    '<div class="prop-card" id="userPolicyCard"' + (task.agent.canInteract ? "" : " hidden") + '><div class="prop-card-label">' + icon("clipboard-text") + " Conversation history</div>" +
-    '<select class="prop-input" id="userPolicySelect">' +
-    '<option value="none"' + (task.agent.contextSharing === "none" ? " selected" : "") + ">None — begin without past history</option>" +
-    '<option value="summary"' + (task.agent.contextSharing === "summary" ? " selected" : "") + ">Summary — begin with past conversation summarized</option>" +
-    '<option value="full"' + (task.agent.contextSharing === "full" ? " selected" : "") + ">Full — begin with full transcript of past conversation</option>" +
+    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can interact with external messages</option>" +
+    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No — this agent has no access to external messages</option>" +
     "</select></div>" +
     "</div>" +
 
@@ -1163,9 +1298,17 @@ function renderAgentTab(task) {
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
     '<div class="field"><div class="field-label">' + icon("arrow-left") + " Depends on</div>" +
-    '<div class="tool-list" id="depList">' + depTags +
-    (task.deps.length ? "" : '<span class="empty">nothing — this is an entry point</span>') +
-    '<button class="add-dep-btn" id="addDepBtn" title="Add a dependency">+</button></div></div>' +
+    '<div class="tool-list" id="depList">' + depTags + pendingRow +
+    (task.deps.length || pending ? "" : '<span class="empty">nothing — this is an entry point</span>') +
+    (pending ? "" : '<button class="add-dep-btn" id="addDepBtn" title="Add a dependency">+</button>') +
+    "</div>" +
+    (pending
+      ? '<div class="field-note">Name the connection from task <b>' + esc(pendingFrom) +
+        "</b> to task <b>" + esc(task.name) + "</b>. The connection name clarifies its purpose " +
+        "and helps distinguish between two different messages from the source to the target task. " +
+        "Enter to add, Escape to cancel.</div>"
+      : "") +
+    "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
     '<div class="tool-list" id="toolList">' + toolTags +
@@ -1332,16 +1475,9 @@ function renderAgentTab(task) {
   };
   document.getElementById("acceptUserSelect").onchange = (e) => {
     task.agent.canInteract = e.target.value === "yes";
-    // Show or hide the conversation history field based on Accept input selection
-    const policyCard = document.getElementById("userPolicyCard");
-    if (task.agent.canInteract) {
-      policyCard.hidden = false;
-    } else {
-      policyCard.hidden = true;
-    }
-  };
-  document.getElementById("userPolicySelect").onchange = (e) => {
-    task.agent.contextSharing = e.target.value;
+    // Redrawn rather than patched: the flag opens two ports, and the ports this
+    // task has are drawn from the wiring on every render.
+    renderAgentTab(task);
   };
   document.getElementById("promptInput").oninput = (e) => {
     task.agent.prompt = e.target.value;
@@ -1364,7 +1500,7 @@ function renderAgentTab(task) {
   document.getElementById("depList").onclick = (e) => {
     const tag = e.target.closest("[data-dep]");
     if (!tag) return;
-    removeDep(task, tag.dataset.dep);
+    removeDep(task, tag.dataset.dep, tag.dataset.label);
     renderAgentTab(task);
   };
 
@@ -1379,16 +1515,70 @@ function renderAgentTab(task) {
     });
   };
 
-  document.getElementById("addDepBtn").onclick = function (e) {
-    e.stopPropagation();
-    const choices = workflow.tasks
-      .filter((other) => other.node !== task.node && !task.deps.some((d) => d.node === other.node))
-      .map((other) => ({ value: other.node, label: other.name, markup: taskBadge(other, 18) }));
-    openDropdown(this, choices, (node) => {
-      addDep(task, node);
-      renderAgentTab(task);
-    });
-  };
+  // Naming the task is the first half of adding a dependency; naming the
+  // connection is the second. The name is the port at both ends, so it is asked
+  // for rather than derived silently: two dependencies given one name are one
+  // queue, and that is a thing the author means rather than a thing that
+  // happens to them. A suggestion is filled in so the common case is one click
+  // and Enter.
+  //
+  // A task may be named more than once, under different names — that is how a
+  // task sends two different things to the same place — so nothing is filtered
+  // out but the task itself.
+  const addDepBtn = document.getElementById("addDepBtn");
+  if (addDepBtn) {
+    addDepBtn.onclick = function (e) {
+      e.stopPropagation();
+      const choices = workflow.tasks
+        .filter((other) => other.node !== task.node)
+        .map((other) => ({ value: other.node, label: other.name, markup: taskBadge(other, 18) }));
+      // A menu with nothing in it opens as nothing at all, so the one case that
+      // has nothing to offer says why instead of ignoring the click.
+      if (!choices.length) {
+        depProblem("There is no other task to depend on yet. Add one first.");
+        return;
+      }
+      openDropdown(this, choices, (node) => {
+        pendingDep = { taskNode: task.node, node: node, label: defaultEdgeLabel(task, node) };
+        renderAgentTab(task);
+      });
+    };
+  }
+
+  // The name is typed where the tag will be, rather than in a browser dialog:
+  // the rest of this page is edited in place, and a modal prompt is blocked
+  // outright in some of the contexts this page is opened in.
+  const labelInput = document.getElementById("depLabelInput");
+  if (labelInput) {
+    labelInput.focus();
+    labelInput.select();
+    labelInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const chosen = pendingDep;
+        pendingDep = null;
+        addDep(task, chosen.node, labelInput.value);
+        renderAgentTab(task);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        pendingDep = null;
+        renderAgentTab(task);
+      }
+    };
+    labelInput.oninput = () => {
+      if (pendingDep) pendingDep.label = labelInput.value;
+    };
+  }
+}
+
+/** Say why a dependency could not be added, under the list it would join. */
+function depProblem(text) {
+  const list = document.getElementById("depList");
+  if (!list || list.parentElement.querySelector(".dep-problem")) return;
+  const line = document.createElement("div");
+  line.className = "panel-note dep-problem";
+  line.textContent = text;
+  list.parentElement.append(line);
 }
 
 /** A node that is not in the graph, shown as what it is: not this page's.
@@ -1431,33 +1621,166 @@ function renderCodeTab(task) {
 
 function renderGraphTab(task) {
   document.getElementById("tabContent").innerHTML =
-    '<div class="graph-wrap"><svg id="graphSvg"></svg></div>';
+    '<div class="graph-wrap" id="graphWrap">' +
+    '<div class="graph-zoom">' +
+    '<button class="graph-zoom-btn" id="zoomOutBtn" type="button" title="Zoom out">' +
+    icon("minus") + "</button>" +
+    '<span class="graph-zoom-pct" id="zoomPct" title="Reset to 100%"></span>' +
+    '<button class="graph-zoom-btn" id="zoomInBtn" type="button" title="Zoom in">' +
+    icon("plus") + "</button></div>" +
+    '<div class="graph-scroll"><svg id="graphSvg"></svg></div></div>';
   renderGraph(task);
+
+  const step = (factor) => {
+    setGraphZoom(view.graphZoom * factor);
+    renderGraph(task);
+  };
+  document.getElementById("zoomInBtn").onclick = () => step(ZOOM_STEP);
+  document.getElementById("zoomOutBtn").onclick = () => step(1 / ZOOM_STEP);
+  document.getElementById("zoomPct").onclick = () => {
+    setGraphZoom(1);
+    renderGraph(task);
+  };
+
+  // Ctrl and the wheel, which is what every drawing surface does. The default
+  // has to be refused explicitly, and only a non-passive listener may — a
+  // browser assumes a wheel listener is passive and ignores the call otherwise,
+  // which would zoom the whole page instead of the graph.
+  document.getElementById("graphWrap").addEventListener(
+    "wheel",
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      step(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
+    },
+    { passive: false }
+  );
+}
+
+/** Hold the graph's zoom inside what can be drawn and read. */
+function setGraphZoom(zoom) {
+  view.graphZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
 }
 
 /** The dependency graph, drawn top-down, with the open task picked out.
  *
  * A read-only view of the `deps` the Agent tab authors — there is nothing to
- * drag here, and a node clicked is a node selected. Each task sits one level
- * below its deepest dependency, which is what makes the drawing agree with
- * the order a run would schedule them in.
+ * drag here, and a node clicked is a node selected. Tasks are laid out in the
+ * order the work reaches them, so the drawing reads the way a pass runs.
  */
+// How tall a connection's label plate is, and how many characters fit on one
+// before it is cut short. The full name is on the plate's tooltip either way.
+const EDGE_LABEL_H = 12;
+const EDGE_LABEL_MAX = 14;
+
+// How far apart two connections between the same pair of tasks are bowed, so
+// each is a curve of its own rather than the two lying on one line. Wide enough
+// that their names clear each other side by side: the bow moves a name three
+// quarters of this, and a short name is about forty across.
+const EDGE_BOW = 76;
+
+// How far apart two feedback edges meet one task on the same side.
+const EDGE_FAN = 11;
+
+// How far to the side of the tasks the first feedback edge runs, how much
+// further out each one after it goes, and the room its name needs beyond that.
+const EDGE_BACK_OUT = 40;
+const EDGE_BACK_LANE = 22;
+const EDGE_BACK_LABEL = 60;
+
+// The clear space a name keeps from another name. A plate's own height would let
+// two touch exactly, which reads as crowded even where nothing overlaps.
+const EDGE_LABEL_GAP = 7;
+
+/** Where a connection's name can sit: on its line, clear of everything drawn.
+ *
+ * Two things get in the way. A connection spanning several rows has its midpoint
+ * inside one of the rows it passes, which is where the tasks are; and two
+ * connections whose midpoints fall at the same height put their names in the
+ * same place. Both are answered the same way — step away from the wanted spot,
+ * alternating above and below it, and take the first place that is clear.
+ *
+ * `taken` is every plate already placed, and grows as each is settled.
+ */
+function placeLabel(lx, ly, w, taken, at, nodeW, nodeH, width) {
+  const clearOf = (x, y) => {
+    for (const node of Object.keys(at)) {
+      const q = at[node];
+      if (Math.abs(y - q.y) < nodeH / 2 + EDGE_LABEL_H / 2 &&
+          Math.abs(x - q.x) < nodeW / 2 + w / 2) return false;
+    }
+    for (const other of taken) {
+      if (Math.abs(y - other.y) < EDGE_LABEL_H + EDGE_LABEL_GAP &&
+          Math.abs(x - other.x) < (w + other.w) / 2 + EDGE_LABEL_GAP) return false;
+    }
+    return true;
+  };
+  const inside = (x) => Math.min(width - w / 2 - 2, Math.max(w / 2 + 2, x));
+
+  // Along the line before away from it. Moving up or down keeps the name beside
+  // the connection it belongs to; moving sideways can only end against the edge
+  // of the drawing, so it is what is left when nothing on the line is free.
+  for (const dx of [0, -1, 1]) {
+    const x = inside(lx + dx * (nodeW / 2 + w / 2 + 6));
+    for (let step = 0; step <= 6; step++) {
+      for (const dy of step === 0 ? [0] : [-step, step]) {
+        const y = ly + dy * (EDGE_LABEL_H + EDGE_LABEL_GAP);
+        if (clearOf(x, y)) return { x: x, y: y, w: w };
+      }
+    }
+  }
+  return { x: inside(lx), y: ly, w: w };
+}
+
+function edgeLabelMarkup(spot, text, full) {
+  return (
+    '<g class="graph-edge-label"><title>' + esc(full) + "</title>" +
+    `<rect x="${(spot.x - spot.w / 2).toFixed(1)}" y="${(spot.y - EDGE_LABEL_H / 2).toFixed(1)}" ` +
+    `width="${spot.w.toFixed(1)}" height="${EDGE_LABEL_H}" rx="3" ` +
+    'style="fill:var(--surface-1);stroke:var(--border-strong);stroke-width:0.5"/>' +
+    `<text x="${spot.x.toFixed(1)}" y="${(spot.y + 3).toFixed(1)}" text-anchor="middle" ` +
+    'style="font-size:9px;font-family:var(--font-mono);fill:var(--text-secondary)">' +
+    esc(text) + "</text></g>"
+  );
+}
+
 function renderGraph(current) {
   const svg = document.getElementById("graphSvg");
   if (!workflow.tasks.length) return;
 
+  // Which connections leave each task. The drawing is laid out forwards, along
+  // these, rather than backwards along `deps`.
+  const leaving = {};
+  for (const task of workflow.tasks) {
+    for (const dep of task.deps) (leaving[dep.node] = leaving[dep.node] || []).push(task.node);
+  }
+
+  // How far down a task sits: how far the work travels to reach it, starting
+  // from the interactive task. A pass begins at the front door, so that is the
+  // top of the drawing and everything else is as many connections away as it
+  // takes to get there.
+  //
+  // Walked forwards rather than back along the dependencies, because in a loop
+  // every task depends on another and there is no deepest end to measure from —
+  // asking "what does this wait for" has no answer, while "how does the work get
+  // here" always does. A connection reaching a task already placed is a feedback
+  // edge and leaves it where it is.
   const level = {};
-  const seen = new Set();
-  const depth = (node) => {
-    if (seen.has(node)) return level[node] || 0;
-    seen.add(node);
-    const task = taskByNode(node);
-    let deepest = -1;
-    if (task) for (const dep of task.deps) deepest = Math.max(deepest, depth(dep.node));
-    level[node] = deepest + 1;
-    return level[node];
-  };
-  for (const task of workflow.tasks) depth(task.node);
+  const front = workflow.tasks.filter((t) => t.agent.canInteract).map((t) => t.node);
+  const queue = front.length ? front.slice() : [workflow.tasks[0].node];
+  for (const node of queue) level[node] = 0;
+  while (queue.length) {
+    const node = queue.shift();
+    for (const next of leaving[node] || []) {
+      if (next in level) continue;
+      level[next] = level[node] + 1;
+      queue.push(next);
+    }
+  }
+  // Anything no connection leads to is put below everything the walk reached.
+  // It is not part of the flow, and guessing where it belongs would be a guess.
+  let last = Math.max(-1, ...Object.values(level));
+  for (const task of workflow.tasks) if (!(task.node in level)) level[task.node] = ++last;
 
   const rows = {};
   for (const task of workflow.tasks) {
@@ -1468,18 +1791,71 @@ function renderGraph(current) {
   const maxLevel = Math.max(...depths);
   const widest = Math.max(...depths.map((l) => rows[l].length));
 
-  const nodeW = 112, nodeH = 64, gapX = 28, gapY = 40;
-  const width = widest * nodeW + (widest - 1) * gapX + 60;
+  // The gap between rows carries the connection labels, so it is deeper than
+  // the drawing alone would need.
+  const nodeW = 112, nodeH = 64, gapX = 28, gapY = 52;
+  // Which way each connection runs, and how many share a direction between one
+  // pair. A connection to a task lower down is drawn straight between them; one
+  // to a task at the same height or above is a feedback edge and goes round the
+  // side, so the two are never measured against each other.
+  const goesBack = (source, target) => level[source] >= level[target];
+  const between = {};
+  let backCount = 0;
+  for (const task of workflow.tasks) {
+    for (const dep of task.deps) {
+      const pair = dep.node + "\u0000" + task.node;
+      between[pair] = (between[pair] || 0) + 1;
+      if (goesBack(dep.node, task.node)) backCount += 1;
+    }
+  }
+  const maxBow = Math.ceil(Math.max(0, ...Object.values(between)) / 2 - 0.5) * EDGE_BOW;
+
+  // Every feedback edge gets a lane of its own, taken alternately down the right
+  // of the tasks and down the left. One side only would put every lane in the
+  // same column and stack them however many there are; sharing the two halves
+  // the depth and keeps a long one from having to reach round everything.
+  const rightLanes = Math.ceil(backCount / 2);
+  const leftLanes = Math.floor(backCount / 2);
+  const room = (lanes) =>
+    lanes ? EDGE_BACK_OUT + (lanes - 1) * EDGE_BACK_LANE + EDGE_BACK_LABEL : 0;
+
+  // The tasks are centred in what they need; the lanes are extra width beside
+  // them, and the drawing is shifted right by whatever the left ones want.
+  const rowWidest = widest * nodeW + (widest - 1) * gapX;
+  const core = rowWidest + 60 + maxBow * 2;
+  const pad = Math.max(0, room(leftLanes) - (core - rowWidest) / 2);
+  // The outer edges of the widest row. A lane has to clear every task, not
+  // merely the one it leaves, or it would run through whatever stands between
+  // its two ends.
+  const leftEdge = pad + (core - rowWidest) / 2;
+  const rightEdge = pad + (core + rowWidest) / 2;
+  const width = Math.max(pad + core, rightEdge + room(rightLanes));
   const height = (maxLevel + 1) * (nodeH + gapY) + 30;
+
+  // Where the nth feedback edge runs, and which way round it goes. Even ones go
+  // right, odd ones left, each pair one lane further out than the last.
+  const laneOf = (n) => {
+    const out = EDGE_BACK_OUT + Math.floor(n / 2) * EDGE_BACK_LANE;
+    return n % 2 === 0
+      ? { x: rightEdge + out, side: 1 }
+      : { x: leftEdge - out, side: -1 };
+  };
+  // The viewBox is the drawing's own coordinates and does not change with the
+  // zoom; the element's size does, so zooming in makes the drawing bigger than
+  // its pane and the pane scrolls to the rest of it.
+  const zoom = view.graphZoom || 1;
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("width", "100%");
-  svg.style.maxWidth = width + "px";
+  svg.setAttribute("width", Math.round(width * zoom));
+  svg.setAttribute("height", Math.round(height * zoom));
+  svg.style.maxWidth = "none";
+  const pct = document.getElementById("zoomPct");
+  if (pct) pct.textContent = Math.round(zoom * 100) + "%";
 
   const at = {};
   for (let l = 0; l <= maxLevel; l++) {
     const row = rows[l] || [];
     const rowW = row.length * nodeW + (row.length - 1) * gapX;
-    const startX = (width - rowW) / 2;
+    const startX = pad + (core - rowW) / 2;
     row.forEach((task, i) => {
       at[task.node] = { x: startX + i * (nodeW + gapX) + nodeW / 2, y: 15 + l * (nodeH + gapY) + nodeH / 2 };
     });
@@ -1499,15 +1875,102 @@ function renderGraph(current) {
     '<path d="M1 1L5 5L1 9" style="' + line + ';stroke-width:1.5;stroke-linecap:round;' +
     'stroke-linejoin:round"/></marker></defs>';
 
+  // How many connections have already been drawn between one pair of tasks in
+  // one direction. Only those share a route and need parting; the two ways round
+  // a loop already take different routes.
+  const drawnBetween = {};
+  let backLane = 0;
+  const wanted = [];
+
+  // How many feedback edges have already met a task on one of its sides, and
+  // how far along that side the next one is stepped: none, then above, then
+  // below, and so on outward. Kept inside the task's own height, so a step never
+  // walks the line off the box it is joining.
+  const met = {};
+  const touched = (node, side) => {
+    const key = node + (side > 0 ? ">" : "<");
+    const n = met[key] || 0;
+    met[key] = n + 1;
+    return n;
+  };
+  const fanned = (n) =>
+    Math.min(nodeH / 2 - 6, Math.ceil(n / 2) * EDGE_FAN) * (n % 2 === 0 ? -1 : 1);
   for (const task of workflow.tasks) {
     for (const dep of task.deps) {
       const from = at[dep.node], to = at[task.node];
       if (!from || !to) continue;
-      const y0 = from.y + nodeH / 2, y1 = to.y - nodeH / 2, mid = (y0 + y1) / 2;
-      markup +=
-        `<path d="M${from.x},${y0} C${from.x},${mid} ${to.x},${mid} ${to.x},${y1}" ` +
-        'style="' + line + ';stroke-width:0.5" marker-end="url(#arrow)"/>';
+
+      const pair = dep.node + "\u0000" + task.node;
+      const nth = drawnBetween[pair] = (drawnBetween[pair] || 0) + 1;
+      // The first runs straight; each one after bows further out, alternating
+      // sides so a pair joined twice is one curve either way of the line.
+      const bow = Math.ceil(nth / 2 - 0.5) * EDGE_BOW * (nth % 2 === 0 ? -1 : 1);
+
+      let lx, ly;
+      if (goesBack(dep.node, task.node)) {
+        // Out of the source's side, along a lane of its own, and back into the
+        // same side of the target. A feedback edge drawn straight would arrive
+        // at the top of its target, where the work coming down the graph
+        // arrives, and the two would read as one kind of thing.
+        //
+        // Squared off rather than curved, because the lane is the one part that
+        // has to be somewhere exact: it runs clear of every task, and a curve
+        // would bow back in towards whatever it is passing.
+        const lane = laneOf(backLane);
+        backLane += 1;
+
+        // Where it leaves and where it arrives, stepped along each task's side.
+        // Two edges meeting one task at its centre would run their last stretch
+        // along the same line and arrive under one another's arrowhead.
+        const exit = fanned(touched(dep.node, lane.side));
+        const entry = fanned(touched(task.node, lane.side));
+        const y0 = from.y + exit, y1 = to.y + entry;
+        const x0 = from.x + lane.side * (nodeW / 2);
+        const x1 = to.x + lane.side * (nodeW / 2);
+        const r = Math.min(8, Math.abs(y0 - y1) / 2);
+        const up = y1 < y0 ? -1 : 1;
+        markup +=
+          `<path d="M${x0},${y0} L${(lane.x - lane.side * r).toFixed(1)},${y0} ` +
+          `Q${lane.x.toFixed(1)},${y0} ${lane.x.toFixed(1)},${(y0 + up * r).toFixed(1)} ` +
+          `L${lane.x.toFixed(1)},${(y1 - up * r).toFixed(1)} ` +
+          `Q${lane.x.toFixed(1)},${y1} ${(lane.x - lane.side * r).toFixed(1)},${y1} ` +
+          `L${x1},${y1}" ` +
+          'style="' + line + ';stroke-width:0.5" marker-end="url(#arrow)"/>';
+        // Halfway along the lane, which is clear of every task by construction.
+        lx = lane.x;
+        ly = (y0 + y1) / 2;
+      } else {
+        const y0 = from.y + nodeH / 2, y1 = to.y - nodeH / 2, mid = (y0 + y1) / 2;
+        markup +=
+          `<path d="M${from.x},${y0} C${(from.x + bow).toFixed(1)},${mid} ` +
+          `${(to.x + bow).toFixed(1)},${mid} ${to.x},${y1}" ` +
+          'style="' + line + ';stroke-width:0.5" marker-end="url(#arrow)"/>';
+        lx = (from.x + to.x) / 2 + bow * 0.75;
+        ly = mid;
+      }
+
+      const text = dep.label.length > EDGE_LABEL_MAX
+        ? dep.label.slice(0, EDGE_LABEL_MAX - 1) + "\u2026"
+        : dep.label;
+      wanted.push({
+        lx: lx,
+        ly: ly,
+        // Estimated from the character count: SVG cannot measure text before it
+        // is laid out, and a plate too narrow is worse than one a little wide.
+        w: Math.max(20, text.length * 5.2 + 10),
+        text: text,
+        full: dep.label,
+      });
     }
+  }
+
+  // Placed after every line is drawn, because where one name can go depends on
+  // where the others went.
+  const taken = [];
+  for (const label of wanted) {
+    const spot = placeLabel(label.lx, label.ly, label.w, taken, at, nodeW, nodeH, width);
+    taken.push(spot);
+    markup += edgeLabelMarkup(spot, label.text, label.full);
   }
 
   for (const task of workflow.tasks) {
@@ -1575,6 +2038,9 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
     '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
     "</select></span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
+    '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
+    'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:320px">' +
     '<option value="ask">Ask — users approve each tool call</option>' +
@@ -1591,6 +2057,15 @@ function renderSettingsPanel(panel) {
   };
   document.getElementById("wfInput").onchange = (e) => {
     workflow.input = e.target.value;
+  };
+  const firings = document.getElementById("wfMaxFirings");
+  firings.onchange = () => {
+    // One is the floor, the same one the supervisor holds it to. A blank box or
+    // a nonsense number goes back to the default rather than to zero, which
+    // would be a workflow that cannot run at all.
+    const asked = parseInt(firings.value, 10);
+    workflow.maxFirings = Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_FIRINGS;
+    firings.value = workflow.maxFirings;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
@@ -1774,6 +2249,12 @@ function renderSystemSettingsPanel(panel) {
 }
 
 /** What this page has run, including detailed workflow records. */
+/** What names a run in the list: the prompt it was given, on one line. */
+function runLabel(run) {
+  const named = run.kind === "workflow" ? run.prompt || run.node : run.node;
+  return String(named || "").replace(/\s+/g, " ").trim();
+}
+
 function renderHistoryPanel(panel) {
   const runs = testRuns();
   const removable = runs.length > 0;
@@ -1782,7 +2263,12 @@ function renderHistoryPanel(panel) {
     ? runs.map(
         (run) =>
           '<div class="run-row" data-run-id="' + esc(run.runId || "") + '">' +
-          '<span class="run-id">' + esc(run.kind === "workflow" ? (run.prompt || run.node) : run.node) + "</span>" +
+          // Whitespace flattened, because a prompt typed over several lines is
+          // still one prompt and the row shows it on one line. What does not
+          // fit is cut with an ellipsis by the stylesheet, which knows how wide
+          // the panel is; the whole of it is on the row's tooltip.
+          '<span class="run-id" title="' + esc(runLabel(run)) + '">' +
+          esc(runLabel(run)) + "</span>" +
           '<span class="pill ' + (run.ok === false ? "bad" : "ok") + '">' +
           outcomeLabel(run) + "</span>" +
           '<span class="run-when">' + esc(run.model || "task session") + " · " + esc(run.when) + "</span></div>"

@@ -66,8 +66,8 @@ supervisor listening on 127.0.0.1:8080
 ```
 
 The page is the client: a workflow editor. Add a task, give it a prompt and a
-model, and test it — that chat is a graph of one agent node, run the same way
-any other is. See [The workflow editor](docs/user/users.md#the-workflow-editor).
+model, and test it — a task marked interactive is a graph of one agent node, run
+the same way any other is. See [The workflow editor](docs/user/users.md#the-workflow-editor).
 
 A node has its own prompt, its own workspace and its own sandbox. Nodes are
 declared in `~/.semagentic/nodes/<name>.json` and wired together in
@@ -76,17 +76,21 @@ declared in `~/.semagentic/nodes/<name>.json` and wired together in
 ```json
 {
   "edges": [
-    {"from": "researcher:draft", "to": "critic:draft"},
-    {"from": "researcher:draft", "to": "scorer:draft"}
+    {"name": "draft", "from": "researcher", "to": "critic"},
+    {"name": "draft", "from": "researcher", "to": "scorer"}
   ]
 }
 ```
 
-A node is usually an agent; it can also be a python function or a single tool
-call. Nodes whose dependencies are met run at the same time, each in its own
-sandbox with its own grant; two edges out of one port is fan-out, giving both
-consumers the same thing to work on. What no edge carries away is the run's
-result. See [The graph](docs/user/users.md#the-graph).
+An edge's name is the port at both of its ends, so a node's ports are the names
+of the edges that reach it — two edges leaving under one name is fan-out, and two
+arriving under different names is a join the node waits on. A node fires whenever
+its ports hold what it needs, so feedback loops are ordinary. One node is marked
+interactive, and that node is the workflow's way in and out: everything from
+outside arrives on its `input` port and what it emits on `result` is the answer.
+A node is usually an agent; it can also be a python function. Nodes able to fire
+run at the same time, each in its own sandbox with its own grant. See
+[The graph](docs/user/users.md#the-graph).
 
 Models route to a provider by name prefix:
 

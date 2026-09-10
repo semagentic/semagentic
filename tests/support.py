@@ -106,7 +106,13 @@ ONE_NODE = "solo"
 
 
 def declare_one_node(**spec) -> str:
-    """The smallest graph there is: one node, no edges. Returns its name."""
+    """The smallest graph there is: one node, no edges. Returns its name.
+
+    Interactive unless a test says otherwise, because this is the node the
+    session tests talk to and only an interactive node can be talked to — the
+    flag is what gives it the port a typed turn arrives on.
+    """
+    spec.setdefault("can_interact", True)
     declare_graph({ONE_NODE: spec})
     return ONE_NODE
 

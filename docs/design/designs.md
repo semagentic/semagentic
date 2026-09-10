@@ -187,7 +187,7 @@ sends is not about a session at all**:
 | Verb | Belongs to | Reaches `Session`? |
 | --- | --- | --- |
 | `needs_unlock`, `unlock` | the gateway's keychain | No — answered before any session exists |
-| `check_graph`, `load_graph`, `save_graph`, `delete_node` | the authored files | No — they outlive every session that runs them |
+| `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
 | `reset_workspace` | the install itself | No — but it is refused while a session is running |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
@@ -302,6 +302,22 @@ exist yet appears in the next `save_graph`, so adding one is already expressed,
 and a second verb that wrote a node would be a second place that knows what a
 node's two files are.
 
+**Renaming one is the other edit a save cannot express.** A node's name is its
+identity, and two things are keyed by it: the entry in `workflow.yaml` that both
+ends of every edge name, and `mount/<name>/`, which holds whatever the node kept
+between runs. A save can express the first — a client can send the graph with the
+node renamed and the edges rewritten — and cannot express the second, so a save
+alone would leave a renamed node running against an empty workspace beside its
+own. `rename_node` moves both.
+
+Everything that can refuse it is checked before anything is written, because
+there is no one operation that moves a document and a directory together: a name
+the graph already uses, or a mount folder already standing where this one is
+going, stops the rename rather than half-completing it. The second is a real
+case rather than a defensive one — `delete_node` leaves a workspace behind — so a
+name free in the graph is not on its own proof the folder is free too, and
+renaming into it would hand the node another node's state.
+
 **Emptying the install is the opposite act, and is not an edit to a graph.**
 `reset_workspace` deletes everything under `~/.semagentic` — the graph and every
 node's files, each node's workspace and what it wrote there, the log, and the
@@ -356,25 +372,54 @@ task is testing the graph that task is in.
 **Two things a task holds that a spec has no place for.** Its display name goes
 in `description`, the spec's one field for prose about a node — a node's own
 name is `valid_node_name` and cannot hold "Draft the brief". The two are not
-independent, though: **the node name follows the display name until the first
-save and freezes after**, because until something on disk answers to it the name
-is fixed to nothing, and a task called "Chat" whose files are `task-1.json` is a
-rename with no visible effect. After the save it is what files are called, and
-this page has no verb to delete the ones the old name was given — so `renameTask`
-re-mints only while `task.saved` is false, and rewrites the dependencies and
-input port names that were derived from the old node name when it does. Its icon and colour
+independent, though: **the node name follows the display name**, and `renameTask`
+re-mints it and rewrites the dependencies and input port names that were derived
+from the old one. Two things on disk are keyed by that name — the task's entry in
+`workflow.yaml`, which both ends of every edge name, and `mount/<name>/`, which
+holds what the task kept between runs — so once `task.saved` is true the rename
+is the supervisor's `rename_node` to carry out, because the page cannot move a
+folder. **The supervisor goes first and the page changes nothing until it has
+answered**: `rename_node` refuses a name the graph already uses and a mount
+folder already standing where this one is going, and a page that had rewired
+itself before asking would be left holding edges naming a task no longer in it,
+which the next autosave would write out as the graph. Its icon and colour
 are *derived* from the node name rather than stored: a look is not something the
 user authors, so hashing the name is what makes a task recognisable across a
 reload without inventing a key in the spec to keep in step.
 
 **Naming a dependency is the whole of wiring two nodes.** An edge needs ports at
 both ends and the page asks for none: `addDep` gives the upstream an `out` port
-if it has none, gives the downstream one named after the upstream, and records
-both on the dependency. Settled once, when the dependency is made, rather than
+if it has none — through `syncOutPort`, below — gives the downstream one named
+after the upstream, and records both on the dependency. Settled once, when the dependency is made, rather than
 derived again at save time — a graph loaded from disk brings its own port names,
 and re-deriving would rename somebody else's edges into whatever this page would
 have called them. It is also why a dependency is `{node, from, to}` and not a
 name: the name alone cannot say which ports the edge it stands for used.
+
+The same act settles the `prompt` port a Prompt workflow's run seeds. A node
+nothing feeds needs somewhere for the run's input to arrive, so `addDep`'s
+counterpart `syncSeedPort` gives it one and takes it away as soon as anything
+feeds the node — which is why it is also applied to every node after a load,
+where it is what makes the entry node the one nothing feeds. Kept alongside an
+incoming edge, that port would be a required input no edge fills and no run
+supplies, and `problems(seeded=…)` refuses the whole run over it.
+
+**Every node gets the port it produces on, whether or not anything listens.**
+`syncOutPort` gives a node `out` if it has none, at creation and again for every
+node after a load. A run's result is `sink_outputs()` — the output ports no edge
+carries away — so the node nothing depends on is both the last in the chain and
+the one whose answer the run is for, and without a port it cannot be part of the
+result at all. The same ports decide what the runtime asks of it: `AgentNode`
+offers the `Emit` tool only to a node that has one, and its turn names the ports
+to produce on. A node without one is therefore handed its inbox and no work, and
+restating what arrived is the only thing left to answer with — which is why this
+is a fact about the node rather than something `addDep` settles for an upstream
+when a consumer happens to appear.
+
+Its counterpart on the runtime side is that `_turn` always asks for work.
+A graph run passes every node an empty prompt, so the turn is the whole of what
+a node is told; a node authored elsewhere with no output ports still gets "Do
+the work this node is for", rather than an inbox and silence.
 
 **A node the graph does not hold is never written.** The load brings back every
 node in the graph, prompt and config included, so all of those are the page's to
@@ -503,6 +548,19 @@ and goes with the panel: a chat drawn after the last change has to be able to
 ask what the state is instead of waiting for it to change again. That is why
 `render` calls `paintState` last, after the redraw has decided whether there is
 anywhere to paint.
+
+**A redraw hands the user back the field they were in.** The detail panel is
+written as markup, so a redraw replaces every control in it — invisible while
+the redraw is the click's own doing, and not when it is somebody else's. A
+field commits when it is left, and the click that leaves it is the click that
+puts the caret in the next control; the save's redraw then lands a round trip
+later, on a panel the user has already moved on in. `renderDetail` takes the
+focused box and its selection before the panel goes and puts them back after,
+by id, since the element itself did not survive. Only a box holds the focus
+back: a button that lost it lost nothing visible, and returning it to
+**Delete this task** would arm that button for the next Return. A control drawn
+with the focus already claimed — the chat box does — keeps it, because that is
+the later answer to where the user is.
 
 **A session's life is not the connection's life, and it is not the process's
 either.** Closing the tab detaches; the session keeps running and the next page
@@ -1176,9 +1234,8 @@ container can ignore `HTTPS_PROXY`, but it still has no route except the proxy.
 
 ## The graph
 
-A node has a scope and an objective, consumes inputs on named ports and produces
-outputs on named ports. An edge carries what one node produced on an output port
-to another node's input port. `semagentic/graph/` holds the vocabulary both
+A node has a scope and an objective, consumes messages on named ports and
+produces messages on named ports. `semagentic/graph/` holds the vocabulary both
 halves of the system share — `spec.py` (what a node and a graph are and what
 makes one runnable), `envelope.py` (what travels), `mailbox.py` (an inbox and an
 outbox), `layout.py` (where those sit in a workspace).
@@ -1208,6 +1265,38 @@ and both ends of every edge. Nothing is minted and nothing is remembered: the
 user declaring a node is what makes it findable, which is what removed the last
 privileged node from the system.
 
+**A port is an edge, named.** Nothing declares one. Every edge carries a name and
+that name is the port at both of its ends, so the ports of a node are the names
+of the edges that reach it. One name doing that work is what collapses several
+separate decisions into one:
+
+* two edges leaving a node under one name are one output port, and the producer
+  emits once while each destination gets a copy — fan-out;
+* two edges arriving under *different* names are two input ports, and the node
+  waits for both — a join, with nothing marked required to obtain it;
+* two edges arriving under the *same* name are one port fed from two places, and
+  whichever arrives first fires the node — which is also how feedback closes a
+  cycle without adding a port the first pass would wait on forever.
+
+**A workflow's interface is its interactive nodes, and nothing else.** No port is
+ever declared. Every port that is not an edge is one of the two `can_interact`
+opens — `input`, where everything from outside arrives, and `output`, which is
+what leaves — so a worker node has no port onto the outside at all and its answer
+has nowhere to go but back into the graph. That is what makes "what reaches the
+outside" a question with one answer rather than a rule about which dangling port
+counts, and it is why a pass's result and what a caller is told are the same
+thing rather than two categories to keep apart.
+
+**They are communication ports, not chat ports.** What arrives on `input` may be
+a person typing, a schedule firing, or a message from another system; a chat is
+the channel bound to them today, and the names are channel-neutral on purpose.
+The node cannot tell which, and nothing in the runtime depends on knowing.
+
+**Cycles are allowed.** Feedback is ordinary — a reviewer sending work back is an
+edge like any other — and refusing one was a consequence of scheduling by
+topological order rather than a position anyone held. Firing (§Scheduling)
+replaces that order, and a DAG is the case of it where every node fires once.
+
 ### An edge is a copy between two workspaces
 
 Two nodes are two sandboxes that must not reach each other (§1.5, §1.6 rule 4),
@@ -1233,99 +1322,131 @@ else left in `outbox/<port>/` — a file written by `Write`, or by a shell comma
 and refusing to carry it would make a node's real output depend on which tool it
 happened to use.
 
-### A handoff moves the user; an edge only moves the work
+### Only an interactive node reaches outside the graph
 
-An edge is the graph's: it is authored, it is a schedule, and it carries work
-between two nodes that are not running at the same time. A handoff is the
-holding node's, decided in the middle of a turn, and it carries the *user* as
-well. Both are the supervisor copying between two workspaces, and neither is the
-two nodes speaking — a node names its successor and the supervisor either
-carries it out or refuses, because a node that could hand a user on directly
-would be a node reaching another sandbox.
+`can_interact` makes a node the workflow's way in and out. It is the whole of the
+difference: a node with the flag has two ports nobody declared — `input`, where
+everything from outside arrives, and `output`, which is what leaves — and a node
+without it has no port onto the outside at all. Every other node works from its
+wiring, is handed messages on its input ports, and emits.
 
-It is unilateral by construction. There is nothing to accept a handoff with, no
-reply to wait for, and no state where one is half-made: the node holding the
-user says who has it next, and by the time anything else runs the move has
-happened or been refused. The alternative — a target that agrees — needs the
-target running to be asked, which is a second live sandbox and a negotiation to
-time out.
+**What a person types is a message on a port, not a second way in.** A node has
+one way to receive anything, and it is its inbox. A prompt handed straight to the
+agent loop would be a channel no graph can wire and no other node has, and the
+same agent would behave one way in a session and another in a pass.
+`Session.run_turn` therefore delivers the text as an envelope and runs the turn
+with nothing, which is exactly what `GraphRunner` does.
 
-**The runtime asks by emitting an event, not by calling the gateway.**
-`UserHandoffEvent` travels the stream a turn's text and tool calls already
-travel, and `Dispatcher` takes it out of that stream rather than forwarding it:
-the client is told a `context_switch` happened, which is a different statement
-from the agent having said it should. Adding a gateway verb instead would put
-"move the user" in the sandbox's address space, beside the tools a node calls on
-its own behalf.
+**Typing at a node that is not interactive is not a chat.** There is no way in
+from outside to use, so the text is delivered once on the port the node's
+upstream would have used. That is what the Test tab offers for a worker: the
+message it is missing, rather than a conversation it cannot have.
 
-**Acted on after the turn's events are drained, never during.** Carrying out a
-handoff replaces the backend whose events are being read, so doing it mid-stream
-is a wait on a runtime that has been told to stop.
+the only one it will get.
+**A task remembers the conversation, not the turn.** A workflow starts a node
+runtime lazily on its first firing and retains it until the workflow ends, so a
+task carries its in-memory conversation through later user messages and graph
+deliveries. The supervisor still writes `memory.json` after each turn, so a
+workflow restart or later resource-driven runtime eviction can restore it.
 
-**The work is delivered after the move, not before it.** Starting the target
-prepares its workspace, and preparing clears both mailboxes — an envelope
-written first is written exactly where the preparation is about to wipe it. This
-is the same ordering constraint the runner keeps by preparing every workspace
-before any node runs, arrived at from the other side.
+So a firing loads `memory.json` from its own workspace before it runs and writes
+it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
+agent's history. The file sits beside the mailboxes rather than in `state/`
+because it has a lifetime of its own: `state/` is what the task made and outlives
+everything, the mailboxes are one firing, and this is one conversation.
 
-**Two things refuse it.** A target the graph does not name cannot be started.
-A target whose spec sets `can_interact` false does not take users — a background
-worker is not a thing to be dropped into a conversation with. The flag is on the
-*target* because accessibility is a property of the node being entered rather
-than a list kept by whoever might enter it: a node added later is reachable
-without editing every node that might name it. A refusal leaves the session
-where it is and says so, because a handoff that failed is a turn that ended
-somewhere and not a connection that went quiet.
+**A conversation is not a pass.** A pass is one `run_graph` — seed, fire until
+nothing can fire, return — which for a chat is one turn. The conversation is the
+identity minted on the first prompt and dropped by `end_workflow`, which is what
+the *End this chat* button calls; `Dispatcher.close_workflow` forgets it, and
+`Session.forget` clears every task's memory with it. Every task, not only the one
+holding the counterpart: a workflow whose front door started clean while its back
+room still held the last caller's case would be worse than one that forgot
+nothing. A dropped connection is deliberately not an ending — a session outlives
+the clients watching it, so a closed tab must not hand the next caller an
+amnesiac.
 
-**The user's identity survives the move; the credential does not.**
-`Session.user_id` is minted on the first start and kept across every handoff, so
-one person's traversal of a graph is one thread in the log. The gateway session
-id is *not* kept: the node now running is a different sandbox with a different
-grant, and reusing the credential would hand it the last node's authority.
-`Session.node_history` records the trajectory for the same reason the transcript
-records anything — the sequence of nodes a user passed through is not
-recoverable from the node they ended on.
+**A settled interactive pass waits; it does not complete the conversation.** A
+successful pass in a workflow with an open input port reports
+`waiting_for_input`, keeping the workflow view and its retained node runtimes
+available for the next message. `completed` is reserved for a successful
+workflow that has no open input port.
 
-**Context is the receiving node's to allow.** `context_sharing` says how much of
-where a handoff came from arrives with it — `none`, `summary` or `full` — and it
-is read off the target's spec rather than sent by the source. A node that has
-been given a narrow prompt should not be widened by whoever hands to it.
+**A task receives stable rules once and new work per turn.** The system prompt
+states the delivery invariant: the Emit tool is the only way to communicate
+beyond the node, ordinary assistant text is not delivered, and missing
+information calls for a focused question rather than invention. It lists each
+input and output port, identifies external communication ports, and gives the
+exact Emit parameters: `port` and `content`. It also forbids probing invented
+port names and emitting waiting placeholders. The structured Emit definition is
+the authoritative port list. Each turn adds only newly arrived work. A single
+short message on an interactive node's external `input` port is passed through
+verbatim; internal, multiple, or shortened deliveries include only the metadata
+needed to distinguish them and a Read path when a preview is shortened.
+Topology and lifecycle rules are not repeated in user-role context.
 
-**A handoff in an interactive session ends it.** The interactive node
-(`interactive_node`, called `session`) is a graph of one, so there is nowhere to
-move to. The event is recorded as the session ending rather than refused, which
-is what lets a prompt be tested on its own and then run in a graph without the
-agent having to behave differently in the two.
+**An external Emit completes the turn.** Once a successful Emit call targets an
+external output port, the agent loop records its tool result and stops without
+asking the model for another completion. This prevents a response from being
+followed by duplicate messages or a waiting placeholder. Emits to internal
+ports remain ordinary tool calls, so a node can continue working in that turn.
+
+**What the node emits is the answer.** A tool call is a step; the Emit is the
+reply. `Dispatcher` sends what the node put on a communication port after the
+turn, and `GraphRunner` announces the same thing as each firing produces it — a
+client drawing only the event stream would show a node reporting how many bytes
+it wrote and never what they said. Because a communication port is the only kind
+that leaves the graph, there is no second category of output to tell apart from
+this one.
 
 ### Scheduling
 
-`supervisor/runner.py` starts a run, schedules each node once everything upstream
-of it has finished, and collects the outcome. There is no queue order to tune and
-no priority: the edges are the schedule. Ready nodes run on a bounded thread pool.
+`supervisor/runner.py` starts a pass, fires each node once its ports hold what it
+needs, and collects what came out.
 
-Every workspace is prepared *before* any node runs. Preparing clears the two
-mailboxes — they describe one run, so a re-run must not read the last run's
-inputs — which is why it cannot happen later: a producer delivers into a
-consumer's inbox the moment it finishes, and preparing that consumer afterwards
-would throw the delivery away.
+**A node is not scheduled, it fires.** There is no order to walk. A node fires
+when all of its wired input ports hold a message; a message on an *open* port
+fires it on its own, because an open port is the outside speaking and the outside
+does not wait its turn. Both conditions are read off the wiring — nothing
+declares them, and there is no required/optional flag on a port, because an input
+port with an edge into it already has a supplier the graph promised. A node with
+no input ports at all fires once at the start, since nothing will ever arrive to
+fire it later. Ready nodes run on a bounded thread pool.
 
-**Every node run is its own session**, with its own id, token and grant,
-registered before the sandbox starts and revoked after it stops — the ordering a
-single session already kept (§3.5), now kept several times over.
+**A node may fire many times in one pass.** That is what makes feedback ordinary:
+a reviewer sending work back to a drafter is an edge like any other. Each firing
+takes one message per port and those messages are gone, which is what keeps a
+cycle from going round on work it has already done. `max_firings` stops a loop
+whose condition is never met; it is not what normally ends a pass. **A pass ends
+when nothing can fire** — not when every node has run, because with a cycle there
+is no such moment.
 
-**A failed node fails its descendants, not the run.** Nodes on other branches
-keep going; the ones waiting on its output are reported as skipped, because there
-is nothing for them to read. A node whose required input received nothing is not
-started at all: producing nothing on a port is a different thing from failing,
-and the consumer has to be told which it was. An error nobody declared is
-deliberately not caught there — it happened in the supervisor rather than in a
-sandbox, so it goes to the fatal boundary like any other unknown.
+**Messages wait in a queue outside every mount point.** A workspace is prepared
+before each firing, and preparing clears the two mailboxes so a node reads the
+firing it was given rather than that one and everything before it. A producer may
+fire again before its consumer does, so a message left in the producer's outbox
+would be erased by the producer itself — the supervisor copies the payload out at
+produce time and parks it under `queue/<node>/<port>/`, which no sandbox can see.
 
-The run's outcome is every output port no edge carries away, read out of those
-nodes' outboxes and returned to whoever asked for the run. Nothing is filed: the
-result answers a request, and the outbox is already the producing node's record
-of it until that node runs again. An archive would be a staler second copy of
-both, growing without bound.
+**Each reached node owns one session for the workflow.** Its id, token and grant
+are registered before its first firing and revoked when the workflow ends. The
+same live runtime receives later firings, while distinct nodes retain distinct
+sessions and grants.
+
+**A failed node stops firing; nothing is skipped.** What made it fail is still
+true, so it is not offered again and a second firing would be the same failure at
+a later moment. Its consumers are not marked anything at all: they were never
+scheduled, and a node waiting for a message that never came is the ordinary state
+of a node with nothing to do rather than a fault to report. An error nobody
+declared is deliberately not caught there — it happened in the supervisor rather
+than in a sandbox, so it goes to the fatal boundary like any other unknown.
+
+The pass's outcome is everything put on an open output port, kept as each firing
+produced it rather than read out of the outboxes at the end — a node fires more
+than once, and by the end its outbox holds only the last thing it said. Each is
+also announced as it happens, because an open output is somebody outside waiting.
+Nothing is filed: the result answers a request, and an archive would be a staler
+second copy of it.
 
 ### Several grants at once
 

@@ -59,6 +59,121 @@ def _run(workspace, gateway, prompt: str = ""):
         pass
 
 
+# -- what a node is asked to do ---------------------------------------------
+
+
+def test_a_turn_carries_only_what_arrived(tmp_path):
+    """Stable output rules belong to the session system prompt."""
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "critic", inputs=["draft"], outputs=["verdict"], prompt="You judge it."
+    )
+    mailbox.deliver(Envelope.new("drafter", "out", 1, text="the draft"), "draft")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert "the draft" in turn
+    assert "# Outputs" not in turn
+    assert "Emit tool" not in turn
+
+
+def test_a_short_external_message_reaches_the_model_verbatim(tmp_path):
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
+        prompt="You take the call."
+    )
+    mailbox.deliver(Envelope.new("user", "input", 1, text="my microwave sparks"), "input")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert turn == "my microwave sparks"
+
+
+def test_a_turn_does_not_restate_how_it_ends(tmp_path):
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
+        prompt="You take the call."
+    )
+    mailbox.deliver(Envelope.new("user", "input", 1, text="hello"), "input")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert "# This turn" not in turn
+    assert "Emit" not in turn
+
+
+def test_an_interactive_turn_does_not_wrap_a_short_message(tmp_path):
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
+        prompt="You take the call."
+    )
+    mailbox.deliver(Envelope.new("user", "input", 1, text="i want your manager"), "input")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert turn == "i want your manager"
+
+
+def test_a_long_message_names_its_read_path(tmp_path):
+    """A bare path reads as a naming convention rather than an affordance.
+
+    A task shown only where a message arrived completed the pattern in the
+    wrong direction and wrote a file to send its reply, in a mailbox nobody
+    harvests. The paths are for reading a message the preview cut short, and
+    the briefing has to say so where they appear.
+    """
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "operator", can_interact=True, prompt="You take the call.",
+        inputs=["input"], outputs=["output"],
+    )
+    mailbox.deliver(Envelope.new("user", "input", 1, text="x" * 2001), "input")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert "through the Read tool" in turn
+    # And the path itself is still there, or a message longer than the preview
+    # could not be read at all.
+    assert "inbox/input/" in turn
+
+
+def test_a_turn_does_not_repeat_port_topology(tmp_path):
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "operator", prompt="p",
+        inputs=["conclude"],
+        outputs=[{"name": "triage", "returns": ["conclude"]}],
+    )
+    mailbox.deliver(Envelope.new("triage", "conclude", 1, text="category 3"), "conclude")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert "comes back to you" not in turn
+
+
+def test_a_node_with_no_output_port_receives_only_its_input(tmp_path):
+    from semagentic.runtime.nodes import AgentNode
+
+    node, workspace, mailbox = _prepare(
+        tmp_path, "reader", inputs=["draft"], prompt="You summarise it."
+    )
+    mailbox.deliver(Envelope.new("drafter", "out", 1, text="the draft"), "draft")
+
+    turn = AgentNode(node, mailbox, agent=None)._turn("")
+
+    assert "the draft" in turn
+    assert "Emit" not in turn
+
+
 # -- function nodes ---------------------------------------------------------
 
 SCORE_FN = '''
@@ -213,24 +328,30 @@ def test_a_function_node_is_given_its_inputs_as_plain_data(tmp_path):
 
 # -- required inputs --------------------------------------------------------
 
-def test_a_node_whose_required_input_is_empty_refuses_to_run(tmp_path):
-    """The runtime's own check. The supervisor makes it too, but the sandbox
-    cannot take the caller's word for what is in its inbox."""
+def test_a_node_runs_on_whatever_it_was_given(tmp_path):
+    """Whether a node has enough to work on is the supervisor's question.
+
+    Firing is decided where the wiring is known, and a sandbox knows only its own
+    workspace. A node handed an empty inbox runs and produces nothing, which is
+    an ordinary outcome rather than a refusal.
+    """
     node, workspace, mailbox = _prepare(
         tmp_path, "scorer", kind="function", entrypoint="fn/f.py:go",
         inputs=["draft"], outputs=["score"],
     )
     (workspace / "fn").mkdir()
-    (workspace / "fn" / "f.py").write_text("def go(inputs):\n    return 'x'\n", encoding="utf-8")
+    (workspace / "fn" / "f.py").write_text(
+        "def go(inputs):\n    return {'score': str(len(inputs.get('draft') or []))}\n",
+        encoding="utf-8",
+    )
 
     gw = RunningGateway()
     try:
-        with pytest.raises(GraphError) as excinfo:
-            _run(workspace, gw)
+        _run(workspace, gw)
     finally:
         gw.close(rid=0)
 
-    assert "draft" in str(excinfo.value)
+    assert [mailbox.text_of(e, "score", box=outbox_dir) for e in mailbox.outbox("score")] == ["0"]
 
 
 def test_an_input_that_is_not_required_may_be_empty(tmp_path):

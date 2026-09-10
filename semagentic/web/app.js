@@ -1012,11 +1012,30 @@ class TurnView {
       case "tool_call":      return this._toolCall(ev);
       case "tool_result":    return this._toolResult(ev);
       case "prompt":         return this._plain(ev.text || "", "user");
+      case "output":         return this._output(ev.output || {});
       case "notice":         return;
       case "turn_done":      return this._done(ev);
       case "approval_request": return this._approval(ev);
       default:               return this._plain(JSON.stringify(ev), "system");
     }
+  }
+
+  /** What the node emitted, which is its answer rather than a step towards one.
+   *
+   * Drawn as the reply, not as another tool result. An agent's answer leaves it
+   * as an Emit on an open port — the same in a session as in a workflow pass —
+   * so this is the one event in the stream that is the thing the user asked for.
+   */
+  _output(output) {
+    const text = String(output.text || "");
+    if (!text) return;
+    this._reset();
+    const stick = atBottom();
+    const node = say("", "agent markdown spoken", this.nodeName || output.node || "");
+    const body = messageBody(node);
+    body.textContent = "";
+    body.append(renderMarkdown(text));
+    if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
   /** Nothing is being appended to any more: the next event starts its own node.
@@ -1050,7 +1069,11 @@ class TurnView {
     this.thinkingNode = null;
     this.lastTool = null;
     if (this.answerNode === null) {
-      this.answerNode = say("", "agent markdown", this.nodeName || "");
+      // An aside, not a reply. What a task writes outside a tool call is
+      // addressed to nobody — it is the model narrating its own working, in the
+      // message channel rather than the reasoning one. The reply is the Emit,
+      // which is drawn as speech by `_output`.
+      this.answerNode = say("", "agent markdown aside", this._label("note"));
       this.answerRaw = "";
     }
     this.answerRaw += text;
@@ -1078,10 +1101,22 @@ class TurnView {
     if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
+  /** The label over a block: the task, and which of its lanes this is.
+   *
+   * A task has three, and two of them are it talking to itself. Those two are
+   * set apart from the reply by how they are drawn, and from each other by this
+   * — a shade of italic is too quiet to carry the difference on its own, and a
+   * reader who cannot tell the reasoning from a note the task wrote cannot tell
+   * what the task was told from what it worked out.
+   */
+  _label(lane) {
+    return this.nodeName ? this.nodeName + " · " + lane : lane;
+  }
+
   _chunk(slot, kind, text) {
     if (!text) return;
     this.lastTool = null;
-    if (!this[slot]) this[slot] = say("", kind, this.nodeName || "");
+    if (!this[slot]) this[slot] = say("", kind, this._label("thinking"));
     const body = messageBody(this[slot]);
     body.textContent += text;
     if (atBottom() && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
@@ -1232,6 +1267,13 @@ class WorkflowView {
       return;
     }
     if (ev.type === "pass_complete") {
+      // Every output was already drawn as it was produced. What is left to say
+      // is that the pass is over, which a workflow that spoke has no need of and
+      // one that said nothing does.
+      const result = ev.result || {};
+      if (!(result.outputs || []).length && result.status !== "ready") {
+        say("This pass produced nothing on any open output port.", "system");
+      }
       return;
     }
     let turn = this.turns.get(node);
@@ -1317,21 +1359,46 @@ function renderTestTab(task) {
   else renderTestSetup(task, content);
 }
 
+/** The panel that starts a session on one task.
+ *
+ * **Only an interactive task holds a conversation.** Its two open ports are what
+ * a person speaks into and hears from, and a task without them has no way to be
+ * spoken to. Typing at one of those is not a chat: it is handing the task the
+ * message its upstream would have sent, once, to see what it does with it. The
+ * panel says which of the two this is, because they read the same on screen and
+ * behave differently — a chat goes on, a message is answered and done.
+ */
 function renderTestSetup(task, content) {
   // The one thing that really makes this button do nothing. An empty system
   // prompt is refused too, by the supervisor — but it is refused with a
   // sentence saying so, which is a better answer than a button greyed out for
   // a reason the user has to guess at from somewhere else on the page.
-  const blocked = session.conn ? "" : "Not connected to a supervisor.";
+  let blocked = session.conn ? "" : "Not connected to a supervisor.";
+  const chats = task.authored ? task.agent.canInteract === true : true;
+  const port = chats ? "input" : firstInputPort(task);
+  if (!blocked && !chats && !port) {
+    blocked = "This task has no input port to be given anything on. Make it " +
+      "interactive, or connect something to it.";
+  }
 
   content.innerHTML =
-    '<div class="test-card"><div class="test-card-hdr">' + icon("flask") + " Test this task</div>" +
+    '<div class="test-card"><div class="test-card-hdr">' + icon("flask") +
+    (chats ? " Talk to this task" : " Send this task a message") + "</div>" +
     '<div class="panel-note">' +
-    (task.authored
-      ? 'Starts a chat session to test the agent in <span style="font-family:var(--font-mono)">workflow.yaml</span>, the chat history will not be preserved. '
-      : 'This node is already in your graph, so nothing here is written over it. ') + "</div>" +
+    (!task.authored
+      ? "This node is already in your graph, so nothing here is written over it. "
+      : chats
+        ? 'This task is interactive, so what you type arrives on its ' +
+          '<span style="font-family:var(--font-mono)">input</span> port and what it ' +
+          'emits on <span style="font-family:var(--font-mono)">output</span> comes back. ' +
+          "The conversation is not kept."
+        : 'This task is not interactive, so there is no conversation to have with it. ' +
+          'What you type is delivered once on its ' +
+          '<span style="font-family:var(--font-mono)">' + esc(port || "") + '</span> port, ' +
+          "the way its upstream would have delivered it.") +
+    "</div>" +
     '<button class="chat-btn" id="startTestBtn"' + (blocked ? ' disabled title="' + esc(blocked) + '"' : "") + ">" +
-    icon("message-chatbot") + " Chat</button>" +
+    icon("message-chatbot") + (chats ? " Chat" : " Send a message") + "</button>" +
     (blocked ? '<div class="empty" style="margin-top:8px">' + esc(blocked) + "</div>" : "") +
     "</div>";
 
@@ -1606,10 +1673,10 @@ async function saveWorkflow(conn, graph) {
     graph = workflowIntoGraph();
   }
   const saved = await conn.request("save_graph", graph);
-  // From here these names are what files are called, so renaming a task stops
-  // renaming its node. Marked from what the supervisor says it wrote rather
-  // than from what was sent, so a task only stops following its name once
-  // something on disk answers to it.
+  // From here these names are what files are called, so a later rename is the
+  // supervisor's to carry out. Marked from what it says it wrote rather than
+  // from what was sent, so a task is only treated as being on disk once
+  // something there answers to its name.
   for (const name of saved.nodes || []) {
     const task = taskByNode(name);
     if (task) task.saved = true;
@@ -1767,13 +1834,18 @@ function renderChat(task, content) {
   } else if (session.conn) {
     catchUp(session.conn);
   }
+  requestAnimationFrame(() => {
+    if (chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
+  });
   if (chat.input) chat.input.focus();
 }
 
+/** Grow the prompt box to fit what is being typed. */
 function resizeInput() {
-  if (!chat.input) return;
-  chat.input.style.height = "auto";
-  chat.input.style.height = Math.min(chat.input.scrollHeight, window.innerHeight * 0.3) + "px";
+  const box = chat.input;
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = box.scrollHeight + "px";
 }
 
 async function submit(text) {
@@ -1838,19 +1910,112 @@ async function endSession() {
   render();
 }
 
-/** The graph runner's transcript. A workflow run has no interactive session. */
+/** One run's transcript as plain text, on the clipboard.
+ *
+ * Built from the run's own frames rather than scraped from the page, so what is
+ * copied is what happened rather than what fitted on screen — a long run is
+ * scrolled, and a node whose events were collapsed is still part of it.
+ *
+ * `clean` is the conversation toggle, so what is copied is what is being looked
+ * at: with it on, what was asked and what each task said; with it off, the
+ * working too — every tool call, its result, and each task thinking aloud.
+ */
+function transcriptOf(run, clean) {
+  const lines = [];
+  const pending = {};
+  for (const frame of (run && run.events) || []) {
+    if (!frame || frame.type !== "event") continue;
+    const ev = frame.event || {};
+    const who = ev.node || "";
+    if (ev.type === "workflow_prompt" || ev.type === "prompt") {
+      lines.push("user: " + String(ev.text || "").trim());
+    } else if (ev.type === "output") {
+      lines.push(who + ": " + String((ev.output || {}).text || "").trim());
+    } else if (clean) {
+      continue;
+    } else if (ev.type === "text_chunk") {
+      // A note the task wrote, not something it said — named as the screen names
+      // it, and dropped with the rest of the working when only the conversation
+      // is wanted. Streamed a piece at a time, so it is joined onto the line it
+      // belongs to rather than starting one of its own.
+      const last = lines.length - 1;
+      const head = who + " · note: ";
+      if (last >= 0 && lines[last].startsWith(head)) lines[last] += ev.text || "";
+      else lines.push(head + (ev.text || ""));
+    } else if (ev.type === "tool_call") {
+      // Written as the screen writes it, and remembered so its result can be
+      // put underneath the call it belongs to.
+      lines.push(who + " ● " + (ev.name || "") + " " + compactArgs(ev.input));
+      pending[ev.id] = lines.length - 1;
+    } else if (ev.type === "tool_result") {
+      const mark = ev.is_error ? "  ✗ " : "  ✓ ";
+      const at = pending[ev.id];
+      const text = mark + shortOutput(ev.output || "");
+      if (at !== undefined) {
+        lines[at] += "\n" + text;
+        delete pending[ev.id];
+      } else {
+        lines.push(who + text);
+      }
+    } else if (ev.type === "thinking_chunk") {
+      const last = lines.length - 1;
+      const head = who + " · thinking: ";
+      if (last >= 0 && lines[last].startsWith(head)) lines[last] += ev.text || "";
+      else lines.push(head + (ev.text || ""));
+    } else if (ev.type === "turn_done") {
+      lines.push(who + " [" + (ev.stop_reason || "done") + " · " + ((ev.usage || {}).summary || "") + "]");
+    }
+  }
+  if (run && run.error) lines.push("error: " + run.error);
+  return lines.join("\n\n");
+}
+
+async function copyTranscript(run, button) {
+  const text = transcriptOf(run, view.cleanChat === true);
+  if (!text) {
+    setState("error", "this run has nothing to copy");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    // Refused in a page served without TLS, or without permission. Falling back
+    // to a selection is what leaves the user able to copy it themselves rather
+    // than a button that appears to do nothing.
+    const box = document.createElement("textarea");
+    box.value = text;
+    box.style.position = "fixed";
+    box.style.opacity = "0";
+    document.body.append(box);
+    box.select();
+    try {
+      document.execCommand("copy");
+    } finally {
+      box.remove();
+    }
+  }
+  if (button) {
+    const was = button.innerHTML;
+    button.innerHTML = icon("check");
+    setTimeout(() => { button.innerHTML = was; }, 1200);
+  }
+}
+
+/** Where a pass's own input may be put: every open input port in the workflow.
+ *
+ * Declared rather than deduced. A port with no edge on it used to mean wiring
+ * nobody had finished; now a port exists because an edge named it, so what is
+ * left is what somebody opened on purpose — an interactive task's `input`
+ * included, since that is the same thing arrived at from the flag.
+ */
 function workflowOpenInputs() {
   const open = [];
   for (const task of workflow.tasks) {
-    for (const port of task.inputs || []) {
-      const fed = task.deps.some((dep) => dep.to === port.name);
-      if (!fed) {
-        open.push({
-          endpoint: `${task.node}:${port.name}`,
-          label: `${task.name} · ${port.name}`,
-          required: port.required !== false,
-        });
-      }
+    for (const port of openInputsOf(task)) {
+      open.push({
+        endpoint: `${task.node}:${port.name}`,
+        label: `${task.name} · ${port.name}`,
+      });
     }
   }
   return open;
@@ -1875,10 +2040,23 @@ function renderWorkflowRun(panel, historical = false) {
       '</div>'
     : "";
 
+  // Off by default: the whole point of the run view is watching the work. The
+  // toggle hides the working and leaves the conversation, and hides nothing from
+  // the transcript — a run copied while it is on is still the whole run.
+  const clean = view.cleanChat === true;
+  const cleanBtn =
+    '<button class="icon-btn' + (clean ? " on" : "") + '" id="cleanChat" type="button" ' +
+    'title="' + (clean ? "Show every task's working" : "Show only the conversation") + '">' +
+    icon(clean ? "message-chatbot" : "list-tree") + "</button>";
+
   const header = historical
     ? '<div class="dt-hdr"><button class="icon-btn history-back" id="historyBack" title="Back to run history">' +
-      icon("arrow-left") + '</button><span class="dt-title">Run history</span></div>'
-    : '<div class="dt-hdr"><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span></div>';
+      icon("arrow-left") + '</button><span class="dt-title">Run history</span>' +
+      '<span class="dt-hdr-end">' + cleanBtn +
+      '<button class="icon-btn" id="copyRun" type="button" ' +
+      'title="Copy this run\'s transcript">' + icon("clipboard-text") + "</button></span></div>"
+    : '<div class="dt-hdr"><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>' +
+      '<span class="dt-hdr-end">' + cleanBtn + "</span></div>";
   const footer = historical
     ? ""
     : '<div class="chat-foot"><span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
@@ -1889,34 +2067,66 @@ function renderWorkflowRun(panel, historical = false) {
   panel.innerHTML =
     header +
     '<div class="dt-body">' +
-    (historical ? "" : '<div class="panel-note">Type a prompt here to seed the graph. The run streams the combined transcript of every task as work moves through the workflow.</div>') +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
     promptInput +
     footer + '</div></div>';
 
   chat.msgs = el("chatMsgs");
+  if (clean) chat.msgs.classList.add("conversation-only");
 
   // Replay the client mirror of the server transcript after rebuilding the panel.
   session.workflowView = new WorkflowView();
   const run = historical
     ? workflowRunById(session.historyWorkflowRunId)
     : session.activeWorkflowRun;
-  if (run && run.events && run.events.length > 0) {
-    for (const frame of run.events) {
+  if (run) {
+    for (const frame of run.events || []) {
       if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
     }
+    // The failure that ended a run is not one of its events: a run refused
+    // before it starts — a graph whose required inputs are not all fed — never
+    // streams one, and a run that dies part-way stops streaming at that point.
+    // It is held on the run instead, and replayed last because that is when it
+    // happened.
+    if (run.error) say(run.error, "system bad");
   }
   chat.input = el("chatInput");
   chat.send = el("chatSend");
   if (chat.send && chat.input) {
     chat.send.onclick = () => runWorkflow();
+    chat.input.oninput = () => resizeInput();
     chat.input.onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         runWorkflow();
       }
     };
+    resizeInput();
   }
+  const cleanToggle = el("cleanChat");
+  // A replay fills a newly created transcript from the top. Land on the latest
+  // message once the browser has laid out any rendered markdown.
+  requestAnimationFrame(() => {
+    if (chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
+  });
+  if (cleanToggle) cleanToggle.onclick = () => {
+    // Read from `view` rather than from what this render saw. The panel is not
+    // redrawn on a toggle, so a value captured when it was drawn is the same
+    // value on every click and the button only ever moves one way.
+    //
+    // A class on the container rather than a redraw, so turning it off puts the
+    // working back exactly as it was instead of replaying the run to rebuild it.
+    const now = view.cleanChat !== true;
+    view.cleanChat = now;
+    const stick = atBottom();
+    chat.msgs.classList.toggle("conversation-only", now);
+    cleanToggle.classList.toggle("on", now);
+    cleanToggle.innerHTML = icon(now ? "message-chatbot" : "list-tree");
+    cleanToggle.title = now ? "Show every task's working" : "Show only the conversation";
+    if (stick) chat.msgs.scrollTop = chat.msgs.scrollHeight;
+  };
+  const copyRun = el("copyRun");
+  if (copyRun) copyRun.onclick = () => copyTranscript(run, copyRun);
   const historyBack = el("historyBack");
   if (historyBack) historyBack.onclick = () => {
     session.historyWorkflowRunId = null;
@@ -1965,6 +2175,10 @@ async function runWorkflow() {
     const run = session.activeWorkflowRun || newWorkflowRun(typedPrompt, runInputs);
     run.status = "running";
     run.ok = null;
+    // A failed run is one the user may fix and start again on the same record.
+    // What is left of the last attempt is its transcript; its error is not,
+    // or the transcript would end in a failure that is no longer the outcome.
+    run.error = null;
     session.workflowView = new WorkflowView();
     render();
     if (chat.input) chat.input.value = "";

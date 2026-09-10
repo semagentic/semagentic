@@ -33,7 +33,12 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import pytest  # noqa: E402
 
-from semagentic.graph.layout import node_file, prompt_file  # noqa: E402
+from semagentic.graph.layout import (  # noqa: E402
+    node_file,
+    prompt_file,
+    read_memory,
+    write_memory,
+)
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
@@ -318,7 +323,7 @@ def test_two_nodes_do_not_share_a_folder():
 # -- what the node finds there ---------------------------------------------
 
 def test_the_node_is_told_what_it_is_inside_its_own_workspace():
-    declare_graph({"researcher": {"prompt": "cite your sources", "outputs": ["draft"]}})
+    declare_graph({"researcher": {"prompt": "cite your sources", "can_interact": True}})
 
     _serve(CapturingBackend(), [_start(node="researcher")])
     workspace = node_workspace("researcher")
@@ -327,14 +332,20 @@ def test_the_node_is_told_what_it_is_inside_its_own_workspace():
     assert json.loads(node_file(workspace).read_text(encoding="utf-8"))["name"] == "researcher"
 
 
-def test_a_test_session_does_not_carry_graph_inputs_into_its_mount():
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+def test_a_task_under_test_is_the_task_the_graph_would_run():
+    """Its own ports, not a stripped copy of them.
+
+    A test that took the ports off would be testing a different agent from the
+    one the workflow holds — a different Emit tool, a different briefing — and
+    the point of testing a task is that it is the same one.
+    """
+    declare_graph({"researcher": {"can_interact": True}})
 
     _serve(CapturingBackend(), [_start(node="researcher", test=True)])
 
     spec = json.loads(node_file(node_workspace("researcher")).read_text(encoding="utf-8"))
-    assert spec["inputs"] == []
-    assert [port["name"] for port in spec["outputs"]] == ["draft"]
+    assert [port["name"] for port in spec["inputs"]] == ["input"]
+    assert [port["name"] for port in spec["outputs"]] == ["output"]
 
 
 def test_no_other_nodes_prompt_is_anywhere_in_its_workspace():
@@ -376,20 +387,44 @@ def test_the_spec_in_the_workspace_is_a_copy_the_node_cannot_widen():
 
 def test_a_run_clears_the_mailboxes_and_keeps_the_working_area():
     """One run's inputs are not the next run's, but a node's own work survives."""
-    declare_graph({"researcher": {"inputs": ["brief"], "outputs": ["draft"]}})
+    declare_graph({"researcher": {"can_interact": True}})
     _serve(CapturingBackend(), [_start(node="researcher")])
 
     workspace = node_workspace("researcher")
-    (workspace / "inbox" / "brief" / "0001-stale.json").write_text("{}", encoding="utf-8")
+    (workspace / "inbox" / "input" / "0001-stale.json").write_text("{}", encoding="utf-8")
     (workspace / "state").mkdir(exist_ok=True)
     (workspace / "state" / "kept.txt").write_text("remembered", encoding="utf-8")
     (workspace / "notes.md").write_text("also kept", encoding="utf-8")
 
     _serve(CapturingBackend(), [_start(node="researcher")])
 
-    assert not (workspace / "inbox" / "brief" / "0001-stale.json").exists()
+    assert not (workspace / "inbox" / "input" / "0001-stale.json").exists()
     assert (workspace / "state" / "kept.txt").read_text(encoding="utf-8") == "remembered"
     assert (workspace / "notes.md").read_text(encoding="utf-8") == "also kept"
+
+
+def test_a_conversation_survives_a_firing_and_ends_when_it_is_ended():
+    """The memory that makes a task able to do anything across more than one turn.
+
+    Every firing is its own process and its own session, so a task keeps nothing
+    on its own. This is what carries a conversation from one to the next, and
+    it lasts until somebody says the exchange is over — not until the end of a
+    turn, which is where a pass ends.
+    """
+    declare_graph({"researcher": {"can_interact": True}})
+    _serve(CapturingBackend(), [_start(node="researcher")])
+    workspace = node_workspace("researcher")
+
+    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
+
+    # Preparing a workspace for the next firing empties the mailboxes and leaves
+    # the conversation where it is.
+    _serve(CapturingBackend(), [_start(node="researcher")])
+    assert [m["content"][0]["text"] for m in read_memory(workspace)] == ["earlier"]
+
+    # Ending the session is what forgets it.
+    _serve(CapturingBackend(), [_start(node="researcher"), {"rid": 2, "method": "end_session", "params": {}}])
+    assert read_memory(workspace) == []
 
 
 # -- and what the user is told ---------------------------------------------

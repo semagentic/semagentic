@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import read_global_prompt, read_node_spec
+from ..graph.layout import read_global_prompt, read_memory, read_node_spec, write_memory
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
 from . import gateway_link
@@ -43,7 +43,6 @@ from .agent import (
     ToolCallEvent,
     ToolResultEvent,
     TurnDone,
-    UserHandoffEvent,
 )
 from .errors import EigenError
 from .gateway_catalog import GatewayToolCatalog
@@ -101,12 +100,6 @@ def serialize_agent_event(ev) -> dict:
         }
     if isinstance(ev, Notice):
         return {"type": "notice", "text": ev.text}
-    if isinstance(ev, UserHandoffEvent):
-        return {
-            "type": "user_handoff",
-            "target_node": ev.target_node,
-            "work_state": ev.work_state,
-        }
     if isinstance(ev, TurnDone):
         return {
             "type": "turn_done",
@@ -117,7 +110,10 @@ def serialize_agent_event(ev) -> dict:
 
 
 def build_system_prompt(
-    node_prompt: str, tool_names: List[str], global_prompt: str = ""
+    node_prompt: str,
+    tool_names: List[str],
+    global_prompt: str = "",
+    node_spec: Optional[NodeSpec] = None,
 ) -> str:
     """A node's system prompt: global context, its own objective, plus context about this run.
 
@@ -163,7 +159,52 @@ def build_system_prompt(
     if tool_names:
         parts.append("# Available tools\n\n" + ", ".join(tool_names))
 
+    if node_spec is not None and node_spec.outputs:
+        parts.append(_node_communication(node_spec))
+
     return "\n\n---\n\n".join(parts)
+
+
+def _node_communication(spec: NodeSpec) -> str:
+    """The stable port contract a node needs before its first turn."""
+    open_inputs = {port.name for port in spec.open_inputs()}
+    open_outputs = {port.name for port in spec.open_outputs()}
+    lines = [
+        "# Node communication",
+        "",
+        "Use the Emit tool for every message that must leave this node; ordinary assistant text "
+        "is not delivered.",
+        "",
+        "Input ports receive messages:",
+    ]
+    for port in spec.inputs:
+        where = "from outside this workflow" if port.name in open_inputs else "from another node"
+        lines.append(f"- `{port.name}`: {where}")
+
+    lines.extend(["", "Output ports are the only valid `port` values for the Emit tool:"])
+    for port in spec.outputs:
+        if port.name in open_outputs:
+            where = "sends a message outside this workflow"
+        elif port.returns:
+            where = "sends work to another node; a response returns on " + ", ".join(
+                f"`{name}`" for name in port.returns
+            )
+        else:
+            where = "sends work to another node"
+        lines.append(f"- `{port.name}`: {where}")
+
+    lines.extend(
+        [
+            "",
+            "Call the Emit tool with `port` and `content`; `content` is the complete message. "
+            "Never invent or probe port names. Do not emit a waiting or status placeholder; "
+            "when waiting for another message, end the turn without another tool call.",
+            "When the objective is ambiguous or information needed to proceed is missing, ask "
+            "one focused question on an external output port when one is available. Do not invent "
+            "missing facts or silently change this node's role.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 class RuntimeServer:
@@ -211,6 +252,7 @@ class RuntimeServer:
                 self.spec.prompt,
                 self.registry.names() + self.gateway_catalog.names(),
                 read_global_prompt(cfg.working_dir),
+                node_spec=self.spec,
             )
             agent = Agent.build(
                 cfg,
@@ -221,12 +263,22 @@ class RuntimeServer:
                 approver=approver,
             )
         self.node = build_node(self.spec, mailbox, agent)
+        # Restore the conversation when a node runtime is starting after a
+        # workflow restart or later resource-driven resurrection.
+        self.node.remember(read_memory(cfg.working_dir))
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         if self.node is None:
             raise EigenError("session not started")
-        for ev in self.node.run(rid, prompt):
-            yield serialize_agent_event(ev)
+        try:
+            for ev in self.node.run(rid, prompt):
+                yield serialize_agent_event(ev)
+        finally:
+            # Written even when the turn ends badly. What the node said before
+            # it failed is still what it said, and the firing that follows a
+            # failure is the one that most needs to know how it got here.
+            if self.cfg is not None and self.cfg.working_dir:
+                write_memory(self.cfg.working_dir, self.node.memory())
 
     def stop_session(self) -> None:
         """Drop the session's own state.

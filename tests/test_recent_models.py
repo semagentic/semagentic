@@ -173,13 +173,13 @@ def test_starting_a_session_records_the_model_it_ran_with():
 def test_running_a_graph_records_the_models_its_nodes_used():
     declare_graph({
         "researcher": {
-            "inputs": ["brief"],
+            "can_interact": True,
             "config": {"model": "vllm/nvidia/Qwen3.8-27B-NVFP4"},
         }
     })
 
     sent = _through_supervisor(
-        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:brief": "go"}}},
+        {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "go"}}},
         {"rid": 2, "method": "recent_models", "params": {}},
     )
 

@@ -37,8 +37,6 @@ from typing import Callable, List, Optional
 
 from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
-from ..graph.envelope import Envelope
-from ..graph.mailbox import Mailbox
 from .gateway_process import GatewayProcess
 from .memory import (
     SystemSettings,
@@ -48,9 +46,9 @@ from .memory import (
     system_settings,
 )
 from .models import forget_model, known_models, recent_models
-from .session import INTERACTIVE_NODE, Session
+from .session import Session
 from .transport import Transport
-from .workspace import check_graph, node_workspace, open_graph, remove_node, rename_node, save_graph
+from .workspace import check_graph, open_graph, remove_node, rename_node, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -73,12 +71,6 @@ def _client_system_settings() -> dict:
     data["workflow_run_history_limit"] = settings.resolved_run_history_limit()
     data["history_policy"] = settings.resolved_history_policy()
     return data
-
-
-# The port a handed-off user's work arrives on. Not a port any node declares:
-# a handoff is named by the node making it rather than wired in the graph, so
-# the target has no input to have declared for it.
-HANDOFF_PORT = "handoff"
 
 
 class Dispatcher:
@@ -261,11 +253,18 @@ class Dispatcher:
         self._send({"rid": rid, "type": "result", "ok": False, "error": error})
 
     def close_workflow(self) -> None:
-        """Close the active workflow view without deleting completed run data."""
+        """End the conversation this workflow was holding.
+
+        The identity minted on its first prompt is dropped, and with it what
+        every task remembers of it. That pairing is the whole definition of how
+        long a memory lasts: it begins with the first thing said and ends when
+        somebody says the exchange is over, never at the end of a turn.
+        """
         with self._send_lock:
             self._workflow_run_id = None
             self._workflow_status = "idle"
             self._workflow_transcript = []
+        self.session.end_workflow(self._last_rid or 0)
 
     @staticmethod
     def _dated(payload: dict) -> dict:
@@ -352,98 +351,6 @@ class Dispatcher:
                 return approved
         finally:
             self._pending_approval = None
-
-    def _handle_user_handoff(self, rid: int, event: dict) -> None:
-        """Move the user to another node, because the node holding them said so.
-
-        A handoff is unilateral: the node holding the user names its successor
-        and the supervisor carries it out. Nothing is negotiated, and the two
-        nodes never speak — the work travels as an envelope in the target's
-        inbox, and the user travels by this session being restarted on the
-        target node. :attr:`Session.user_id` is what survives that restart; the
-        gateway credential does not, and is minted fresh for the node now
-        running.
-
-        Two things can refuse it. A target the graph does not name is a node
-        that cannot be started, and a target whose spec says ``can_interact``
-        is false is a node that does not take users — a fan-out worker, say.
-        Either way the session stays where it is and the client is told why,
-        because a refused handoff is a turn that ended somewhere, not a
-        connection that went quiet.
-
-        An interactive session has no graph to move within: its one node is
-        built rather than read (:func:`interactive_node`). A handoff there is
-        the agent saying it is finished, so it is recorded as the end of the
-        session — which lets the same prompt be tested and then run in a graph
-        without the agent behaving differently in the two.
-        """
-        target_node = str(event.get("target_node") or "")
-        work_state = event.get("work_state") or {}
-        source_node = self.session.node_name
-
-        if source_node == INTERACTIVE_NODE:
-            self._send({
-                "rid": rid, "type": "event",
-                "event": {"type": "session_ended", "reason": "handoff"},
-            })
-            return
-
-        def refuse(why: str) -> None:
-            self._send({
-                "rid": rid, "type": "event",
-                "event": {"type": "notice", "text": why},
-            })
-
-        try:
-            target_spec = self.session._node(target_node)
-        except EigenError as e:
-            refuse(f"cannot hand off to '{target_node}': {e}")
-            return
-
-        if not target_spec.can_interact:
-            refuse(f"cannot hand off to '{target_node}': it does not take users")
-            return
-
-        try:
-            # The user, as this session restarted on the target node. Recorded
-            # before the move rather than after: the restart replaces the
-            # backend, and a transcript that named the new node first would
-            # read as if the turn had happened there.
-            self._record({
-                "rid": rid, "type": "event",
-                "event": {"type": "user_transition", "from_node": source_node, "to_node": target_node},
-            })
-            self.session.start_node(target_node, {}, rid, self._approval_callback)
-            # The work, into the target's inbox rather than into anything the
-            # two nodes share — and *after* the start, which prepares that
-            # workspace by clearing both mailboxes. Delivering first would put
-            # the envelope exactly where the preparation is about to wipe it.
-            # `context_sharing` is the target's own policy and travels with the
-            # delivery so the node reading it knows how much of where this came
-            # from it was meant to be given.
-            Mailbox(node_workspace(target_node), target_node).deliver(
-                Envelope.new(
-                    node=source_node or "",
-                    port=HANDOFF_PORT,
-                    seq=0,
-                    text=None,
-                    meta={
-                        "handoff": "user",
-                        "from": source_node,
-                        "context_sharing": target_spec.context_sharing,
-                        "work_state": work_state,
-                    },
-                ),
-                HANDOFF_PORT,
-            )
-        except EigenError as e:
-            refuse(f"could not hand off to '{target_node}': {e}")
-            return
-
-        self._send({
-            "rid": rid, "type": "event",
-            "event": {"type": "context_switch", "from_node": source_node, "to_node": target_node},
-        })
 
     def _notify_stopping(self, rid) -> None:
         """Tell the client this end is going, while the connection still works.
@@ -847,11 +754,12 @@ class Dispatcher:
                     pass
                 else:
                     outcomes = result.get("nodes") or []
-                    self._workflow_status = (
-                        "completed"
-                        if all(outcome.get("status") == "ok" for outcome in outcomes)
-                        else "failed"
-                    )
+                    if not all(outcome.get("status") == "ok" for outcome in outcomes):
+                        self._workflow_status = "failed"
+                    elif self.session.workflow_open_inputs():
+                        self._workflow_status = "waiting_for_input"
+                    else:
+                        self._workflow_status = "completed"
                 self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- one node's session -------------------------------------------
@@ -885,6 +793,7 @@ class Dispatcher:
                 # session that has ended are not a record of anything running.
                 with self._send_lock:
                     self._transcript = []
+                self.session.forget()
                 self.session.teardown(rid)
                 # Not recorded, or the record cleared a line above would hold
                 # one frame: the last word about a session that is no longer
@@ -900,20 +809,16 @@ class Dispatcher:
                 # attaching later is caught up from, and a transcript of
                 # answers with nothing they answer is not one.
                 self._record({"rid": rid, "type": "event", "event": {"type": "prompt", "text": prompt}})
-                # A handoff is the supervisor's to act on rather than the
-                # client's to draw, so it is taken out of the stream. Acted on
-                # after it, though, and never during: carrying one out replaces
-                # the backend this loop is reading from, and ending a runtime
-                # while still draining its turn is a wait on a process that has
-                # been told to go.
-                handoff = None
                 for event in self.session.run_turn(rid, prompt):
-                    if event.get("type") == "user_handoff":
-                        handoff = event
-                    else:
-                        self._send({"rid": rid, "type": "event", "event": event})
-                if handoff is not None:
-                    self._handle_user_handoff(rid, handoff)
+                    self._send({"rid": rid, "type": "event", "event": event})
+                # What the node emitted, sent after the turn it belongs to. The
+                # tool call that produced it is already in the stream, but a tool
+                # call is a step and this is the answer — a client drawing only
+                # the stream would show the node reporting how many bytes it
+                # wrote and never what they said.
+                for message in self.session.spoken():
+                    self._send({"rid": rid, "type": "event",
+                                "event": {"type": "output", "output": message}})
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
             elif method == "clear_history":
                 self.session.clear_history(rid)
