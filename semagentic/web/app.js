@@ -1834,6 +1834,9 @@ function renderChat(task, content) {
   } else if (session.conn) {
     catchUp(session.conn);
   }
+  requestAnimationFrame(() => {
+    if (chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
+  });
   if (chat.input) chat.input.focus();
 }
 
