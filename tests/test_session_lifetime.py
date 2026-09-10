@@ -218,6 +218,181 @@ def test_attaching_says_which_install_this_is(monkeypatch):
         srv.stop()
 
 
+def test_a_dispatcher_keeps_a_session_per_task_and_keeps_them_apart():
+    """Task tests may run concurrently without overwriting the other task's state."""
+    from semagentic.supervisor.dispatcher import Dispatcher
+    from semagentic.supervisor.session import Session
+    from tests.support import declare_graph
+
+    declare_graph({"alpha": {"can_interact": True}, "beta": {"can_interact": True}})
+    dispatcher = Dispatcher(
+        Session(FakeBackend(), gateway=FakeGateway(), backend_factory=lambda: FakeBackend())
+    )
+    dispatcher.dispatch_request({
+        "rid": 1,
+        "method": "start_session",
+        "params": {"node": "alpha", "config": {}, "test": True},
+    })
+    dispatcher.dispatch_request({
+        "rid": 2,
+        "method": "start_session",
+        "params": {"node": "beta", "config": {}, "test": True},
+    })
+
+    assert len(dispatcher.sessions) == 2
+    assert dispatcher.session_for("alpha").node_name == "alpha"
+    assert dispatcher.session_for("beta").node_name == "beta"
+    assert dispatcher.session_for("alpha") is not dispatcher.session_for("beta")
+
+    dispatcher.dispatch_request({
+        "rid": 3,
+        "method": "run_turn",
+        "params": {"node": "alpha", "prompt": "alpha message"},
+    })
+    dispatcher.dispatch_request({
+        "rid": 4,
+        "method": "run_turn",
+        "params": {"node": "beta", "prompt": "beta message"},
+    })
+
+    alpha_events = [
+        frame["event"] for frame in dispatcher._test_transcripts["alpha"] if frame.get("type") == "event"
+    ]
+    beta_events = [
+        frame["event"] for frame in dispatcher._test_transcripts["beta"] if frame.get("type") == "event"
+    ]
+    assert {"type": "prompt", "text": "alpha message"} in alpha_events
+    assert {"type": "prompt", "text": "beta message"} not in alpha_events
+    assert {"type": "prompt", "text": "beta message"} in beta_events
+    assert {"type": "prompt", "text": "alpha message"} not in beta_events
+
+
+def test_an_unstarted_task_test_does_not_attach_to_another_task():
+    """A Test tab must not inherit whichever task's session was last active."""
+    from semagentic.supervisor.dispatcher import Dispatcher
+    from semagentic.supervisor.session import Session
+    from tests.support import declare_graph
+    from test_supervisor_transport import ScriptedTransport
+
+    declare_graph({"triage": {"can_interact": True}, "operator": {"can_interact": True}})
+    dispatcher = Dispatcher(Session(FakeBackend(), gateway=FakeGateway()))
+    dispatcher.dispatch_request({
+        "rid": 1,
+        "method": "start_session",
+        "params": {"node": "triage", "config": {}, "test": True},
+    })
+    transport = ScriptedTransport([])
+    transport.open()
+    dispatcher._bind(transport)
+
+    dispatcher.dispatch_request({"rid": 2, "method": "attach", "params": {"node": "operator"}})
+
+    assert transport.sent[-1]["result"]["started"] is False
+    assert transport.sent[-1]["result"]["node"] == ""
+    assert transport.sent[-1]["result"]["events"] == []
+
+
+def test_test_sessions_leave_no_state_after_ending():
+    """Ending a task Test chat clears the session and its memory from the dispatcher."""
+    from semagentic.supervisor.dispatcher import Dispatcher
+    from semagentic.supervisor.session import Session
+    from tests.support import declare_graph
+
+    declare_graph({"alpha": {"can_interact": True}})
+    dispatcher = Dispatcher(
+        Session(FakeBackend(), gateway=FakeGateway(), backend_factory=lambda: FakeBackend())
+    )
+    dispatcher.dispatch_request({
+        "rid": 1,
+        "method": "start_session",
+        "params": {"node": "alpha", "config": {"permissions": "ask"}, "test": True},
+    })
+    assert "alpha" in dispatcher.sessions
+
+    dispatcher.dispatch_request({
+        "rid": 2,
+        "method": "end_session",
+        "params": {"node": "alpha"},
+    })
+
+    assert "alpha" not in dispatcher.sessions
+    assert dispatcher.session_for("alpha") is dispatcher.session_for(None)
+
+
+def test_a_task_test_starts_without_persisted_memory():
+    """A Test chat must not restore context from a prior workflow or chat."""
+    from semagentic.graph.layout import read_memory, write_memory
+    from semagentic.supervisor.dispatcher import Dispatcher
+    from semagentic.supervisor.session import Session
+    from semagentic.supervisor.workspace import node_workspace
+    from tests.support import declare_graph
+
+    declare_graph({"alpha": {"can_interact": True}})
+    workspace = node_workspace("alpha")
+    workspace.mkdir(parents=True)
+    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
+    dispatcher = Dispatcher(Session(FakeBackend(), gateway=FakeGateway()))
+
+    dispatcher.dispatch_request({
+        "rid": 1,
+        "method": "start_session",
+        "params": {"node": "alpha", "config": {}, "test": True},
+    })
+
+    assert read_memory(workspace) == []
+
+
+def test_a_task_test_reports_a_wired_output_as_not_delivered():
+    """An isolated task test exposes graph-directed output without faking its edge."""
+    from semagentic.graph.mailbox import Mailbox
+    from semagentic.supervisor.dispatcher import Dispatcher
+    from semagentic.supervisor.session import Session
+    from tests.support import declare_graph
+
+    class EmittingBackend(FakeBackend):
+        def run_turn(self, rid: int, prompt: str):
+            Mailbox(self.workspace, "alpha").emit("output", "reply for the tester")
+            Mailbox(self.workspace, "alpha").emit("handoff", "draft for beta")
+            yield {"type": "notice", "text": "turn"}
+
+    declare_graph(
+        {"alpha": {"can_interact": True}, "beta": {}},
+        edges=[{"name": "handoff", "from": "alpha", "to": "beta"}],
+    )
+    dispatcher = Dispatcher(Session(EmittingBackend(), gateway=FakeGateway()))
+    dispatcher.dispatch_request({
+        "rid": 1,
+        "method": "start_session",
+        "params": {"node": "alpha", "config": {}, "test": True},
+    })
+    dispatcher.dispatch_request({
+        "rid": 2,
+        "method": "run_turn",
+        "params": {"node": "alpha", "prompt": "write a draft"},
+    })
+
+    outputs = [
+        frame["event"]["output"]
+        for frame in dispatcher._transcript
+        if frame.get("type") == "event" and frame["event"].get("type") == "output"
+    ]
+    assert len(outputs) == 2
+    by_port = {output["port"]: output for output in outputs}
+    assert {key: value for key, value in by_port["output"].items() if key != "id"} == {
+        "node": "alpha",
+        "port": "output",
+        "content_type": "text/plain",
+        "text": "reply for the tester",
+    }
+    assert {key: value for key, value in by_port["handoff"].items() if key != "id"} == {
+        "node": "alpha",
+        "port": "handoff",
+        "content_type": "text/plain",
+        "text": "draft for beta",
+        "unreachable": True,
+    }
+
+
 def test_a_client_reads_and_writes_the_installs_settings(monkeypatch):
     """The editor's System panel is the way these are changed, so there has to
     be a way in — and a save has to take without restarting the supervisor."""

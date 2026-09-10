@@ -90,6 +90,11 @@ class Dispatcher:
         graph_path: Optional[str] = None,
     ):
         self.session = session
+        # Task test sessions are keyed by node name so different tasks may keep
+        # independent runtimes instead of overwriting the one current session a
+        # browser tab looks at.
+        self.sessions: dict[str, Session] = {}
+        self._session_key: Optional[str] = None
         self.request_handler = request_handler or self.dispatch_request
         # Held directly rather than reached for through the session, because
         # the keychain is not a session's: `unlock` is answered before one
@@ -129,6 +134,10 @@ class Dispatcher:
         # The connection watching, if any. ``None`` is ordinary — the work goes
         # on, and what it produces waits in the transcript above.
         self._attachment: Optional[Transport] = None
+        # A task Test session has its own transcript, so moving to a different
+        # task's Test tab cannot replay the session that was active most
+        # recently.
+        self._test_transcripts: dict[str, List[dict]] = {}
         # Requests read off an attachment, for the worker to run one at a time.
         # A turn runs on the worker's thread rather than on the reader's, which
         # is what lets it outlive the connection that asked for it.
@@ -154,6 +163,37 @@ class Dispatcher:
         self._workflow_run_id: Optional[str] = None
         self._workflow_status: str = "idle"  # "idle", "ready", "running", "completed"
         self._workflow_transcript: List[dict] = []
+
+    def session_for(self, node: Optional[str], *, create: bool = False) -> Session:
+        """The live session for a node, creating one if this is a task test.
+
+        A browser tab may open several task Test chats, each of which needs its
+        own runtime and transcript. The single-session object remains the
+        current active session for compatibility with the rest of the code and
+        the existing interactive session verbs.
+        """
+        key = str(node or "")
+        if not key:
+            return self.session
+        existing = self.sessions.get(key)
+        if existing is not None:
+            return existing
+        if not create:
+            return self.session
+
+        if self.session.backend_factory is not None:
+            backend = self.session.backend_factory()
+        else:
+            backend = self.session.backend
+        created = Session(
+            backend,
+            gateway=self.gateway,
+            backend_factory=self.session.backend_factory,
+            graph_path=self.graph_path,
+            proxy=self.session.proxy,
+        )
+        self.sessions[key] = created
+        return created
 
     @property
     def last_rid(self) -> Optional[int]:
@@ -220,6 +260,8 @@ class Dispatcher:
         """
         with self._send_lock:
             self._transcript.append(payload)
+            if self._session_key:
+                self._test_transcripts.setdefault(self._session_key, []).append(payload)
 
     def _send(self, payload: dict, record: bool = True) -> None:
         """Add one frame to the transcript, and give it to whoever is attached.
@@ -236,6 +278,8 @@ class Dispatcher:
         with self._send_lock:
             if record:
                 self._transcript.append(payload)
+                if self._session_key:
+                    self._test_transcripts.setdefault(self._session_key, []).append(payload)
             transport = self._attachment
             if transport is None:
                 return
@@ -586,16 +630,19 @@ class Dispatcher:
                 # session catches up. The reply is not recorded: it is this
                 # client's copy of the record, not a new entry in it.
                 after = max(0, int(params.get("after") or 0))
+                node = str(params.get("node") or "")
+                target = self.sessions.get(node) if node else self.session
+                transcript = self._test_transcripts.get(node, []) if node else self._transcript
                 self._send(
                     {
                         "rid": rid,
                         "type": "result",
                         "ok": True,
                         "result": {
-                            "events": self._transcript[after:],
-                            "next": len(self._transcript),
-                            "node": self.session.node_name or "",
-                            "started": self.session.started,
+                            "events": transcript[after:],
+                            "next": len(transcript),
+                            "node": (target.node_name or "") if target is not None else "",
+                            "started": target is not None and target.started,
                             # Workflow run state: what is current on the server.
                             # A reconnecting client sees the exact state the server
                             # is in, so disconnection has zero impact on workflow.
@@ -770,17 +817,27 @@ class Dispatcher:
                 # are not a record of the session that is. Cleared here rather
                 # than in the session, because the record was never the
                 # session's — nothing between this and the start writes to it.
-                if self.session.started:
+                node = str(params.get("node") or "")
+                test = bool(params.get("test"))
+                target = self.session_for(node, create=bool(node and test))
+                if node and test:
+                    self._session_key = node
+                    self.session = target
+                    self._test_transcripts[node] = []
+                elif not node:
+                    self._session_key = None
+                    self.session = self.session_for(None)
+                if target.started:
                     with self._send_lock:
                         self._transcript = []
-                self.session.start_node(
-                    str(params.get("node") or ""),
+                target.start_node(
+                    node,
                     params.get("config") or {},
                     rid,
                     approver=self._approval_callback,
-                    test=bool(params.get("test")),
+                    test=test,
                 )
-                self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.status(rid)})
+                self._send({"rid": rid, "type": "result", "ok": True, "result": target.status(rid)})
             elif method == "end_session":
                 # The session ends; this process does not. One supervisor holds
                 # one session at a time, so ending one leaves it able to start
@@ -791,10 +848,17 @@ class Dispatcher:
                 # `start_session` replaces one: the transcript is what a client
                 # attaching later is caught up from, and turns belonging to a
                 # session that has ended are not a record of anything running.
+                node = str(params.get("node") or "")
+                target = self.session_for(node, create=False)
+                if node:
+                    self._session_key = None
+                    self.session = self.session_for(None)
+                    self.sessions.pop(node, None)
+                    self._test_transcripts.pop(node, None)
                 with self._send_lock:
                     self._transcript = []
-                self.session.forget()
-                self.session.teardown(rid)
+                target.forget()
+                target.teardown(rid)
                 # Not recorded, or the record cleared a line above would hold
                 # one frame: the last word about a session that is no longer
                 # there for a later client to be caught up on.
@@ -804,30 +868,47 @@ class Dispatcher:
                 )
             elif method == "run_turn":
                 prompt = str(params.get("prompt", ""))
+                node = str(params.get("node") or "")
+                target = self.session_for(node, create=False)
+                if node:
+                    self._session_key = node
+                    self.session = target
                 # Recorded and not sent. The client that asked has already put
                 # its own prompt on screen, but the record is what a client
                 # attaching later is caught up from, and a transcript of
                 # answers with nothing they answer is not one.
                 self._record({"rid": rid, "type": "event", "event": {"type": "prompt", "text": prompt}})
-                for event in self.session.run_turn(rid, prompt):
+                for event in target.run_turn(rid, prompt):
                     self._send({"rid": rid, "type": "event", "event": event})
                 # What the node emitted, sent after the turn it belongs to. The
                 # tool call that produced it is already in the stream, but a tool
                 # call is a step and this is the answer — a client drawing only
                 # the stream would show the node reporting how many bytes it
                 # wrote and never what they said.
-                for message in self.session.spoken():
+                for message in target.spoken():
                     self._send({"rid": rid, "type": "event",
                                 "event": {"type": "output", "output": message}})
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
             elif method == "clear_history":
-                self.session.clear_history(rid)
+                node = str(params.get("node") or "")
+                target = self.session_for(node, create=False)
+                if node:
+                    self.session = target
+                target.clear_history(rid)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"cleared": True}})
             elif method == "set_config":
-                status = self.session.set_config(params.get("config") or {}, rid)
+                node = str(params.get("node") or "")
+                target = self.session_for(node, create=False)
+                if node:
+                    self.session = target
+                status = target.set_config(params.get("config") or {}, rid)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": status})
             elif method == "status":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.status(rid)})
+                node = str(params.get("node") or "")
+                target = self.session_for(node, create=False)
+                if node:
+                    self.session = target
+                self._send({"rid": rid, "type": "result", "ok": True, "result": target.status(rid)})
             elif method == "models":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.list_models(rid)})
             elif method == "approval_decision":

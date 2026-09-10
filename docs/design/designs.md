@@ -1136,6 +1136,10 @@ Injecting a provider key would make it a man in the middle; that stays in the
 gateway, because an org-supplied proxy could never do it and §4.1 argues against
 growing the key's blast radius to include a network-facing C proxy.
 
+The proxy runs with all Linux capabilities dropped. Its optional ICMP pinger is
+disabled because forwarding does not need a raw socket, and granting one would
+weaken the boundary only to perform reachability probes.
+
 The host-side gateway sends requests to `localhost` and literal loopback
 addresses directly, so a local model server is reached in the gateway's network
 namespace rather than in Squid's container namespace. Every other destination
@@ -1340,7 +1344,28 @@ with nothing, which is exactly what `GraphRunner` does.
 **Typing at a node that is not interactive is not a chat.** There is no way in
 from outside to use, so the text is delivered once on the port the node's
 upstream would have used. That is what the Test tab offers for a worker: the
-message it is missing, rather than a conversation it cannot have.
+message it is missing, rather than a conversation it cannot have. The page
+collects that seed before starting the session, runs one turn, then shows the
+result without another input box; ending the test is the only next action.
+
+**An isolated task test does not change the node's port contract.** It builds
+the node from its real spec and prompt, but runs no graph runner or neighbouring
+task. The session reads every emitted output after the turn: open outputs are
+replies to the tester, and wired outputs are sent to the client as explicitly
+undelivered notes. The harness never invents a destination or a Test-only port,
+so the node behaves as it would in a workflow. It clears persisted memory before
+starting the runtime and when the test ends, so a test neither restores nor
+leaves behind conversation state.
+
+Task Test sessions are keyed by node name. Their status and transcript are
+retrieved by that name, so changing Test tabs cannot display one task's events
+as another task's test.
+
+The system prompt gives every node the same communication reminder: tools are
+used only for their documented work, never to compose or deliver a reply, and a
+completed message leaves only through `Emit`. This is guidance to the model,
+not a Test-mode rewrite or an automatic conversion of assistant text into an
+output.
 
 the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
