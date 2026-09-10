@@ -324,8 +324,8 @@ class Connection {
   }
 
   /** A single agent turn, streamed until it finishes. */
-  runTurn(prompt, onEvent) {
-    return this.stream("run_turn", { prompt }, onEvent);
+  runTurn(prompt, onEvent, node = "") {
+    return this.stream("run_turn", { prompt, node }, onEvent);
   }
 
   /** A whole workflow run, streamed until every node has settled. */
@@ -1030,6 +1030,10 @@ class TurnView {
     const text = String(output.text || "");
     if (!text) return;
     this._reset();
+    if (output.unreachable) {
+      say(text, "system note", this._label("[intended message] · " + (output.port || "output")));
+      return;
+    }
     const stick = atBottom();
     const node = say("", "agent markdown spoken", this.nodeName || output.node || "");
     const body = messageBody(node);
@@ -1325,11 +1329,11 @@ function replayInto(frames) {
  * `generation` is what stops a slow answer painting into a panel that has since
  * been replaced. The panel that asked is the only one that may be filled.
  */
-async function catchUp(conn) {
+async function catchUp(conn, node = session.node || "") {
   const mine = ++chat.generation;
   let caughtUp;
   try {
-    caughtUp = await conn.request("attach", { after: 0 });
+    caughtUp = await conn.request("attach", { after: 0, node });
   } catch (e) {
     console.warn("could not read the transcript back:", e.message || e);
     return;
@@ -1356,7 +1360,31 @@ function renderTestTab(task) {
   chat.msgs = null;
   const content = el("tabContent");
   if (session.conn && session.node === task.node) renderChat(task, content);
-  else renderTestSetup(task, content);
+  else {
+    renderTestSetup(task, content);
+    restoreTestSession(task);
+  }
+}
+
+/** Restore the selected task's Test session without borrowing another task's. */
+async function restoreTestSession(task) {
+  if (!session.conn || session.starting || session.busy) return;
+  try {
+    const caughtUp = await session.conn.request("attach", { after: 0, node: task.node });
+    if (!caughtUp.started || caughtUp.node !== task.node || currentTask() !== task || view.tab !== "test") return;
+    session.status = await session.conn.request("status", { node: task.node });
+    if (currentTask() !== task || view.tab !== "test") return;
+    session.node = task.node;
+    session.replay = caughtUp.events || [];
+    setState("live", "session live");
+    renderDetail();
+  } catch (e) {
+    console.warn("could not restore Test session:", e.message || e);
+  }
+}
+
+function testIsInteractive(task) {
+  return task.authored ? task.agent.canInteract === true : true;
 }
 
 /** The panel that starts a session on one task.
@@ -1374,7 +1402,7 @@ function renderTestSetup(task, content) {
   // sentence saying so, which is a better answer than a button greyed out for
   // a reason the user has to guess at from somewhere else on the page.
   let blocked = session.conn ? "" : "Not connected to a supervisor.";
-  const chats = task.authored ? task.agent.canInteract === true : true;
+  const chats = testIsInteractive(task);
   const port = chats ? "input" : firstInputPort(task);
   if (!blocked && !chats && !port) {
     blocked = "This task has no input port to be given anything on. Make it " +
@@ -1403,7 +1431,39 @@ function renderTestSetup(task, content) {
     "</div>";
 
   const button = el("startTestBtn");
-  if (!blocked) button.onclick = () => startTest(task);
+  if (!blocked) button.onclick = () => chats ? startTest(task) : renderTestSeed(task, content);
+}
+
+/** Collect the one input a non-interactive task may receive in a Test run. */
+function renderTestSeed(task, content) {
+  content.innerHTML =
+    '<div class="test-card"><div class="test-card-hdr">' + icon("flask") +
+    " Send this task a message</div>" +
+    '<textarea class="test-input" id="testSeed" rows="1" placeholder="Message for ' +
+    esc(task.node) + '…" spellcheck="false"></textarea>' +
+    '<button class="chat-btn" id="sendTestSeed">' + icon("arrow-up") +
+    " Send this message</button></div>";
+
+  const input = el("testSeed");
+  const send = el("sendTestSeed");
+  const submitSeed = () => {
+    if (input.value.trim()) startTest(task, input.value);
+  };
+  send.onclick = submitSeed;
+  input.oninput = () => resizeTestInput(input);
+  input.onkeydown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submitSeed();
+    }
+  };
+  resizeTestInput(input);
+  input.focus();
+}
+
+function resizeTestInput(input) {
+  input.style.height = "auto";
+  input.style.height = input.scrollHeight + "px";
 }
 
 /** Say why a test could not start, under the button that was pressed. */
@@ -1718,7 +1778,7 @@ function clockTime() {
   return new Date().toLocaleTimeString();
 }
 
-async function startTest(task) {
+async function startTest(task, seed = "") {
   if (session.starting || !session.conn) return;
 
   // Asked here as well as at the far end, and not to gate the button: the
@@ -1734,7 +1794,10 @@ async function startTest(task) {
   }
 
   session.starting = true;
-  el("startTestBtn").disabled = true;
+  const startButton = el("startTestBtn");
+  const seedButton = el("sendTestSeed");
+  if (startButton) startButton.disabled = true;
+  if (seedButton) seedButton.disabled = true;
   try {
     // Only what this page authored. A node that came from the user's graph has
     // its own spec and prompt on disk, and this page holds neither — writing
@@ -1760,11 +1823,13 @@ async function startTest(task) {
     session.replay = null;
     setState("live", "session live");
     renderDetail();
+    await catchUp(session.conn, task.node);
     say(
       `session started · ${session.status.node || task.node} · ${session.status.model} · ` +
       `${session.status.provider_kind} · permissions ${session.status.permissions}`,
       "system"
     );
+    if (seed.trim()) await submit(seed);
   } catch (e) {
     setState("error", "could not start");
     renderDetail();
@@ -1777,6 +1842,7 @@ async function startTest(task) {
 function renderChat(task, content) {
   const status = session.status || {};
   const stale = status.model && status.model !== task.agent.model;
+  const chats = testIsInteractive(task);
 
   content.innerHTML =
     (stale
@@ -1784,7 +1850,7 @@ function renderChat(task, content) {
         ". The model on the Agent tab changed; start the test again to apply it.</div>"
       : "") +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
-    (workflow.input === "Prompt" ? '<div class="chat-input-wrap">' +
+    (chats ? '<div class="chat-input-wrap">' +
     '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Message the agent…" ' +
     'spellcheck="false"></textarea>' +
     '<button class="chat-send" id="chatSend" title="Send">' + icon("arrow-up") + "</button>" +
@@ -1799,8 +1865,8 @@ function renderChat(task, content) {
     '<span class="chat-state"><span class="dot" id="chatDot"></span>' +
     '<span id="chatState"></span></span>' +
     '<button class="chat-end" id="chatEnd" ' +
-    'title="End this session. The editor stays; the supervisor keeps serving.">' +
-    icon("player-stop") + "End this chat</button>" +
+    'title="End this test. The editor stays; the supervisor keeps serving.">' +
+    icon("player-stop") + "End this test</button>" +
     "</div></div>";
 
   chat.msgs = el("chatMsgs");
@@ -1830,8 +1896,7 @@ function renderChat(task, content) {
   if (session.replay) {
     replayInto(session.replay);
     session.replay = null;
-    say("everything above happened while this page was not watching", "system");
-  } else if (session.conn) {
+  } else if (session.conn && !session.starting) {
     catchUp(session.conn);
   }
   requestAnimationFrame(() => {
@@ -1851,18 +1916,20 @@ function resizeInput() {
 async function submit(text) {
   if (session.busy || !session.conn || !text.trim()) return;
   const line = text.trim();
-  chat.input.value = "";
-  resizeInput();
+  if (chat.input) {
+    chat.input.value = "";
+    resizeInput();
+  }
 
   session.busy = true;
-  chat.send.disabled = true;
+  if (chat.send) chat.send.disabled = true;
   setState("working", "thinking");
   say(line, "user");
   session.view = new TurnView();
   try {
     // Read from `session` on every event rather than closed over: a panel
     // rebuilt mid-turn replaces this view with one holding its own nodes.
-    await session.conn.runTurn(line, (ev) => session.view.handle(ev));
+    await session.conn.runTurn(line, (ev) => session.view.handle(ev), session.node || "");
     setState("live", "session live");
   } catch (e) {
     say(String(e.message || e), "system bad");
@@ -1895,7 +1962,7 @@ async function endSession() {
   if (!conn) return;
   setState("working", session.busy ? "ending after this turn" : "ending");
   try {
-    await conn.request("end_session", {});
+    await conn.request("end_session", { node: session.node || "" });
   } catch (e) {
     // A supervisor that will not answer has not ended the session, so the page
     // says so rather than drawing a setup card over a runtime that is still up.

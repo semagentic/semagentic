@@ -197,7 +197,10 @@ def _node_communication(spec: NodeSpec) -> str:
         [
             "",
             "Call the Emit tool with `port` and `content`; `content` is the complete message. "
-            "Never invent or probe port names. Do not emit a waiting or status placeholder; "
+            "Use other tools only when their documented action is needed for the objective, "
+            "never to compose or deliver a reply. Never write a completed message as ordinary "
+            "assistant text: it is not delivered. Never invent or probe port names. Do not emit "
+            "a waiting or status placeholder; "
             "when waiting for another message, end the turn without another tool call.",
             "When the objective is ambiguous or information needed to proceed is missing, ask "
             "one focused question on an external output port when one is available. Do not invent "

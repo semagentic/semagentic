@@ -58,6 +58,10 @@ access_log stdio:/var/log/squid/access.log
 cache_log stdio:/var/log/squid/cache.log
 cache_store_log none
 
+# The proxy runs without network capabilities. ICMP reachability probing is not
+# part of request forwarding and would require a raw socket, so keep it off.
+pinger_enable off
+
 # Nothing here runs as root and nothing writes outside the mounts above.
 pid_filename none
 

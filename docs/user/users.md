@@ -820,15 +820,26 @@ objective is the whole of its system prompt, and there is no default underneath
 it. **Chat** stays pressable anyway and says so when you press it, rather than
 sitting greyed out for a reason you would have to go and find.
 
-The chat that follows is an ordinary session with one node, which is a graph of
-one. Enter sends and Shift+Enter starts a newline. Leaving the Test tab and
-coming back redraws the whole conversation: the transcript is the supervisor's
-and outlives the panel showing it, so coming back asks the same question a new
-tab asks. Under `ask` permissions, a tool call that mutates something stops the
-turn and asks in place, with Approve and Deny.
+An interactive task opens an ordinary chat session. Enter sends and Shift+Enter
+starts a newline. A non-interactive task first opens a one-message box; sending
+it starts the test and delivers that seed on the task's wired input port. Its
+result page has no message box: it shows the one firing, then **End this test**
+returns to the setup card. Leaving an interactive Test tab and coming back
+redraws the conversation from the supervisor's transcript. Under `ask`
+permissions, a tool call that mutates something stops the turn and asks in
+place, with Approve and Deny.
+
+Each task's Test tab has its own session, status and transcript. Switching to
+another task's Test tab neither ends nor shows the first task's test.
+
+The test keeps the task's actual system prompt and ports. It does not run the
+other tasks: an emission on a wired port is shown as an `[intended message]` note,
+while an emission on the interactive `output` port is shown as the reply.
+Every Test chat starts without saved history, and **End this test** removes the
+history it created.
 
 Under the message box is what the session is running — the model and its
-provider — then what it is doing at the moment, and **End this chat**. The state
+provider — then what it is doing at the moment, and **End this test**. The state
 is only ever here: *thinking*, *session live*, *stopping* are about a
 conversation, and there is no conversation to report on anywhere else. What
 happens before one exists is said where it can be acted on — the gate says why a

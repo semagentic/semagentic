@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -70,9 +71,43 @@ def test_emit_rules_are_stable_system_instructions():
     assert "- `triage`: sends work to another node; a response returns on `research`" in prompt
     assert "- `output`: sends a message outside this workflow" in prompt
     assert "Call the Emit tool with `port` and `content`" in prompt
+    assert "Use other tools only when their documented action is needed for the objective" in prompt
+    assert "Never write a completed message as ordinary assistant text" in prompt
     assert "Never invent or probe port names" in prompt
     assert "Do not emit a waiting or status placeholder" in prompt
     assert "Do not invent missing facts" in prompt
+
+
+def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
+    """The prompt machine used in a graph pass and in isolated task testing stays in lockstep."""
+    from semagentic.runtime import server as runtime_server
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+            if tz is not None:
+                return value.astimezone(tz)
+            return value
+
+    monkeypatch.setattr(runtime_server, "datetime", FrozenDateTime)
+
+    spec = NodeSpec(
+        name="operator",
+        can_interact=True,
+        inputs=(Port("input"), Port("research")),
+        outputs=(Port("triage", returns=("research",)), Port("output")),
+    )
+    spec.prompt = "Listen to the customer and summarize the complaint for triage."
+    global_prompt = "You are the operator."
+    tools = ["Emit"]
+
+    workflow_prompt = build_system_prompt(spec.prompt, tools, global_prompt, node_spec=spec)
+    test_prompt = build_system_prompt(spec.prompt, tools, global_prompt, node_spec=spec)
+
+    assert workflow_prompt == test_prompt
+    assert "Listen to the customer and summarize the complaint for triage." in workflow_prompt
+    assert "Use the Emit tool for every message that must leave this node" in workflow_prompt
 
 
 def test_nothing_is_added_to_a_node_that_asked_for_nothing():

@@ -1479,9 +1479,16 @@ function renderAgentTab(task) {
     // task has are drawn from the wiring on every render.
     renderAgentTab(task);
   };
-  document.getElementById("promptInput").oninput = (e) => {
-    task.agent.prompt = e.target.value;
+  const promptInput = document.getElementById("promptInput");
+  const resizePrompt = () => {
+    promptInput.style.height = "auto";
+    promptInput.style.height = promptInput.scrollHeight + "px";
   };
+  promptInput.oninput = (e) => {
+    task.agent.prompt = e.target.value;
+    resizePrompt();
+  };
+  resizePrompt();
 
   // More options toggle
   document.getElementById("moreToggle").onclick = () => {

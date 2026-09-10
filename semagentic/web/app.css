@@ -562,7 +562,8 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   padding: 7px 9px;
   font-family: var(--font-mono);
   line-height: 1.5;
-  resize: vertical;
+  resize: none;
+  overflow-y: hidden;
 }
 
 .field-textarea:focus { outline: none; border-color: var(--text-accent); }
@@ -1186,7 +1187,9 @@ option { background: var(--surface-2); color: var(--text-primary); }
   padding: 6px 8px;
   font-family: var(--font-mono);
   min-height: 36px;
-  resize: vertical;
+  resize: none;
+  overflow-y: hidden;
+  line-height: 1.5;
 }
 
 .test-input:focus { outline: none; border-color: var(--text-accent); }

@@ -145,6 +145,7 @@ class Session:
         # be lost by a later change of permissions if it were not held here.
         self._overrides: dict = {}
         self._workflow_defaults: dict = {}
+        self._testing = False
 
     @property
     def started(self) -> bool:
@@ -166,6 +167,9 @@ class Session:
         graph = read_graph(self.graph_path) if node else None
         settings = graph.settings if graph else WorkflowSettings()
         self._workflow_defaults = graph.defaults if graph else {}
+        self._testing = test
+        if test:
+            clear_memory(node_workspace(spec.name))
         self._start_session(spec, rid, approver, settings)
 
     def forget(self) -> None:
@@ -210,7 +214,7 @@ class Session:
         return self.backend.run_turn(rid, "")
 
     def spoken(self) -> List[dict]:
-        """What the node put on a communication port in the turn just run.
+        """What the node produced in the turn just run.
 
         A node's answer leaves it as an Emit, the same in a session as in a pass.
         Nothing else it does is an answer — the tool call that produced it is a
@@ -222,16 +226,21 @@ class Session:
             return []
         workspace = node_workspace(spec.name)
         mailbox = Mailbox(workspace, spec.name)
+        open_outputs = {port.name for port in spec.open_outputs()}
+        ports = spec.output_names() if self._testing else list(open_outputs)
         said = []
-        for port in [p.name for p in spec.open_outputs()]:
+        for port in ports:
             for envelope in mailbox.outbox(port):
-                said.append({
+                message = {
                     "node": spec.name,
                     "port": port,
                     "id": envelope.id,
                     "content_type": envelope.content_type,
                     "text": envelope.read_text(outbox_dir(workspace, port)),
-                })
+                }
+                if port not in open_outputs:
+                    message["unreachable"] = True
+                said.append(message)
         return said
 
     def _deliver_turn(self, spec: NodeSpec, text: str) -> None:
@@ -516,3 +525,6 @@ class Session:
         # session that has ended.
         self.node_name = None
         self.node_spec = None
+        self._overrides = {}
+        self._workflow_defaults = {}
+        self._testing = False

@@ -112,6 +112,13 @@ def test_gateway_and_sandbox_reach_a_managed_proxy_at_their_own_addresses():
     assert proxy.gateway_proxy_url("sid", "token") == "http://sid:token@127.0.0.1:3128"
 
 
+def test_the_managed_proxy_does_not_require_raw_socket_access():
+    """The proxy runs with dropped capabilities, including the ones ICMP needs."""
+    template = Path(__file__).resolve().parent.parent / "semagentic" / "proxy" / "squid.conf.in"
+
+    assert "pinger_enable off" in template.read_text(encoding="utf-8")
+
+
 def test_an_org_proxy_has_one_address_for_gateway_and_sandbox():
     proxy = EgressProxy(url="http://proxy.example:8080")
 
