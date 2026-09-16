@@ -36,6 +36,7 @@ import os
 import signal
 import sys
 import threading
+from pathlib import Path
 from typing import Callable, Optional
 
 try:
@@ -47,6 +48,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     termios = tty = None
 
 from ..logger import clear_log, write_entry
+from ..graph.workflow_config import load_workflow, write_workflow
 from ..runtime.errors import (
     EXIT_ERROR,
     EXIT_FATAL,
@@ -71,6 +73,7 @@ from .relay_process import RelayProcess
 from .runner import mint_session_token
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from .workspace import reset_workspace as clear_workspace
+from .workspace import graph_file
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
     SupervisorListener,
@@ -815,6 +818,13 @@ def main(argv=None) -> int:
             "Loopback only: clients elsewhere reach it through an SSH tunnel."
         ),
     )
+    parser.add_argument(
+        "-l",
+        "--load",
+        metavar="PATH",
+        default=None,
+        help="replace this install's authored workflow with the document at PATH before serving",
+    )
     args = parser.parse_args(argv)
 
     # In this order, and before anything resolves a path or an interval. The
@@ -825,6 +835,9 @@ def main(argv=None) -> int:
     load_system_settings()
 
     try:
+        if args.load:
+            graph = load_workflow(Path(args.load).expanduser())
+            write_workflow(graph, graph_file())
         return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS)
     except EigenError as e:
         print(str(e), file=sys.stderr)

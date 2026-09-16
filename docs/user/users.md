@@ -179,6 +179,7 @@ tokenized URL — open that, and the page is the client; see
 | Flag | Meaning |
 | --- | --- |
 | `--listen [ADDRESS]` | Serve clients on a socket. Default `127.0.0.1:8080`, and loopback only: a client elsewhere reaches it through an SSH tunnel. |
+| `-l PATH`, `--load PATH` | Validate the authored workflow document at `PATH` and replace this install's `workflow.yaml` with it before serving. Useful for restoring a backup. |
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab

@@ -1678,7 +1678,7 @@ async function resetWorkspace() {
   const sure = await confirmByTyping({
     title: "Reset workspace",
     body: "Everything under <span class=\"danger-path\">" + esc(home) + "</span> is deleted: " +
-          "the graph, every task's spec and prompt, what each task wrote in its workspace, " +
+          "the workflow, every task's spec and prompt, what each task wrote in its workspace, " +
           "the log, and this install's settings. There is no going back.",
     word: "yes",
     action: "Reset workspace",
