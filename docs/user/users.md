@@ -113,6 +113,7 @@ service:
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
+| `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 
 The search keys are optional. WebSearch falls back to keyless DuckDuckGo HTML
 when none is present.
@@ -1043,6 +1044,7 @@ default below.
 | `log_file` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `log_path`'s business. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 | `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Run history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+| `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 

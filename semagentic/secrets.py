@@ -58,6 +58,7 @@ SECRET_NAMES = {
     "TAVILY_API_KEY": "tavily_api_key",
     "BRAVE_SEARCH_API_KEY": "brave_search_api_key",
     "SERPAPI_API_KEY": "serpapi_api_key",
+    "TELEGRAM_BOT_TOKEN": "telegram_bot_token",
 }
 
 

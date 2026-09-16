@@ -86,7 +86,7 @@ class SessionFile:
         return hmac.compare_digest(known, token)
 
     def allows(self, session_id: str, host: str) -> bool:
-        """Whether this live session may reach ``host`` under the install allowlist.
+        """Whether this live session may reach ``host`` under its allowlist.
 
         A session that is not in the file is refused rather than allowed: it has
         either ended or never existed, and both are cases where nothing should
@@ -96,4 +96,6 @@ class SessionFile:
         entry = self._sessions.get(session_id)
         if not isinstance(entry, dict):
             return False
-        return host_allowed(host, self._allow)
+        own_allow = entry.get("allow")
+        allow = [str(a) for a in own_allow] if isinstance(own_allow, list) else self._allow
+        return host_allowed(host, allow)

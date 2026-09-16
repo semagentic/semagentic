@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 from typing import Any, Callable, Optional
@@ -189,9 +190,30 @@ def clear_log() -> None:
     if _output_type() != _OUTPUT_FILE:
         return
     try:
-        process_log_path().unlink(missing_ok=True)
+        # Under the same lock ``_emit_local`` writes with: an unlink racing a
+        # drain thread's open file leaves that thread appending to an inode no
+        # directory entry points at, and the entries it writes never appear in
+        # the file this call is meant to reset to empty.
+        with _FILE_LOCK:
+            process_log_path().unlink(missing_ok=True)
     except Exception:
         return
+
+
+def remove_log_dir(path: Path) -> None:
+    """Delete ``path`` — the log's directory — without racing a drain thread.
+
+    ``reset_workspace`` empties the whole install, log directory included, and
+    is reachable over RPC while a session's drain threads may still be
+    writing. Removing it under the same lock is what :func:`clear_log` does
+    for the single log file; this is the same guard for the directory a
+    caller outside this module is about to delete wholesale.
+    """
+    with _FILE_LOCK:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 # Keys whose values must never reach the log. The session token is the live

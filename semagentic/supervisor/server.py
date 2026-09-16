@@ -61,10 +61,14 @@ from .backends import (
     build_backend,
     gateway_bind_host_for,
 )
+from .channel_driver import ChannelDriver
+from .channel_store import read_channel_configs, read_channel_state, write_channel_state
 from .gateway_process import GatewayProcess
 from .memory import load_system_settings, set_home
 from .dispatcher import Dispatcher
 from .proxy_process import EgressProxy, egress_proxy_for
+from .relay_process import RelayProcess
+from .runner import mint_session_token
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from .workspace import reset_workspace as clear_workspace
 from .transport import (
@@ -125,6 +129,95 @@ def start_proxy(
         return
     host, port = gateway.get_endpoint(rid)
     proxy.start(host, port, allowlist=effective_allowlist(allowlist))
+
+
+def _relay_session_id(channel: str) -> str:
+    return f"relay/{channel}"
+
+
+def _relay_cursors(specs) -> dict[str, str]:
+    cursors = {}
+    for spec in specs:
+        cursor = read_channel_state(spec.channel).get("cursor")
+        if cursor:
+            cursors[spec.key] = str(cursor)
+    return cursors
+
+
+def _relay_proxies(proxy: Optional[EgressProxy], specs, tokens: dict[str, str]) -> dict[str, str]:
+    proxies = {}
+    for spec in specs:
+        token = tokens.setdefault(spec.channel, mint_session_token())
+        session_id = _relay_session_id(spec.channel)
+        if proxy is not None:
+            proxy.register_session(
+                session_id,
+                token,
+                channel=spec.channel,
+                allowlist=spec.provider_hosts,
+            )
+            proxies[spec.key] = proxy.gateway_proxy_url(session_id, token)
+        else:
+            proxies[spec.key] = ""
+    return proxies
+
+
+def _end_relay_proxies(proxy: Optional[EgressProxy], tokens: dict[str, str]) -> None:
+    if proxy is None:
+        return
+    for channel in list(tokens):
+        proxy.end_session(_relay_session_id(channel))
+    tokens.clear()
+
+
+def _remember_relay_event(event: dict) -> None:
+    kind = event.get("type")
+    channel = str(event.get("channel") or "")
+    if not channel:
+        return
+    state = read_channel_state(channel)
+    if kind == "cursor":
+        state["cursor"] = str(event.get("value") or "")
+    elif kind == "channel_state":
+        state["last_state"] = str(event.get("state") or "")
+        detail = event.get("detail")
+        if detail:
+            state["detail"] = str(detail)
+        else:
+            state.pop("detail", None)
+    else:
+        return
+    write_channel_state(channel, state)
+
+
+def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str]) -> list:
+    specs = read_channel_configs()
+    if not specs:
+        if relay.is_running():
+            relay.configure([], cursors={}, proxies={})
+        return []
+    relay.start()
+    relay.configure(
+        specs,
+        cursors=_relay_cursors(specs),
+        proxies=_relay_proxies(proxy, specs, tokens),
+    )
+    return specs
+
+
+def _new_served_session(gateway: GatewayProcess, proxy: Optional[EgressProxy]) -> Supervisor:
+    session = Supervisor(
+        build_backend(CONTAINER),
+        gateway=gateway,
+        proxy=proxy,
+        owns_gateway=False,
+        # A graph run needs a backend per node it runs at once, so it is given
+        # the means to make them rather than the one above, which serves this
+        # session itself.
+        backend_factory=lambda: build_backend(CONTAINER),
+    )
+    session.start()
+    return session
 
 
 
@@ -566,6 +659,31 @@ def serve_clients(address: str) -> int:
     # tab is a detach, so the session it was watching outlives it and the next
     # client attaches to that rather than starting a second one.
     session: Optional[Supervisor] = None
+    relay_tokens: dict[str, str] = {}
+    channel_driver: Optional[ChannelDriver] = None
+
+    def on_relay_event(event: dict) -> None:
+        _remember_relay_event(event)
+        if channel_driver is not None:
+            channel_driver.on_event(event)
+
+    relay = RelayProcess(on_event=on_relay_event)
+
+    def configure_channels() -> None:
+        nonlocal session, channel_driver
+        specs = read_channel_configs()
+        if specs and session is None:
+            session = _new_served_session(gateway, proxy)
+            channel_driver = ChannelDriver(
+                session.dispatcher,
+                relay,
+                {spec.key: spec for spec in specs},
+            )
+            session.dispatcher.add_workflow_sink(channel_driver.on_output)
+        elif specs and channel_driver is not None:
+            channel_driver.specs = {spec.key: spec for spec in specs}
+        _configure_relay(relay, proxy, relay_tokens)
+
     try:
         # Before the first client, so a gateway that cannot start is reported
         # by the process that failed to start it rather than by whoever
@@ -575,6 +693,9 @@ def serve_clients(address: str) -> int:
         # was just given.
         start_proxy(proxy, gateway)
         with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
+            configure_channels()
+            if session is not None:
+                signals.serving(session)
             # Printed from inside the contexts, so what it says about stopping
             # is what is actually armed rather than what was hoped for.
             print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
@@ -604,21 +725,22 @@ def serve_clients(address: str) -> int:
                     # session is not its to bury.
                     code = session.finish()
                     session = None
+                    channel_driver = None
                     if code == EXIT_FATAL:
                         return code
                 if session is None:
-                    session = Supervisor(
-                        build_backend(CONTAINER),
-                        gateway=gateway,
-                        proxy=proxy,
-                        owns_gateway=False,
-                        # A graph run needs a backend per node it runs at once,
-                        # so it is given the means to make them rather than the
-                        # one above, which serves this session itself.
-                        backend_factory=lambda: build_backend(CONTAINER),
-                    )
-                    session.start()
+                    session = _new_served_session(gateway, proxy)
                     signals.serving(session)
+                if channel_driver is None:
+                    specs = read_channel_configs()
+                    if specs:
+                        channel_driver = ChannelDriver(
+                            session.dispatcher,
+                            relay,
+                            {spec.key: spec for spec in specs},
+                        )
+                        session.dispatcher.add_workflow_sink(channel_driver.on_output)
+                configure_channels()
                 # On a thread, so this loop goes straight back to accepting.
                 threading.Thread(
                     target=_attach, args=(session, transport), daemon=True
@@ -631,6 +753,8 @@ def serve_clients(address: str) -> int:
         # runtime and its grant behind.
         if session is not None:
             session.finish()
+        relay.close()
+        _end_relay_proxies(proxy, relay_tokens)
         # The gateway goes with the server that started it, after the last
         # session it served has ended. The proxy with it, and after it: a
         # session network still standing is one a sandbox could still be on.

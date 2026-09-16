@@ -32,6 +32,8 @@ from semagentic.supervisor.memory import (  # noqa: E402
     semagentic_home,
     system_settings,
 )
+from semagentic.relay.spec import ChannelSpec  # noqa: E402
+from semagentic.supervisor.channel_store import read_channel_state, write_channel_config, write_channel_state  # noqa: E402
 
 from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
 from test_websocket_transport import BrowserLikeClient  # noqa: E402
@@ -82,6 +84,36 @@ class _Server:
     def stop(self) -> None:
         self.listener.close()
         self.thread.join(timeout=30)
+
+
+class FakeRelayProcess:
+    instances = []
+
+    def __init__(self, command=None, on_event=None):
+        self.command = command
+        self.on_event = on_event
+        self.started = False
+        self.closed = False
+        self.configured = []
+        self.sent = []
+        FakeRelayProcess.instances.append(self)
+
+    def start(self) -> None:
+        self.started = True
+
+    def is_running(self) -> bool:
+        return self.started and not self.closed
+
+    def configure(self, specs, *, cursors, proxies) -> bool:
+        self.configured.append((specs, cursors, proxies))
+        return True
+
+    def send(self, message) -> bool:
+        self.sent.append(message)
+        return True
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _close(tab: BrowserLikeClient) -> None:
@@ -213,9 +245,55 @@ def test_attaching_says_which_install_this_is(monkeypatch):
         assert caught_up["home"] == str(semagentic_home())
         assert caught_up["system_settings"]["auto_save_interval_seconds"] == 5.0
         assert caught_up["system_settings"]["workflow_run_history_limit"] == 20
+        assert caught_up["system_settings"]["channel_message_max_chars"] == 8000
         _close(tab)
     finally:
         srv.stop()
+
+
+def test_server_configures_relay_from_channel_install_state(monkeypatch):
+    FakeRelayProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    write_channel_config(ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}))
+    write_channel_state("telegram", {"cursor": "48211"})
+
+    srv = _Server(monkeypatch)
+    try:
+        for _ in range(400):
+            if FakeRelayProcess.instances:
+                break
+            time.sleep(0.01)
+        relay = FakeRelayProcess.instances[0]
+        for _ in range(400):
+            if relay.configured:
+                break
+            time.sleep(0.01)
+        assert relay.started is True
+        specs, cursors, proxies = relay.configured[0]
+        assert [spec.channel for spec in specs] == ["telegram"]
+        assert [spec.provider_hosts for spec in specs] == [("api.telegram.org",)]
+        assert cursors == {"telegram": "48211"}
+        assert set(proxies) == {"telegram"}
+    finally:
+        srv.stop()
+
+    assert FakeRelayProcess.instances[0].closed is True
+
+
+def test_server_persists_relay_cursor_and_channel_state():
+    server._remember_relay_event({"type": "cursor", "channel": "telegram", "value": "48213"})
+    server._remember_relay_event({
+        "type": "channel_state",
+        "channel": "telegram",
+        "state": "degraded",
+        "detail": "poll failed",
+    })
+
+    assert read_channel_state("telegram") == {
+        "cursor": "48213",
+        "last_state": "degraded",
+        "detail": "poll failed",
+    }
 
 
 def test_a_dispatcher_keeps_a_session_per_task_and_keeps_them_apart():

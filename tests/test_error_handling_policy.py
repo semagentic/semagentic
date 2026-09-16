@@ -64,6 +64,7 @@ NO_THROW_PATHS = {
 # ``server.py`` keeps the process's own: an attachment thread whose exception
 # would otherwise be lost with it.
 FATAL_BOUNDARIES = {
+    "semagentic/relay/__main__.py",
     "semagentic/supervisor/server.py",
     "semagentic/supervisor/dispatcher.py",
     "semagentic/supervisor/session.py",

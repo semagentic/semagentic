@@ -39,6 +39,7 @@ _CONFIG_FILE = "settings.yaml"
 
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
 DEFAULT_RUN_HISTORY_LIMIT = 20
+DEFAULT_CHANNEL_MESSAGE_MAX_CHARS = 8000
 DEFAULT_LOG_FILE = "log.jsonl"
 
 
@@ -75,6 +76,11 @@ class SystemSettings:
 
     # How many recent runs a client keeps in its local history cache.
     workflow_run_history_limit: int = DEFAULT_RUN_HISTORY_LIMIT
+
+    # The largest channel message the supervisor will admit to a workflow.
+    # One install-wide bound because every channel enters the same workflow
+    # queue and the supervisor is the process protecting that boundary.
+    channel_message_max_chars: int = DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
 
     # What is done with a conversation that outgrows the model's context
     # window. It is the same choice as ``AgentConfig.context_management``, and
@@ -145,6 +151,14 @@ class SystemSettings:
         except (TypeError, ValueError):
             return DEFAULT_RUN_HISTORY_LIMIT
         return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
+
+    def resolved_channel_message_max_chars(self) -> int:
+        """The channel message limit, or the default if it is unusable."""
+        try:
+            limit = int(self.channel_message_max_chars)
+        except (TypeError, ValueError):
+            return DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+        return limit if limit > 0 else DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
 
     def resolved_egress_proxy_url(self) -> str:
         return str(self.egress_proxy_url or "").strip()

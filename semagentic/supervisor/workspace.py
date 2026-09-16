@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..constants import QUEUE_DIR, WORKSPACE_DIR
+from ..logger import process_log_path, remove_log_dir
 from ..system_settings import system_settings
 from ..graph.layout import prepare_workspace
 from ..graph.spec import (
@@ -307,13 +308,21 @@ def reset_workspace() -> dict:
     home = semagentic_home()
     if not home.is_dir():
         return {"home": str(home), "removed": []}
+    log_dir = process_log_path().parent
     removed = []
     for entry in sorted(home.iterdir()):
         try:
+            # The log directory is removed under the lock its own writers use
+            # (:func:`~semagentic.logger.remove_log_dir`): a drain thread may
+            # still be mid-write when this runs, and an unlink outside that
+            # lock would leave it appending to a file no directory entry
+            # points at.
+            if entry == log_dir:
+                remove_log_dir(entry)
             # A symlinked directory is unlinked rather than walked: what is
             # under this folder is what goes, and following one out of the
             # install would delete files the install does not own.
-            if entry.is_dir() and not entry.is_symlink():
+            elif entry.is_dir() and not entry.is_symlink():
                 shutil.rmtree(entry)
             else:
                 entry.unlink()

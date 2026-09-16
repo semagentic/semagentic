@@ -69,6 +69,7 @@ def _client_system_settings() -> dict:
     data = settings.to_dict()
     data["auto_save_interval_seconds"] = settings.resolved_auto_save_interval()
     data["workflow_run_history_limit"] = settings.resolved_run_history_limit()
+    data["channel_message_max_chars"] = settings.resolved_channel_message_max_chars()
     data["history_policy"] = settings.resolved_history_policy()
     return data
 
@@ -163,6 +164,7 @@ class Dispatcher:
         self._workflow_run_id: Optional[str] = None
         self._workflow_status: str = "idle"  # "idle", "ready", "running", "completed"
         self._workflow_transcript: List[dict] = []
+        self._workflow_sinks: List[Callable[[dict], None]] = []
 
     def session_for(self, node: Optional[str], *, create: bool = False) -> Session:
         """The live session for a node, creating one if this is a task test.
@@ -252,6 +254,25 @@ class Dispatcher:
                 except Exception:
                     # Connection lost; detach will be handled on next receive.
                     pass
+            sinks = list(self._workflow_sinks)
+        for sink in sinks:
+            try:
+                sink(full_event)
+            except Exception:
+                pass
+
+    def submit(self, request: dict) -> None:
+        """Put one non-client request onto the same worker queue clients use."""
+        self._requests.put(request)
+
+    def add_workflow_sink(self, sink: Callable[[dict], None]) -> None:
+        """Subscribe a process-local consumer to workflow events."""
+        with self._send_lock:
+            self._workflow_sinks.append(sink)
+
+    def remove_workflow_sink(self, sink: Callable[[dict], None]) -> None:
+        with self._send_lock:
+            self._workflow_sinks = [existing for existing in self._workflow_sinks if existing is not sink]
 
     def _record(self, payload: dict) -> None:
         """Put one frame in the transcript without sending it to anybody.
@@ -775,10 +796,18 @@ class Dispatcher:
                     for value in inputs.values():
                         values = value if isinstance(value, list) else [value]
                         prompt_parts.extend(str(item) for item in values)
+                    prompt_event = {"type": "workflow_prompt", "text": "\n".join(prompt_parts)}
+                    origin = params.get("origin")
+                    if isinstance(origin, dict):
+                        prompt_event["origin"] = {
+                            key: str(value)
+                            for key, value in origin.items()
+                            if key in {"channel", "account", "sender", "sender_label", "conversation"}
+                        }
                     self._send_workflow_event(
                         rid,
                         "",
-                        {"type": "workflow_prompt", "text": "\n".join(prompt_parts)},
+                        prompt_event,
                     )
 
                 result = self.session.run_graph(

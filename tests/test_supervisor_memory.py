@@ -123,6 +123,17 @@ def test_an_unusable_history_limit_falls_back_to_the_default(bad):
     assert load_system_settings().resolved_run_history_limit() == DEFAULT_RUN_HISTORY_LIMIT
 
 
+@pytest.mark.parametrize("bad", ["", "not a number", 0, -3, None])
+def test_an_unusable_channel_message_limit_falls_back_to_the_default(bad):
+    _write({"channel_message_max_chars": bad})
+
+    from semagentic.system_settings import DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+
+    assert load_system_settings().resolved_channel_message_max_chars() == (
+        DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+    )
+
+
 def test_an_empty_value_is_not_a_setting():
     """Absent and blank mean the same thing: fall through to the default."""
     _write({"log_file": "", "egress_proxy_url": "   "})
@@ -337,6 +348,7 @@ def test_every_field_is_one_a_client_may_send():
         "log_file",
         "auto_save_interval_seconds",
         "workflow_run_history_limit",
+        "channel_message_max_chars",
         "egress_proxy_url",
         "history_policy",
     }

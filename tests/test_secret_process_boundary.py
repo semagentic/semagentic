@@ -1,4 +1,4 @@
-"""Boundary tests: only the gateway process may read the OS keychain.
+"""Boundary tests: only credential-owning processes may read the OS keychain.
 
 Architecture §4.1 -- "a secret's blast radius is exactly the set of processes
 that can read it" -- and the §4.2 table, which says the search and SaaS keys are
@@ -47,12 +47,14 @@ from support import RunningGateway  # noqa: E402
 
 SECRET_STORE = "semagentic.secrets"
 
-# The only two modules allowed to reach the keychain. Both run exclusively in
-# the gateway worker process. Adding to this list is a security decision, not a
-# refactor -- it widens a secret's blast radius by one process.
+# The only modules allowed to reach the keychain. Gateway readers hold model
+# and tool-provider keys; the relay reader holds channel-provider keys. Adding
+# to this list is a security decision, not a refactor -- it widens a secret's
+# blast radius by one process.
 ALLOWED_SECRET_READERS = {
     "semagentic/gateway/search.py",
     "semagentic/gateway/worker.py",
+    "semagentic/relay/relay.py",
 }
 
 
@@ -80,7 +82,7 @@ def _import_targets(path: Path) -> list[str]:
     return targets
 
 
-def test_only_the_gateway_may_import_the_secret_store():
+def test_only_credential_owning_processes_may_import_the_secret_store():
     readers = set()
     for path in sorted((REPO_ROOT / "semagentic").rglob("*.py")):
         if SECRET_STORE in _import_targets(path):
@@ -88,7 +90,7 @@ def test_only_the_gateway_may_import_the_secret_store():
 
     assert readers == ALLOWED_SECRET_READERS, (
         "the set of modules that can read the keychain changed; every entry "
-        "must run only in the gateway process"
+        "must run only in a credential-owning process"
     )
 
 
