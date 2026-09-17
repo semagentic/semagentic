@@ -30,6 +30,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from contextvars import ContextVar
 from typing import IO, Dict, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
@@ -58,6 +59,14 @@ _AGENT = "agent"
 # process only over the pipe it owns.
 _TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream"}
 
+# The conversation whose frame this thread is answering, stamped on the entries
+# this process streams to root. One gateway serves every conversation, and its
+# entries arrive at root on a shared pipe drained by a thread with no caller
+# above it, so root has nothing else to file them by. Set per frame: the
+# control loop reads it off the frame, a tool connection looks it up from the
+# session the frame presents. Each thread reads its own value.
+_log_tag: ContextVar[str] = ContextVar("log_tag", default="")
+
 
 def _emit(payload: dict, peer: str, writer: Optional[IO[str]] = None) -> None:
     """Answer whoever asked, on the channel they asked over.
@@ -65,7 +74,7 @@ def _emit(payload: dict, peer: str, writer: Optional[IO[str]] = None) -> None:
     ``sys.stdout`` is resolved at call time rather than bound as a default, so
     a test that swaps it still sees what this process would have written.
     """
-    log_message("gate", peer, payload, "send")
+    log_message("gate", peer, payload, "send", _log_tag.get())
     out = sys.stdout if writer is None else writer
     out.write(json.dumps(payload, ensure_ascii=True) + "\n")
     out.flush()
@@ -251,12 +260,17 @@ class _Sessions:
         # as it rather than as this process. Held here because this is already
         # the place that knows which session a frame belongs to.
         self._proxies: Dict[str, str] = {}
+        # Which conversation each session belongs to. Held here for the same
+        # reason the proxy address is: this is already the place that knows
+        # which session a frame belongs to, and a tool frame names its session
+        # rather than its conversation.
+        self._tags: Dict[str, str] = {}
         # The pipe and every socket connection touch this from their own
         # threads, and a half-applied registration would authorize the wrong
         # caller.
         self._lock = threading.Lock()
 
-    def register(self, session_id, token, proxy: str = "") -> None:
+    def register(self, session_id, token, proxy: str = "", log_tag: str = "") -> None:
         if not isinstance(session_id, str) or not session_id:
             raise GatewaySessionError("register_session requires a session id")
         if not isinstance(token, str) or not token:
@@ -264,6 +278,7 @@ class _Sessions:
         with self._lock:
             self._tokens[session_id] = token
             self._proxies[session_id] = proxy if isinstance(proxy, str) else ""
+            self._tags[session_id] = log_tag if isinstance(log_tag, str) else ""
 
     def end(self, session_id) -> None:
         with self._lock:
@@ -271,6 +286,12 @@ class _Sessions:
                 raise GatewaySessionError("end_session for a session that is not registered")
             del self._tokens[session_id]
             self._proxies.pop(session_id, None)
+            self._tags.pop(session_id, None)
+
+    def tag_for(self, session_id) -> str:
+        """The conversation this session runs for, or ``""`` if unregistered."""
+        with self._lock:
+            return self._tags.get(session_id, "") or ""
 
     def live(self) -> int:
         with self._lock:
@@ -452,7 +473,11 @@ class ToolChannel:
             _emit({"rid": None, "ok": False, "error": "invalid JSON request"}, _AGENT, writer)
             return True
 
-        log_message(_AGENT, "gate", req, "receive")
+        # From the session rather than from the frame: a sandbox declaring its
+        # own conversation could file its entries in somebody else's log. The
+        # session was registered over the pipe, which only the supervisor writes.
+        _log_tag.set(self._sessions.tag_for(req.get("session_id")))
+        log_message(_AGENT, "gate", req, "receive", _log_tag.get())
 
         method = req.get("method")
         if method not in _TOOL_METHODS:
@@ -496,7 +521,11 @@ def main() -> int:
         rid = req.get("rid")
         method = req.get("method")
 
-        log_message(_SUPERVISOR, "gate", req, "receive")
+        # Declared by the supervisor on the frame, which is safe here because
+        # this pipe has one writer: root itself. The tool channel takes no such
+        # declaration -- see ``_serve_frame``.
+        _log_tag.set(str(req.get("log_tag") or ""))
+        log_message(_SUPERVISOR, "gate", req, "receive", _log_tag.get())
 
         if method == "ping":
             # Liveness only, so it is the one method that needs no session:
@@ -541,7 +570,10 @@ def main() -> int:
         if method == "register_session":
             try:
                 sessions.register(
-                    req.get("session_id"), req.get("token"), req.get("proxy") or ""
+                    req.get("session_id"),
+                    req.get("token"),
+                    req.get("proxy") or "",
+                    str(req.get("log_tag") or ""),
                 )
                 _emit({"rid": rid, "ok": True, "result": "registered"}, _SUPERVISOR)
             except EigenError as e:

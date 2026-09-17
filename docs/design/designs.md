@@ -1613,8 +1613,7 @@ The settings, and what each one decides:
 | Key | Meaning |
 | --- | --- |
 | `global_system_prompt` | Prepended to every agent node's prompt, on every workflow this install runs. |
-| `log_path` | The directory the log is written in. Empty means `<install>/logs`. |
-| `log_file` | The name of that file. A bare name; `resolved_log_file` discards any directory in it, since a path there would overrule `log_path`. |
+| `log_path` | A directory for root-owned per-conversation audit logs, default `logs/`, resolved from the install root unless absolute. |
 | `auto_save_interval_seconds` | How often an open editor saves the graph. |
 | `workflow_run_history_limit` | How many runs a client keeps in its history cache. |
 | `history_policy` | What is done with a conversation that outgrows the context window. The editor writes it into every node's `context_management` as it saves, which is where it takes effect. |
@@ -1708,22 +1707,49 @@ supervisor that crashed can find and remove what it orphaned (§3.6).
 
 ## Logging
 
-One JSONL file, at `~/.semagentic/logs/log.jsonl` — inside the install rather
-than beside whatever directory the supervisor was launched from, which under a
-service manager is nowhere in particular. The `log_path` system setting is the
-directory and `log_file` the name in it, split so that moving the log and
-renaming it are separate decisions; `resolved_log_file` treats `log_file` as a
-bare name, since a path there would silently overrule the other setting.
+One root-owned JSONL audit file per conversation, at
+`~/.semagentic/logs/<instance-id>_log.jsonl`. The `log_path` system setting is
+a directory relative to the install root unless it is absolute. The root routes
+its child-supervisor and gateway frames for an execution into that execution's
+audit file.
 
-It is written by the supervisor alone. The gateway and the runtime call
+**How an entry finds its conversation.** Most route by identity: `SupervisorProcess`
+writes its own transport entries and drains its child's stderr straight to
+`self.audit_log_path`, because a child supervisor serves exactly one conversation.
+The gateway is the exception — one process serves them all — and its entries reach
+root two ways, which `semagentic/conversation_log.py` answers separately:
+
+* **Root calls the gateway.** `GatewayProcess._call` runs on the reader thread of
+  the child that asked, so `serving()` in `SupervisorProcess._service` names the
+  conversation and `current_tag()` reads it back further down the same stack. A
+  `ContextVar` rather than a global: several children can be inside a gateway call
+  at once, and each thread must read its own value.
+* **The gateway worker streams upward.** Its entries arrive on one stderr pipe
+  shared by every conversation, drained on a thread with no caller above it. Root
+  therefore sends the tag down on the control frame, the worker stamps it on what
+  it writes, and `write_conversation_entry()` files the entry on that stamp alone.
+
+The tag is the conversation's execution root name, so it agrees with the audit
+file's own name without a second identifier to keep in step. The worker takes a
+tool frame's tag from the session it presents, never from the frame: a sandbox
+that could name its own conversation could write into another one's log. Control
+frames are trusted to declare it because that pipe has one writer, root itself.
+
+Routing never keys on `rid`. A `rid` identifies a pass within its own
+conversation, and two conversations running at once legitimately use the same
+one; an entry that arrives with no live conversation to place it goes to root's
+own log rather than being dropped.
+
+The root is the only process that appends audit files. The gateway and the runtime call
 `force_stream_output()` in their `__main__` guards and emit entries as JSON lines
 on stderr, which the supervisor drains; the client queues its entries and forwards
 them over the control channel at moments the supervisor is reading — forwarding
 during a streaming turn would fill the pipe while the supervisor blocked writing
 the next event to a client that had stopped reading, wedging both.
 
-Entries are keyed by `rid`, the turn id, which is what lets `tools/log_to_csv.py`
-fold a request and its response into one row with the latency between them.
+Entries carry `rid`, the turn id, which is what lets `tools/log_to_csv.py`
+fold a request and its response into one row with the latency between them. It
+pairs entries within a log; it does not decide which log they belong to.
 
 `_redact()` masks any field whose key names a credential — `token`,
 `session_token`, `api_key`, `authorization`, `x-api-key`, `passphrase`, `password`
@@ -1743,11 +1769,9 @@ than with what happened in it. Both are asked on the way out and on the way in,
 so neither end records what the other declined to; the browser client applies
 the same rule in `isUnlogged()` before it forwards an entry.
 
-`tools/log_to_csv.py` asks the install where the log is, through the same
-`apply_settings_to_environment()` and `process_log_path()` the supervisor uses.
-A tool that assumed a path instead would read whatever sat there — an old log
-from a differently configured run converts perfectly well, and says nothing
-about being the wrong one.
+`tools/log_to_csv.py` accepts the audit file to convert. Supplying the
+conversation's `<instance-id>_log.jsonl` keeps every transport hop for that
+execution in one trace.
 
 ## Boundaries that are tested, not just documented
 

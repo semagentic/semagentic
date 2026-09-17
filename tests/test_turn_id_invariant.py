@@ -47,6 +47,11 @@ BELONGS_TO_NO_TURN = {
     # than a missing one. The annotation says so; the call below it is the one
     # already excused above.
     ("semagentic/supervisor/session.py", "teardown"),
+    # A child supervisor binds its root-service calls to the pass it is
+    # running. Before its first pass it is running none: the calls the
+    # ``configure`` step makes to stand the session up belong to no turn, and
+    # the None is what says so rather than a first pass's id claiming them.
+    ("semagentic/supervisor/root_link.py", "set_rid"),
 }
 
 # The id existed, and cannot be recovered.

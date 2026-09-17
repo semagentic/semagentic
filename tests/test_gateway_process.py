@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from semagentic import conversation_log  # noqa: E402
 from semagentic.gateway import worker as worker_mod  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
     FatalError,
@@ -416,3 +417,94 @@ def test_the_tool_channel_will_not_register_a_session():
     assert resp["ok"] is False
     assert "not served on the tool channel" in resp["error"]
     assert sessions.live() == 0
+
+
+def test_the_tool_channel_tags_entries_from_the_session_not_the_frame(monkeypatch):
+    """Which conversation's log a sandbox's traffic can reach.
+
+    One gateway serves every conversation, and root files the entries it
+    streams by the tag on them. Taking that tag from the frame would let a
+    sandbox write into another conversation's log by naming it; the session it
+    presents was registered over the pipe, which only the supervisor writes.
+    """
+    tagged = []
+    monkeypatch.setattr(
+        worker_mod,
+        "log_message",
+        lambda _s, _r, _m, _status, tag="": tagged.append(tag),
+    )
+
+    sessions = worker_mod._Sessions()
+    sessions.register("s1", "t1", "", "conv-a")
+    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
+    channel.start()
+
+    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
+        frame = {"rid": 1, "method": "describe", "session_id": "s1", "token": "t1",
+                 "log_tag": "conv-b"}
+        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+        reply = json.loads(conn.makefile("r", encoding="utf-8").readline())
+
+    assert reply["ok"] is True
+    assert tagged and set(tagged) == {"conv-a"}
+
+
+def test_an_unregistered_caller_tags_nothing(monkeypatch):
+    """No session, no conversation -- so the entry falls to root's own log.
+
+    The alternative is inventing a conversation for a frame that named none,
+    which would file an unauthenticated caller's traffic in somebody's log.
+    """
+    tagged = []
+    monkeypatch.setattr(
+        worker_mod,
+        "log_message",
+        lambda _s, _r, _m, _status, tag="": tagged.append(tag),
+    )
+
+    sessions = worker_mod._Sessions()
+    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
+    channel.start()
+
+    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
+        frame = {"rid": 1, "method": "describe", "session_id": "nope", "token": "nope",
+                 "log_tag": "conv-a"}
+        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+        reply = json.loads(conn.makefile("r", encoding="utf-8").readline())
+
+    assert reply["ok"] is False
+    assert tagged and set(tagged) == {""}
+
+
+def test_a_conversations_gateway_traffic_lands_in_its_own_audit_log(monkeypatch, tmp_path):
+    """The whole route, with the real worker in its own process.
+
+    Root names the conversation it is serving, the frame carries that name to
+    the worker, the worker stamps it on what it streams back, and the drain --
+    which runs on a thread with no caller above it -- files the result. The rid
+    is deliberately the same one root's own log would use: nothing here routes
+    on it.
+    """
+    log_into(monkeypatch, str(tmp_path), name="root_log.jsonl")
+    conversation = tmp_path / "conv-a_log.jsonl"
+    conversation_log.register("conv-a", conversation)
+
+    gw = RunningGateway(register=False)
+    try:
+        with conversation_log.serving("conv-a"):
+            gw.process.set_log_writer(conversation_log.write_conversation_entry)
+            gw.process.register_session(gw.session_id, gw.token, rid=1)
+            gw.link.describe(rid=1)
+    finally:
+        gw.close(rid=1)
+        conversation_log.forget("conv-a")
+
+    entries = [json.loads(line) for line in conversation.read_text(encoding="utf-8").splitlines()]
+    hops = {(e["from"], e["to"], e["status"]) for e in entries}
+
+    # Written by root on the calling thread...
+    assert ("super", "gate", "send") in hops
+    # ...and by the worker, reaching root over the shared stderr pipe.
+    assert ("gate", "agent", "send") in hops
+    assert ("agent", "gate", "receive") in hops
+    assert all(e["tag"] == "conv-a" for e in entries)

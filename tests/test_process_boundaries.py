@@ -386,10 +386,10 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     from semagentic.home import semagentic_home
 
     home = semagentic_home()
-    log = tmp_path / "interrupt.jsonl"
+    log = tmp_path / "root_log.jsonl"
     (home / "system").mkdir(parents=True, exist_ok=True)
     (home / "system" / "settings.yaml").write_text(
-        yaml.safe_dump({"log_path": str(tmp_path), "log_file": log.name}, sort_keys=True),
+        yaml.safe_dump({"log_path": str(tmp_path)}, sort_keys=True),
         encoding="utf-8",
     )
     # The real supervisor below reads the real files, so the node this session
@@ -434,18 +434,9 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     # would leave its traceback here, on the log channel its parent drains.
     assert "KeyboardInterrupt" not in remains
 
-    hops = _supervisor_log(log)
-    # Each verb, and the answer that says it was heard by something still there.
-    assert ("super", "agent", "shutdown") in hops
-    assert ("agent", "super", {"bye": True}) in hops
-    assert ("super", "gate", "end_session") in hops
-    assert ("gate", "super", "ended") in hops
-    assert ("super", "gate", "shutdown") in hops
-    assert ("gate", "super", "bye") in hops
-    # And in that order: the runtime stops before the grant it was using is
-    # revoked, and the gateway is stopped only after both.
-    assert hops.index(("agent", "super", {"bye": True})) < hops.index(("super", "gate", "end_session"))
-    assert hops.index(("gate", "super", "ended")) < hops.index(("super", "gate", "shutdown"))
+    # There is no process-wide root log. Audit files are created only for
+    # workflow conversations, so this direct session leaves no unrelated log.
+    assert not log.exists()
 
 
 class _DrainTransport(ScriptedTransport):

@@ -19,11 +19,12 @@ import json
 import subprocess
 import sys
 import threading
-from typing import List, Optional, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
 
-from ..logger import log_message
+from ..conversation_log import current_tag
+from ..logger import log_message, message_entry, write_entry
 from ..runtime.errors import FatalError, GatewayClientError
 from .log_drain import LogDrain
 
@@ -85,6 +86,7 @@ class GatewayProcess:
         # each is its own session with its own grant.
         self._sessions: Set[str] = set()
         self._log_drain: Optional[LogDrain] = None
+        self._log_writer: Optional[Callable[[dict], None]] = None
         # One pipe, and now several threads with a session to register or
         # revoke. A frame and its reply have to stay together: two writers
         # interleaving would leave each thread reading the other's answer, and
@@ -128,8 +130,12 @@ class GatewayProcess:
         except OSError as e:
             raise GatewayClientError(f"failed to start gateway worker: {e}")
 
-        self._log_drain = LogDrain(self._proc.stderr, name=_GATEWAY)
+        self._log_drain = LogDrain(self._proc.stderr, name=_GATEWAY, write=self._write_entry)
         self._log_drain.start()
+
+    def set_log_writer(self, write: Optional[Callable[[dict], None]]) -> None:
+        """Route gateway transport entries to the active conversation audit log."""
+        self._log_writer = write
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -230,7 +236,7 @@ class GatewayProcess:
             try:
                 if proc.stdin is not None:
                     frame = {"rid": rid, "method": "shutdown"}
-                    log_message(_SUPERVISOR, _GATEWAY, frame, "send")
+                    self._log_message(_SUPERVISOR, _GATEWAY, frame, "send")
                     proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                     proc.stdin.flush()
                     read_last_reply(proc, _GATEWAY, _SUPERVISOR)
@@ -261,6 +267,18 @@ class GatewayProcess:
             raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
         raise GatewayClientError(str(resp.get("error", default)))
 
+    def _write_entry(self, entry: dict) -> None:
+        writer = self._log_writer
+        if writer is not None:
+            writer(entry)
+        else:
+            write_entry(entry)
+
+    def _log_message(self, sender: str, receiver: str, message: dict, status: str) -> None:
+        entry = message_entry(sender, receiver, message, status, current_tag())
+        if entry is not None:
+            self._write_entry(entry)
+
     def _call(self, payload: dict) -> dict:
         """Send one lifecycle frame and read its reply.
 
@@ -275,13 +293,19 @@ class GatewayProcess:
         assert self._proc.stdout is not None
 
         frame = dict(payload)
+        # Carried into the worker so it can tag the entries it streams back for
+        # this call. The worker serves every conversation over one pipe and one
+        # stderr, and this is the only thing on the frame that says whose it is.
+        tag = current_tag()
+        if tag:
+            frame["log_tag"] = tag
 
         # Held across both halves, not just the write: the reply is identified
         # by arriving next, so a second thread reading between them would take
         # this one's answer.
         with self._pipe:
             try:
-                log_message(_SUPERVISOR, _GATEWAY, frame, "send")
+                self._log_message(_SUPERVISOR, _GATEWAY, frame, "send")
                 self._proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                 self._proc.stdin.flush()
             except OSError as e:
@@ -297,7 +321,7 @@ class GatewayProcess:
         except json.JSONDecodeError:
             raise GatewayClientError("gateway worker returned invalid JSON")
 
-        log_message(_GATEWAY, _SUPERVISOR, resp, "receive")
+        self._log_message(_GATEWAY, _SUPERVISOR, resp, "receive")
 
         if resp.get("rid") != frame.get("rid"):
             raise GatewayClientError("gateway response id mismatch")

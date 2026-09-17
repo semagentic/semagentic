@@ -2182,10 +2182,7 @@ function renderSystemSettingsPanel(panel) {
     '<div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Log path</span>" +
     '<span class="settings-val"><input class="settings-input mono" id="sysLogPath" spellcheck="false" ' +
-    'placeholder="location of the log file" value="' + esc(settings.log_path || "") + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Log file name</span>" +
-    '<span class="settings-val"><input class="settings-input mono" id="sysLogFile" spellcheck="false" ' +
-    'placeholder="log.jsonl" value="' + esc(settings.log_file || "") + '"></span></div>' +
+    'placeholder="logs/" value="' + esc(settings.log_path || "") + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Autosave interval</span>" +
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
@@ -2194,6 +2191,9 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
     '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Retain conversation runs</span>" +
+    '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
+    (settings.retain_conversation ? " checked" : "") + "></span></div>" +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such. There
@@ -2239,9 +2239,9 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysHistoryPolicy", "history_policy", (f) => f.value);
   saveOnChange("sysProxyUrl", "egress_proxy_url", (f) => f.value.trim());
   saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
-  saveOnChange("sysLogFile", "log_file", (f) => f.value.trim());
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
   saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
+  saveOnChange("sysRetainRuns", "retain_conversation", (f) => f.checked);
 
   // The one fact only the supervisor holds: where this install keeps its files
   // — the graph, every node's spec and prompt, and the per-node workspaces

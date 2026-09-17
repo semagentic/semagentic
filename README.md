@@ -69,9 +69,8 @@ The page is the client: a workflow editor. Add a task, give it a prompt and a
 model, and test it — a task marked interactive is a graph of one agent node, run
 the same way any other is. See [The workflow editor](docs/user/users.md#the-workflow-editor).
 
-A node has its own prompt, its own workspace and its own sandbox. Nodes are
-declared in `~/.semagentic/nodes/<name>.json` and wired together in
-`~/.semagentic/graph.json`:
+A node has its own prompt, its own workspace and its own sandbox. The authored
+workflow is stored at `~/.semagentic/workflow/workflow.yaml`:
 
 ```json
 {

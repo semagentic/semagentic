@@ -10,6 +10,7 @@ The section numbers cited as §n.n are
 [semagentic-architecture.md](semagentic-architecture.md)'s.
 
 - [The shape](#the-shape)
+- [Root and supervisors](#root-and-supervisors)
 - [Why the relay is a process of its own](#why-the-relay-is-a-process-of-its-own)
 - [Pull and push](#pull-and-push)
 - [Inside the relay](#inside-the-relay)
@@ -63,6 +64,69 @@ Two words are used precisely throughout and do not mean the same thing:
 - a **channel** is one chat service. Telegram is a channel. It is the domain
   word, and it is what a user configures.
 - the **relay** is the one process those channels' plugins run in.
+
+## Root and supervisors
+
+The process that accepts browser clients and owns the install is the **root**.
+It owns what an operator authors: `workflow.yaml`, install settings, channel
+configuration, participant invites, the relay, the gateway and the proxy. It
+does not run a participant's workflow itself.
+
+A **supervisor** is one child process root creates for one conversation. It
+owns one execution of the authored workflow: its dispatcher, graph runner, node
+runtimes, transcript, workspace, pending queues and log. Root chooses an opaque
+instance id, snapshots the authored workflow into that execution root, and
+passes the root to the child. A raw provider conversation id never becomes a
+path component.
+
+The package split follows that ownership:
+
+```
+semagentic/root/          install-lifetime process, channels and child registry
+semagentic/supervisor/    one workflow execution and its node runtimes
+```
+
+`semagentic.root` owns the authored workflow, channel configuration and
+admission, relay, gateway, proxy, per-conversation audit logs, and the registry
+of conversation supervisors. `semagentic.supervisor` owns exactly one execution root. It runs
+that workflow snapshot and starts its node runtimes. It streams execution log
+entries to root, which writes the audit log outside the execution root. It
+reaches root-owned gateway and proxy lifecycle operations through its
+child-process wire; it never imports root's live process handles.
+
+```
+Telegram participant ─▶ relay ─▶ root ─▶ supervisor ─▶ node sandboxes
+                       │
+Telegram participant ◀─ relay ◀─ root ◀───┘
+```
+
+Several participants can therefore use one Telegram bot without sharing a
+model history, workspace, mailbox, runtime or transcript. Root serializes
+messages for one `(channel, conversation)` and may run different supervisors
+concurrently, subject to install-wide limits.
+
+```
+~/.semagentic/
+  workflow/workflow.yaml           root-authored workflow
+  system/settings.yaml             root settings
+  channels/<channel>/              root-managed channel configuration
+    config.json                  secret_key and allow_from
+    state.json                   cursor and channel state
+    invites.json                 pending participant invite hashes
+  runs/<instance-id>/              one supervisor-owned execution
+    workflow.yaml                root's snapshot at instance creation
+    mount/<node>/                one node's sandbox-visible workspace
+    queue/<node>/<port>/         supervisor-only pending envelopes
+  logs/<instance-id>_log.jsonl    this execution's complete audit log
+  proxy/                           shared proxy configuration and grants
+```
+
+`queue/` remains outside `mount/`: a node sees only the messages the supervisor
+has delivered into its inbox, not work waiting to be scheduled. Conversation end
+stops its supervisor and removes `runs/<instance-id>/`; root keeps the separate
+audit log. `retain_conversation: true` keeps that execution root instead;
+it defaults to false. Reset workspace stops root and every supervisor, then
+deletes the whole install tree.
 
 ## Why the relay is a process of its own
 
@@ -490,18 +554,11 @@ class ChannelDriver:
 supervisor's own code and it decides what channel traffic does, which is not the
 relay's business.
 
-It reaches the rest of the supervisor through two things only:
-
-- **`Dispatcher.submit(request)`** — puts a request on `_requests`, which is
-  what `_read_from` already does for every browser frame. A channel message
-  therefore runs on the same worker thread, one at a time, in the same order as
-  anything a client asks.
-- **an output sink** — a callback list on the dispatcher, called from
-  `_send_workflow_event`, so a non-client consumer sees the `output` events a
-  pass produces.
-
-Neither is a new mechanism. The first exists and is not public; the second is a
-list and a loop.
+It reaches execution through `ConversationSupervisors.submit(message, endpoint)`.
+Root owns that registry. It keys a conversation by `(channel, conversation)`,
+creates a child supervisor with one opaque execution root when none exists, and
+otherwise queues the message behind the pass already running for that
+conversation. A browser prompt and a channel message call this same method.
 
 ### How a message becomes a pass
 
@@ -527,20 +584,43 @@ With one workflow per install that is reading one field. A message for a channel
 no workflow declares is refused and the sender told, rather than dropped into a
 silence they cannot interpret.
 
-The driver submits:
+The driver submits a normalized message to root's conversation registry. Root
+builds the child request:
 
 ```json
-{"rid": -4, "method": "run_graph",
+{"method": "run_graph",
  "params": {"inputs": {"assistant:input": ["…the message text…"]}}}
 ```
 
-`rid` comes from a reserved negative range. Client request ids are positive and
-client-chosen, so a result frame for a channel-driven pass can never be
-mistaken for the answer to something a browser asked.
+Root sends the pass with no id on it. The child supervisor mints one as it takes
+the request, numbering its own passes from 1, and carries it through its
+dispatcher, graph events, gateway lifecycle calls and root-service frames, so
+the execution log groups the whole pass.
 
-The driver remembers the conversation against that `rid`. When `on_output` fires
-it resolves the reply address from it, so a reply goes to the conversation whose
-message caused it rather than to whichever conversation spoke most recently.
+**A pass id is unique within its conversation, not across them.** Every child
+numbers from 1, so two conversations running at once use the same ids. That is
+enough because the id appears only in the one audit log its conversation writes,
+and nothing routes on it — a gateway entry is filed by the tag naming its
+conversation (designs.md, *Logging*). Root is also not in a position to mint a
+better one: a channel pass has no browser request to take an id from, and a
+browser's own ids restart at 1 on every reconnect, so neither is unique across
+the conversations root is running.
+
+The `run_graph` frame is consequently the one hop in a pass that is logged
+without an id at either end, root not yet knowing the id the child is about to
+mint. Everything the child does under that pass carries it.
+
+Root retains the original browser request id where there is one and returns the
+child result under that id; a channel pass has no browser request to answer. The
+browser's id correlates request and reply on the browser socket and is never the
+pass id. A root-service frame also has an `id`, but that is only the
+request/reply correlation token for one service call inside the workflow pass;
+it is not the pass id either.
+
+Root's registry pairs a running pass with its conversation by the child
+supervisor executing it, so when `on_output` fires the reply goes to the
+conversation whose message caused it rather than to whichever conversation spoke
+most recently.
 
 **What a browser does while a workflow is bound to a channel.** It watches. The
 editor renders no prompt box when the input type is not `"Prompt"` and sends no
@@ -601,25 +681,15 @@ are here to show it rather than assert it.
 
 ### Where the two paths join
 
-`Dispatcher._requests` is the join, and it is the join because it already was
-one. Every browser frame that asks for work reaches it the same way today:
-`_read_from` reads a connection and does exactly one thing with what it finds,
-`_requests.put(msg)`, so that the work runs on the worker thread rather than on
-the thread reading the socket. That is what lets a turn outlive the tab that
-asked for it.
+`ConversationSupervisors` is the join. Root normalizes a browser prompt into a
+`("browser", "operator")` conversation and a Telegram update into
+`("telegram", chat_id)`, then calls the same `submit()` method. The registry
+creates or reuses one child supervisor, whose own dispatcher queue is the one
+place the workflow executes.
 
-A channel message arrives at the same queue by the same means. The driver calls
-`Dispatcher.submit`, which is `_read_from`'s one line made reachable:
-
-```python
-# browser
-_requests.put(msg)                     # inside Dispatcher._read_from
-
-# channel
-dispatcher.submit(request)             # ChannelDriver, same queue, same shape
-```
-
-There is no second queue, no second entry point and no privileged path.
+There is no browser graph-runner path and no channel graph-runner path. The
+root only identifies conversations, applies admission policy, and routes events
+between an attachment or relay and the child.
 
 **A workflow has one input source, and it is declared.** `WorkflowSettings.input`
 is that declaration — `"Prompt"` for the chat box, a channel's name for a
@@ -647,10 +717,10 @@ disk — and it happens identically for both doors.
 | Stage | Browser | Channel | Status |
 | --- | --- | --- | --- |
 | Carrying the text to this host | WebSocket frame | relay, poll, `admit()` | **new** |
-| Onto `Dispatcher._requests` | `_read_from` | `ChannelDriver.submit` | new caller, existing queue |
-| Running the request in turn | `Dispatcher._work` | same | unchanged |
-| Workflow identity and status | `dispatch_request` | same | unchanged |
-| Transcript of the pass | `_send_workflow_event` | same | unchanged |
+| Onto `ConversationSupervisors` | root browser handler | `ChannelDriver` | same registry |
+| Running the request in turn | child `Dispatcher._work` | same | unchanged |
+| Workflow identity and status | child `dispatch_request` | same | unchanged |
+| Transcript of the pass | child event forwarded through root | same | unchanged |
 | Seeding the graph | `Session.run_graph`, `_sow` | same | unchanged |
 | Firing nodes, one pass | `GraphRunner` | same | unchanged |
 | Node workspace and mailboxes | `prepare_node_workspace` | same | unchanged |

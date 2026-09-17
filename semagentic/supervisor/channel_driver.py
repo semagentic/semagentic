@@ -70,11 +70,12 @@ def admit(
 class ChannelDriver:
     """Turn relay events into ordinary dispatcher requests and replies."""
 
-    def __init__(self, dispatcher, relay, specs: Mapping[str, ChannelSpec], *, graph_path: Optional[str] = None):
+    def __init__(self, dispatcher, relay, specs: Mapping[str, ChannelSpec], *, graph_path: Optional[str] = None, conversations=None):
         self.dispatcher = dispatcher
         self.relay = relay
         self.specs = dict(specs)
         self.graph_path = graph_path
+        self.conversations = conversations
         self.seen = SeenMessages()
         self._next_rid = -1
         self._pending: dict[int, InboundMessage] = {}
@@ -112,6 +113,9 @@ class ChannelDriver:
             return
         if message.conversation in self._busy:
             self._queues[message.conversation].append(message)
+            return
+        if self.conversations is not None:
+            self.conversations.submit(message, inputs[0])
             return
         self._submit(message, inputs[0])
 

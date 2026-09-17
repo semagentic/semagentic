@@ -513,7 +513,7 @@ def test_a_saved_setting_leaves_the_others_alone(monkeypatch):
         tab = srv.tab()
         tab.send_json({
             "rid": 1, "method": "save_system_settings",
-            "params": {"settings": {"log_file": "session.jsonl"}},
+            "params": {"settings": {"log_path": "session-logs"}},
         })
         tab.read_json()
         tab.send_json({
@@ -522,7 +522,7 @@ def test_a_saved_setting_leaves_the_others_alone(monkeypatch):
         })
         after = tab.read_json()["result"]
 
-        assert after["log_file"] == "session.jsonl"
+        assert after["log_path"] == "session-logs"
         assert after["global_system_prompt"] == "Be brief."
         _close(tab)
     finally:

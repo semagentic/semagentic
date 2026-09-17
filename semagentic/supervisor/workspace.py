@@ -1,4 +1,4 @@
-"""Where the install keeps the workflow, and where each node's files live.
+"""Where root keeps the authored workflow and a supervisor keeps one execution.
 
 This module is what turns ``~/.semagentic`` into paths. It is deliberately the
 only place that does: :mod:`semagentic.graph` holds the shapes and the rules but
@@ -44,12 +44,37 @@ from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
 from .memory import semagentic_home
 
+WORKFLOW_DIR = "workflow"
 WORKFLOW_FILE = "workflow.yaml"
+RUNS_DIR = "runs"
+_execution_root: Optional[Path] = None
+
+
+def runs_root() -> Path:
+    """Where root creates opaque per-conversation execution directories."""
+    return semagentic_home() / RUNS_DIR
+
+
+def execution_root() -> Optional[Path]:
+    """The root of this supervisor's execution, if it has one."""
+    return _execution_root
+
+
+def set_execution_root(path: Optional[str | Path]) -> None:
+    """Bind this process to one execution root chosen by root.
+
+    A child supervisor receives this once at startup. Root itself leaves it
+    unset, so its graph editing APIs continue to resolve the authored workflow
+    under the install root.
+    """
+    global _execution_root
+    _execution_root = Path(path).resolve() if path is not None else None
 
 
 def workspace_root() -> Path:
     """The folder the per-node workspaces sit under."""
-    return semagentic_home() / WORKSPACE_DIR
+    root = execution_root()
+    return (root if root is not None else semagentic_home()) / WORKSPACE_DIR
 
 
 def node_workspace(name: str) -> Path:
@@ -65,7 +90,8 @@ def queue_root() -> Path:
     node is the supervisor's account of the pass, not the node's to read ahead
     in or to edit.
     """
-    return semagentic_home() / QUEUE_DIR
+    root = execution_root()
+    return (root if root is not None else semagentic_home()) / QUEUE_DIR
 
 
 def node_queue(name: str, port: str) -> Path:
@@ -74,8 +100,16 @@ def node_queue(name: str, port: str) -> Path:
 
 
 def graph_file() -> Path:
-    """The canonical authored workflow document."""
-    return semagentic_home() / WORKFLOW_FILE
+    """The authored workflow for root, or this supervisor's snapshot."""
+    root = execution_root()
+    if root is not None:
+        return root / WORKFLOW_FILE
+    return authored_graph_file()
+
+
+def authored_graph_file() -> Path:
+    """The workflow root owns and the editor is allowed to replace."""
+    return semagentic_home() / WORKFLOW_DIR / WORKFLOW_FILE
 
 
 def nodes_dir() -> Path:
@@ -305,6 +339,8 @@ def reset_workspace() -> dict:
     Names go back, not paths. What the caller reports is that the install was
     emptied, and the full paths are the ones it was already told at the door.
     """
+    if execution_root() is not None:
+        raise GraphError("only root may reset the install workspace")
     home = semagentic_home()
     if not home.is_dir():
         return {"home": str(home), "removed": []}

@@ -1,0 +1,52 @@
+format: semagentic.workflow
+version: 0.1
+defaults: {}
+settings:
+  max_parallel: 4
+  max_firings: 64
+  input: Prompt
+  egress_allowlist: []
+nodes:
+- kind: agent
+  description: Operator
+  entrypoint: ''
+  config:
+    model: vllm/unsloth/Qwen3.8-27B-NVFP4
+    max_tokens: 8192
+    context_management: compaction
+    base_url: http://localhost:8000/v1
+  can_interact: true
+  name: operator
+  prompt: You are a customer service operator of an apartment building responsible for collecting customer's
+    issues and keep them informed about possible actions and next steps. You are not opinionated and you
+    do not give advice. Your job is to greet the customer and collect their complaint as accurately as
+    you can. Ask clarifying questions to make sure you understand their situation clearly. Then, you pass
+    that information to Triage and wait for Trige to report back with the advice and next steps. You then
+    relay that info to the customer.
+- kind: agent
+  description: Triage
+  entrypoint: ''
+  config:
+    model: gpt-5.6-luna
+    max_tokens: 8192
+    context_management: compaction
+  can_interact: false
+  name: triage
+  prompt: 'You triage and categorize the customer''s complaint into the follwoing categories:
+
+    1. Broken equipment, a fixer is needed.
+
+    2. Billing issue, please contact 800.1234567.
+
+    3. Community feedback, a summary is produced for manager.
+
+    4. Others, inform can''t help and politely hang up.
+
+    '
+edges:
+- name: advice
+  from: triage
+  to: operator
+- name: triage
+  from: operator
+  to: triage

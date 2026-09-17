@@ -202,6 +202,11 @@ class Dispatcher:
         """What a teardown outside this class attributes itself to."""
         return self._last_rid
 
+    @property
+    def workflow_run_id(self) -> Optional[str]:
+        """The root-visible id of the active workflow conversation."""
+        return self._workflow_run_id
+
     def request_stop(self) -> None:
         """Ask this supervisor to stop once the work in hand is done.
 
@@ -269,6 +274,34 @@ class Dispatcher:
         """Subscribe a process-local consumer to workflow events."""
         with self._send_lock:
             self._workflow_sinks.append(sink)
+
+    def begin_external_workflow(self, rid: int, params: dict) -> None:
+        """Record a root-routed workflow prompt before a child runs it."""
+        if self._workflow_run_id is None:
+            with self._send_lock:
+                self._workflow_run_id = uuid.uuid4().hex[:12]
+                self._workflow_transcript = []
+        self._workflow_status = "running" if params.get("inputs") else "ready"
+        inputs = params.get("inputs") or {}
+        if not inputs:
+            return
+        prompt_parts = []
+        for value in inputs.values():
+            values = value if isinstance(value, list) else [value]
+            prompt_parts.extend(str(item) for item in values)
+        event = {"type": "workflow_prompt", "text": "\n".join(prompt_parts)}
+        origin = params.get("origin")
+        if isinstance(origin, dict):
+            event["origin"] = {
+                key: str(value)
+                for key, value in origin.items()
+                if key in {"channel", "sender", "sender_label", "conversation"}
+            }
+        self._send_workflow_event(rid, "", event)
+
+    def receive_external_workflow_event(self, rid: int, event: dict) -> None:
+        """Publish one event produced by a root-created child supervisor."""
+        self._send_workflow_event(rid, str(event.pop("node", "")), event)
 
     def remove_workflow_sink(self, sink: Callable[[dict], None]) -> None:
         with self._send_lock:

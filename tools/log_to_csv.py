@@ -46,7 +46,7 @@ def default_input() -> Path:
     """The log this install actually writes.
 
     Asked of the install rather than assumed, and asked the way the supervisor
-    asks: the settings are loaded first, because ``log_path`` and ``log_file``
+    asks: the settings are loaded first, because ``log_path``
     are two of them, so where the log went is a fact about this install rather
     than something to guess at. Guessing a path instead reads
     whatever happens to sit there — an old log from a run configured

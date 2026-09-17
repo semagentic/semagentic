@@ -47,12 +47,14 @@ def log_into(monkeypatch, directory=None, name=None, output_type="file") -> None
     from semagentic.constants import DEFAULT_LOG_OUTPUT_TYPE
 
     settings = settings_mod.SystemSettings.from_dict(
-        {
-            "log_path": "" if directory is None else str(directory),
-            "log_file": "" if name is None else str(name),
-        }
+        {"log_path": "logs" if directory is None else str(directory)}
     )
     monkeypatch.setattr(settings_mod, "_settings", settings)
+    # Production derives fixed root/instance names. Tests often need an
+    # isolated arbitrary file name so several cases can assert its contents.
+    if directory is not None:
+        path = Path(directory) / (name or "log.jsonl")
+        monkeypatch.setattr(logger, "process_log_path", lambda: path)
     # ``None`` asks for the compiled default, which is what a supervisor
     # nobody has configured writes with.
     monkeypatch.setattr(

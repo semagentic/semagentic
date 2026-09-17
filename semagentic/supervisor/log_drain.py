@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
-from typing import IO, Optional
+from typing import Callable, IO, Optional
 
 from ..logger import write_entry
 
@@ -30,9 +30,16 @@ from ..logger import write_entry
 class LogDrain:
     """Reads one child's stderr until EOF, writing what it finds to the log."""
 
-    def __init__(self, stream: Optional[IO[str]], *, name: str):
+    def __init__(
+        self,
+        stream: Optional[IO[str]],
+        *,
+        name: str,
+        write: Optional[Callable[[dict], None]] = None,
+    ):
         self._stream = stream
         self._name = name
+        self._write = write or write_entry
         self._thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
@@ -86,4 +93,4 @@ class LogDrain:
             print(f"[{self._name}] {line}", file=sys.stderr, flush=True)
             return
 
-        write_entry(entry)
+        self._write(entry)
