@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import shutil
 import secrets
+import threading
+import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -33,6 +35,11 @@ class ConversationSupervisors:
         self._children: dict[tuple[str, str], SupervisorProcess] = {}
         self._pending: dict[SupervisorProcess, _Pending] = {}
         self._queues: dict[tuple[str, str], deque[_Pending]] = defaultdict(deque)
+        # Teardowns still running. Ending a conversation answers its caller at
+        # once and stops the child behind it afterwards, so whoever needs that
+        # work actually finished -- shutdown, a test -- waits on these.
+        self._retiring: set[threading.Thread] = set()
+        self._retiring_lock = threading.Lock()
 
     def submit(
         self,
@@ -69,18 +76,59 @@ class ConversationSupervisors:
             self.end(*key)
         self._pending.clear()
         self._queues.clear()
+        self.wait_for_ended()
 
     def end(self, channel: str, conversation: str) -> None:
-        """End one conversation and remove its root unless retention is enabled."""
+        """Take one conversation out of service, and tear it down behind it.
+
+        The registry entry goes synchronously, so the moment this returns
+        nothing can route to the conversation and a new message starts a fresh
+        child. Stopping the old one means waiting for its container to stop,
+        which is far too long to hold a browser's "End this chat" on, so that
+        and the execution root's removal happen on a thread of their own.
+        """
         key = (channel, conversation)
         child = self._children.pop(key, None)
         if child is None:
             return
-        child.close()
         self._pending.pop(child, None)
         self._queues.pop(key, None)
-        if not system_settings().resolved_retain_conversation():
-            shutil.rmtree(child.execution_root, ignore_errors=True)
+        # Read here rather than on the teardown thread: whether to keep the run
+        # is a decision about the moment the conversation ended, not about
+        # whenever the thread gets to it.
+        self._retire(child, remove_root=not system_settings().resolved_retain_conversation())
+
+    def _retire(self, child: SupervisorProcess, *, remove_root: bool) -> None:
+        thread = threading.Thread(
+            target=self._teardown,
+            args=(child, remove_root),
+            name="conversation-teardown",
+            daemon=True,
+        )
+        with self._retiring_lock:
+            self._retiring.add(thread)
+        thread.start()
+
+    def _teardown(self, child: SupervisorProcess, remove_root: bool) -> None:
+        try:
+            child.close()
+            if remove_root:
+                shutil.rmtree(child.execution_root, ignore_errors=True)
+        finally:
+            with self._retiring_lock:
+                self._retiring.discard(threading.current_thread())
+
+    def wait_for_ended(self, timeout: float = 30.0) -> None:
+        """Wait for the conversations already ended to finish tearing down.
+
+        The bound is on the whole set, not on each one: a wedged child must not
+        let a queue of them hold shutdown open for a multiple of it.
+        """
+        with self._retiring_lock:
+            threads = list(self._retiring)
+        deadline = time.monotonic() + timeout
+        for thread in threads:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def _start(self, message: InboundMessage) -> SupervisorProcess:
         root = self._new_execution_root()

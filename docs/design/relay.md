@@ -128,6 +128,22 @@ audit log. `retain_conversation: true` keeps that execution root instead;
 it defaults to false. Reset workspace stops root and every supervisor, then
 deletes the whole install tree.
 
+**Ending a conversation happens in two parts.** `ConversationSupervisors.end`
+removes the registry entry itself. It then starts a thread to stop the child
+supervisor and delete `runs/<instance-id>/`.
+
+Removing the entry belongs in the caller. Once `end` returns the conversation is
+unreachable, so the next message on it starts a fresh child rather than reaching
+one that is being stopped.
+
+Stopping the child is the slow half. It waits for a container to stop, which is
+longer than *End this chat* should hold the browser, and by then nothing needs
+the answer.
+
+`wait_for_ended` covers the one caller that must wait. `close` uses it on the way
+down, where returning early would leave children running with nobody to stop
+them.
+
 ## Why the relay is a process of its own
 
 Three places this code could live, and the reasoning that lands on a fourth
@@ -592,33 +608,32 @@ builds the child request:
  "params": {"inputs": {"assistant:input": ["…the message text…"]}}}
 ```
 
-Root sends the pass with no id on it. The child supervisor mints one as it takes
-the request, numbering its own passes from 1, and carries it through its
-dispatcher, graph events, gateway lifecycle calls and root-service frames, so
-the execution log groups the whole pass.
+Root sends the pass with no id on it. The child supervisor gives it one as it
+takes the request, numbering its own passes from 1. That id then travels with the
+pass through the child's dispatcher, graph events, gateway lifecycle calls and
+root-service frames, which is what groups the pass in the execution log.
 
 **A pass id is unique within its conversation, not across them.** Every child
-numbers from 1, so two conversations running at once use the same ids. That is
-enough because the id appears only in the one audit log its conversation writes,
-and nothing routes on it — a gateway entry is filed by the tag naming its
-conversation (designs.md, *Logging*). Root is also not in a position to mint a
-better one: a channel pass has no browser request to take an id from, and a
-browser's own ids restart at 1 on every reconnect, so neither is unique across
-the conversations root is running.
+numbers from 1, so two conversations running at once use the same ids. Nothing is
+confused by that. The id appears only in the audit log its own conversation
+writes, and no routing decision reads it: a gateway entry is filed by the tag
+naming its conversation (designs.md, *Logging*).
 
-The `run_graph` frame is consequently the one hop in a pass that is logged
-without an id at either end, root not yet knowing the id the child is about to
-mint. Everything the child does under that pass carries it.
+Root could not mint a better id in any case. A channel pass has no browser
+request to take one from, and a browser's ids restart at 1 on every reconnect.
 
-Root retains the original browser request id where there is one and returns the
-child result under that id; a channel pass has no browser request to answer. The
-browser's id correlates request and reply on the browser socket and is never the
-pass id. A root-service frame also has an `id`, but that is only the
-request/reply correlation token for one service call inside the workflow pass;
-it is not the pass id either.
+One hop pays for this. The `run_graph` frame is logged without an id at either
+end, because root does not yet know the id the child is about to give it.
+Everything the child does under that pass carries it.
+
+Two other ids travel nearby, and neither is the pass id. Root keeps the browser's
+request id where there is one and answers the browser under it, which is how a
+reply reaches the request that is waiting for it; a channel pass has no browser
+request to answer. A root-service frame carries an `id` of its own, which pairs
+one service call with its reply inside the pass.
 
 Root's registry pairs a running pass with its conversation by the child
-supervisor executing it, so when `on_output` fires the reply goes to the
+supervisor running it. So when `on_output` fires, the reply goes to the
 conversation whose message caused it rather than to whichever conversation spoke
 most recently.
 

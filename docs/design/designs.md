@@ -1713,32 +1713,38 @@ a directory relative to the install root unless it is absolute. The root routes
 its child-supervisor and gateway frames for an execution into that execution's
 audit file.
 
-**How an entry finds its conversation.** Most route by identity: `SupervisorProcess`
-writes its own transport entries and drains its child's stderr straight to
-`self.audit_log_path`, because a child supervisor serves exactly one conversation.
-The gateway is the exception — one process serves them all — and its entries reach
-root two ways, which `semagentic/conversation_log.py` answers separately:
+**How an entry finds its conversation.** Most entries route by identity.
+`SupervisorProcess` writes its own transport entries, and drains its child's
+stderr, straight to `self.audit_log_path`. A child supervisor serves one
+conversation, so there is nothing to work out.
 
-* **Root calls the gateway.** `GatewayProcess._call` runs on the reader thread of
-  the child that asked, so `serving()` in `SupervisorProcess._service` names the
-  conversation and `current_tag()` reads it back further down the same stack. A
-  `ContextVar` rather than a global: several children can be inside a gateway call
-  at once, and each thread must read its own value.
-* **The gateway worker streams upward.** Its entries arrive on one stderr pipe
-  shared by every conversation, drained on a thread with no caller above it. Root
-  therefore sends the tag down on the control frame, the worker stamps it on what
-  it writes, and `write_conversation_entry()` files the entry on that stamp alone.
+The gateway is the exception, because one gateway serves every conversation. Its
+entries reach root two ways, and `semagentic/conversation_log.py` handles the two
+separately.
 
-The tag is the conversation's execution root name, so it agrees with the audit
-file's own name without a second identifier to keep in step. The worker takes a
-tool frame's tag from the session it presents, never from the frame: a sandbox
-that could name its own conversation could write into another one's log. Control
-frames are trusted to declare it because that pipe has one writer, root itself.
+* **Root calls the gateway.** The call runs on the reader thread of the child
+  that asked. `SupervisorProcess._service` names the conversation with
+  `serving()`, and `GatewayProcess` reads it back with `current_tag()` further
+  down the same stack. It is a `ContextVar` rather than a global because several
+  children can be inside a gateway call at once, and each thread has to see its
+  own value.
+* **The gateway worker streams upward.** Those entries arrive on one stderr pipe
+  shared by every conversation, drained on a thread with no caller above it.
+  Nothing on that thread knows whose entry it is. So root sends the tag down on
+  the control frame, the worker stamps it on what it writes, and
+  `write_conversation_entry()` files the entry on that stamp.
 
-Routing never keys on `rid`. A `rid` identifies a pass within its own
-conversation, and two conversations running at once legitimately use the same
-one; an entry that arrives with no live conversation to place it goes to root's
-own log rather than being dropped.
+The tag is the conversation's execution root name. The audit file is named after
+the same thing, so the two agree without a second identifier to keep in step.
+
+A tool frame's tag comes from the session it presents, never from the frame. A
+sandbox that could name its own conversation could write into another one's log.
+Control frames may declare it, because that pipe has one writer: root.
+
+Routing never reads `rid`. A rid identifies a pass within its own conversation,
+and two conversations running at once legitimately use the same one. An entry
+that arrives with no live conversation to place it goes to root's own log rather
+than being dropped.
 
 The root is the only process that appends audit files. The gateway and the runtime call
 `force_stream_output()` in their `__main__` guards and emit entries as JSON lines

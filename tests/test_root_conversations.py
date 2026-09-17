@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -168,6 +169,9 @@ def test_ending_a_conversation_removes_its_run_and_keeps_its_audit_log():
     child.audit_log_path.write_text("audit\n", encoding="utf-8")
 
     root.end("telegram", "one")
+    # The teardown runs behind the caller now, so an assertion about the run
+    # being gone has to wait for it the way shutdown does.
+    root.wait_for_ended()
 
     assert child.closed is True
     assert not child.execution_root.exists()
@@ -189,6 +193,7 @@ def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
     child = FakeProcess.instances[0]
 
     root.end("telegram", "one")
+    root.wait_for_ended()
 
     assert child.closed is True
     assert child.execution_root.is_dir()
@@ -271,3 +276,65 @@ def test_the_conversation_a_thread_serves_is_its_own(tmp_path):
 
     assert seen == {"aaa": "aaa", "bbb": "bbb"}
     assert conversation_log.current_tag() == ""
+
+
+def test_ending_a_conversation_does_not_wait_for_the_child_to_stop():
+    """What the browser's "End this chat" is allowed to block on.
+
+    Stopping a child supervisor means stopping its container, which takes far
+    longer than a click should hold the UI for. Only the registry entry has to
+    go synchronously -- once it has, nothing can route to the conversation and
+    the next message starts a fresh child, whatever the old one is still doing.
+    """
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    release = threading.Event()
+
+    class SlowProcess(FakeProcess):
+        def close(self):
+            release.wait(timeout=5)
+            super().close()
+
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=SlowProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+
+    root.end("telegram", "one")
+
+    # Returned with the teardown still in hand, so it never waited for it.
+    assert child.closed is False
+    assert child.execution_root.is_dir()
+
+    # And the conversation is already unreachable: this starts a second child
+    # rather than queueing behind the one being stopped.
+    root.submit(_message("one"), "operator:input")
+    assert len(FakeProcess.instances) == 2
+    assert FakeProcess.instances[1] is not child
+
+    release.set()
+    root.wait_for_ended()
+    assert child.closed is True
+    assert not child.execution_root.exists()
+
+
+def test_closing_the_registry_waits_for_the_teardowns_it_started():
+    """Shutdown is the one caller that does have to wait.
+
+    The conversations are being stopped because the process is going, so
+    returning before their children have stopped would leave them orphaned.
+    """
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+
+    class SlowProcess(FakeProcess):
+        def close(self):
+            time.sleep(0.05)
+            super().close()
+
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=SlowProcess)
+    root.submit(_message("one"), "operator:input")
+    root.submit(_message("two"), "operator:input")
+
+    root.close()
+
+    assert [child.closed for child in FakeProcess.instances] == [True, True]
