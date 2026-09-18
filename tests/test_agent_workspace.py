@@ -1,13 +1,14 @@
 """Where a node works, who decides it, and what it finds there.
 
-The folder a node can reach is the whole of §1.1's scope control: one bind
-mount, and nothing else of the user's disk. These tests hold four claims about
-which folder that is and what is in it.
+The folders a node can reach are the whole of §1.1's scope control: its own
+mount, its own sources read-only, and nothing else of the user's disk. These
+tests hold four claims about which folders those are and what is in them.
 
 **The supervisor decides it, not the client.** A node works in
 ``<workspace root>/<name>``, whatever directory the user typed the command in
-and whatever a config payload asks for. A client that could name the folder
-could name any folder, which would make the mount a suggestion.
+and whatever a config payload asks for, and it is handed its sources or not by
+the same process for the same reason. A client that could name the folder could
+name any folder, which would make the mount a suggestion.
 
 **Nothing is remembered, because nothing has to be.** Which node runs is the
 caller's to say and the graph's to schedule. There is no id minted and no
@@ -46,6 +47,7 @@ from semagentic.supervisor.server import INTERACTIVE_NODE  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     graph_file,
+    node_source_dir,
     node_workspace,
     workspace_root,
 )
@@ -166,6 +168,30 @@ def test_the_workspace_exists_before_the_runtime_is_started():
     _serve(backend, [_start()])
 
     assert backend.workspace_existed is True
+
+
+def test_the_node_is_given_its_sources_when_it_has_any():
+    """The supervisor resolves the mount, so the sandbox never works out a host path."""
+    declare_one_node()
+    sources = node_source_dir("solo")
+    sources.mkdir(parents=True, exist_ok=True)
+    (sources / "report.py").write_text("print('hi')\n", encoding="utf-8")
+
+    backend = CapturingBackend()
+    _serve(backend, [_start()])
+
+    assert backend.started.source_dir == str(sources)
+
+
+def test_a_node_with_no_sources_is_given_none():
+    """An empty folder is not a mount, and there is nothing to tell the node about."""
+    declare_one_node()
+    node_source_dir("solo").mkdir(parents=True, exist_ok=True)
+
+    backend = CapturingBackend()
+    _serve(backend, [_start()])
+
+    assert backend.started.source_dir == ""
 
 
 def test_a_config_change_cannot_move_the_node(tmp_path):

@@ -44,6 +44,7 @@ from .runner import GraphRunner, mint_session_id, mint_session_token
 from .workspace import (
     node_workspace,
     prepare_node_workspace,
+    source_mount,
     read_graph,
 )
 
@@ -359,6 +360,7 @@ class Session:
         # have all been applied, so this is the id the session will run with.
         remember_model(cfg.model)
         cfg.working_dir = str(prepare_node_workspace(spec, settings))
+        cfg.source_dir = str(source_mount(spec.name) or "")
         self.node_name = spec.name
         self.node_spec = spec
         session_id = mint_session_id()

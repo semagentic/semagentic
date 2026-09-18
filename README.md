@@ -99,7 +99,7 @@ Models route to a provider by name prefix:
 
 The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
 
-Each node works in a folder of its own, `~/.semagentic/mount/<name>`, and file tools are confined to it. Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `auto` approves automatically, and `plan` refuses mutations entirely.
+Each node works in a folder of its own, `~/.semagentic/mount/<name>`, and file tools are confined to it. Files you prepare for a node in advance go in `~/.semagentic/workflow/<name>/`, which it reads at `/src` and cannot write — see [Giving a node code and data to run](docs/user/users.md#giving-a-node-code-and-data-to-run). Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `auto` approves automatically, and `plan` refuses mutations entirely.
 
 ## Documentation
 

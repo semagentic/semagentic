@@ -231,6 +231,101 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
         assert done[0].stop_reason == "end_turn"
 
 
+def test_what_a_node_is_told_it_has_is_what_it_is_given():
+    """The briefing and the API offer are one list, so they cannot disagree.
+
+    A system prompt naming a tool the provider was never offered is an
+    invitation to call it, and a refusal the model has no way to understand.
+    """
+    agent = Agent(
+        provider=ScriptedProvider([]),
+        registry=ToolRegistry.default(),
+        gateway_catalog=_echo_catalog(),
+        gateway_link=StubGatewayLink(),
+        system="test",
+        model="fake",
+        permissions="auto",
+        allowed_tools=["Read"],
+    )
+
+    assert agent.tool_names() == ["Read"]
+    assert [d.name for d in agent._tool_defs()] == agent.tool_names()
+
+
+def test_the_granted_list_is_taken_literally():
+    """``Emit`` is a name on the list like any other, with nothing added behind it.
+
+    What a workflow file says a task may call is what it may call. An `Emit` the
+    runtime slipped in would make the file describe something other than what
+    runs; a task that needs one is given one where the file is written, and
+    `GraphSpec.problems` reports a task left without it.
+    """
+    from semagentic.graph.spec import NodeSpec, Port
+    from semagentic.runtime.tools.emit import EmitTool
+
+    spec = NodeSpec.from_dict("talker", {"kind": "agent"})
+    spec.outputs = (Port(name="out", description="somewhere"),)
+    registry = ToolRegistry.default()
+    registry.register(EmitTool(spec, None))
+
+    assert registry.names(["Emit"]) == ["Emit"]
+    assert registry.names(["Read", "Emit"]) == ["Read", "Emit"]
+    assert registry.names([]) == []
+    assert "Emit" not in registry.names(None, ["Emit"])
+
+
+def test_a_tool_a_node_was_not_granted_does_not_run():
+    """The grant is enforced where the call happens, not only where it is offered.
+
+    A model can name a tool it was never advertised — that is how a node with no
+    use for the web reaches the web. Filtering the definitions it is sent is the
+    hint; this is the rule.
+    """
+    from semagentic.runtime.types import ToolUse
+
+    agent = Agent(
+        provider=ScriptedProvider([]),
+        registry=ToolRegistry.default(),
+        gateway_catalog=_echo_catalog(),
+        gateway_link=StubGatewayLink(),
+        system="test",
+        model="fake",
+        permissions="auto",
+        allowed_tools=[],
+    )
+
+    content, is_error = agent._dispatch(1, ToolUse(id="t", name="Ls", input={"path": "."}))
+    assert is_error
+    text = str(content.to_wire())
+    assert "not one of this task's tools" in text
+    assert "\n" not in text, "a refusal must not be a directory listing"
+
+    # Recoverable, so the turn carries on and the node can still do its job.
+    content, is_error = agent._dispatch(1, ToolUse(id="t", name="Nope", input={}))
+    assert is_error and "unknown tool" in str(content.to_wire())
+
+
+def test_a_granted_tool_still_runs(tmp_path):
+    """The gate refuses what was not granted and nothing else."""
+    from semagentic.runtime.types import ToolUse
+
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    WorkspacePath.set_root(tmp_path)
+    agent = Agent(
+        provider=ScriptedProvider([]),
+        registry=ToolRegistry.default(),
+        gateway_link=StubGatewayLink(),
+        system="test",
+        model="fake",
+        permissions="auto",
+        allowed_tools=["Ls"],
+    )
+
+    content, is_error = agent._dispatch(1, ToolUse(id="t", name="Ls", input={"path": "."}))
+    assert not is_error
+    assert "a.txt" in str(content.to_wire())
+
+
 def test_agent_advertises_workspace_and_gateway_tools_together():
     agent = Agent(
         provider=ScriptedProvider([]),

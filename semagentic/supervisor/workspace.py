@@ -21,13 +21,21 @@ file stays where the node cannot reach it, and
 :func:`semagentic.graph.layout.prepare_workspace` puts a copy inside for the
 runtime to read. The copy is rewritten from the authored file before every run,
 so editing the copy achieves nothing.
+
+**Sources are not copied at all.** ``workflow/<name>/`` is what an author
+prepared for one node to read and run, and it is mounted into that node's
+sandbox read-only rather than duplicated per run: one folder serves every run of
+the node, so a run that could write it would be changing what every later run
+reads. :func:`source_mount` is what decides there is a mount, and answers ``None``
+for an empty folder — most nodes never have sources, and an empty ``/src`` is
+worse than none.
 """
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from ..constants import QUEUE_DIR, WORKSPACE_DIR
 from ..logger import process_log_path, remove_log_dir
@@ -80,6 +88,37 @@ def workspace_root() -> Path:
 def node_workspace(name: str) -> Path:
     """The folder node ``name`` works in. Does not create it."""
     return workspace_root() / name
+
+
+def node_source_dir(name: str) -> Path:
+    """The folder an author puts node ``name``'s sources in. Does not create it.
+
+    Beside the authored workflow rather than inside a run root, because nothing
+    here is copied: one folder serves every run of the node, including runs of
+    two conversations at once. It is under the install like
+    :func:`node_workspace`, whichever document the graph was read from.
+    """
+    return semagentic_home() / WORKFLOW_DIR / name
+
+
+def source_mount(name: str) -> Optional[Path]:
+    """Node ``name``'s source folder when there is something in it, else ``None``.
+
+    An empty folder is not mounted. Every node gets one created for it when the
+    graph is saved, so mounting regardless would give every sandbox a ``/src``
+    holding nothing and a briefing naming a folder with nothing to run.
+
+    Decided here rather than by the launcher, and read at startup rather than
+    per firing: what a node may reach is the supervisor's to decide, and a
+    sandbox already running must not gain a mount it was not started with.
+    """
+    path = node_source_dir(name)
+    try:
+        return path if any(path.iterdir()) else None
+    except OSError:
+        # A folder that is not there is one with nothing in it, which is the
+        # same answer: no mount.
+        return None
 
 
 def queue_root() -> Path:
@@ -194,29 +233,57 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     """
     graph = GraphSpec.from_authored(params)
     path = graph_paths(graph_path)
+    names = sorted(graph.nodes)
+    sources = _make_source_dirs(names)
     return {
         "path": str(write_workflow(graph, path)),
-        "nodes": sorted(graph.nodes),
+        "nodes": names,
+        "sources": sources,
     }
 
 
-def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
-    """Rename a saved node: its entry in the graph, every edge naming it, and its mount point.
+def _make_source_dirs(names: List[str]) -> List[str]:
+    """Create each node's source folder and report where they are.
 
-    A node's name is its identity, and two things on disk are keyed by it — the
-    entry in ``workflow.yaml`` that both ends of every edge name, and
-    ``mount/<name>/``, which holds whatever the node kept between runs. Moving
-    one without the other leaves an edge pointing at a node that is not there,
-    or a node running against an empty workspace beside its own, so both move
-    here or neither does.
+    Made when the graph is saved rather than when a node runs, because it is the
+    author who fills them and they need somewhere to put the files. Made before
+    the document is written, so a failure here leaves the saved graph alone.
+
+    Reported rather than done quietly: an empty folder is not mounted, so an
+    author who is never told the path has no way to find out why a node has no
+    ``/src``.
+    """
+    made = []
+    for name in names:
+        directory = node_source_dir(name)
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise GraphError(
+                f"could not create the source folder for node '{name}' at {directory}: {e}"
+            )
+        made.append(str(directory))
+    return made
+
+
+def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
+    """Rename a saved node: its graph entry, every edge naming it, its mount point and its sources.
+
+    A node's name is its identity, and three things on disk are keyed by it —
+    the entry in ``workflow.yaml`` that both ends of every edge name,
+    ``mount/<name>/``, which holds whatever the node kept between runs, and
+    ``workflow/<name>/``, which holds what an author prepared for it to run.
+    Moving one without the others leaves an edge pointing at a node that is not
+    there, or a node running against an empty workspace beside its own, so all
+    three move here or none does.
 
     Everything that can refuse the rename is checked before anything is written,
-    because there is no single operation that moves a document and a directory
-    together: a name already taken, or a mount point already standing where this
-    one is going, has to stop the rename rather than half-complete it. A mount
-    point can outlive the node it belonged to — ``remove_node`` reports one
-    rather than deleting it — so a name free in the graph is not on its own
-    proof the folder is free too.
+    because there is no single operation that moves a document and two
+    directories together: a name already taken, or a folder already standing
+    where one of these is going, has to stop the rename rather than
+    half-complete it. Either folder can outlive the node it belonged to —
+    ``remove_node`` reports them rather than deleting them — so a name free in
+    the graph is not on its own proof the folders are free too.
     """
     from_name = str(params.get("from") or "")
     to_name = str(params.get("to") or "")
@@ -242,6 +309,14 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     if old_workspace.exists() and new_workspace.exists():
         raise GraphError(
             f"'{to_name}' already has a workspace at {new_workspace}, left by a node of that "
+            f"name. Move or delete it before renaming '{from_name}' into it"
+        )
+
+    old_source = node_source_dir(from_name)
+    new_source = node_source_dir(to_name)
+    if old_source.exists() and new_source.exists():
+        raise GraphError(
+            f"'{to_name}' already has a source folder at {new_source}, left by a node of that "
             f"name. Move or delete it before renaming '{from_name}' into it"
         )
 
@@ -271,12 +346,17 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
 
     if old_workspace.exists():
         old_workspace.rename(new_workspace)
+    if old_source.exists():
+        old_source.rename(new_source)
+    else:
+        _make_source_dirs([to_name])
 
     return {
         "from": from_name,
         "to": to_name,
         "renamed": True,
         "workspace": str(new_workspace),
+        "source": str(new_source),
     }
 
 
@@ -291,7 +371,8 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     Its workspace is reported rather than deleted. ``mount/<name>/`` is what
     the node did rather than what it was, and this is the layer that knows where
     it is — so it is named here, and left, so nothing is quietly thrown away
-    with the definition.
+    with the definition. Its source folder is reported for the stronger version
+    of the same reason: an author put those files there by hand.
     """
     path = graph_paths(graph_path)
     name = str(params.get("name") or "")
@@ -318,6 +399,7 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
             path,
         )
     result["workspace"] = str(node_workspace(name))
+    result["source"] = str(node_source_dir(name))
     return result
 
 

@@ -63,7 +63,13 @@ from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .models import remember_model
-from .workspace import node_queue, node_workspace, prepare_node_workspace, queue_root
+from .workspace import (
+    node_queue,
+    node_workspace,
+    prepare_node_workspace,
+    queue_root,
+    source_mount,
+)
 
 def _clear_queue() -> None:
     """Empty every node's queue. Done at the start of a pass, not the end.
@@ -475,6 +481,7 @@ class GraphRunner:
         cfg = self.config_for(spec)
         remember_model(cfg.model)
         cfg.working_dir = str(workspace)
+        cfg.source_dir = str(source_mount(spec.name) or "")
         if self.proxy is not None:
             self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
 

@@ -279,6 +279,45 @@ def test_the_tool_channel_stays_alive_after_a_secret_store_fatal():
         link.close()
 
 
+def test_a_tool_raising_something_unexpected_does_not_end_the_session():
+    """A defect in one tool fails one call, not the conversation.
+
+    What reaches a tool is in part what a model chose to send, so an exception a
+    tool did not describe has to come back as an error the turn can carry on
+    from. Made fatal, any such bug lets a malformed tool argument end a
+    conversation — which is how a `WebFetch` on a URL holding a non-ASCII
+    character used to take a whole run down with it.
+    """
+    class BrokenTool:
+        name = "WebSearch"
+
+        def call_multimodal(self, _input):
+            raise RuntimeError("something this tool never described")
+
+    registry = ToolRegistry()
+    registry.register(BrokenTool())
+
+    sessions = worker_mod._Sessions()
+    sessions.register("s1", "t1")
+    channel = worker_mod.ToolChannel(registry, sessions)
+    channel.start()
+
+    link = SocketGatewayLink(channel.host, channel.port, "s1", "t1")
+    try:
+        with pytest.raises(GatewayClientError) as excinfo:
+            link.invoke(1, "WebSearch", {})
+        # GatewayClientError rather than FatalError is the claim: the two are
+        # separate types, so this raises only if the frame came back non-fatal.
+        assert "RuntimeError" in str(excinfo.value), "the repr is what names the defect"
+
+        # The session is still good for the next call, which is the whole point.
+        with pytest.raises(GatewayClientError) as excinfo:
+            link.invoke(2, "DoesNotExist", {})
+        assert "unknown tool" in str(excinfo.value)
+    finally:
+        link.close()
+
+
 def test_the_gateway_labels_each_hop_by_the_channel_it_arrived_on(monkeypatch, tmp_path):
     """What replaces the sender name the frames used to carry.
 

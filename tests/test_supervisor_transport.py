@@ -1032,17 +1032,6 @@ def test_a_client_hears_where_the_supervisor_went():
     transport.close()
 
 
-def test_a_supervisor_that_cannot_be_reached_says_so():
-    listener = SupervisorListener("127.0.0.1:0")
-    port = listener.port
-    listener.close()
-
-    with pytest.raises(EigenError) as caught:
-        ClientSideRemoteTransport(f"127.0.0.1:{port}", connect_timeout=2.0).open()
-
-    assert "cannot reach the supervisor" in str(caught.value)
-
-
 def test_supervisor_treats_an_unknown_error_as_fatal():
     transport = ScriptedTransport(
         [

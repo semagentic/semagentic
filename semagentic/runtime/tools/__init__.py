@@ -69,8 +69,17 @@ class ToolRegistry:
     def get(self, name: str) -> Optional[Tool]:
         return self._tools.get(name)
 
-    def names(self) -> List[str]:
-        return list(self._tools.keys())
+    def names(
+        self, allowed: Optional[List[str]] = None, disallowed: Optional[List[str]] = None
+    ) -> List[str]:
+        """The tools a caller under these grants has, in registration order.
+
+        Derived from :meth:`defs` rather than from the registry directly, so the
+        list a node is *told* it has cannot differ from the list it is *given*.
+        Telling a model about a tool the API will not accept a call to is a good
+        way to get it calling that tool anyway.
+        """
+        return [d.name for d in self.defs(allowed, disallowed)]
 
     def defs(self, allowed: Optional[List[str]] = None, disallowed: Optional[List[str]] = None) -> List[ToolDef]:
         out = []

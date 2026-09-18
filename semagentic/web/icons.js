@@ -18,6 +18,7 @@ const ICON_SYMBOLS = [
   '<symbol id="i-alert-triangle" viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z"/><path d="M12 16h.01"/></symbol>',
   '<symbol id="i-align-left" viewBox="0 0 24 24"><path d="M4 6l16 0"/><path d="M4 12l10 0"/><path d="M4 18l14 0"/></symbol>',
   '<symbol id="i-analyze" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -6.986 -6.918a8.095 8.095 0 0 0 -8.019 3.918"/><path d="M4 13a8.1 8.1 0 0 0 15 3"/><path d="M19 16m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M5 8m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/></symbol>',
+  '<symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 4m0 2a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-10"/><path d="M10 12l4 0"/></symbol>',
   '<symbol id="i-arrow-bar-right" viewBox="0 0 24 24"><path d="M20 12l-10 0"/><path d="M20 12l-4 4"/><path d="M20 12l-4 -4"/><path d="M4 4l0 16"/></symbol>',
   '<symbol id="i-arrow-bar-to-right" viewBox="0 0 24 24"><path d="M14 12l-10 0"/><path d="M14 12l-4 4"/><path d="M14 12l-4 -4"/><path d="M20 4l0 16"/></symbol>',
   '<symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M5 12l14 0"/><path d="M5 12l6 6"/><path d="M5 12l6 -6"/></symbol>',

@@ -114,6 +114,7 @@ def build_system_prompt(
     tool_names: List[str],
     global_prompt: str = "",
     node_spec: Optional[NodeSpec] = None,
+    source_dir: str = "",
 ) -> str:
     """A node's system prompt: global context, its own objective, plus context about this run.
 
@@ -128,10 +129,15 @@ def build_system_prompt(
     coding assistant is being told something false, and every node would carry
     instructions about work that is not theirs.
 
-    What is added is context rather than instruction: the date, and the tools
-    this node actually has. Both are facts about the run that the node cannot
-    look up and that change between runs, and neither says anything about what
-    the node is for.
+    What is added is context rather than instruction: the date, the tools this
+    node actually has, and where its sources are when it was given any. All are
+    facts about the run that the node cannot look up and that change between
+    runs, and none says anything about what the node is for.
+
+    ``source_dir`` is named here rather than left to the author to write into the
+    prompt, because whether there is one is decided per run — an empty folder is
+    not mounted — and a prompt naming a directory that is not there would be
+    telling the node something false.
 
     The prompt itself comes from the node's own workspace, put there by the
     supervisor before this process started. A node is never handed anybody
@@ -158,6 +164,14 @@ def build_system_prompt(
 
     if tool_names:
         parts.append("# Available tools\n\n" + ", ".join(tool_names))
+
+    if source_dir:
+        parts.append(
+            "# Sources\n\n"
+            f"{source_dir} holds files prepared for this work: read them, and run them "
+            "when the task calls for it. It is read-only. Anything you need to write goes "
+            "in your working directory instead."
+        )
 
     if node_spec is not None and node_spec.outputs:
         parts.append(_node_communication(node_spec))
@@ -225,6 +239,7 @@ class RuntimeServer:
         self.cfg = cfg
         self._gateway = gateway
         WorkspacePath.set_root(cfg.working_dir)
+        WorkspacePath.set_source(cfg.source_dir or None)
 
         # Which node this is, read from the workspace rather than received in
         # the config. A node is told what it is inside the one folder it can
@@ -253,9 +268,11 @@ class RuntimeServer:
         if self.spec.kind is NodeKind.AGENT:
             system = build_system_prompt(
                 self.spec.prompt,
-                self.registry.names() + self.gateway_catalog.names(),
+                self.registry.names(cfg.allowed_tools, cfg.disallowed_tools)
+                + self.gateway_catalog.names(cfg.allowed_tools, cfg.disallowed_tools),
                 read_global_prompt(cfg.working_dir),
                 node_spec=self.spec,
+                source_dir=cfg.source_dir,
             )
             agent = Agent.build(
                 cfg,

@@ -381,6 +381,10 @@ def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str]) -> None
             else:
                 _emit_fatal(rid, str(e), _AGENT, writer)
         except Exception as e:
+            # Fatal here and recoverable for a tool call below, because this one
+            # may already have written chunks: the stream's contract is that
+            # exactly one frame closes it, and only the fatal frame is read as
+            # that by a runtime part-way through a drain.
             _emit_fatal(rid, f"unknown: {e!r}", _AGENT, writer)
         return
 
@@ -406,7 +410,15 @@ def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str]) -> None
         else:
             _emit_fatal(rid, str(e), _AGENT, writer)
     except Exception as e:
-        _emit_fatal(rid, f"unknown: {e!r}", _AGENT, writer)
+        # A tool raising something it does not describe is a defect in that tool,
+        # not a gateway that can no longer say what state it is in: one frame
+        # failed and this process is intact. So the turn is told and the session
+        # lives, because what reaches a tool is in part what a model chose to
+        # send, and a bad argument must not be able to end a conversation. A
+        # failure that really does end one says so as an unrecoverable
+        # ``EigenError`` above. ``_emit`` logs the frame, so the repr is on the
+        # record either way.
+        _emit({"rid": rid, "ok": False, "error": f"unknown: {e!r}"}, _AGENT, writer)
 
 
 class ToolChannel:

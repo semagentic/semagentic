@@ -438,18 +438,40 @@ function loadRunHistory() {
   try {
     const raw = window.localStorage.getItem(RUN_HISTORY_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter((run) => run.status !== "running").slice(0, DEFAULT_RUN_HISTORY_LIMIT)
-      : [];
+    // Not trimmed to a count here. The limit is a system setting that arrives
+    // from the supervisor after this runs, so cutting to the built-in default
+    // would throw away, on every reload, exactly the runs a larger configured
+    // limit was set to keep. `configureRunHistoryLimit` trims once it knows.
+    return Array.isArray(parsed) ? parsed.filter((run) => run.status !== "running") : [];
   } catch (e) {
     return [];
   }
 }
 
 function persistRunHistory() {
+  session.runs = session.runs.slice(0, session.runHistoryLimit);
+  // A run carries its whole event stream, so the list can outgrow the browser's
+  // storage quota long before it reaches the count limit. The cap is therefore
+  // on what fits as much as on how many: drop the oldest and try again, trimming
+  // from the same end the count limit trims from, so the newest run is the one
+  // that survives. Giving up on the first failure instead is what stops a full
+  // history taking new runs at all — the page goes on showing them and the next
+  // reload has none of them.
+  for (let keep = session.runs.length; keep > 0; keep--) {
+    try {
+      window.localStorage.setItem(RUN_HISTORY_KEY, JSON.stringify(session.runs.slice(0, keep)));
+      session.runs = session.runs.slice(0, keep);
+      return;
+    } catch (e) {
+      // No room for that many. Round again with one fewer.
+    }
+  }
   try {
-    session.runs = session.runs.slice(0, session.runHistoryLimit);
-    window.localStorage.setItem(RUN_HISTORY_KEY, JSON.stringify(session.runs));
+    // Not even the newest run fits, or storage is gone. Either way what is
+    // stored is now empty rather than a stale list this page would reload into.
+    // `session.runs` is left alone: the runs are still worth showing until the
+    // page goes away, which is all this page could offer anyway.
+    window.localStorage.setItem(RUN_HISTORY_KEY, "[]");
   } catch (e) {
     // A page that cannot keep its own history is still useful enough to run.
   }
@@ -2110,18 +2132,23 @@ function renderWorkflowRun(panel, historical = false) {
   // Off by default: the whole point of the run view is watching the work. The
   // toggle hides the working and leaves the conversation, and hides nothing from
   // the transcript — a run copied while it is on is still the whole run.
+  //
+  // The icon names where the button goes, not where the view is, which is what
+  // its title says too: the chat bubble offers the conversation, the tree offers
+  // the working. That is the whole of the state it shows — it is a control, not
+  // a readout, so it is not lit to say which view is up.
   const clean = view.cleanChat === true;
   const cleanBtn =
-    '<button class="icon-btn' + (clean ? " on" : "") + '" id="cleanChat" type="button" ' +
-    'title="' + (clean ? "Show every task's working" : "Show only the conversation") + '">' +
-    icon(clean ? "message-chatbot" : "list-tree") + "</button>";
+    '<button class="icon-btn" id="cleanChat" type="button" ' +
+    'title="' + (clean ? "Show the full transcript" : "Show only the conversation") + '">' +
+    icon(clean ? "list-tree" : "message-chatbot") + "</button>";
 
   const header = historical
     ? '<div class="dt-hdr"><button class="icon-btn history-back" id="historyBack" title="Back to run history">' +
       icon("arrow-left") + '</button><span class="dt-title">Run history</span>' +
       '<span class="dt-hdr-end">' + cleanBtn +
       '<button class="icon-btn" id="copyRun" type="button" ' +
-      'title="Copy this run\'s transcript">' + icon("clipboard-text") + "</button></span></div>"
+      'title="Copy text to clipboard">' + icon("clipboard-text") + "</button></span></div>"
     : '<div class="dt-hdr"><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>' +
       '<span class="dt-hdr-end">' + cleanBtn + "</span></div>";
   const footer = historical
@@ -2187,9 +2214,8 @@ function renderWorkflowRun(panel, historical = false) {
     view.cleanChat = now;
     const stick = atBottom();
     chat.msgs.classList.toggle("conversation-only", now);
-    cleanToggle.classList.toggle("on", now);
-    cleanToggle.innerHTML = icon(now ? "message-chatbot" : "list-tree");
-    cleanToggle.title = now ? "Show every task's working" : "Show only the conversation";
+    cleanToggle.innerHTML = icon(now ? "list-tree" : "message-chatbot");
+    cleanToggle.title = now ? "Show the full transcript" : "Show only the conversation";
     if (stick) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   };
   const copyRun = el("copyRun");

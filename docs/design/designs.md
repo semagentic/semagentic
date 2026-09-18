@@ -1053,6 +1053,44 @@ whether it is safe to fan out (`parallelizable`). The registry dispatches by nam
 unknown names raise `ToolError`, which the loop turns into an `is_error` tool
 result the model can recover from.
 
+**A node's grants are `allowed_tools` and `disallowed_tools`**, applied by
+`defs()` in both the registry and the catalog. `names()` is derived from `defs()`
+in both, so the list a node is told it has in its system prompt is the list the
+provider was offered: a briefing naming a tool the model cannot call is an
+invitation to call it and a refusal it cannot interpret.
+
+`Agent._dispatch` checks the same list before it resolves a name, because
+filtering what is *sent* to a provider is a hint and not a rule — a model can
+name a tool it was never offered, which is how a node with no use for the web
+reaches the web. A call to a tool a node does not have is answered as a tool
+error naming what it does have: the call fails, the turn does not, and the model
+can go on to do what it was asked. Enforcing it in one place means the set a node
+may call is by construction the set it was told about.
+
+**`Emit` is on the list like anything else, and nothing adds it at runtime.** A
+workflow file is meant to say what a task may call, so a tool the runtime slipped
+in behind the list would make the file describe something other than what runs.
+The editor writes `Emit` into every list it saves while keeping it out of the
+picker — answering is not one of the choices an author makes — and a file written
+by hand names it like any other tool.
+
+What makes that safe rather than a trap is `NodeSpec._tool_grant_problems`: a
+task with an output port whose grants leave out `Emit` is reported by
+`GraphSpec.problems`, and so by `graph check`, before anything runs. It is the
+one failure with no error in it — the task fires, ends its turn and delivers
+nothing, every time — so it is caught where the graph is read rather than left to
+be noticed in a transcript.
+
+**A tool raising something it did not describe fails the frame, not the
+session.** `_serve_tool_frame` answers an unrecoverable `EigenError` with a
+`fatal` frame, because that is a process saying it cannot continue, but anything
+else with an ordinary error frame carrying the repr. What reaches a tool is in
+part what a model chose to send, so a malformed argument must not be able to end
+a conversation — and a defect in one tool does not put the gateway in a state it
+cannot describe. The streaming proxy path is the exception and stays fatal: it
+may already have written chunks, and the stream's contract is that exactly one
+frame closes it, which only the fatal frame is read as by a runtime mid-drain.
+
 ## Providers
 
 `kind_from_model()` routes a model id to `ProviderKind` by prefix, and
@@ -1521,19 +1559,21 @@ the system prompt exactly the text the user authored.
 One folder holds everything this install keeps: `~/.semagentic`, moved by
 `home.set_home()` and so by `semagentic-supervisor --home`. All of it belongs to
 the supervisor, which is not sandboxed
-and reads and writes it directly. Exactly one subtree of it is ever handed to a
-sandbox — `mount/<name>/`, bind-mounted into that node's container at
-`/workspace`, one node at a time.
+and reads and writes it directly. Two subtrees of it are ever handed to a
+sandbox: `mount/<name>/`, bind-mounted into that node's container at
+`/workspace`, and `workflow/<name>/` at `/src`, read-only and only when it has
+something in it. One node at a time, and never another node's.
 
 **The tree itself is not repeated here.** It is written out once, with what
 lives in each folder, in the docstring of `semagentic/graph/layout.py`; that is
 the canonical listing and the place to change it. Three things follow from the
 mount line, and they are the whole of the scoping:
 
-**A node sees one directory of the install.** Not `nodes/`, not `graph.json`,
-not another node's workspace — a node cannot name the other nodes, let alone
-read their prompts or their work. The container is told nothing about where its
-workspace sits on the host either; inside, it is `/workspace`.
+**A node sees its own two directories of the install.** Not `nodes/`, not
+`graph.json`, not another node's workspace or another node's sources — a node
+cannot name the other nodes, let alone read their prompts or their work. The
+container is told nothing about where either directory sits on the host; inside,
+they are `/workspace` and `/src`.
 
 **The authored files stay outside every mount.** `nodes/<name>.json` is where a
 node's spec really lives, and it is deliberately not the thing mounted: a node
@@ -1572,10 +1612,32 @@ so a spec it could rewrite is a scope it could widen: the authored file stays
 outside, and the copy is rewritten from it before every run.
 
 This is a layout rather than a boundary in one respect worth stating plainly:
-with a single bind mount, `inbox/` is writable by the node it belongs to. A node
-cannot reach another node's inbox — that is the mount, and it is real — but it
-can write its own. Making inputs read-only means a second, read-only mount, and
-belongs with the container work.
+everything in the mount is writable by the node it belongs to, `inbox/` and
+`spec/` included. A node cannot reach another node's — that is the mount, and it
+is real — but it can rewrite its own. What it gains by doing so is bounded: the
+prompt is read once when the session starts and rewritten from the authored file
+before every run, and what arrives in the inbox next is whatever the supervisor
+delivers after clearing it. Holding either read-only against `Bash` would take a
+second mount for each, which is not worth the split.
+
+**Sources are the exception, and are a boundary.** `workflow/<name>/` is where an
+author puts code a node runs and data it reads, and it is mounted at `/src`
+read-only. Read-only because it is not a copy: one folder serves every run of the
+node, including two conversations running it at once, so a run that could write
+it would be changing what every later run reads, somewhere no run root cleans up.
+`WorkspacePath` carries it as a second root that accepts reads and refuses
+writes, which is there to say why rather than to enforce it — the mount refuses
+the write whichever tool asks, `Bash` included.
+
+An empty source folder is not mounted at all, so a node with no sources has no
+`/src` rather than an empty one, and `build_system_prompt` names the directory
+only when there is one. `save_graph` creates the folder for every node it writes,
+because the author has to have somewhere to put the files; `source_mount` reads
+whether it has contents, on the supervisor's side, at startup — what a node may
+reach is not the sandbox's to work out, and a sandbox already running must not
+gain a mount it was not started with. The folder is keyed on the node's name, so
+`rename_node` moves it with the workspace and `remove_node` reports it rather
+than deleting it: an author put those files there by hand.
 
 **Which node runs.** The caller says. `Supervisor._node` looks the name up in the
 graph and refuses one that is not there, naming what it could have named. Naming
@@ -1669,16 +1731,17 @@ no module may read one of these names from `os.environ`, and no module may keep
 a constant naming one.
 
 **What the client is told.** The host path is never given to the runtime — inside
-the container the node sees `/workspace` and nothing else — so the runtime cannot
-report where it is working. The supervisor adds `workspace` to the status replies
+the container the node sees `/workspace` and, at most, `/src` — so the runtime
+cannot report where it is working. The supervisor adds `workspace` to the status replies
 it sends the client.
 
 ## Where the runtime runs
 
 `ContainerLauncher` is the only runtime launcher. It runs `docker run -i --rm
---read-only --cap-drop ALL --security-opt no-new-privileges`, one bind mount at
-`/workspace`, a tmpfs at `/tmp`, and the invoking uid so files the agent writes
-stay owned by the user. It never adds `-t`: a TTY rewrites the byte stream and
+--read-only --cap-drop ALL --security-opt no-new-privileges`, a bind mount at
+`/workspace`, a read-only one at `/src` when the node was given sources, a tmpfs
+at `/tmp`, and the invoking uid so files the agent writes stay owned by the
+user. It never adds `-t`: a TTY rewrites the byte stream and
 corrupts JSONL framing.
 
 The container invariants worth stating explicitly:

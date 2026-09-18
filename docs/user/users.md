@@ -203,6 +203,7 @@ from its own snapshot. The authored document is stored under `~/.semagentic`:
 ```
 ~/.semagentic/
   workflow/workflow.yaml    the complete versioned workflow configuration
+  workflow/<name>/          files you give that node to read and run, mounted read-only
   system/settings.yaml      this install's system settings
   system/last_models.json   the model ids this install has run, offered in the picker
   channels/<channel>/       channel configuration, state and participant invites
@@ -215,15 +216,17 @@ The editor writes this file as well, so a workflow authored in the page and one
 authored by hand use the same format. Model history and each node's workspace
 remain supervisor-managed data outside the workflow document.
 
-A node is given `runs/<instance-id>/mount/<name>/` and nothing else: it cannot
-read root's `workflow/workflow.yaml` or reach another node's mount point. A copy of its own node
+A node is given `runs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
+read-only when you have put something in it. Nothing else: it cannot read root's
+`workflow/workflow.yaml`, or reach another node's mount point or another node's
+files. A copy of its own node
 configuration and prompt is placed inside its workspace before each run, so
 editing that copy changes nothing. The supervisor is the only thing that sees
 the complete workflow, which is what lets it carry an output from one node to
 another.
 
 A node's **name** is its identity: it names its workflow entry, workspace folder,
-and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
+source folder, and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 
 ### workflow.yaml
 
@@ -460,6 +463,28 @@ mount/<name>/
 run. `state/` and everything else the node wrote survive, which is what lets a
 node be stateful.
 
+### Giving a node code and data to run
+
+A node's workspace starts empty. When a node needs files prepared in advance —
+a script it runs, a dataset it reads, a template it fills in — put them in
+`~/.semagentic/workflow/<node name>/`. Saving a graph creates that folder for
+every node in it, so it is already there waiting.
+
+The node sees the folder as `/src`, and it is read-only: the node can read and
+run what is there, and cannot change it. Anything it needs to write goes in its
+own workspace. One folder serves every run of the node, which is why nothing is
+copied and why the node may not write it — two conversations can be running the
+same node at once.
+
+An empty folder is not given to the node at all, so a node with no files has no
+`/src`, and nothing in its prompt mentions one. Put a file in and it appears the
+next time that node starts; a file dropped in while a node is mid-conversation
+appears when it next starts, not immediately.
+
+`/src` is keyed on the node's name, so renaming a node moves its folder along
+with it. Removing a node leaves the folder alone and tells you where it is —
+those are your files, not the system's.
+
 An agent node produces output with `Emit(port, content)`. Anything else left in
 `outbox/<port>/` — a file written by `Write`, or by a shell command — is
 collected as output too, so a node's real result does not depend on which tool
@@ -486,6 +511,33 @@ workspace: `Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`.
 Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
+
+`allowed_tools` and `disallowed_tools` in a node's config narrow that list for
+one node, and narrowing it matters: a node handed tools its job has no use for
+can wander into them. A node that only talks to other nodes wants
+`allowed_tools: []`.
+
+The grant is enforced, not just advertised. A model can name a tool it was never
+offered, so a call to one it does not have comes back as a tool error saying
+which tools it does have. That fails the call, not the turn and not the
+conversation — the node can carry on and still answer.
+
+Leaving `allowed_tools` unset gives a node every tool. `[]` gives it none.
+
+`Emit` is a name on the list like any other. A node that has to answer needs
+`Emit` written into its `allowed_tools`, and a list that leaves it out describes
+a node that runs, ends its turn and delivers nothing — every firing, with no
+error anywhere. `graph check` reports that before you run it:
+
+```text
+task 'operator': 'allowed_tools' does not include 'Emit', so it cannot produce
+anything on triage, output. Add 'Emit', or remove 'allowed_tools' to give it
+every tool
+```
+
+The editor does not put `Emit` in the tool picker, because answering is not one
+of the choices an author makes — but it does write `Emit` into the list it
+saves, so the file still says exactly what the node may call.
 
 `WebSearch` takes `engine=auto` by default and falls back across Tavily, Brave,
 SerpAPI, and keyless DuckDuckGo HTML, using whichever keys are in the keychain.
@@ -956,9 +1008,10 @@ reasoning parsers set.
 Each node works in a folder of its own,
 `~/.semagentic/runs/<instance-id>/mount/<name>`, created when that execution
 first runs. File tools are confined to it, and paths that resolve outside it are
-rejected. Under the `container` backend it is the one host folder mounted into
-the sandbox, at `/workspace`; the node is told nothing about where it sits on
-your disk.
+rejected. Under the `container` backend it is mounted into the sandbox at `/workspace`;
+the node is told nothing about where it sits on your disk. The only other host
+folder a node can reach is its own `workflow/<name>/`, at `/src` and read-only —
+see [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
 
 The directory you started the supervisor from is not a node's workspace, and
 there is no way to make it one — nor does it configure anything. Give a node a file by
@@ -1012,7 +1065,7 @@ API keys are never read from these files.
 | `max_history_messages` | `80` | Messages kept before compaction. |
 | `max_history_chars` | `120000` | Characters kept before compaction. |
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
-| `allowed_tools` | unset | If set, only these tool names are offered to the model. |
+| `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
 | `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
 

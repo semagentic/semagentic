@@ -13,6 +13,17 @@ the tree belongs here first.
                                 document containing defaults, graph settings,
                                 edges, and every node's structure and prompt.
 
+    workflow/<name>/            AUTHOR-FILLED sources for node <name>: code it
+                                runs, data it reads, anything prepared before
+                                the run. Created empty when the graph is saved
+                                and filled by hand. Never copied anywhere: this
+                                one folder serves every run of the node.
+
+                                Bind-mounted READ-ONLY into that node's sandbox,
+                                where it appears as /src, and only when it has
+                                something in it — an empty one is not mounted,
+                                so a node with no sources has no /src at all.
+
     channels/<channel>/         ROOT-MANAGED channel configuration and state.
 
         config.json             secret_key, allow_from and provider hosts.
@@ -26,9 +37,6 @@ the tree belongs here first.
                                 directory when the conversation ends.
 
         workflow.yaml           SUPERVISOR-READ snapshot for this execution.
-        mount/<name>/           One host-side mount point per node, created on
-                                that node's first run and removed with this
-                                execution root.
 
         queue/<name>/<port>/    SUPERVISOR-ONLY pending envelopes. It stays
                                 outside every mount so a node cannot read,
@@ -36,10 +44,13 @@ the tree belongs here first.
 
         mount/<name>/           <<< THE MOUNT. This folder, and nothing else in
                                 its run tree, is bind-mounted into node <name>'s
-                                sandbox, where it appears as /workspace. A node
+                                sandbox, where it appears as /workspace. The
+                                only other host path a sandbox can reach is its
+                                own workflow/<name>/ at /src, read-only. A node
                                 cannot see root's install paths, cannot read
                                 root's authored workflow, and cannot reach
-                                another node's mount point.
+                                another node's mount point or another node's
+                                sources.
 
             spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
                                 node.json and prompt.md — the same pair as the
@@ -98,7 +109,9 @@ the tree belongs here first.
 ```
 
 **Who owns which half.** This module owns everything below
-`runs/<instance-id>/mount/<name>/` and is handed that path. Root turns the
+`runs/<instance-id>/mount/<name>/` and is handed that path. `workflow/<name>/`
+is the author's and is resolved by the supervisor, which is what decides whether
+it is mounted at all. Root turns the
 install into authored and execution roots; a child supervisor receives exactly
 one execution root. Nothing importable from a sandbox can work out where any
 other host path is.
@@ -126,9 +139,18 @@ rather than a hole:
     the next one. The same is true of its inbox: what arrives next is whatever
     the supervisor delivers after clearing it.
 
-What a node genuinely cannot do is reach *another* node's mount point, which is a
-different mount it was never given. Holding ``spec/`` and ``inbox/`` read-only
-against ``Bash`` too would take a second bind mount, mounted read-only.
+**``workflow/<name>/`` gets a read-only mount of its own, at ``/src``.** The
+files there are the author's originals. Nothing rewrites them before a run, and
+every run of the node gets that same folder — two conversations can be running
+the node at once. A node that edited a script there would change what it runs
+next time, and what the other conversation is running now. Read-only stops that,
+and it takes a separate mount: anything inside ``mount/<name>/`` belongs to that
+folder's read-write mount. The kernel does the refusing, so ``Bash`` cannot get
+around it either.
+
+A node cannot reach another node's mount point or another node's sources. Those
+are other mounts, and it was never given them. ``spec/`` and ``inbox/`` could be
+protected the same way, each with a read-only mount of its own.
 
 **A run's result is not stored.** The outputs no edge carries away are read out
 of the producing nodes' outboxes and returned to whoever asked for the run. There
