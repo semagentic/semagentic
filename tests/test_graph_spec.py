@@ -123,6 +123,43 @@ def test_an_agent_node_without_a_prompt_is_refused():
     assert any("prompt" in p for p in problems)
 
 
+def test_a_task_granted_no_way_to_emit_is_reported():
+    """`allowed_tools` is literal, so a list without `Emit` silences the task.
+
+    It would run, end its turn and deliver nothing, on every firing — a failure
+    with no error in it. Checking the authored graph is the only moment anyone
+    can be told.
+    """
+    spec = NodeSpec.from_dict("op", {"kind": "agent", "config": {"allowed_tools": ["Read"]}})
+    spec.prompt = "do the work"
+    spec.outputs = (Port(name="triage", description="to triage"),)
+
+    problems = spec.problems()
+    assert any("Emit" in p and "triage" in p for p in problems)
+
+    # Naming it is enough, and so is granting everything by naming nothing.
+    spec.config["allowed_tools"] = ["Read", "Emit"]
+    assert not spec.problems()
+    spec.config.pop("allowed_tools")
+    assert not spec.problems()
+
+
+def test_withholding_emit_is_reported_the_same_way():
+    spec = NodeSpec.from_dict("op", {"kind": "agent", "config": {"disallowed_tools": ["Emit"]}})
+    spec.prompt = "do the work"
+    spec.outputs = (Port(name="triage", description="to triage"),)
+
+    assert any("Emit" in p for p in spec.problems())
+
+
+def test_a_task_with_no_outputs_is_not_asked_to_emit():
+    """It has nothing to emit on, so `Emit` is not registered for it either."""
+    spec = NodeSpec.from_dict("sink", {"kind": "agent", "config": {"allowed_tools": []}})
+    spec.prompt = "do the work"
+
+    assert not spec.problems()
+
+
 def test_a_function_node_needs_an_entrypoint_naming_a_callable():
     assert any("entrypoint" in p for p in NodeSpec.from_dict("scorer", {"kind": "function"}).problems())
     assert any(

@@ -390,14 +390,43 @@ class Agent:
         return defs
 
     def tool_names(self) -> List[str]:
-        names = list(self.registry.names())
+        """What this agent can call, which is what a status reply reports.
+
+        Filtered by this agent's own grants, the same as :meth:`_tool_defs`: a
+        name here that the model could not actually call would be a status reply
+        describing some other agent.
+        """
+        names = list(self.registry.names(self.allowed_tools, self.disallowed_tools))
         if self.gateway_catalog is not None:
-            names.extend(self.gateway_catalog.names())
+            names.extend(
+                self.gateway_catalog.names(self.allowed_tools, self.disallowed_tools)
+            )
         # Preserve order while deduplicating.
         return list(dict.fromkeys(names))
 
     def _dispatch(self, rid: int, tu: ToolUse):
         input_dict = tu.input if isinstance(tu.input, dict) else {}
+
+        # What this node was told it has is what it may call. Checked here and
+        # not only where the tool definitions are built, because a model can name
+        # a tool it was never offered — which is not hypothetical, it is how a
+        # node with no use for the web reaches the web. Answered as a tool error
+        # so the model can carry on and do the thing it was asked to do; a grant
+        # it does not have is not a reason to end its turn, let alone the
+        # conversation.
+        if tu.name not in self.tool_names():
+            known = self.registry.get(tu.name) is not None or (
+                self.gateway_catalog is not None and self.gateway_catalog.has(tu.name)
+            )
+            if known:
+                return (
+                    ToolResultContent.text(
+                        f"'{tu.name}' is not one of this task's tools. It has: "
+                        + (", ".join(self.tool_names()) or "none")
+                    ),
+                    True,
+                )
+            return ToolResultContent.text(f"unknown tool: {tu.name}"), True
 
         # ``workspace_tool`` can only ever come from ``self.registry``, so the
         # in-process call below can only ever run a workspace tool. Credentialed

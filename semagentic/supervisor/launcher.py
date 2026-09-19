@@ -14,12 +14,15 @@ from ..constants import AGENT_RUNTIME_IMAGE, CONTAINER_CLI
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
-# Two paths inside the container. The runtime source is copied into the image
+# Three paths inside the container. The runtime source is copied into the image
 # at _APP and run from there. The agent's own workspace folder is bind-mounted
-# at _WORKSPACE, and it is the only host path mounted, which is what limits how
-# much of the user's disk the agent can reach (architecture §1.1).
+# read-write at _WORKSPACE. A node given sources to run gets them at _SOURCE,
+# read-only; a node with none has no such path at all. Those two are the only
+# host paths mounted, which is what limits how much of the user's disk the agent
+# can reach (architecture §1.1).
 _APP = "/app"
 _WORKSPACE = "/workspace"
+_SOURCE = "/src"
 
 # The hostname the container uses to reach this machine. The --add-host flag in
 # _argv points it at the Docker bridge address, which is where the tool gateway
@@ -106,11 +109,15 @@ def no_docker(docker: str) -> EigenError:
 class ContainerLauncher(Launcher):
     """A runtime in its own container, the isolation the architecture targets.
 
-    The container gets one bind mount, the agent's own workspace folder, at
-    ``/workspace``. No other host path is reachable from inside it. No secret is
-    passed to it either: the session token arrives in the ``start_session``
-    frame over stdin, so it never appears in ``docker inspect`` or in the
-    output of ``env``.
+    The container gets the agent's own workspace folder at ``/workspace``, and,
+    when the supervisor assigned it one, its sources read-only at ``/src``. No
+    other host path is reachable from inside it. No secret is passed to it
+    either: the session token arrives in the ``start_session`` frame over stdin,
+    so it never appears in ``docker inspect`` or in the output of ``env``.
+
+    ``/src`` is mounted ``ro`` because one folder serves every run of the node
+    and two conversations may be running it at once: writable, they would be
+    writing over each other's inputs in a folder no run root cleans up.
 
     ``docker run -i`` gives stdin, stdout and stderr as ordinary pipes, the
     same three streams every other launcher returns, so the backend driving the
@@ -145,7 +152,11 @@ class ContainerLauncher(Launcher):
         endpoint: GatewayEndpoint,
         network: Optional[str] = None,
     ) -> Tuple[AgentConfig, GatewayEndpoint]:
-        cfg = replace(cfg, working_dir=_WORKSPACE)
+        cfg = replace(
+            cfg,
+            working_dir=_WORKSPACE,
+            source_dir=_SOURCE if cfg.source_dir else "",
+        )
         if network is not None:
             # The gateway's address is left as it is. On a session network the
             # runtime never resolves or routes to it: it hands that address to
@@ -233,6 +244,12 @@ class ContainerLauncher(Launcher):
             "-v", f"{os.path.abspath(cfg.working_dir)}:{_WORKSPACE}",
             "-w", _APP,
         ]
+
+        # Only when the supervisor named one. An empty source folder is not
+        # assigned, so there is no mount and no ``/src`` inside: the node is
+        # never shown a directory with nothing to run.
+        if cfg.source_dir:
+            argv += ["-v", f"{os.path.abspath(cfg.source_dir)}:{_SOURCE}:ro"]
 
         if network is not None:
             # This session's own network, and nothing else on it but the proxy.

@@ -1,0 +1,71 @@
+"""Root-owned gateway and proxy operations exposed to child supervisors."""
+
+from __future__ import annotations
+
+from ..conversation_log import write_conversation_entry
+from ..runtime.errors import EigenError
+
+
+class RootServices:
+    """The only process with live gateway and proxy lifecycle handles."""
+
+    def __init__(self, gateway, proxy):
+        self.gateway = gateway
+        self.proxy = proxy
+
+    def route_gateway_log(self) -> None:
+        """File the shared gateway's entries under the conversation each is for.
+
+        Guarded rather than assumed, because a test may hand this a gateway
+        double that logs nothing and has no writer to set.
+        """
+        set_log_writer = getattr(self.gateway, "set_log_writer", None)
+        if set_log_writer is not None:
+            set_log_writer(write_conversation_entry)
+
+    def __call__(self, method: str, params: dict) -> dict:
+        if method == "gateway_endpoint":
+            host, port = self.gateway.get_endpoint(int(params.get("rid") or 0))
+            return {"host": host, "port": port}
+        if method == "register_gateway_session":
+            self.gateway.register_session(
+                str(params.get("session_id") or ""), str(params.get("token") or ""),
+                int(params.get("rid") or 0), proxy=str(params.get("proxy") or ""),
+            )
+            return {}
+        if method == "end_gateway_session":
+            self.gateway.end_session(str(params.get("session_id") or ""), int(params.get("rid") or 0))
+            return {}
+        if method == "allow_provider_url":
+            if self.proxy is not None:
+                self.proxy.allow_provider_url(str(params.get("url") or ""))
+            return {}
+        if method == "set_workflow_allowlist":
+            if self.proxy is not None:
+                self.proxy.set_allowlist(params.get("allowlist") or [])
+            return {}
+        if method == "register_proxy_session":
+            if self.proxy is not None:
+                self.proxy.register_session(
+                    str(params.get("session_id") or ""), str(params.get("token") or ""),
+                    node=str(params.get("node") or ""),
+                )
+            return {}
+        if method == "end_proxy_session":
+            if self.proxy is not None:
+                self.proxy.end_session(str(params.get("session_id") or ""))
+            return {}
+        if method == "proxy_network":
+            network = self.proxy.network_for(str(params.get("session_id") or "")) if self.proxy is not None else None
+            return {"network": network}
+        if method == "release_proxy_network":
+            if self.proxy is not None:
+                self.proxy.release_network(str(params.get("session_id") or ""))
+            return {}
+        if method == "gateway_proxy_url":
+            url = self.proxy.gateway_proxy_url(str(params.get("session_id") or ""), str(params.get("token") or "")) if self.proxy is not None else ""
+            return {"url": url}
+        if method == "proxy_url":
+            url = self.proxy.proxy_url(str(params.get("session_id") or ""), str(params.get("token") or "")) if self.proxy is not None else ""
+            return {"url": url}
+        raise EigenError(f"unknown root service: {method}")

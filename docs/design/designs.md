@@ -186,7 +186,7 @@ sends is not about a session at all**:
 
 | Verb | Belongs to | Reaches `Session`? |
 | --- | --- | --- |
-| `needs_unlock`, `unlock` | the gateway's keychain | No — answered before any session exists |
+| `needs_unlock`, `unlock`, `secrets_status`, `get_secrets`, `set_secrets` | the gateway's keychain | No — answered before any session exists |
 | `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
 | `reset_workspace` | the install itself | No — but it is refused while a session is running |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
@@ -1028,6 +1028,95 @@ which is the supervisor's protocol pipe. The client's prompt covers every
 interactive run; a piped one-shot or a service-manager run that needs a key does
 not have one.
 
+### Writing secrets from the client
+
+`tools/import_secrets_to_os_keychain.py` is how a fresh install gets its first
+keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
+running one reads and changes them, without a shell on the install's own host.
+Four verbs carry the whole of it — `secrets_status`, `unlock`, `get_secrets`,
+`set_secrets` — and none of them leaves a value or a passphrase behind in the
+client or the supervisor: each is forwarded to the gateway exactly like `unlock`
+already was, the one process that reads the store they land in or come from.
+
+**Opening the dialog is itself a sequence, not one request**, because what it
+has to do first depends on what is already true of the install:
+
+1. `secrets_status` answers what to draw before anything else does: the known
+   env names (`known_secret_env_names()`, a constant — answering this costs no
+   read of the store) and whether the active backend takes a passphrase at all
+   (`secret_store_takes_passphrase()`).
+2. If the backend takes one *and* `SystemSettings.secrets_stored` says something
+   is already there, the client asks for it first — the same three-attempt
+   prompt `unlockIfNeeded` uses at startup — and sends `unlock`. Nothing further
+   happens until that succeeds; a wrong passphrase after three tries leaves the
+   dialog unopened.
+3. Once unlocked (or if nothing needed unlocking), `get_secrets` reads every
+   known secret's actual value and the dialog opens already filled with what is
+   really stored — not asking the user to retype values it could show them.
+   Skipped entirely when `secrets_stored` is false: there is nothing to read.
+
+The passphrase collected in step 2 is spent there and nowhere else — it proves
+the user may see and change what is already stored, and the dialog that opens
+shows no passphrase field of its own, because that question has already been
+answered before it drew anything.
+
+**An install with nothing stored yet** skips straight to step 3's outcome —
+blank fields, nothing to read — with no upfront prompt at all: there is nothing
+yet to prove the user may see.
+
+`set_secrets(values, passphrase)` is what OK sends: a whole set of values, keyed
+by env name, in one call. A blank value clears that secret rather than leaving
+it alone, which is what makes **Clear** (blanks every field on screen, a purely
+local edit) followed by **OK** the way to empty the keychain.
+
+**OK always asks for its own passphrase before it sends that call, whenever the
+backend takes one at all** — a second prompt, separate from step 2's, on every
+commit rather than only on the first. That is deliberate rather than a
+consequence of not reusing what was already typed: `set_secrets` does not
+*unlock* the store with the passphrase it is given, it *restarts* it
+(`_restart_encrypted_store`) — the existing encrypted file is removed and a
+fresh one is created keyed by whatever passphrase this call names, and the
+whole of `values` is written into it. Typing the same passphrase back leaves
+the store keyed the same way it was; typing a different one rotates it. Either
+way nothing about what the file was keyed with *before* this write has to be
+given again, which is what makes choosing a new passphrase on every commit
+something a user may do rather than something that fails against the one that
+opened the dialog.
+
+This is safe rather than a bypass of step 2's check, because step 2 already
+gated *reaching* the dialog on knowing the current passphrase whenever
+something was there to protect: an install with `secrets_stored` true cannot
+reach OK at all without having unlocked first, so a client answering OK's
+prompt is one that has already proven it, once, on the way in. An install with
+nothing stored had nothing to prove.
+
+**Whether clearing "took"** is therefore no longer a question of whether an old
+passphrase happened to match — it always does, because the write no longer
+checks one. `set_secrets` returns whether any known secret is present *after*
+the write, and the supervisor persists that as `SystemSettings.secrets_stored`.
+Blanking every field and pressing OK, then typing any passphrase at that
+prompt, empties the keychain in full. A backend that takes no passphrase at all
+(`KeyringSecret`, `WindowsKeyringSecret`) clears unconditionally, the same as
+before, because there is nothing to restart.
+
+`secrets_stored` is not one of the fields `known_field_names()` admits from
+`save_system_settings` — it is a fact the gateway computed, not a preference a
+client sent, and the two verbs stay separate for the same reason `unlock` is kept
+apart from `save_system_settings`: a payload naming this key must not be able to
+claim a keychain state that was never written.
+
+That flag is also what keeps `needs_unlock` honest against a store that still
+exists but holds nothing. Clearing every secret used to leave the encrypted
+file's own reference entry behind under its old passphrase — `set_secrets`
+restarting the file on every write now removes that file outright as part of
+emptying it, so this no longer happens for a store cleared through the dialog;
+`secret_store_needs_passphrase()` can still find a stale file left by some
+other means, which is why the dispatcher checks `secrets_stored` first and asks
+the gateway only when it is true, so an install that has never stored a
+secret, or has since cleared every one, reaches the editor with no prompt at all —
+which matters because a workflow using only a keyless model, a keyless search
+fallback, and no message channel needs no secret to run.
+
 ## Tools, split across the boundary
 
 Workspace tools (`Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`,
@@ -1052,6 +1141,44 @@ Every tool declares its schema, whether it mutates (`requires_approval`), and
 whether it is safe to fan out (`parallelizable`). The registry dispatches by name;
 unknown names raise `ToolError`, which the loop turns into an `is_error` tool
 result the model can recover from.
+
+**A node's grants are `allowed_tools` and `disallowed_tools`**, applied by
+`defs()` in both the registry and the catalog. `names()` is derived from `defs()`
+in both, so the list a node is told it has in its system prompt is the list the
+provider was offered: a briefing naming a tool the model cannot call is an
+invitation to call it and a refusal it cannot interpret.
+
+`Agent._dispatch` checks the same list before it resolves a name, because
+filtering what is *sent* to a provider is a hint and not a rule — a model can
+name a tool it was never offered, which is how a node with no use for the web
+reaches the web. A call to a tool a node does not have is answered as a tool
+error naming what it does have: the call fails, the turn does not, and the model
+can go on to do what it was asked. Enforcing it in one place means the set a node
+may call is by construction the set it was told about.
+
+**`Emit` is on the list like anything else, and nothing adds it at runtime.** A
+workflow file is meant to say what a task may call, so a tool the runtime slipped
+in behind the list would make the file describe something other than what runs.
+The editor writes `Emit` into every list it saves while keeping it out of the
+picker — answering is not one of the choices an author makes — and a file written
+by hand names it like any other tool.
+
+What makes that safe rather than a trap is `NodeSpec._tool_grant_problems`: a
+task with an output port whose grants leave out `Emit` is reported by
+`GraphSpec.problems`, and so by `graph check`, before anything runs. It is the
+one failure with no error in it — the task fires, ends its turn and delivers
+nothing, every time — so it is caught where the graph is read rather than left to
+be noticed in a transcript.
+
+**A tool raising something it did not describe fails the frame, not the
+session.** `_serve_tool_frame` answers an unrecoverable `EigenError` with a
+`fatal` frame, because that is a process saying it cannot continue, but anything
+else with an ordinary error frame carrying the repr. What reaches a tool is in
+part what a model chose to send, so a malformed argument must not be able to end
+a conversation — and a defect in one tool does not put the gateway in a state it
+cannot describe. The streaming proxy path is the exception and stays fatal: it
+may already have written chunks, and the stream's contract is that exactly one
+frame closes it, which only the fatal frame is read as by a runtime mid-drain.
 
 ## Providers
 
@@ -1521,19 +1648,21 @@ the system prompt exactly the text the user authored.
 One folder holds everything this install keeps: `~/.semagentic`, moved by
 `home.set_home()` and so by `semagentic-supervisor --home`. All of it belongs to
 the supervisor, which is not sandboxed
-and reads and writes it directly. Exactly one subtree of it is ever handed to a
-sandbox — `mount/<name>/`, bind-mounted into that node's container at
-`/workspace`, one node at a time.
+and reads and writes it directly. Two subtrees of it are ever handed to a
+sandbox: `mount/<name>/`, bind-mounted into that node's container at
+`/workspace`, and `workflow/<name>/` at `/src`, read-only and only when it has
+something in it. One node at a time, and never another node's.
 
 **The tree itself is not repeated here.** It is written out once, with what
 lives in each folder, in the docstring of `semagentic/graph/layout.py`; that is
 the canonical listing and the place to change it. Three things follow from the
 mount line, and they are the whole of the scoping:
 
-**A node sees one directory of the install.** Not `nodes/`, not `graph.json`,
-not another node's workspace — a node cannot name the other nodes, let alone
-read their prompts or their work. The container is told nothing about where its
-workspace sits on the host either; inside, it is `/workspace`.
+**A node sees its own two directories of the install.** Not `nodes/`, not
+`graph.json`, not another node's workspace or another node's sources — a node
+cannot name the other nodes, let alone read their prompts or their work. The
+container is told nothing about where either directory sits on the host; inside,
+they are `/workspace` and `/src`.
 
 **The authored files stay outside every mount.** `nodes/<name>.json` is where a
 node's spec really lives, and it is deliberately not the thing mounted: a node
@@ -1572,10 +1701,32 @@ so a spec it could rewrite is a scope it could widen: the authored file stays
 outside, and the copy is rewritten from it before every run.
 
 This is a layout rather than a boundary in one respect worth stating plainly:
-with a single bind mount, `inbox/` is writable by the node it belongs to. A node
-cannot reach another node's inbox — that is the mount, and it is real — but it
-can write its own. Making inputs read-only means a second, read-only mount, and
-belongs with the container work.
+everything in the mount is writable by the node it belongs to, `inbox/` and
+`spec/` included. A node cannot reach another node's — that is the mount, and it
+is real — but it can rewrite its own. What it gains by doing so is bounded: the
+prompt is read once when the session starts and rewritten from the authored file
+before every run, and what arrives in the inbox next is whatever the supervisor
+delivers after clearing it. Holding either read-only against `Bash` would take a
+second mount for each, which is not worth the split.
+
+**Sources are the exception, and are a boundary.** `workflow/<name>/` is where an
+author puts code a node runs and data it reads, and it is mounted at `/src`
+read-only. Read-only because it is not a copy: one folder serves every run of the
+node, including two conversations running it at once, so a run that could write
+it would be changing what every later run reads, somewhere no run root cleans up.
+`WorkspacePath` carries it as a second root that accepts reads and refuses
+writes, which is there to say why rather than to enforce it — the mount refuses
+the write whichever tool asks, `Bash` included.
+
+An empty source folder is not mounted at all, so a node with no sources has no
+`/src` rather than an empty one, and `build_system_prompt` names the directory
+only when there is one. `save_graph` creates the folder for every node it writes,
+because the author has to have somewhere to put the files; `source_mount` reads
+whether it has contents, on the supervisor's side, at startup — what a node may
+reach is not the sandbox's to work out, and a sandbox already running must not
+gain a mount it was not started with. The folder is keyed on the node's name, so
+`rename_node` moves it with the workspace and `remove_node` reports it rather
+than deleting it: an author put those files there by hand.
 
 **Which node runs.** The caller says. `Supervisor._node` looks the name up in the
 graph and refuses one that is not there, naming what it could have named. Naming
@@ -1613,8 +1764,7 @@ The settings, and what each one decides:
 | Key | Meaning |
 | --- | --- |
 | `global_system_prompt` | Prepended to every agent node's prompt, on every workflow this install runs. |
-| `log_path` | The directory the log is written in. Empty means `<install>/logs`. |
-| `log_file` | The name of that file. A bare name; `resolved_log_file` discards any directory in it, since a path there would overrule `log_path`. |
+| `log_path` | A directory for root-owned per-conversation audit logs, default `logs/`, resolved from the install root unless absolute. |
 | `auto_save_interval_seconds` | How often an open editor saves the graph. |
 | `workflow_run_history_limit` | How many runs a client keeps in its history cache. |
 | `history_policy` | What is done with a conversation that outgrows the context window. The editor writes it into every node's `context_management` as it saves, which is where it takes effect. |
@@ -1670,16 +1820,17 @@ no module may read one of these names from `os.environ`, and no module may keep
 a constant naming one.
 
 **What the client is told.** The host path is never given to the runtime — inside
-the container the node sees `/workspace` and nothing else — so the runtime cannot
-report where it is working. The supervisor adds `workspace` to the status replies
+the container the node sees `/workspace` and, at most, `/src` — so the runtime
+cannot report where it is working. The supervisor adds `workspace` to the status replies
 it sends the client.
 
 ## Where the runtime runs
 
 `ContainerLauncher` is the only runtime launcher. It runs `docker run -i --rm
---read-only --cap-drop ALL --security-opt no-new-privileges`, one bind mount at
-`/workspace`, a tmpfs at `/tmp`, and the invoking uid so files the agent writes
-stay owned by the user. It never adds `-t`: a TTY rewrites the byte stream and
+--read-only --cap-drop ALL --security-opt no-new-privileges`, a bind mount at
+`/workspace`, a read-only one at `/src` when the node was given sources, a tmpfs
+at `/tmp`, and the invoking uid so files the agent writes stay owned by the
+user. It never adds `-t`: a TTY rewrites the byte stream and
 corrupts JSONL framing.
 
 The container invariants worth stating explicitly:
@@ -1708,22 +1859,55 @@ supervisor that crashed can find and remove what it orphaned (§3.6).
 
 ## Logging
 
-One JSONL file, at `~/.semagentic/logs/log.jsonl` — inside the install rather
-than beside whatever directory the supervisor was launched from, which under a
-service manager is nowhere in particular. The `log_path` system setting is the
-directory and `log_file` the name in it, split so that moving the log and
-renaming it are separate decisions; `resolved_log_file` treats `log_file` as a
-bare name, since a path there would silently overrule the other setting.
+One root-owned JSONL audit file per conversation, at
+`~/.semagentic/logs/<instance-id>_log.jsonl`. The `log_path` system setting is
+a directory relative to the install root unless it is absolute. The root routes
+its child-supervisor and gateway frames for an execution into that execution's
+audit file.
 
-It is written by the supervisor alone. The gateway and the runtime call
+**How an entry finds its conversation.** Most entries route by identity.
+`SupervisorProcess` writes its own transport entries, and drains its child's
+stderr, straight to `self.audit_log_path`. A child supervisor serves one
+conversation, so there is nothing to work out.
+
+The gateway is the exception, because one gateway serves every conversation. Its
+entries reach root two ways, and `semagentic/conversation_log.py` handles the two
+separately.
+
+* **Root calls the gateway.** The call runs on the reader thread of the child
+  that asked. `SupervisorProcess._service` names the conversation with
+  `serving()`, and `GatewayProcess` reads it back with `current_tag()` further
+  down the same stack. It is a `ContextVar` rather than a global because several
+  children can be inside a gateway call at once, and each thread has to see its
+  own value.
+* **The gateway worker streams upward.** Those entries arrive on one stderr pipe
+  shared by every conversation, drained on a thread with no caller above it.
+  Nothing on that thread knows whose entry it is. So root sends the tag down on
+  the control frame, the worker stamps it on what it writes, and
+  `write_conversation_entry()` files the entry on that stamp.
+
+The tag is the conversation's execution root name. The audit file is named after
+the same thing, so the two agree without a second identifier to keep in step.
+
+A tool frame's tag comes from the session it presents, never from the frame. A
+sandbox that could name its own conversation could write into another one's log.
+Control frames may declare it, because that pipe has one writer: root.
+
+Routing never reads `rid`. A rid identifies a pass within its own conversation,
+and two conversations running at once legitimately use the same one. An entry
+that arrives with no live conversation to place it goes to root's own log rather
+than being dropped.
+
+The root is the only process that appends audit files. The gateway and the runtime call
 `force_stream_output()` in their `__main__` guards and emit entries as JSON lines
 on stderr, which the supervisor drains; the client queues its entries and forwards
 them over the control channel at moments the supervisor is reading — forwarding
 during a streaming turn would fill the pipe while the supervisor blocked writing
 the next event to a client that had stopped reading, wedging both.
 
-Entries are keyed by `rid`, the turn id, which is what lets `tools/log_to_csv.py`
-fold a request and its response into one row with the latency between them.
+Entries carry `rid`, the turn id, which is what lets `tools/log_to_csv.py`
+fold a request and its response into one row with the latency between them. It
+pairs entries within a log; it does not decide which log they belong to.
 
 `_redact()` masks any field whose key names a credential — `token`,
 `session_token`, `api_key`, `authorization`, `x-api-key`, `passphrase`, `password`
@@ -1743,11 +1927,9 @@ than with what happened in it. Both are asked on the way out and on the way in,
 so neither end records what the other declined to; the browser client applies
 the same rule in `isUnlogged()` before it forwards an entry.
 
-`tools/log_to_csv.py` asks the install where the log is, through the same
-`apply_settings_to_environment()` and `process_log_path()` the supervisor uses.
-A tool that assumed a path instead would read whatever sat there — an old log
-from a differently configured run converts perfectly well, and says nothing
-about being the wrong one.
+`tools/log_to_csv.py` accepts the audit file to convert. Supplying the
+conversation's `<instance-id>_log.jsonl` keeps every transport hop for that
+execution in one trace.
 
 ## Boundaries that are tested, not just documented
 

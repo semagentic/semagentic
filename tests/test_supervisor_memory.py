@@ -75,11 +75,11 @@ def test_set_home_moves_the_whole_install(monkeypatch, tmp_path):
 # -- configuration ---------------------------------------------------------
 
 def test_a_setting_in_the_file_reaches_the_code_that_reads_it():
-    _write({"log_file": "session.jsonl", "auto_save_interval_seconds": 12.5})
+    _write({"log_path": "run-logs", "auto_save_interval_seconds": 12.5})
 
     settings = load_system_settings()
 
-    assert settings.resolved_log_file() == "session.jsonl"
+    assert settings.resolved_log_dir() == semagentic_home() / "run-logs"
     assert settings.resolved_auto_save_interval() == 12.5
 
 
@@ -91,14 +91,11 @@ def test_the_log_directory_defaults_to_the_installs_own_folder():
     assert load_system_settings().resolved_log_dir() == semagentic_home() / "logs"
 
 
-def test_the_log_file_setting_is_a_name_and_not_a_path():
-    """Where the log goes is ``log_path``'s business, and two settings that
-    could disagree would leave the answer depending on which was read first."""
-    _write({"log_path": "/var/log/semagentic", "log_file": "/etc/passwd"})
+def test_an_absolute_log_path_is_not_relative_to_the_install():
+    _write({"log_path": "/var/log/semagentic"})
 
     settings = load_system_settings()
 
-    assert settings.resolved_log_file() == "passwd"
     assert settings.resolved_log_dir() == Path("/var/log/semagentic")
 
 
@@ -123,13 +120,24 @@ def test_an_unusable_history_limit_falls_back_to_the_default(bad):
     assert load_system_settings().resolved_run_history_limit() == DEFAULT_RUN_HISTORY_LIMIT
 
 
-def test_an_empty_value_is_not_a_setting():
+@pytest.mark.parametrize("bad", ["", "not a number", 0, -3, None])
+def test_an_unusable_channel_message_limit_falls_back_to_the_default(bad):
+    _write({"channel_message_max_chars": bad})
+
+    from semagentic.system_settings import DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+
+    assert load_system_settings().resolved_channel_message_max_chars() == (
+        DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+    )
+
+
+def test_an_empty_log_path_uses_the_default_directory():
     """Absent and blank mean the same thing: fall through to the default."""
-    _write({"log_file": "", "egress_proxy_url": "   "})
+    _write({"log_path": "", "egress_proxy_url": "   "})
 
     settings = load_system_settings()
 
-    assert settings.resolved_log_file() == "log.jsonl"
+    assert settings.resolved_log_dir() == semagentic_home() / "logs"
     assert settings.resolved_egress_proxy_url() == ""
 
 
@@ -313,20 +321,20 @@ def test_a_malformed_file_does_not_stop_a_session():
 
 
 def test_a_key_this_version_does_not_know_is_ignored():
-    _write({"written_by_a_later_version": {"keep": True}, "log_file": "a.jsonl"})
+    _write({"written_by_a_later_version": {"keep": True}, "log_path": "a-logs"})
 
-    assert load().log_file == "a.jsonl"
+    assert load().log_path == "a-logs"
 
 
 def test_saving_writes_the_file_and_this_process_runs_with_it():
     """A client told a setting took must not find the supervisor still on the old one."""
-    _write({"log_file": "before.jsonl"})
+    _write({"log_path": "before"})
     load_system_settings()
 
-    apply_system_settings(SystemSettings.from_dict({"log_file": "after.jsonl"}))
+    apply_system_settings(SystemSettings.from_dict({"log_path": "after"}))
 
-    assert yaml.safe_load(config_path().read_text(encoding="utf-8"))["log_file"] == "after.jsonl"
-    assert system_settings().resolved_log_file() == "after.jsonl"
+    assert yaml.safe_load(config_path().read_text(encoding="utf-8"))["log_path"] == "after"
+    assert system_settings().resolved_log_dir() == semagentic_home() / "after"
 
 
 def test_every_field_is_one_a_client_may_send():
@@ -334,9 +342,10 @@ def test_every_field_is_one_a_client_may_send():
     assert known_field_names() == {
         "global_system_prompt",
         "log_path",
-        "log_file",
         "auto_save_interval_seconds",
         "workflow_run_history_limit",
+        "channel_message_max_chars",
+        "retain_conversation",
         "egress_proxy_url",
         "history_policy",
     }

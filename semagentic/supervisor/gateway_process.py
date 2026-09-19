@@ -19,11 +19,12 @@ import json
 import subprocess
 import sys
 import threading
-from typing import List, Optional, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
 
-from ..logger import log_message
+from ..conversation_log import current_tag
+from ..logger import log_message, message_entry, write_entry
 from ..runtime.errors import FatalError, GatewayClientError
 from .log_drain import LogDrain
 
@@ -85,6 +86,7 @@ class GatewayProcess:
         # each is its own session with its own grant.
         self._sessions: Set[str] = set()
         self._log_drain: Optional[LogDrain] = None
+        self._log_writer: Optional[Callable[[dict], None]] = None
         # One pipe, and now several threads with a session to register or
         # revoke. A frame and its reply have to stay together: two writers
         # interleaving would leave each thread reading the other's answer, and
@@ -128,8 +130,12 @@ class GatewayProcess:
         except OSError as e:
             raise GatewayClientError(f"failed to start gateway worker: {e}")
 
-        self._log_drain = LogDrain(self._proc.stderr, name=_GATEWAY)
+        self._log_drain = LogDrain(self._proc.stderr, name=_GATEWAY, write=self._write_entry)
         self._log_drain.start()
+
+    def set_log_writer(self, write: Optional[Callable[[dict], None]]) -> None:
+        """Route gateway transport entries to the active conversation audit log."""
+        self._log_writer = write
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -172,6 +178,40 @@ class GatewayProcess:
         """
         resp = self._call({"rid": rid, "method": "unlock", "passphrase": passphrase})
         self._raise_for_status(resp, "gateway could not unlock the keychain")
+
+    def secrets_status(self, rid: int) -> dict:
+        """What the "Manage secrets" dialog needs before it draws anything:
+        the fields to offer, and whether the store takes a passphrase at all.
+        """
+        resp = self._call({"rid": rid, "method": "secrets_status"})
+        self._raise_for_status(resp, "gateway would not report the keychain status")
+        result = resp.get("result") or {}
+        return {
+            "fields": list(result.get("fields") or []),
+            "takes_passphrase": bool(result.get("takes_passphrase")),
+        }
+
+    def get_secrets(self, rid: int) -> dict:
+        """Every known secret's current value, by env var name.
+
+        Called only once the store is unlocked (or takes no passphrase at
+        all): this process holds no secret itself, only the gateway that
+        decrypts them.
+        """
+        resp = self._call({"rid": rid, "method": "get_secrets"})
+        self._raise_for_status(resp, "gateway could not read the stored secrets")
+        return dict((resp.get("result") or {}).get("values") or {})
+
+    def set_secrets(self, values: dict, passphrase: str, rid: int) -> bool:
+        """Write the "Manage secrets" dialog's fields to the gateway's keychain.
+
+        Passed through rather than held: this process keeps neither the field
+        values nor the passphrase past the call, and the gateway is the one
+        process that reads the store they land in.
+        """
+        resp = self._call({"rid": rid, "method": "set_secrets", "values": values, "passphrase": passphrase})
+        self._raise_for_status(resp, "gateway could not store the secrets")
+        return bool((resp.get("result") or {}).get("secrets_stored"))
 
     def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         """Tell the gateway a session exists, and what will prove it.
@@ -230,7 +270,7 @@ class GatewayProcess:
             try:
                 if proc.stdin is not None:
                     frame = {"rid": rid, "method": "shutdown"}
-                    log_message(_SUPERVISOR, _GATEWAY, frame, "send")
+                    self._log_message(_SUPERVISOR, _GATEWAY, frame, "send")
                     proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                     proc.stdin.flush()
                     read_last_reply(proc, _GATEWAY, _SUPERVISOR)
@@ -261,6 +301,18 @@ class GatewayProcess:
             raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
         raise GatewayClientError(str(resp.get("error", default)))
 
+    def _write_entry(self, entry: dict) -> None:
+        writer = self._log_writer
+        if writer is not None:
+            writer(entry)
+        else:
+            write_entry(entry)
+
+    def _log_message(self, sender: str, receiver: str, message: dict, status: str) -> None:
+        entry = message_entry(sender, receiver, message, status, current_tag())
+        if entry is not None:
+            self._write_entry(entry)
+
     def _call(self, payload: dict) -> dict:
         """Send one lifecycle frame and read its reply.
 
@@ -275,13 +327,19 @@ class GatewayProcess:
         assert self._proc.stdout is not None
 
         frame = dict(payload)
+        # Carried into the worker so it can tag the entries it streams back for
+        # this call. The worker serves every conversation over one pipe and one
+        # stderr, and this is the only thing on the frame that says whose it is.
+        tag = current_tag()
+        if tag:
+            frame["log_tag"] = tag
 
         # Held across both halves, not just the write: the reply is identified
         # by arriving next, so a second thread reading between them would take
         # this one's answer.
         with self._pipe:
             try:
-                log_message(_SUPERVISOR, _GATEWAY, frame, "send")
+                self._log_message(_SUPERVISOR, _GATEWAY, frame, "send")
                 self._proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                 self._proc.stdin.flush()
             except OSError as e:
@@ -297,7 +355,7 @@ class GatewayProcess:
         except json.JSONDecodeError:
             raise GatewayClientError("gateway worker returned invalid JSON")
 
-        log_message(_GATEWAY, _SUPERVISOR, resp, "receive")
+        self._log_message(_GATEWAY, _SUPERVISOR, resp, "receive")
 
         if resp.get("rid") != frame.get("rid"):
             raise GatewayClientError("gateway response id mismatch")

@@ -1,0 +1,33 @@
+"""Built-in relay plugin registry."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from ..runtime.errors import ReportedError
+from .relay import ChannelPlugin
+
+
+Factory = Callable[[], ChannelPlugin]
+
+
+class ChannelRegistry:
+    def __init__(self):
+        self._factories: dict[str, Factory] = {}
+
+    def register(self, channel: str, factory: Factory) -> None:
+        self._factories[channel] = factory
+
+    def create(self, channel: str) -> ChannelPlugin:
+        try:
+            return self._factories[channel]()
+        except KeyError as e:
+            raise ReportedError(f"unknown relay channel: {channel}") from e
+
+
+def default_registry() -> ChannelRegistry:
+    from .plugins.telegram import TelegramChannel
+
+    registry = ChannelRegistry()
+    registry.register(TelegramChannel.id, TelegramChannel)
+    return registry

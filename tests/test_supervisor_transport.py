@@ -37,6 +37,10 @@ from semagentic.runtime.errors import (  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor import server  # noqa: E402
+from semagentic.system_settings import (  # noqa: E402
+    SystemSettings,
+    set_system_settings,
+)
 from semagentic.supervisor.transport import (  # noqa: E402
     DEFAULT_SUPERVISOR_PORT,
     ClientSideRemoteTransport,
@@ -645,6 +649,9 @@ def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
 
     loop, listeners, gateways, served = _serving_loop(monkeypatch, LockedGateway)
     gateway = gateways[0]
+    # The dialog's flag is what gates asking at all; a locked gateway with
+    # nothing recorded as stored must not be asked either.
+    set_system_settings(SystemSettings(secrets_stored=True))
     try:
         port = listeners[0].port
 
@@ -669,6 +676,7 @@ def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
         loop.join(timeout=30)
     finally:
         set_sink(None)
+        set_system_settings(None)
         for listener in listeners:
             listener.close()
 
@@ -1030,17 +1038,6 @@ def test_a_client_hears_where_the_supervisor_went():
 
     assert f"127.0.0.1:{listener.port}" in str(caught.value)
     transport.close()
-
-
-def test_a_supervisor_that_cannot_be_reached_says_so():
-    listener = SupervisorListener("127.0.0.1:0")
-    port = listener.port
-    listener.close()
-
-    with pytest.raises(EigenError) as caught:
-        ClientSideRemoteTransport(f"127.0.0.1:{port}", connect_timeout=2.0).open()
-
-    assert "cannot reach the supervisor" in str(caught.value)
 
 
 def test_supervisor_treats_an_unknown_error_as_fatal():

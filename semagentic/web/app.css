@@ -1710,6 +1710,55 @@ option { background: var(--surface-2); color: var(--text-primary); }
    destructive control on the page. Disabled until the word is typed, which is
    what the dialog is for. */
 .btn.danger { background: var(--bg-danger); border-color: transparent; color: var(--text-danger); }
+
+/* -- the "Manage secrets" dialog ------------------------------------------ */
+
+/* Wider than an ordinary confirmation: this one holds a field per secret
+   rather than a single line to type. */
+.secrets-card { max-width: 480px; }
+
+.secrets-row { margin-bottom: 10px; }
+
+.secrets-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.secrets-error {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-danger);
+  margin: 8px 0 0;
+}
+
+/* A password field with its show/hide toggle inside it, on every field this
+   dialog and the passphrase prompts beside it draw one for. */
+.secrets-field { position: relative; }
+.secrets-field .confirm-input { padding-right: 34px; }
+
+.field-eye {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  padding: 5px;
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+}
+
+.field-eye:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
+
 .btn.danger:hover:not(:disabled) { border-color: var(--text-danger); }
 
 /* -- the gate ------------------------------------------------------------ */

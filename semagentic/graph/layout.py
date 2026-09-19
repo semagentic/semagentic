@@ -5,17 +5,78 @@ documents one of these paths should agree with it, and a change to the shape of
 the tree belongs here first.
 
 ```
-~/.semagentic/                  the install. Moved by the supervisor's --home
-                                flag.
-                                The supervisor's, in full: it is not sandboxed
-                                and reads and writes all of this directly. No
-                                sandbox is ever given this level.
+~/.semagentic/                  The root's install. Moved by the root's --home
+                                flag. Root is not sandboxed and owns all paths
+                                here; no node sandbox is given this level.
 
-    workflow.yaml               AUTHORED. A versioned, complete workflow document
-                                containing defaults, graph settings, edges, and
-                                every node's structure and multiline prompt.
+    workflow/workflow.yaml      ROOT-AUTHORED. A versioned, complete workflow
+                                document containing defaults, graph settings,
+                                edges, and every node's structure and prompt.
 
-    proxy/                      SUPERVISOR-OWNED, generated state for the
+    workflow/<name>/            AUTHOR-FILLED sources for node <name>: code it
+                                runs, data it reads, anything prepared before
+                                the run. Created empty when the graph is saved
+                                and filled by hand. Never copied anywhere: this
+                                one folder serves every run of the node.
+
+                                Bind-mounted READ-ONLY into that node's sandbox,
+                                where it appears as /src, and only when it has
+                                something in it — an empty one is not mounted,
+                                so a node with no sources has no /src at all.
+
+    channels/<channel>/         ROOT-MANAGED channel configuration and state.
+
+        config.json             secret_key, allow_from and provider hosts.
+        state.json              cursor and last channel state.
+        invites.json            pending participant invite hashes.
+
+    runs/<id>/                  One child supervisor's private execution root.
+                                Root chooses an opaque id and copies its
+                                authored workflow to workflow.yaml here before
+                                starting the child. Root removes this whole
+                                directory when the conversation ends.
+
+        workflow.yaml           SUPERVISOR-READ snapshot for this execution.
+
+        queue/<name>/<port>/    SUPERVISOR-ONLY pending envelopes. It stays
+                                outside every mount so a node cannot read,
+                                edit or delete work before scheduling.
+
+        mount/<name>/           <<< THE MOUNT. This folder, and nothing else in
+                                its run tree, is bind-mounted into node <name>'s
+                                sandbox, where it appears as /workspace. The
+                                only other host path a sandbox can reach is its
+                                own workflow/<name>/ at /src, read-only. A node
+                                cannot see root's install paths, cannot read
+                                root's authored workflow, and cannot reach
+                                another node's mount point or another node's
+                                sources.
+
+            spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
+                                node.json and prompt.md — the same pair as the
+                                active node's structure and prompt, copied here
+                                because reading them is how the runtime learns
+                                its own ports and objective. File tools refuse
+                                to write here, so a node does not rewrite its
+                                objective while carrying it out.
+
+            inbox/<port>/       WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
+                                One directory per input port, holding the
+                                envelopes delivered for this run — from upstream
+                                nodes, or supplied by the run itself.
+
+            outbox/<port>/      WRITTEN BY THE NODE, READ BY THE SUPERVISOR.
+                                One directory per output port. The Emit tool
+                                writes envelopes here; any other file the node
+                                leaves here is harvested into one, so output does
+                                not depend on which tool produced it. The
+                                supervisor copies from here along outgoing edges.
+
+            state/              THE NODE'S. Whatever it wants to survive its next
+                                run — notes, a checklist, anything it chooses to
+                                keep. Nothing here is read by the system.
+
+    proxy/                      ROOT-OWNED, generated state for the
                                 managed egress proxy. It is not workflow
                                 configuration and is never mounted into a node.
 
@@ -29,7 +90,7 @@ the tree belongs here first.
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
 
-    system/settings.yaml        The install's own settings: global prompt,
+    system/settings.yaml        The root's own settings: global prompt,
                                 history policy, egress proxy URL, log
                                 destination, autosave interval, and run-history
                                 limit. Not a node's config: these describe the
@@ -41,52 +102,19 @@ the tree belongs here first.
                                 not have been built knowing. Nothing reads it to
                                 decide anything.
 
-    logs/log.jsonl              The one log, written by the supervisor alone.
-                                Every other process streams its entries to it.
-                                Moved or renamed by system/settings.yaml, and
-                                turned off in process by LOG_OUTPUT_TYPE=none.
-
-    mount/                      One host-side mount point per node, created on
-                                that node's first run and never deleted.
-
-        <name>/                 <<< THE MOUNT. This folder, and nothing else in
-                                this tree, is bind-mounted into node <name>'s
-                                sandbox, where it appears as /workspace. A node
-                                cannot see the install above it, cannot read
-                                workflow.yaml, and cannot reach another
-                                node's mount point.
-
-            spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
-                                node.json and prompt.md — the same pair as the
-                                the active node's structure and prompt, copied
-                                here because reading them is how the runtime
-                                learns its own ports and objective. File tools
-                                refuse to write here, so a node does not rewrite
-                                its objective while carrying it out.
-
-            inbox/<port>/       WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
-                                One directory per input port, holding the
-                                envelopes delivered for this run — from upstream
-                                nodes, or supplied by the run itself.
-
-            outbox/<port>/      WRITTEN BY THE NODE, READ BY THE SUPERVISOR.
-                                One directory per output port. The Emit tool
-                                writes envelopes here; any other file the node
-                                leaves here is harvested into one, so output does
-                                not depend on which tool produced it. The
-                                supervisor copies from here along the node's
-                                outgoing edges.
-
-            state/              THE NODE'S. Whatever it wants to survive its next
-                                run — notes, a checklist, anything it chooses to
-                                keep. Nothing here is read by the system.
+    logs/<id>_log.jsonl         ROOT-WRITTEN execution audit log. The root
+                                routes the child supervisor's stream and its
+                                own workflow frames here, outside the ephemeral
+                                run root.
 ```
 
-**Who owns which half.** This module owns everything below `mount/<name>/`
-and is handed the path to it. Turning `~/.semagentic` into paths is
-:mod:`semagentic.supervisor.workspace`, because deciding what a node can reach
-is the supervisor's job and never the sandbox's — nothing importable from a
-sandbox can work out where anything else on the host is.
+**Who owns which half.** This module owns everything below
+`runs/<instance-id>/mount/<name>/` and is handed that path. `workflow/<name>/`
+is the author's and is resolved by the supervisor, which is what decides whether
+it is mounted at all. Root turns the
+install into authored and execution roots; a child supervisor receives exactly
+one execution root. Nothing importable from a sandbox can work out where any
+other host path is.
 
 **A run clears the mailboxes and nothing else.** ``prepare_workspace`` empties
 ``inbox`` and ``outbox`` because they describe one run: a node re-run against a
@@ -111,9 +139,18 @@ rather than a hole:
     the next one. The same is true of its inbox: what arrives next is whatever
     the supervisor delivers after clearing it.
 
-What a node genuinely cannot do is reach *another* node's mount point, which is a
-different mount it was never given. Holding ``spec/`` and ``inbox/`` read-only
-against ``Bash`` too would take a second bind mount, mounted read-only.
+**``workflow/<name>/`` gets a read-only mount of its own, at ``/src``.** The
+files there are the author's originals. Nothing rewrites them before a run, and
+every run of the node gets that same folder — two conversations can be running
+the node at once. A node that edited a script there would change what it runs
+next time, and what the other conversation is running now. Read-only stops that,
+and it takes a separate mount: anything inside ``mount/<name>/`` belongs to that
+folder's read-write mount. The kernel does the refusing, so ``Bash`` cannot get
+around it either.
+
+A node cannot reach another node's mount point or another node's sources. Those
+are other mounts, and it was never given them. ``spec/`` and ``inbox/`` could be
+protected the same way, each with a read-only mount of its own.
 
 **A run's result is not stored.** The outputs no edge carries away are read out
 of the producing nodes' outboxes and returned to whoever asked for the run. There

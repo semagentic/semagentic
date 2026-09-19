@@ -92,27 +92,48 @@ Semagentic reads API keys from the OS keychain only. No component reads them fro
 a config file, a `.env` file, or the environment, so the keychain is the only
 place a key can come from.
 
-Keys are put there once, with the import script. Copy `.secrets.local.example` to
-`.secrets.local`, fill in the keys you have, then:
+The practical way to put them there, or change them later, is the workflow
+editor's **Manage secrets** dialog, under System → Danger Zone. It has a field
+for each of the names below, and opening it may ask for the keychain passphrase
+first — see [below](#the-keychain-passphrase-linux) — before showing you what is
+actually stored, one field per key. **Clear** blanks every field on screen
+without writing anything; **OK** writes the whole set, and a field left blank is
+removed rather than left alone, so blanking every field and pressing OK is how
+all of them are removed from the keychain.
+
+**OK asks for a passphrase of its own before it writes**, separate from the one
+that opened the dialog (when it did). This is the passphrase your keychain is
+left protected by once the write is done — type the same one back to leave it
+unchanged, or a different one to change it there and then. Either way it takes:
+what unlocked the dialog only proved you could see and edit what was already
+there, and OK's own passphrase is what the write actually uses. On a fresh
+install with nothing stored yet there is nothing to unlock first, so this is
+the only passphrase prompt you see, and it is what the keychain is created
+with.
+
+The import script does the same write from a file instead of a browser, which is
+convenient for a fresh install or a scripted one:
 
 ```bash
 python tools/import_secrets_to_os_keychain.py --dry-run   # preview
 python tools/import_secrets_to_os_keychain.py             # write
 ```
 
-Delete the values from `.secrets.local` afterwards; nothing reads that file again.
-It is in `.gitignore`, but the keychain is the store, not the file.
+Copy `.secrets.local.example` to `.secrets.local` and fill in the keys you have
+first. Delete the values from `.secrets.local` afterwards; nothing reads that
+file again. It is in `.gitignore`, but the keychain is the store, not the file.
 
 The recognized names, and the keychain entry each becomes under the `semagentic`
 service:
 
-| In `.secrets.local` | Keychain entry | Used for |
+| Field name | Keychain entry | Used for |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
 | `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` models |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
+| `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 
 The search keys are optional. WebSearch falls back to keyless DuckDuckGo HTML
 when none is present.
@@ -140,13 +161,20 @@ selection is used instead.
 
 ### The keychain passphrase (Linux)
 
-The encrypted keyring file is locked with the passphrase you set during the first
-import. Something has to supply it, so the editor asks once, at the door,
+The encrypted keyring file is locked with the passphrase you chose the first
+time a key was stored in it — through the import script or through **Manage
+secrets**. Something has to supply it, so the editor asks once, at the door,
 before it will show you anything:
 
 ```
 Keychain passphrase:
 ```
+
+The prompt is asked only when the install has something stored: an install
+where every field was cleared through **Manage secrets**, or where nothing was
+ever imported, opens straight to the workflow editor with no prompt at all — a
+workflow that reaches no credentialed model, no keyed search fallback and no
+message channel needs none.
 
 You get three attempts. The client does the asking because it is the only part
 of the system with a user in front of it — the gateway, which is the process
@@ -178,6 +206,7 @@ tokenized URL — open that, and the page is the client; see
 | Flag | Meaning |
 | --- | --- |
 | `--listen [ADDRESS]` | Serve clients on a socket. Default `127.0.0.1:8080`, and loopback only: a client elsewhere reaches it through an SSH tunnel. |
+| `-l PATH`, `--load PATH` | Validate the authored workflow document at `PATH` and replace this install's `workflow.yaml` with it before serving. Useful for restoring a backup. |
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab
@@ -195,30 +224,36 @@ naming it.
 
 ## The graph
 
-A graph is authored while nothing is running, then run. It is stored as one
-versioned YAML document under `~/.semagentic`:
+A graph is authored by root while nothing is running, then each execution runs
+from its own snapshot. The authored document is stored under `~/.semagentic`:
 
 ```
 ~/.semagentic/
-  workflow.yaml             the complete versioned workflow configuration
+  workflow/workflow.yaml    the complete versioned workflow configuration
+  workflow/<name>/          files you give that node to read and run, mounted read-only
   system/settings.yaml      this install's system settings
   system/last_models.json   the model ids this install has run, offered in the picker
-  mount/<name>/             that node's host-side mount point — the one folder it can reach
+  channels/<channel>/       channel configuration, state and participant invites
+  runs/<instance-id>/       one isolated workflow execution
+    mount/<name>/           that node's host-side mount point — the one folder it can reach
+    queue/<name>/<port>/    supervisor-only pending graph messages
 ```
 
 The editor writes this file as well, so a workflow authored in the page and one
 authored by hand use the same format. Model history and each node's workspace
 remain supervisor-managed data outside the workflow document.
 
-A node is given `mount/<name>/` and nothing else: it cannot read
-`workflow.yaml` or reach another node's mount point. A copy of its own node
+A node is given `runs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
+read-only when you have put something in it. Nothing else: it cannot read root's
+`workflow/workflow.yaml`, or reach another node's mount point or another node's
+files. A copy of its own node
 configuration and prompt is placed inside its workspace before each run, so
 editing that copy changes nothing. The supervisor is the only thing that sees
 the complete workflow, which is what lets it carry an output from one node to
 another.
 
 A node's **name** is its identity: it names its workflow entry, workspace folder,
-and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
+source folder, and both ends of every edge. Names are lowercase letters, digits, `-` and `_`.
 
 ### workflow.yaml
 
@@ -424,7 +459,7 @@ wrote, or had a coding agent write. It imports nothing from this project:
 ```
 
 ```python
-# ~/.semagentic/mount/scorer/fn/score.py
+# ~/.semagentic/runs/<instance-id>/mount/scorer/fn/score.py
 def score(inputs):
     """inputs maps each port to a list of {node, port, id, content_type, text}."""
     return {"score": str(len(inputs["draft"][0]["text"]))}
@@ -455,6 +490,28 @@ mount/<name>/
 run. `state/` and everything else the node wrote survive, which is what lets a
 node be stateful.
 
+### Giving a node code and data to run
+
+A node's workspace starts empty. When a node needs files prepared in advance —
+a script it runs, a dataset it reads, a template it fills in — put them in
+`~/.semagentic/workflow/<node name>/`. Saving a graph creates that folder for
+every node in it, so it is already there waiting.
+
+The node sees the folder as `/src`, and it is read-only: the node can read and
+run what is there, and cannot change it. Anything it needs to write goes in its
+own workspace. One folder serves every run of the node, which is why nothing is
+copied and why the node may not write it — two conversations can be running the
+same node at once.
+
+An empty folder is not given to the node at all, so a node with no files has no
+`/src`, and nothing in its prompt mentions one. Put a file in and it appears the
+next time that node starts; a file dropped in while a node is mid-conversation
+appears when it next starts, not immediately.
+
+`/src` is keyed on the node's name, so renaming a node moves its folder along
+with it. Removing a node leaves the folder alone and tells you where it is —
+those are your files, not the system's.
+
 An agent node produces output with `Emit(port, content)`. Anything else left in
 `outbox/<port>/` — a file written by `Write`, or by a shell command — is
 collected as output too, so a node's real result does not depend on which tool
@@ -481,6 +538,33 @@ workspace: `Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`.
 Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
+
+`allowed_tools` and `disallowed_tools` in a node's config narrow that list for
+one node, and narrowing it matters: a node handed tools its job has no use for
+can wander into them. A node that only talks to other nodes wants
+`allowed_tools: []`.
+
+The grant is enforced, not just advertised. A model can name a tool it was never
+offered, so a call to one it does not have comes back as a tool error saying
+which tools it does have. That fails the call, not the turn and not the
+conversation — the node can carry on and still answer.
+
+Leaving `allowed_tools` unset gives a node every tool. `[]` gives it none.
+
+`Emit` is a name on the list like any other. A node that has to answer needs
+`Emit` written into its `allowed_tools`, and a list that leaves it out describes
+a node that runs, ends its turn and delivers nothing — every firing, with no
+error anywhere. `graph check` reports that before you run it:
+
+```text
+task 'operator': 'allowed_tools' does not include 'Emit', so it cannot produce
+anything on triage, output. Add 'Emit', or remove 'allowed_tools' to give it
+every tool
+```
+
+The editor does not put `Emit` in the tool picker, because answering is not one
+of the choices an author makes — but it does write `Emit` into the list it
+saves, so the file still says exactly what the node may call.
 
 `WebSearch` takes `engine=auto` by default and falls back across Tavily, Brave,
 SerpAPI, and keyless DuckDuckGo HTML, using whichever keys are in the keychain.
@@ -588,11 +672,8 @@ and is started with the server rather than with each client, so a second session
 against a running supervisor is not asked again. Restarting the supervisor locks
 it again, because that is a new gateway with a store it has not opened.
 
-The log follows the same lifetime: `logs/log.jsonl` is emptied when the server
-starts and then holds every session it serves, rather than being emptied by each
-client in turn. It has no rotation, so a server left running for a long time
-keeps growing. A CLI run, which
-is one session in one process, still starts a fresh log each time.
+Each workflow conversation has its own audit log. It is retained after the
+conversation ends, even when its execution directory is removed.
 
 #### Tasks
 
@@ -601,20 +682,19 @@ its own prompt, its own model, its own workspace. **Add task** makes one and
 puts the cursor in its title with the placeholder selected, so the next thing
 you type is what the task is called. Beside the title is the node name — the
 task's name in lowercase with dashes — and that name is the node's identity: it
-names the task's entry in `workflow.yaml`, its workspace folder under
-`mount/`, and both ends of every edge.
+names the task's entry in `workflow.yaml`, its workspace folder under the
+execution's `mount/`, and both ends of every edge.
 
 It follows the task's name, before and after the first save: renaming a task to
 **Chat** makes it the node `chat`, and once the task has been saved the rename
-moves its entry in `workflow.yaml` and its `mount/` folder with it, so the state
-the task kept from its last run is still its own. Tasks that depend on a renamed
-one are rewired as it is renamed.
+moves its entry in `workflow.yaml` and its current execution's `mount/` folder
+with it, so the state the task kept from its last run is still its own. Tasks
+that depend on a renamed one are rewired as it is renamed.
 
 A rename is refused, with the old name left in place, if another task is already
-called that, or if a folder under `mount/` is. Deleting a task leaves its
-workspace behind on purpose, so that second case is usually the leftovers of a
-task you deleted — delete or move `~/.semagentic/mount/<name>/` yourself and the
-rename goes through.
+called that, or if a folder under an execution's `mount/` is. Deleting a task
+leaves its workspace behind on purpose, so that second case is usually the
+leftovers of a task you deleted.
 
 Each task has these tabs:
 
@@ -757,12 +837,13 @@ device and changes with it while the page is open, or `Light` or `Dark`
 outright — and the **Local model URL** that seeds the address box for the next
 task you give one to. It also shows the folder this supervisor keeps its files
 in — the graph, every task's spec and prompt, and the per-task workspaces under
-it — and holds **Reset workspace**.
+it — and holds **Manage secrets** and **Reset workspace**.
 
-Under those rows is the **Danger Zone**, and its one entry is **Reset
-workspace**: it deletes everything under the folder named above it — the graph,
-every task's spec and prompt, what each task wrote in its workspace, the log,
-and this install's settings and the model ids it remembered. The folder itself
+Under those rows is the **Danger Zone**. **Manage secrets** is the dialog
+described under [API keys](#api-keys) above. **Reset workspace** deletes
+everything under the folder named above it — the graph, every task's spec and
+prompt, what each task wrote in its workspace, the log, and this install's
+settings and the model ids it remembered. The folder itself
 stays, empty, which is the state a machine that has never run this is in. There
 is no going back and nothing is backed up first, so it opens a dialog that
 wants you to type `yes` — the button in it does nothing until you have — and it
@@ -952,11 +1033,13 @@ reasoning parsers set.
 
 ## Permissions and the workspace
 
-Each node works in a folder of its own, `~/.semagentic/mount/<name>`,
-created the first time that node runs. File tools are confined to it, and paths
-that resolve outside it are rejected. Under the `container` backend it is the one
-host folder mounted into the sandbox, at `/workspace`; the node is told nothing
-about where it sits on your disk.
+Each node works in a folder of its own,
+`~/.semagentic/runs/<instance-id>/mount/<name>`, created when that execution
+first runs. File tools are confined to it, and paths that resolve outside it are
+rejected. Under the `container` backend it is mounted into the sandbox at `/workspace`;
+the node is told nothing about where it sits on your disk. The only other host
+folder a node can reach is its own `workflow/<name>/`, at `/src` and read-only —
+see [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
 
 The directory you started the supervisor from is not a node's workspace, and
 there is no way to make it one — nor does it configure anything. Give a node a file by
@@ -1010,7 +1093,7 @@ API keys are never read from these files.
 | `max_history_messages` | `80` | Messages kept before compaction. |
 | `max_history_chars` | `120000` | Characters kept before compaction. |
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
-| `allowed_tools` | unset | If set, only these tool names are offered to the model. |
+| `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
 | `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
 
@@ -1039,12 +1122,14 @@ default below.
 | Key | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
 | `global_system_prompt` | any text | empty | Instructions prepended to every agent task's prompt, on every workflow this install runs. It belongs to the install rather than to a workflow, so a workflow you open from somewhere else cannot bring its own in or replace yours. |
-| `log_path` | a directory | `~/.semagentic/logs` | The directory the log file is written in. It is created if it does not exist. |
-| `log_file` | a file name | `log.jsonl` | The name of that file. A name, not a path: any directory in it is discarded, since where the log goes is `log_path`'s business. |
+| `log_path` | a path relative to the install root or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 | `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Run history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+| `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
+| `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory under `runs/<instance-id>/`. The browser transcript and root-owned audit log are retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
+| `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
 
 ### Where the install lives
 
@@ -1101,33 +1186,34 @@ process reads them from the keychain.
 
 ## Logs
 
-One JSONL file, written only by the supervisor, at `~/.semagentic/logs/log.jsonl`.
-It sits with everything else the install keeps rather than in whatever directory
-the supervisor was started from — under a service manager that could be
-anywhere. The `log_path` system setting moves the directory and `log_file`
-renames the file.
-
-It is emptied when the process that writes it starts, so it covers one
-supervisor run — every client it served, in order,
-rather than only the last one. That file has no rotation and grows for as long
-as the server runs.
+Root writes one audit log per workflow conversation at
+`~/.semagentic/logs/<instance-id>_log.jsonl`. It routes the child supervisor's
+stream and the root-side gateway and child-supervisor frames for that workflow
+to the same file, so the complete execution trace is together. `log_path: logs/`
+is relative to the install directory. Set an absolute `log_path`, such
+as `~/semagentic/logs/`, to place audit logs elsewhere. The execution directory
+is removed when its conversation ends; its audit log remains. Set
+`retain_conversation: true` to keep the execution directory too.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are
 replaced with `<redacted>`, so a log handed to someone else carries no credential.
 
+Entries written by the gateway carry a `tag` field naming the conversation they
+belong to — the same `<instance-id>` the file is named after. The gateway serves
+every conversation at once, and the tag is how its entries reach the right log.
+
 To read a log as a spreadsheet, where messages are grouped by session and then
 by `rid`, and request/response pairs fold into one row with their latency:
 
 ```bash
-python tools/log_to_csv.py logs/log.jsonl -o session.csv
+python tools/log_to_csv.py logs/<instance-id>_log.jsonl -o session.csv
 ```
 
-The `session` column matters when the log is a server's: a `rid` is only unique
-within one client's conversation, and every client starts counting from 1, so a
-log holding several sessions holds several rid 1s. The tool cuts the log into
-sessions before grouping, which is what keeps them in the order they ran and
-keeps one session's message from being folded together with the next one's
+The `session` column keeps a session's entries grouped when an audit log
+contains multiple node sessions. The tool cuts the log into sessions before
+grouping, which preserves their order and prevents one session's message from
+being folded together with the next one's
 identical frame.
 
 Each hop is recorded twice — once by the process that sent the message and once

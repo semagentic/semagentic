@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from semagentic import conversation_log  # noqa: E402
 from semagentic.gateway import worker as worker_mod  # noqa: E402
 from semagentic.runtime.errors import (  # noqa: E402
     FatalError,
@@ -278,6 +279,45 @@ def test_the_tool_channel_stays_alive_after_a_secret_store_fatal():
         link.close()
 
 
+def test_a_tool_raising_something_unexpected_does_not_end_the_session():
+    """A defect in one tool fails one call, not the conversation.
+
+    What reaches a tool is in part what a model chose to send, so an exception a
+    tool did not describe has to come back as an error the turn can carry on
+    from. Made fatal, any such bug lets a malformed tool argument end a
+    conversation — which is how a `WebFetch` on a URL holding a non-ASCII
+    character used to take a whole run down with it.
+    """
+    class BrokenTool:
+        name = "WebSearch"
+
+        def call_multimodal(self, _input):
+            raise RuntimeError("something this tool never described")
+
+    registry = ToolRegistry()
+    registry.register(BrokenTool())
+
+    sessions = worker_mod._Sessions()
+    sessions.register("s1", "t1")
+    channel = worker_mod.ToolChannel(registry, sessions)
+    channel.start()
+
+    link = SocketGatewayLink(channel.host, channel.port, "s1", "t1")
+    try:
+        with pytest.raises(GatewayClientError) as excinfo:
+            link.invoke(1, "WebSearch", {})
+        # GatewayClientError rather than FatalError is the claim: the two are
+        # separate types, so this raises only if the frame came back non-fatal.
+        assert "RuntimeError" in str(excinfo.value), "the repr is what names the defect"
+
+        # The session is still good for the next call, which is the whole point.
+        with pytest.raises(GatewayClientError) as excinfo:
+            link.invoke(2, "DoesNotExist", {})
+        assert "unknown tool" in str(excinfo.value)
+    finally:
+        link.close()
+
+
 def test_the_gateway_labels_each_hop_by_the_channel_it_arrived_on(monkeypatch, tmp_path):
     """What replaces the sender name the frames used to carry.
 
@@ -375,6 +415,98 @@ def test_a_rejected_passphrase_is_answered_not_fatal(monkeypatch):
     assert second["ok"] is True and second["result"] == "pong"
 
 
+def test_the_gateway_reports_its_fields_and_whether_it_takes_a_passphrase(monkeypatch):
+    """The "Manage secrets" dialog asks this before it draws anything."""
+    monkeypatch.setattr(worker_mod, "known_secret_env_names", lambda: ["ANTHROPIC_API_KEY"])
+    monkeypatch.setattr(worker_mod, "secret_store_takes_passphrase", lambda: True)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secrets_status"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True}
+
+
+def test_the_gateway_reads_back_every_known_secrets_value(monkeypatch):
+    """Read only once the dialog has unlocked the store, or it takes none."""
+    monkeypatch.setattr(worker_mod, "get_secrets", lambda: {"ANTHROPIC_API_KEY": "sk-1"})
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "get_secrets"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"values": {"ANTHROPIC_API_KEY": "sk-1"}}
+
+
+def test_the_gateway_writes_a_full_set_of_secrets_from_the_control_channel(monkeypatch):
+    """The dialog's OK button, forwarded whole: values and passphrase together."""
+    seen = []
+    monkeypatch.setattr(
+        worker_mod,
+        "set_secrets",
+        lambda values, passphrase: seen.append((values, passphrase)) or True,
+    )
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(
+        json.dumps(
+            {
+                "rid": 1,
+                "method": "set_secrets",
+                "values": {"ANTHROPIC_API_KEY": "sk-1"},
+                "passphrase": "open sesame",
+            }
+        )
+        + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"secrets_stored": True}
+    assert seen == [({"ANTHROPIC_API_KEY": "sk-1"}, "open sesame")]
+
+
+def test_a_failed_set_secrets_is_answered_not_fatal(monkeypatch):
+    """A wrong passphrase must leave every secret untouched and the gateway serving."""
+    def refuse(values, passphrase):
+        raise SecretStoreError("the keychain did not open with that passphrase")
+
+    monkeypatch.setattr(worker_mod, "set_secrets", refuse)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(
+        json.dumps({"rid": 1, "method": "set_secrets", "values": {}, "passphrase": "wrong"}) + "\n"
+        + json.dumps({"rid": 2, "method": "ping"}) + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    first, second = [json.loads(line) for line in fake_out.getvalue().splitlines()]
+    assert first["ok"] is False
+    assert "did not open with that passphrase" in first["error"]
+    assert second["ok"] is True and second["result"] == "pong"
+
+
 def test_the_tool_channel_will_not_unlock_the_keychain():
     """A sandbox must not be able to submit passphrases to the gateway.
 
@@ -416,3 +548,94 @@ def test_the_tool_channel_will_not_register_a_session():
     assert resp["ok"] is False
     assert "not served on the tool channel" in resp["error"]
     assert sessions.live() == 0
+
+
+def test_the_tool_channel_tags_entries_from_the_session_not_the_frame(monkeypatch):
+    """Which conversation's log a sandbox's traffic can reach.
+
+    One gateway serves every conversation, and root files the entries it
+    streams by the tag on them. Taking that tag from the frame would let a
+    sandbox write into another conversation's log by naming it; the session it
+    presents was registered over the pipe, which only the supervisor writes.
+    """
+    tagged = []
+    monkeypatch.setattr(
+        worker_mod,
+        "log_message",
+        lambda _s, _r, _m, _status, tag="": tagged.append(tag),
+    )
+
+    sessions = worker_mod._Sessions()
+    sessions.register("s1", "t1", "", "conv-a")
+    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
+    channel.start()
+
+    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
+        frame = {"rid": 1, "method": "describe", "session_id": "s1", "token": "t1",
+                 "log_tag": "conv-b"}
+        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+        reply = json.loads(conn.makefile("r", encoding="utf-8").readline())
+
+    assert reply["ok"] is True
+    assert tagged and set(tagged) == {"conv-a"}
+
+
+def test_an_unregistered_caller_tags_nothing(monkeypatch):
+    """No session, no conversation -- so the entry falls to root's own log.
+
+    The alternative is inventing a conversation for a frame that named none,
+    which would file an unauthenticated caller's traffic in somebody's log.
+    """
+    tagged = []
+    monkeypatch.setattr(
+        worker_mod,
+        "log_message",
+        lambda _s, _r, _m, _status, tag="": tagged.append(tag),
+    )
+
+    sessions = worker_mod._Sessions()
+    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
+    channel.start()
+
+    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
+        frame = {"rid": 1, "method": "describe", "session_id": "nope", "token": "nope",
+                 "log_tag": "conv-a"}
+        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+        reply = json.loads(conn.makefile("r", encoding="utf-8").readline())
+
+    assert reply["ok"] is False
+    assert tagged and set(tagged) == {""}
+
+
+def test_a_conversations_gateway_traffic_lands_in_its_own_audit_log(monkeypatch, tmp_path):
+    """The whole route, with the real worker in its own process.
+
+    Root names the conversation it is serving, the frame carries that name to
+    the worker, the worker stamps it on what it streams back, and the drain --
+    which runs on a thread with no caller above it -- files the result. The rid
+    is deliberately the same one root's own log would use: nothing here routes
+    on it.
+    """
+    log_into(monkeypatch, str(tmp_path), name="root_log.jsonl")
+    conversation = tmp_path / "conv-a_log.jsonl"
+    conversation_log.register("conv-a", conversation)
+
+    gw = RunningGateway(register=False)
+    try:
+        with conversation_log.serving("conv-a"):
+            gw.process.set_log_writer(conversation_log.write_conversation_entry)
+            gw.process.register_session(gw.session_id, gw.token, rid=1)
+            gw.link.describe(rid=1)
+    finally:
+        gw.close(rid=1)
+        conversation_log.forget("conv-a")
+
+    entries = [json.loads(line) for line in conversation.read_text(encoding="utf-8").splitlines()]
+    hops = {(e["from"], e["to"], e["status"]) for e in entries}
+
+    # Written by root on the calling thread...
+    assert ("super", "gate", "send") in hops
+    # ...and by the worker, reaching root over the shared stderr pipe.
+    assert ("gate", "agent", "send") in hops
+    assert ("agent", "gate", "receive") in hops
+    assert all(e["tag"] == "conv-a" for e in entries)

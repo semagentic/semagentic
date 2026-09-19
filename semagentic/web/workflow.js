@@ -126,8 +126,12 @@ const URL_ASK_NONE = "a URL, if this model is served here";
 
 /** The tools a task may be held to, as the runtime and the gateway name them.
  *
- * These are `allowed_tools` in `AgentConfig`: an empty list is every tool the
- * runtime has, and naming any is what narrows a task to those. Each colour is a
+ * These are `allowed_tools` in `AgentConfig`: a task may call exactly the tools
+ * named here and nothing else, so naming none holds it to none. `Emit` is not in
+ * this table and is not offered by the picker, because a task that can be spoken
+ * to is a task that has to answer — but it is not special-cased in the runtime
+ * either, so `toConfig` writes it into the saved list and what runs is what the
+ * file says. Each colour is a
  * pair — a deep end and a pale end of one hue — written here as the dark theme
  * uses them: pale text on the deep colour. The light theme is the same two
  * values the other way round, which is what `toolSwatch` does.
@@ -139,9 +143,14 @@ const URL_ASK_NONE = "a URL, if this model is served here";
  * Hue alone would not do it at these steps, so tone carries half the work: the
  * deep ends alternate between the bottom of the ramp and a lighter, less
  * saturated shade of the same hue, and the pale ends alternate the other way.
- * That is also what keeps the light theme from being eleven near-black labels
- * on eleven near-white tags. Every pair holds at least 5:1 either way round.
+ * That is also what keeps the light theme from being ten near-black labels
+ * on ten near-white tags. Every pair holds at least 5:1 either way round.
  */
+// Written into every saved `allowed_tools` by `toConfig`, and never shown in the
+// picker. The runtime treats the list literally, so a task left out of this one
+// would run, end its turn and deliver nothing.
+const EMIT_TOOL = "Emit";
+
 const TOOLS = {
   Bash:      { icon: "terminal-2",    bg: "#3c3489", fg: "#eeedfe" },
   Read:      { icon: "file-search",   bg: "#633806", fg: "#faeeda" },
@@ -151,7 +160,6 @@ const TOOLS = {
   Glob:      { icon: "file-search",   bg: "#735d21", fg: "#f9eccb" },
   Grep:      { icon: "search",        bg: "#58692b", fg: "#eef3df" },
   TodoWrite: { icon: "align-left",    bg: "#72243e", fg: "#fbeaf0" },
-  Emit:      { icon: "plug",          bg: "#085041", fg: "#e1f5ee" },
   WebSearch: { icon: "world-search",  bg: "#0c447c", fg: "#e6f1fb" },
   WebFetch:  { icon: "plug",          bg: "#246b7b", fg: "#d8f0f5" },
 };
@@ -597,9 +605,12 @@ function nodeSpec(task) {
   // here; saving with the switch off replaces it with zero, as it should.
   if (!task.agent.thinking) config.thinking_budget = 0;
   else if (task.agent.thinkingBudget > 0) config.thinking_budget = task.agent.thinkingBudget;
-  // An empty list is every tool the runtime has, which is what a node with no
-  // `allowed_tools` already gets — so it is left unset rather than sent empty.
-  if (task.agent.tools.length) config.allowed_tools = task.agent.tools.slice();
+  // `Emit` is written in rather than left to the runtime to add, so the saved
+  // list is the whole truth about what this task may call. It is not in the
+  // picker, so an empty picker means this task can answer and do nothing else —
+  // which is a thing an author means, and is why the list is always sent: left
+  // out, it would save as unset, which is every tool there is.
+  config.allowed_tools = [EMIT_TOOL, ...task.agent.tools];
 
   return {
     kind: "agent",
@@ -668,7 +679,16 @@ function taskFromNode(node) {
       thinkingBudget: config.thinking_budget,
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
-      tools: (config.allowed_tools || []).slice(),
+      // `Emit` drops out here because it is not in TOOLS: the picker shows what
+      // an author chooses, and answering is not a choice. An absent
+      // `allowed_tools` is every tool there is, and an empty one is none, so the
+      // two must not both load as an empty picker — saving would then quietly
+      // strip every tool from a workflow authored before this field was written.
+      // An absent one is filled in with what the task actually has today, which
+      // puts the real grant in front of the author to prune.
+      tools: config.allowed_tools
+        ? config.allowed_tools.filter((name) => name in TOOLS)
+        : Object.keys(TOOLS),
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
     },
@@ -1312,7 +1332,7 @@ function renderAgentTab(task) {
 
     '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
     '<div class="tool-list" id="toolList">' + toolTags +
-    (task.agent.tools.length ? "" : '<span class="empty">every tool the runtime has</span>') +
+    (task.agent.tools.length ? "" : '<span class="empty">every tool the agent can use</span>') +
     '<button class="add-dep-btn" id="addToolBtn" title="Hold this task to named tools">+</button></div></div>';
 
   const modelBtn = document.getElementById("modelBtn");
@@ -2182,10 +2202,7 @@ function renderSystemSettingsPanel(panel) {
     '<div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Log path</span>" +
     '<span class="settings-val"><input class="settings-input mono" id="sysLogPath" spellcheck="false" ' +
-    'placeholder="location of the log file" value="' + esc(settings.log_path || "") + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Log file name</span>" +
-    '<span class="settings-val"><input class="settings-input mono" id="sysLogFile" spellcheck="false" ' +
-    'placeholder="log.jsonl" value="' + esc(settings.log_file || "") + '"></span></div>' +
+    'placeholder="logs/" value="' + esc(settings.log_path || "") + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Autosave interval</span>" +
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
@@ -2194,18 +2211,25 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
     '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
+    '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
+    (settings.retain_conversation ? " checked" : "") + "></span></div>" +
     "</div>" +
 
-    // Everything that cannot be undone, in one place and named as such. There
-    // is one entry so far; the section exists because a control that empties
-    // the install must not sit in the same card as the one that renames the
-    // workflow.
+    // Everything that cannot be undone, in one place and named as such.
     '<div class="danger-hdr">' + icon("alert-triangle") + " Danger Zone</div>" +
     '<div class="panel-card danger-card">' +
     '<div class="danger-row"><div class="danger-what">' +
+    '<div class="danger-title">Manage secrets</div>' +
+    '<div class="danger-note">Store secrets such as API keys and tokens in the OS keychain. ' +
+    "Secrets are never stored in the server and a passphrase is required to access and updated them securely." +
+    "</div></div>" +
+    '<button class="danger-btn" id="sysSecretsBtn" type="button">Manage secrets</button>' +
+    "</div>" +
+    '<div class="danger-row"><div class="danger-what">' +
     '<div class="danger-title">Reset workspace</div>' +
     '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
-    "the install folder</span> — the graph, every task's spec and prompt, what each task " +
+    "the install folder</span> — the workflow, every task's spec and prompt, what each task " +
     "wrote in its workspace, the log, and this install's settings. There is no going back." +
     "</div></div>" +
     '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
@@ -2239,9 +2263,9 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysHistoryPolicy", "history_policy", (f) => f.value);
   saveOnChange("sysProxyUrl", "egress_proxy_url", (f) => f.value.trim());
   saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
-  saveOnChange("sysLogFile", "log_file", (f) => f.value.trim());
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
   saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
+  saveOnChange("sysRetainRuns", "retain_conversation", (f) => f.checked);
 
   // The one fact only the supervisor holds: where this install keeps its files
   // — the graph, every node's spec and prompt, and the per-node workspaces
@@ -2253,6 +2277,7 @@ function renderSystemSettingsPanel(panel) {
   const home = installHome();
   if (home) document.getElementById("sysResetHome").textContent = home;
   document.getElementById("sysResetBtn").onclick = resetWorkspace;   // in app.js
+  document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js
 }
 
 /** What this page has run, including detailed workflow records. */

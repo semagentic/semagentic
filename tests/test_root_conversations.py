@@ -1,0 +1,340 @@
+"""Root creates an isolated child supervisor for every channel conversation."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from semagentic import conversation_log  # noqa: E402
+from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
+from semagentic.graph.workflow_config import write_workflow  # noqa: E402
+from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
+from semagentic.root.conversations import ConversationSupervisors  # noqa: E402
+from semagentic.supervisor.workspace import authored_graph_file  # noqa: E402
+
+
+class FakeProcess:
+    instances = []
+
+    def __init__(self, execution_root, *, audit_log_path, log_path, service, on_event):
+        self.execution_root = Path(execution_root)
+        self.audit_log_path = Path(audit_log_path)
+        self.log_path = log_path
+        self.service = service
+        self.on_event = on_event
+        self.requests = []
+        self.started = False
+        self.closed = False
+        FakeProcess.instances.append(self)
+
+    def start(self):
+        self.started = True
+
+    def is_running(self):
+        return self.started and not self.closed
+
+    def run_graph(self, request):
+        self.requests.append(request)
+        return True
+
+    def close(self):
+        self.closed = True
+
+
+class FakeRelay:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, message):
+        self.sent.append(message)
+
+
+def _message(conversation, text="hello"):
+    return InboundMessage("telegram", conversation, "sender", "mid-" + conversation, text, "@tenant", "reply")
+
+
+def test_root_isolates_conversations_in_separate_execution_roots():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    relay = FakeRelay()
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=relay, process_factory=FakeProcess)
+
+    root.submit(_message("one", "first"), "operator:input")
+    root.submit(_message("two", "second"), "operator:input")
+    root.submit(_message("one", "again"), "operator:input")
+
+    assert len(FakeProcess.instances) == 2
+    first, second = FakeProcess.instances
+    assert first.execution_root != second.execution_root
+    assert len(first.execution_root.name) == 12
+    assert (first.execution_root / "workflow.yaml").read_text(encoding="utf-8") == authored_graph_file().read_text(encoding="utf-8")
+    assert (second.execution_root / "workflow.yaml").is_file()
+    assert [request["params"]["inputs"] for request in first.requests] == [{"operator:input": ["first"]}]
+    assert [request["params"]["inputs"] for request in second.requests] == [{"operator:input": ["second"]}]
+    # What keeps the two apart is the execution root and the audit log named
+    # after it, not a pass id. Each child numbers its own passes from 1, so both
+    # conversations use the same ones and neither can see the other's.
+    assert first.audit_log_path != second.audit_log_path
+    assert all("rid" not in request for request in first.requests + second.requests)
+
+
+def test_root_routes_child_output_only_to_its_conversation():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    relay = FakeRelay()
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=relay, process_factory=FakeProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": -1, "type": "event", "event": {"type": "output", "output": {"text": "answer"}},
+    }})
+
+    assert relay.sent == [OutboundMessage("telegram", "one", "answer", reply_to="reply")]
+
+
+def test_root_serializes_messages_for_one_conversation():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+    root.submit(_message("one", "first"), "operator:input")
+    root.submit(_message("one", "second"), "operator:input")
+    child = FakeProcess.instances[0]
+
+    assert [request["params"]["inputs"] for request in child.requests] == [{"operator:input": ["first"]}]
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": -1, "type": "event", "event": {"type": "pass_complete"},
+    }})
+
+    assert [request["params"]["inputs"] for request in child.requests] == [
+        {"operator:input": ["first"]}, {"operator:input": ["second"]},
+    ]
+    # Root sends no rid at all: the child mints one per pass, because a pass id
+    # only has to be unique within the one conversation's log it appears in.
+    assert all("rid" not in request for request in child.requests)
+
+
+def test_root_forwards_one_child_pass_to_its_browser_callbacks():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    events = []
+    completed = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+    root.submit(
+        _message("operator", "hello"),
+        "operator:input",
+        on_event=events.append,
+        on_complete=completed.append,
+    )
+    child = FakeProcess.instances[0]
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": -1, "type": "event", "event": {"type": "agent_started", "node": "operator"},
+    }})
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": -1, "type": "event", "event": {"type": "pass_complete", "result": {"status": "ok"}},
+    }})
+
+    assert [event["type"] for event in events] == ["agent_started", "pass_complete"]
+    assert completed == [{"status": "ok"}]
+
+
+def test_root_does_not_forward_the_childs_duplicate_browser_prompt():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    events = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+    root.submit(_message("operator", "hello"), "operator:input", on_event=events.append)
+    FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
+        "rid": -1, "type": "event", "event": {"type": "workflow_prompt", "text": "hello"},
+    }})
+
+    assert events == []
+
+
+def test_ending_a_conversation_removes_its_run_and_keeps_its_audit_log():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+    (child.execution_root / "mount" / "operator").mkdir(parents=True)
+    child.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+    child.audit_log_path.write_text("audit\n", encoding="utf-8")
+
+    root.end("telegram", "one")
+    # The teardown runs behind the caller now, so an assertion about the run
+    # being gone has to wait for it the way shutdown does.
+    root.wait_for_ended()
+
+    assert child.closed is True
+    assert not child.execution_root.exists()
+    assert child.audit_log_path.read_text(encoding="utf-8") == "audit\n"
+
+
+def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
+    from semagentic import system_settings as settings_mod
+
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    monkeypatch.setattr(
+        settings_mod,
+        "_settings",
+        settings_mod.SystemSettings(retain_conversation=True),
+    )
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+
+    root.end("telegram", "one")
+    root.wait_for_ended()
+
+    assert child.closed is True
+    assert child.execution_root.is_dir()
+
+
+def test_root_files_gateway_entries_under_the_conversation_that_tagged_them(tmp_path):
+    """The routing that replaces a globally unique rid.
+
+    One gateway serves every conversation, so its entries arrive at root with
+    only the tag the worker stamped to say whose they are. Both conversations
+    here use the same rid on purpose: a rid identifies a pass inside its own
+    conversation, and two running at once legitimately share one.
+    """
+    first, second = tmp_path / "aaa_log.jsonl", tmp_path / "bbb_log.jsonl"
+    conversation_log.register("aaa", first)
+    conversation_log.register("bbb", second)
+    try:
+        for tag in ("aaa", "bbb"):
+            conversation_log.write_conversation_entry({
+                "time": "2026-01-01T00:00:00.000000",
+                "status": "send",
+                "from": "gate",
+                "to": "agent",
+                "tag": tag,
+                "message": {"rid": 1, "method": "invoke"},
+            })
+    finally:
+        conversation_log.forget("aaa")
+        conversation_log.forget("bbb")
+
+    assert '"tag": "aaa"' in first.read_text(encoding="utf-8")
+    assert '"tag": "bbb"' in second.read_text(encoding="utf-8")
+    assert len(second.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_root_keeps_an_entry_it_cannot_place_rather_than_dropping_it(monkeypatch):
+    """An entry with no live conversation goes to root's own log.
+
+    It arrives untagged when root called the gateway on its own behalf, and
+    tagged-but-unknown when the drain is still finishing after a conversation
+    ended. Late in root's log is recoverable; silently discarded is not.
+    """
+    kept = []
+    monkeypatch.setattr(conversation_log, "write_entry", kept.append)
+
+    conversation_log.write_conversation_entry({
+        "time": "2026-01-01T00:00:00.000000",
+        "status": "send", "from": "super", "to": "gate",
+        "message": {"method": "shutdown"},
+    })
+    conversation_log.write_conversation_entry({
+        "time": "2026-01-01T00:00:01.000000",
+        "status": "send", "from": "gate", "to": "agent",
+        "tag": "ended-already",
+        "message": {"rid": 1},
+    })
+
+    assert len(kept) == 2
+
+
+def test_the_conversation_a_thread_serves_is_its_own(tmp_path):
+    """Root serves each child on its own reader thread, several at once.
+
+    A plain global would have one child's call overwrite the tag another is
+    logging under, which is the whole reason this is a ContextVar.
+    """
+    seen = {}
+
+    def record(name):
+        with conversation_log.serving(name):
+            barrier.wait(timeout=5)
+            seen[name] = conversation_log.current_tag()
+
+    barrier = threading.Barrier(2)
+    threads = [threading.Thread(target=record, args=(n,)) for n in ("aaa", "bbb")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert seen == {"aaa": "aaa", "bbb": "bbb"}
+    assert conversation_log.current_tag() == ""
+
+
+def test_ending_a_conversation_does_not_wait_for_the_child_to_stop():
+    """What the browser's "End this chat" is allowed to block on.
+
+    Stopping a child supervisor means stopping its container, which takes far
+    longer than a click should hold the UI for. Only the registry entry has to
+    go synchronously -- once it has, nothing can route to the conversation and
+    the next message starts a fresh child, whatever the old one is still doing.
+    """
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    release = threading.Event()
+
+    class SlowProcess(FakeProcess):
+        def close(self):
+            release.wait(timeout=5)
+            super().close()
+
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=SlowProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+
+    root.end("telegram", "one")
+
+    # Returned with the teardown still in hand, so it never waited for it.
+    assert child.closed is False
+    assert child.execution_root.is_dir()
+
+    # And the conversation is already unreachable: this starts a second child
+    # rather than queueing behind the one being stopped.
+    root.submit(_message("one"), "operator:input")
+    assert len(FakeProcess.instances) == 2
+    assert FakeProcess.instances[1] is not child
+
+    release.set()
+    root.wait_for_ended()
+    assert child.closed is True
+    assert not child.execution_root.exists()
+
+
+def test_closing_the_registry_waits_for_the_teardowns_it_started():
+    """Shutdown is the one caller that does have to wait.
+
+    The conversations are being stopped because the process is going, so
+    returning before their children have stopped would leave them orphaned.
+    """
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+
+    class SlowProcess(FakeProcess):
+        def close(self):
+            time.sleep(0.05)
+            super().close()
+
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=SlowProcess)
+    root.submit(_message("one"), "operator:input")
+    root.submit(_message("two"), "operator:input")
+
+    root.close()
+
+    assert [child.closed for child in FakeProcess.instances] == [True, True]

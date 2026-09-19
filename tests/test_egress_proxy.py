@@ -112,6 +112,12 @@ def test_gateway_and_sandbox_reach_a_managed_proxy_at_their_own_addresses():
     assert proxy.gateway_proxy_url("sid", "token") == "http://sid:token@127.0.0.1:3128"
 
 
+def test_proxy_urls_escape_session_ids_used_for_relay_channels():
+    proxy = EgressProxy(url="")
+
+    assert proxy.gateway_proxy_url("relay/telegram", "tok") == "http://relay%2Ftelegram:tok@127.0.0.1:3128"
+
+
 def test_the_managed_proxy_does_not_require_raw_socket_access():
     """The proxy runs with dropped capabilities, including the ones ICMP needs."""
     template = Path(__file__).resolve().parent.parent / "semagentic" / "proxy" / "squid.conf.in"
@@ -180,6 +186,35 @@ def test_the_acl_answers_from_the_registered_allowlist(sessions):
     assert session_acl.answer("sid api.example.com", reader) == "OK"
     assert session_acl.answer("sid en.wikipedia.org", reader) == "OK"
     assert session_acl.answer("sid evil.example", reader) == "ERR"
+
+
+def test_a_session_allowlist_overrides_the_install_allowlist(sessions):
+    reader, write = sessions
+    write({
+        "allow": ["api.example.com"],
+        "sessions": {"relay/telegram": {"token": "tok", "allow": ["api.telegram.org"]}},
+    })
+
+    assert session_acl.answer("relay/telegram api.telegram.org", reader) == "OK"
+    assert session_acl.answer("relay/telegram api.example.com", reader) == "ERR"
+
+
+def test_a_proxy_session_can_name_a_channel_and_own_allowlist(tmp_path):
+    proxy = EgressProxy(url="")
+
+    proxy.register_session(
+        "relay/telegram",
+        "tok",
+        channel="telegram",
+        allowlist=["api.telegram.org"],
+    )
+
+    session = json.loads(sessions_path().read_text(encoding="utf-8"))["sessions"]["relay/telegram"]
+    assert session == {
+        "token": "tok",
+        "channel": "telegram",
+        "allow": ["api.telegram.org"],
+    }
 
 
 def test_a_session_not_in_the_file_may_reach_nothing(sessions):

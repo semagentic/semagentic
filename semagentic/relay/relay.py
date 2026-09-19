@@ -1,0 +1,155 @@
+"""Relay core: plugin contract and process-local lifecycle."""
+
+from __future__ import annotations
+
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Callable, Mapping, Optional
+
+from ..runtime.errors import EigenError, ReportedError
+from ..secrets import get_secret, secret_name_from_env
+from .channel_http import ChannelHttp, HttpResponse
+from .message import InboundMessage, OutboundMessage
+from .spec import ChannelSpec, channel_key
+
+
+@dataclass(frozen=True)
+class ChannelStatus:
+    state: str
+    detail: str = ""
+
+
+@dataclass
+class ChannelContext:
+    spec: ChannelSpec
+    cursor: Optional[str]
+    credential: str
+    proxy_url: str
+    deliver: Callable[[InboundMessage], None]
+    checkpoint: Callable[[str], None]
+    http: Callable[..., HttpResponse]
+    stopping: threading.Event
+    log: Callable[[str], None]
+
+
+class ChannelPlugin(ABC):
+    """One chat service, owning its provider protocol."""
+
+    id: str
+
+    @abstractmethod
+    def start(self, ctx: ChannelContext) -> None:
+        pass
+
+    @abstractmethod
+    def stop(self) -> None:
+        pass
+
+    @abstractmethod
+    def send(self, message: OutboundMessage) -> None:
+        pass
+
+    @abstractmethod
+    def probe(self) -> ChannelStatus:
+        pass
+
+
+def context_http(proxy_url: str) -> Callable[..., HttpResponse]:
+    return ChannelHttp(proxy_url).request
+
+
+class Relay:
+    """Process-local owner of configured channel plugin instances."""
+
+    def __init__(self, registry, emit: Callable[[dict], None], log: Callable[[str], None]):
+        self.registry = registry
+        self.emit = emit
+        self.log = log
+        self._plugins: dict[str, ChannelPlugin] = {}
+        self._stopping: dict[str, threading.Event] = {}
+
+    def configure(
+        self,
+        specs: list[ChannelSpec],
+        *,
+        cursors: Optional[Mapping[str, str]] = None,
+        proxies: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        self.close()
+        cursors = cursors or {}
+        proxies = proxies or {}
+        for spec in specs:
+            key = spec.key
+            try:
+                credential = _channel_secret(spec.secret_key)
+                if not credential:
+                    raise ReportedError(f"missing channel secret {spec.secret_key}")
+                plugin = self.registry.create(spec.channel)
+                stopping = threading.Event()
+                ctx = ChannelContext(
+                    spec=spec,
+                    cursor=cursors.get(key),
+                    credential=credential,
+                    proxy_url=proxies.get(key, ""),
+                    deliver=self._deliver,
+                    checkpoint=lambda value, _spec=spec: self._checkpoint(_spec, value),
+                    http=context_http(proxies.get(key, "")),
+                    stopping=stopping,
+                    log=self.log,
+                )
+                plugin.start(ctx)
+                self._plugins[key] = plugin
+                self._stopping[key] = stopping
+                self._state(spec, "connected", "")
+            except EigenError as e:
+                if not e.recoverable:
+                    raise
+                self._state(spec, "failed", str(e))
+        self.emit({"type": "ready"})
+
+    def send(self, message: OutboundMessage) -> None:
+        key = channel_key(message.channel)
+        plugin = self._plugins.get(key)
+        if plugin is None:
+            self.emit({"type": "sent", "id": message.id, "ok": False, "error": "channel is not running"})
+            return
+        try:
+            plugin.send(message)
+            self.emit({"type": "sent", "id": message.id, "ok": True})
+        except EigenError as e:
+            if not e.recoverable:
+                raise
+            self.emit({"type": "sent", "id": message.id, "ok": False, "error": str(e)})
+
+    def close(self) -> None:
+        for event in self._stopping.values():
+            event.set()
+        for plugin in self._plugins.values():
+            plugin.stop()
+        self._plugins.clear()
+        self._stopping.clear()
+
+    def _deliver(self, message: InboundMessage) -> None:
+        self.emit(message.to_wire())
+
+    def _checkpoint(self, spec: ChannelSpec, value: str) -> None:
+        self.emit({
+            "type": "cursor",
+            "channel": spec.channel,
+            "value": str(value),
+        })
+
+    def _state(self, spec: ChannelSpec, state: str, detail: str) -> None:
+        event = {"type": "channel_state", "channel": spec.channel, "state": state}
+        if detail:
+            event["detail"] = detail
+        self.emit(event)
+
+
+def _channel_secret(credential: str) -> str:
+    try:
+        secret_name = secret_name_from_env(credential)
+    except KeyError:
+        secret_name = credential
+    return get_secret(secret_name) or ""

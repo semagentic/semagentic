@@ -1,0 +1,204 @@
+"""Telegram relay channel behavior, without a network."""
+
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest  # noqa: E402
+
+from semagentic.relay.channel_http import HttpResponse  # noqa: E402
+from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
+from semagentic.relay.plugins.telegram import (  # noqa: E402
+    MAX_MESSAGE_CHARS,
+    TELEGRAM_HOST,
+    TelegramChannel,
+    telegram_chunks,
+    telegram_message,
+)
+from semagentic.relay.protocol import decode_frame, encode_frame  # noqa: E402
+from semagentic.relay import relay as relay_mod  # noqa: E402
+from semagentic.relay.relay import ChannelContext, ChannelPlugin, ChannelStatus, Relay  # noqa: E402
+from semagentic.relay.spec import ChannelSpec  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.secrets import secret_name_from_env  # noqa: E402
+
+
+def test_relay_frames_round_trip_as_jsonl():
+    frame = {"type": "message", "channel": "telegram"}
+
+    encoded = encode_frame(frame)
+
+    assert encoded.endswith("\n")
+    assert decode_frame(encoded) == frame
+
+
+def test_relay_frame_decoder_rejects_non_objects():
+    with pytest.raises(EigenError):
+        decode_frame("[]")
+
+
+def test_channel_spec_uses_env_style_credential_name():
+    spec = ChannelSpec.from_dict({
+        "channel": "telegram",
+        "secret_key": "TELEGRAM_BOT_TOKEN",
+        "allow_from": [123],
+        "provider_hosts": [TELEGRAM_HOST],
+    })
+
+    assert spec.key == "telegram"
+    assert spec.secret_key == "TELEGRAM_BOT_TOKEN"
+    assert spec.allow_from == ("123",)
+    assert secret_name_from_env(spec.secret_key) == "telegram_bot_token"
+
+
+def test_telegram_update_decodes_to_internal_message():
+    message = telegram_message(
+        {
+            "update_id": 44,
+            "message": {
+                "message_id": 9,
+                "chat": {"id": -1001},
+                "from": {"id": 123, "username": "ada"},
+                "text": "hello",
+            },
+        },
+        "telegram",
+    )
+
+    assert message == InboundMessage(
+        channel="telegram",
+        conversation="-1001",
+        sender="123",
+        sender_label="@ada",
+        message_id="9",
+        reply_to="9",
+        text="hello",
+    )
+
+
+def test_telegram_update_ignores_unusable_payloads():
+    assert telegram_message({"message": {"text": "missing ids"}}) is None
+    assert telegram_message({"edited_message": {}}) is None
+
+
+def test_telegram_chunks_prefer_paragraph_boundaries():
+    text = "first paragraph\n\n" + "x" * MAX_MESSAGE_CHARS
+
+    chunks = list(telegram_chunks(text))
+
+    assert chunks[0] == "first paragraph"
+    assert "" not in chunks
+    assert all(len(chunk) <= MAX_MESSAGE_CHARS for chunk in chunks)
+
+
+def test_telegram_chunks_avoid_cutting_inside_fenced_code_when_possible():
+    text = "```\n" + "x" * (MAX_MESSAGE_CHARS - 10) + "\n```\n\nnext"
+
+    chunks = list(telegram_chunks(text))
+
+    assert chunks[0].endswith("```")
+    assert chunks[1] == "next"
+
+
+class FakeHttp:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        return HttpResponse(200, {}, '{"ok": true, "result": {}}')
+
+
+def _ctx(http) -> ChannelContext:
+    return ChannelContext(
+        spec=ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN"),
+        cursor=None,
+        credential="123:secret",
+        proxy_url="http://relay:token@127.0.0.1:3128",
+        deliver=lambda _message: None,
+        checkpoint=lambda _cursor: None,
+        http=http,
+        stopping=threading.Event(),
+        log=lambda _line: None,
+    )
+
+
+def test_telegram_send_calls_bot_api_without_logging_token():
+    http = FakeHttp()
+    channel = TelegramChannel()
+    channel._ctx = _ctx(http)
+
+    channel.send(OutboundMessage("telegram", "42", "hello", id="m1", reply_to="9"))
+
+    call = http.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"].startswith(f"https://{TELEGRAM_HOST}/bot123%3Asecret/sendMessage")
+    assert call["body"] == {"chat_id": "42", "text": "hello", "reply_to_message_id": 9}
+
+
+class RecordingPlugin(ChannelPlugin):
+    id = "recording"
+
+    def __init__(self):
+        self.ctx = None
+        self.sent = []
+        self.stopped = False
+
+    def start(self, ctx: ChannelContext) -> None:
+        self.ctx = ctx
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def send(self, message: OutboundMessage) -> None:
+        self.sent.append(message)
+
+    def probe(self) -> ChannelStatus:
+        return ChannelStatus("connected")
+
+
+class RecordingRegistry:
+    def __init__(self, plugin):
+        self.plugin = plugin
+
+    def create(self, _channel):
+        return self.plugin
+
+
+def test_relay_configure_reads_channel_secret_and_proxy(monkeypatch):
+    plugin = RecordingPlugin()
+    emitted = []
+    monkeypatch.setattr(relay_mod, "get_secret", lambda name: {"telegram_bot_token": "token"}.get(name, ""))
+    relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
+
+    relay.configure(
+        [ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")],
+        cursors={"recording": "12"},
+        proxies={"recording": "http://relay:proxy@127.0.0.1:3128"},
+    )
+
+    assert plugin.ctx is not None
+    assert plugin.ctx.credential == "token"
+    assert plugin.ctx.cursor == "12"
+    assert plugin.ctx.proxy_url == "http://relay:proxy@127.0.0.1:3128"
+    assert emitted == [
+        {"type": "channel_state", "channel": "recording", "state": "connected"},
+        {"type": "ready"},
+    ]
+
+
+def test_relay_send_delegates_to_configured_plugin(monkeypatch):
+    plugin = RecordingPlugin()
+    emitted = []
+    monkeypatch.setattr(relay_mod, "get_secret", lambda _name: "token")
+    relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
+    relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])
+
+    relay.send(OutboundMessage("recording", "42", "hello", id="out-1"))
+
+    assert plugin.sent == [OutboundMessage("recording", "42", "hello", id="out-1")]
+    assert emitted[-1] == {"type": "sent", "id": "out-1", "ok": True}

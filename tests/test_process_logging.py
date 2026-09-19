@@ -92,6 +92,18 @@ def test_process_logging_writes_required_fields(monkeypatch, tmp_path):
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}", entry["time"]) is not None
 
 
+def test_process_logging_preserves_actual_rids_when_set(monkeypatch, tmp_path):
+    logger = _reload_logger()
+    log_path = tmp_path / "log.jsonl"
+    log_into(monkeypatch, str(tmp_path))
+
+    payload = {"rid": -4, "method": "run_graph", "params": {"inputs": {"operator:input": ["hello"]}}}
+    logger.log_message("root", "super", payload, "send")
+
+    entry = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert entry["message"]["rid"] == -4
+
+
 def test_session_tokens_never_reach_the_log(monkeypatch, tmp_path):
     """A log that records session tokens is a credential store by accident.
 
@@ -234,6 +246,18 @@ def test_none_produces_no_output_but_stops_nothing(monkeypatch, tmp_path, capsys
     assert [e["message"] for e in seen] == [{"id": 2}]
 
 
+def test_a_coordination_frame_without_a_request_id_is_left_as_is(monkeypatch, tmp_path):
+    logger = _reload_logger()
+    log_path = tmp_path / "log.jsonl"
+    log_into(monkeypatch, str(tmp_path))
+
+    logger.log_message("root", "super", {"type": "configure"}, "send")
+
+    assert json.loads(log_path.read_text(encoding="utf-8"))["message"] == {
+        "type": "configure",
+    }
+
+
 def test_clear_log_removes_file_in_file_mode(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"
@@ -260,7 +284,7 @@ def test_the_log_defaults_into_the_install_and_not_the_current_directory(monkeyp
 
     logger.log_message("cli", "super", {"id": 1}, "send")
 
-    assert (tmp_path / "install" / "logs" / "log.jsonl").exists()
+    assert (tmp_path / "install" / "logs" / "root_log.jsonl").exists()
     assert not (tmp_path / "elsewhere" / "logs").exists()
 
 
@@ -271,32 +295,38 @@ def test_process_log_path_creates_the_directory_it_will_write_in(monkeypatch, tm
 
     path = logger.process_log_path()
 
-    assert path == tmp_path / "logs" / "log.jsonl"
+    assert path == tmp_path / "logs" / "root_log.jsonl"
     assert (tmp_path / "logs").exists()
 
 
-def test_the_directory_and_the_file_name_are_separate_choices(monkeypatch, tmp_path):
-    """A second install writing beside the first needs only the name."""
+def test_a_relative_log_path_uses_the_execution_root_and_instance_filename(monkeypatch, tmp_path):
+    logger = _reload_logger()
+    from semagentic import system_settings as settings_mod
+
+    execution_root = tmp_path / "runs" / "r_123"
+    monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": "logs"}))
+    logger.set_execution_log_root(execution_root)
+    try:
+        assert logger.process_log_path() == execution_root / "logs" / "r_123_log.jsonl"
+    finally:
+        logger.set_execution_log_root(None)
+
+
+def test_a_relative_log_path_is_relative_to_the_install(monkeypatch, tmp_path):
     logger = _reload_logger()
     home_mod.set_home(tmp_path / "install")
-    log_into(monkeypatch, name="session.jsonl")
+    log_into(monkeypatch)
+    from semagentic import system_settings as settings_mod
+    monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": "root-logs"}))
 
-    assert logger.process_log_path() == tmp_path / "install" / "logs" / "session.jsonl"
+    assert logger.process_log_path() == tmp_path / "install" / "root-logs" / "root_log.jsonl"
 
-    log_into(monkeypatch, tmp_path / "elsewhere", name="session.jsonl")
-    assert logger.process_log_path() == tmp_path / "elsewhere" / "session.jsonl"
-
-
-def test_the_log_file_is_a_name_and_cannot_move_the_log(monkeypatch, tmp_path):
-    """Where the log goes is the other setting's business."""
-    logger = _reload_logger()
-    log_into(monkeypatch, tmp_path / "logs", name="../../escaped.jsonl")
-
-    assert logger.process_log_path() == tmp_path / "logs" / "escaped.jsonl"
+    monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": str(tmp_path / "elsewhere")}))
+    assert logger.process_log_path() == tmp_path / "elsewhere" / "root_log.jsonl"
 
 
 def test_file_mode_clears_once_then_appends_within_session(monkeypatch, tmp_path):
-    log_path = tmp_path / "log.jsonl"
+    log_path = tmp_path / "root_log.jsonl"
     log_into(monkeypatch, str(tmp_path))
 
     logger = _reload_logger()
@@ -528,7 +558,7 @@ def test_the_clients_last_entry_still_reaches_the_writer(monkeypatch, tmp_path):
     receive, and `tools/log_to_csv.py` reports the session ending mid-sentence.
     """
     logger = _reload_logger()
-    log_path = tmp_path / "log.jsonl"
+    log_path = tmp_path / "root_log.jsonl"
     log_into(monkeypatch, str(tmp_path))
     # The supervisor below is a separate process and reads the settings file
     # for itself, so where it writes has to be in the file.
@@ -594,7 +624,7 @@ def test_the_clients_own_entries_reach_the_log(monkeypatch, tmp_path):
     with every ``send`` from ``cli`` missing and no gap where they were. Asserting
     on the status rather than on the pair of tags is what makes that visible.
     """
-    log_path = tmp_path / "log.jsonl"
+    log_path = tmp_path / "root_log.jsonl"
     log_into(monkeypatch, str(tmp_path))
     declare_settings(log_path=str(tmp_path))
 
@@ -728,7 +758,7 @@ def test_the_client_holds_its_entries_until_the_supervisor_is_reading(monkeypatc
 
 
 def test_file_mode_clears_again_after_module_reload(monkeypatch, tmp_path):
-    log_path = tmp_path / "log.jsonl"
+    log_path = tmp_path / "root_log.jsonl"
     log_into(monkeypatch, str(tmp_path))
 
     logger = _reload_logger()

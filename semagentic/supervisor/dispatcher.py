@@ -69,6 +69,7 @@ def _client_system_settings() -> dict:
     data = settings.to_dict()
     data["auto_save_interval_seconds"] = settings.resolved_auto_save_interval()
     data["workflow_run_history_limit"] = settings.resolved_run_history_limit()
+    data["channel_message_max_chars"] = settings.resolved_channel_message_max_chars()
     data["history_policy"] = settings.resolved_history_policy()
     return data
 
@@ -163,6 +164,7 @@ class Dispatcher:
         self._workflow_run_id: Optional[str] = None
         self._workflow_status: str = "idle"  # "idle", "ready", "running", "completed"
         self._workflow_transcript: List[dict] = []
+        self._workflow_sinks: List[Callable[[dict], None]] = []
 
     def session_for(self, node: Optional[str], *, create: bool = False) -> Session:
         """The live session for a node, creating one if this is a task test.
@@ -199,6 +201,11 @@ class Dispatcher:
     def last_rid(self) -> Optional[int]:
         """What a teardown outside this class attributes itself to."""
         return self._last_rid
+
+    @property
+    def workflow_run_id(self) -> Optional[str]:
+        """The root-visible id of the active workflow conversation."""
+        return self._workflow_run_id
 
     def request_stop(self) -> None:
         """Ask this supervisor to stop once the work in hand is done.
@@ -252,6 +259,53 @@ class Dispatcher:
                 except Exception:
                     # Connection lost; detach will be handled on next receive.
                     pass
+            sinks = list(self._workflow_sinks)
+        for sink in sinks:
+            try:
+                sink(full_event)
+            except Exception:
+                pass
+
+    def submit(self, request: dict) -> None:
+        """Put one non-client request onto the same worker queue clients use."""
+        self._requests.put(request)
+
+    def add_workflow_sink(self, sink: Callable[[dict], None]) -> None:
+        """Subscribe a process-local consumer to workflow events."""
+        with self._send_lock:
+            self._workflow_sinks.append(sink)
+
+    def begin_external_workflow(self, rid: int, params: dict) -> None:
+        """Record a root-routed workflow prompt before a child runs it."""
+        if self._workflow_run_id is None:
+            with self._send_lock:
+                self._workflow_run_id = uuid.uuid4().hex[:12]
+                self._workflow_transcript = []
+        self._workflow_status = "running" if params.get("inputs") else "ready"
+        inputs = params.get("inputs") or {}
+        if not inputs:
+            return
+        prompt_parts = []
+        for value in inputs.values():
+            values = value if isinstance(value, list) else [value]
+            prompt_parts.extend(str(item) for item in values)
+        event = {"type": "workflow_prompt", "text": "\n".join(prompt_parts)}
+        origin = params.get("origin")
+        if isinstance(origin, dict):
+            event["origin"] = {
+                key: str(value)
+                for key, value in origin.items()
+                if key in {"channel", "sender", "sender_label", "conversation"}
+            }
+        self._send_workflow_event(rid, "", event)
+
+    def receive_external_workflow_event(self, rid: int, event: dict) -> None:
+        """Publish one event produced by a root-created child supervisor."""
+        self._send_workflow_event(rid, str(event.pop("node", "")), event)
+
+    def remove_workflow_sink(self, sink: Callable[[dict], None]) -> None:
+        with self._send_lock:
+            self._workflow_sinks = [existing for existing in self._workflow_sinks if existing is not sink]
 
     def _record(self, payload: dict) -> None:
         """Put one frame in the transcript without sending it to anybody.
@@ -667,7 +721,14 @@ class Dispatcher:
 
             # -- the gateway's keychain, which belongs to no session ----------
             elif method == "needs_unlock":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": self.gateway.needs_unlock(rid)}})
+                # A locked file is not the same question as "is anything
+                # stored in it": clearing every secret can leave the file
+                # behind holding nothing but its own reference entry, and
+                # asking for a passphrase to open that would gate the main UI
+                # on nothing. The persisted flag is checked first, so the
+                # gateway is asked only when there is something to unlock for.
+                needed = system_settings().secrets_stored and self.gateway.needs_unlock(rid)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": needed}})
             elif method == "unlock":
                 # Sent before the first session, once the gateway has
                 # reported a locked keychain. Forwarded, not held: this
@@ -676,6 +737,40 @@ class Dispatcher:
                 # reads none.
                 self.gateway.unlock(str(params.get("passphrase") or ""), rid)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"unlocked": True}})
+            elif method == "secrets_status":
+                # What the "Manage secrets" dialog needs before it draws
+                # anything. Forwarded, like ``unlock``: this process holds no
+                # secret, only the gateway that reads them.
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": self.gateway.secrets_status(rid),
+                })
+            elif method == "get_secrets":
+                # Every known secret's current value, so the dialog can show
+                # what is actually stored rather than asking blind. Forwarded
+                # the same way: this process never holds one either.
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": self.gateway.get_secrets(rid),
+                })
+            elif method == "set_secrets":
+                # The dialog's OK button. Forwarded whole, and the flag this
+                # install remembers is only ever set to what the gateway
+                # actually did — a passphrase that failed to unlock the store
+                # leaves every secret untouched, and the flag with it.
+                incoming = params.get("values")
+                stored = self.gateway.set_secrets(
+                    incoming if isinstance(incoming, dict) else {},
+                    str(params.get("passphrase") or ""),
+                    rid,
+                )
+                current = system_settings().to_dict()
+                current["secrets_stored"] = stored
+                apply_system_settings(SystemSettings.from_dict(current))
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": _client_system_settings(),
+                })
 
             # -- the authored graph, which outlives every session -------------
             # Each of these is a route and nothing more: what a graph is
@@ -775,10 +870,18 @@ class Dispatcher:
                     for value in inputs.values():
                         values = value if isinstance(value, list) else [value]
                         prompt_parts.extend(str(item) for item in values)
+                    prompt_event = {"type": "workflow_prompt", "text": "\n".join(prompt_parts)}
+                    origin = params.get("origin")
+                    if isinstance(origin, dict):
+                        prompt_event["origin"] = {
+                            key: str(value)
+                            for key, value in origin.items()
+                            if key in {"channel", "account", "sender", "sender_label", "conversation"}
+                        }
                     self._send_workflow_event(
                         rid,
                         "",
-                        {"type": "workflow_prompt", "text": "\n".join(prompt_parts)},
+                        prompt_event,
                     )
 
                 result = self.session.run_graph(

@@ -36,6 +36,7 @@ import os
 import signal
 import sys
 import threading
+from pathlib import Path
 from typing import Callable, Optional
 
 try:
@@ -46,7 +47,8 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     # these anyway. Absent means the quit key is simply not offered.
     termios = tty = None
 
-from ..logger import clear_log, write_entry
+from ..logger import clear_log, set_output_type, write_entry
+from ..graph.workflow_config import load_workflow, write_workflow
 from ..runtime.errors import (
     EXIT_ERROR,
     EXIT_FATAL,
@@ -61,12 +63,19 @@ from .backends import (
     build_backend,
     gateway_bind_host_for,
 )
+from .channel_driver import ChannelDriver
+from .channel_store import read_channel_configs, read_channel_state, write_channel_state
 from .gateway_process import GatewayProcess
 from .memory import load_system_settings, set_home
 from .dispatcher import Dispatcher
 from .proxy_process import EgressProxy, egress_proxy_for
+from .relay_process import RelayProcess
+from .runner import mint_session_token
 from .session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
-from .workspace import reset_workspace as clear_workspace
+from .workspace import authored_graph_file, read_graph, reset_workspace as clear_workspace
+from ..root.conversations import ConversationSupervisors
+from ..root.services import RootServices
+from ..relay.message import InboundMessage
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
     SupervisorListener,
@@ -127,6 +136,102 @@ def start_proxy(
     proxy.start(host, port, allowlist=effective_allowlist(allowlist))
 
 
+def _relay_session_id(channel: str) -> str:
+    return f"relay/{channel}"
+
+
+def _relay_cursors(specs) -> dict[str, str]:
+    cursors = {}
+    for spec in specs:
+        cursor = read_channel_state(spec.channel).get("cursor")
+        if cursor:
+            cursors[spec.key] = str(cursor)
+    return cursors
+
+
+def _relay_proxies(proxy: Optional[EgressProxy], specs, tokens: dict[str, str]) -> dict[str, str]:
+    proxies = {}
+    for spec in specs:
+        token = tokens.setdefault(spec.channel, mint_session_token())
+        session_id = _relay_session_id(spec.channel)
+        if proxy is not None:
+            proxy.register_session(
+                session_id,
+                token,
+                channel=spec.channel,
+                allowlist=spec.provider_hosts,
+            )
+            proxies[spec.key] = proxy.gateway_proxy_url(session_id, token)
+        else:
+            proxies[spec.key] = ""
+    return proxies
+
+
+def _end_relay_proxies(proxy: Optional[EgressProxy], tokens: dict[str, str]) -> None:
+    if proxy is None:
+        return
+    for channel in list(tokens):
+        proxy.end_session(_relay_session_id(channel))
+    tokens.clear()
+
+
+def _remember_relay_event(event: dict) -> None:
+    kind = event.get("type")
+    channel = str(event.get("channel") or "")
+    if not channel:
+        return
+    state = read_channel_state(channel)
+    if kind == "cursor":
+        state["cursor"] = str(event.get("value") or "")
+    elif kind == "channel_state":
+        state["last_state"] = str(event.get("state") or "")
+        detail = event.get("detail")
+        if detail:
+            state["detail"] = str(detail)
+        else:
+            state.pop("detail", None)
+    else:
+        return
+    write_channel_state(channel, state)
+
+
+def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str]) -> list:
+    specs = read_channel_configs()
+    if not specs:
+        if relay.is_running():
+            relay.configure([], cursors={}, proxies={})
+        return []
+    relay.start()
+    relay.configure(
+        specs,
+        cursors=_relay_cursors(specs),
+        proxies=_relay_proxies(proxy, specs, tokens),
+    )
+    return specs
+
+
+def _new_served_session(
+    gateway: GatewayProcess,
+    proxy: Optional[EgressProxy],
+    workflow_handler: Optional[Callable[[dict], None]] = None,
+    workflow_ender: Optional[Callable[[], None]] = None,
+) -> Supervisor:
+    session = Supervisor(
+        build_backend(CONTAINER),
+        gateway=gateway,
+        proxy=proxy,
+        owns_gateway=False,
+        # A graph run needs a backend per node it runs at once, so it is given
+        # the means to make them rather than the one above, which serves this
+        # session itself.
+        backend_factory=lambda: build_backend(CONTAINER),
+        workflow_handler=workflow_handler,
+        workflow_ender=workflow_ender,
+    )
+    session.start()
+    return session
+
+
 
 class Supervisor:
     """The supervisor process: the gateway it owns, and the session it serves.
@@ -150,6 +255,8 @@ class Supervisor:
         backend_factory: Optional[Callable[[], SandboxBackend]] = None,
         graph_path: Optional[str] = None,
         proxy: Optional[EgressProxy] = None,
+        workflow_handler: Optional[Callable[[dict], None]] = None,
+        workflow_ender: Optional[Callable[[], None]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -171,6 +278,8 @@ class Supervisor:
         # covers the run of the process that writes it, and on a server that
         # run is the server's rather than one session's.
         self.owns_gateway = owns_gateway
+        self.workflow_handler = workflow_handler
+        self.workflow_ender = workflow_ender
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -215,6 +324,9 @@ class Supervisor:
         if request.get("method") == "end_workflow":
             self._handle_end_workflow(request)
             return
+        if request.get("method") == "run_graph" and self.workflow_handler is not None:
+            self.workflow_handler(request)
+            return
         self.dispatcher.dispatch_request(request)
 
     def _handle_reset_workspace(self, request: dict) -> None:
@@ -230,6 +342,8 @@ class Supervisor:
         self.dispatcher.send_result(rid, result)
 
     def _handle_end_workflow(self, request: dict) -> None:
+        if self.workflow_ender is not None:
+            self.workflow_ender()
         self.dispatcher.close_workflow()
         self.dispatcher.send_result(request.get("rid"), {"closed": True})
 
@@ -550,13 +664,9 @@ def serve_clients(address: str) -> int:
     or the caller.
     """
     listener = SupervisorListener(address)
-    # Once, here, because the log covers the run of the process that writes it
-    # and this process's run is the whole server's. Clearing it per session
-    # instead would throw away the record of every earlier client each time a
-    # new one connected, on the one deployment where there are earlier clients
-    # to lose. It grows for as long as the server runs; ``LOG_OUTPUT_TYPE=none``
-    # is how a long-lived one turns it off.
-    clear_log()
+    # Root does not retain a process-wide log. Conversation transport entries
+    # are routed to their owning instance audit log by ``conversations`` below.
+    set_output_type("none")
     gateway = GatewayProcess()
     proxy = egress_proxy_for()
     # Asked once, from the backend name, because the gateway binds its socket
@@ -566,6 +676,84 @@ def serve_clients(address: str) -> int:
     # tab is a detach, so the session it was watching outlives it and the next
     # client attaches to that rather than starting a second one.
     session: Optional[Supervisor] = None
+    relay_tokens: dict[str, str] = {}
+    channel_driver: Optional[ChannelDriver] = None
+    root_services = RootServices(gateway, proxy)
+    conversations = ConversationSupervisors(service=root_services, relay=None)
+    root_services.route_gateway_log()
+
+    def route_browser_workflow(request: dict) -> None:
+        if session is None:
+            return
+        params = request.get("params") or {}
+        inputs = params.get("inputs") or {}
+        endpoints = list(inputs)
+        if len(endpoints) > 1:
+            session.dispatcher.send_error(request.get("rid"), "a workflow conversation has one open input")
+            return
+        if endpoints:
+            values = inputs[endpoints[0]]
+            values = values if isinstance(values, list) else [values]
+            text = "\n".join(str(value) for value in values)
+            endpoint = str(endpoints[0])
+        else:
+            open_inputs = read_graph().open_inputs()
+            if len(open_inputs) != 1:
+                session.dispatcher.send_error(request.get("rid"), "this workflow does not have exactly one open input")
+                return
+            text = ""
+            endpoint = open_inputs[0]
+        rid = int(request.get("rid") or 0)
+        message = InboundMessage(
+            channel="browser",
+            conversation="operator",
+            sender="operator",
+            message_id=f"browser-{rid}",
+            text=text,
+            sender_label="operator",
+        )
+        session.dispatcher.begin_external_workflow(rid, {**params, "origin": {"channel": "browser", "sender": "operator", "conversation": "operator"}})
+        conversations.submit(
+            message,
+            endpoint,
+            on_event=lambda event: session.dispatcher.receive_external_workflow_event(rid, dict(event)),
+            on_complete=lambda result: session.dispatcher.send_result(
+                rid,
+                {**result, "workflow_run_id": session.dispatcher.workflow_run_id},
+            ),
+        )
+
+    def end_browser_workflow() -> None:
+        conversations.end("browser", "operator")
+
+    def on_relay_event(event: dict) -> None:
+        _remember_relay_event(event)
+        if channel_driver is not None:
+            channel_driver.on_event(event)
+
+    relay = RelayProcess(on_event=on_relay_event)
+    conversations.relay = relay
+
+    def configure_channels() -> None:
+        nonlocal session, channel_driver
+        specs = read_channel_configs()
+        if specs and session is None:
+            session = _new_served_session(
+                gateway,
+                proxy,
+                route_browser_workflow,
+                end_browser_workflow,
+            )
+            channel_driver = ChannelDriver(
+                session.dispatcher,
+                relay,
+                {spec.key: spec for spec in specs},
+                conversations=conversations,
+            )
+        elif specs and channel_driver is not None:
+            channel_driver.specs = {spec.key: spec for spec in specs}
+        _configure_relay(relay, proxy, relay_tokens)
+
     try:
         # Before the first client, so a gateway that cannot start is reported
         # by the process that failed to start it rather than by whoever
@@ -575,6 +763,9 @@ def serve_clients(address: str) -> int:
         # was just given.
         start_proxy(proxy, gateway)
         with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
+            configure_channels()
+            if session is not None:
+                signals.serving(session)
             # Printed from inside the contexts, so what it says about stopping
             # is what is actually armed rather than what was hoped for.
             print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
@@ -604,21 +795,27 @@ def serve_clients(address: str) -> int:
                     # session is not its to bury.
                     code = session.finish()
                     session = None
+                    channel_driver = None
                     if code == EXIT_FATAL:
                         return code
                 if session is None:
-                    session = Supervisor(
-                        build_backend(CONTAINER),
-                        gateway=gateway,
-                        proxy=proxy,
-                        owns_gateway=False,
-                        # A graph run needs a backend per node it runs at once,
-                        # so it is given the means to make them rather than the
-                        # one above, which serves this session itself.
-                        backend_factory=lambda: build_backend(CONTAINER),
+                    session = _new_served_session(
+                        gateway,
+                        proxy,
+                        route_browser_workflow,
+                        end_browser_workflow,
                     )
-                    session.start()
                     signals.serving(session)
+                if channel_driver is None:
+                    specs = read_channel_configs()
+                    if specs:
+                        channel_driver = ChannelDriver(
+                            session.dispatcher,
+                            relay,
+                            {spec.key: spec for spec in specs},
+                            conversations=conversations,
+                        )
+                configure_channels()
                 # On a thread, so this loop goes straight back to accepting.
                 threading.Thread(
                     target=_attach, args=(session, transport), daemon=True
@@ -631,6 +828,9 @@ def serve_clients(address: str) -> int:
         # runtime and its grant behind.
         if session is not None:
             session.finish()
+        conversations.close()
+        relay.close()
+        _end_relay_proxies(proxy, relay_tokens)
         # The gateway goes with the server that started it, after the last
         # session it served has ended. The proxy with it, and after it: a
         # session network still standing is one a sandbox could still be on.
@@ -691,6 +891,13 @@ def main(argv=None) -> int:
             "Loopback only: clients elsewhere reach it through an SSH tunnel."
         ),
     )
+    parser.add_argument(
+        "-l",
+        "--load",
+        metavar="PATH",
+        default=None,
+        help="replace this install's authored workflow with the document at PATH before serving",
+    )
     args = parser.parse_args(argv)
 
     # In this order, and before anything resolves a path or an interval. The
@@ -701,6 +908,9 @@ def main(argv=None) -> int:
     load_system_settings()
 
     try:
+        if args.load:
+            graph = load_workflow(Path(args.load).expanduser())
+            write_workflow(graph, authored_graph_file())
         return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS)
     except EigenError as e:
         print(str(e), file=sys.stderr)

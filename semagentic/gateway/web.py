@@ -52,6 +52,20 @@ class WebFetchTool(Tool):
         if parsed.scheme not in ("http", "https"):
             raise ToolError("url scheme must be http or https")
 
+        # Checked here rather than left to urllib, which puts the request line on
+        # the socket as ASCII and raises UnicodeEncodeError from inside
+        # http.client — neither of the two errors it documents, so not one the
+        # except clauses below would catch. A model that abbreviates a long URL
+        # with an ellipsis lands here, and it needs to be told that rather than
+        # having its turn fail.
+        if not url.isascii():
+            bad = next(ch for ch in url if not ch.isascii())
+            raise ToolError(
+                f"url must be ASCII, and this one contains {bad!r}: percent-encode any "
+                "character outside it, and use the encoded form of an international "
+                "hostname. If this URL was abbreviated, pass the whole one."
+            )
+
         max_bytes = opt_int(input, "max_bytes", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES
         max_bytes = max(1, min(max_bytes, MAX_BYTES_CAP))
 
@@ -69,6 +83,13 @@ class WebFetchTool(Tool):
             raise ToolError(f"fetch {url}: HTTP {e.code} {body[:300]}")
         except urllib.error.URLError as e:
             raise ToolError(f"fetch {url}: {e.reason}")
+        except (OSError, UnicodeError) as e:
+            # The two above are what urllib documents, not all it can raise: the
+            # socket and http layers under it surface their own. A fetch that
+            # failed is a fetch that failed, and the model is the one who can do
+            # something about it, so it is reported as a tool error rather than
+            # left to the gateway's unknown-exception boundary.
+            raise ToolError(f"fetch {url}: {type(e).__name__}: {e}")
 
         text = raw.decode("utf-8", "replace")
         text = truncate_for_bytes(text, max_bytes)

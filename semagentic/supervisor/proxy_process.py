@@ -36,7 +36,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from ..constants import EGRESS_PROXY_IMAGE
 from ..egress import effective_allowlist
@@ -221,8 +221,15 @@ class EgressProxy:
 
         self._rewrite(add)
 
-    def register_session(self, session_id: str, token: str, node: str = "") -> None:
-        """Let one session use the managed proxy under the install policy.
+    def register_session(
+        self,
+        session_id: str,
+        token: str,
+        node: str = "",
+        channel: str = "",
+        allowlist=None,
+    ) -> None:
+        """Let one session use the managed proxy under its policy.
 
         Written before the sandbox starts, for the same reason the gateway's
         grant is: a runtime whose first request reaches a proxy that has never
@@ -233,6 +240,10 @@ class EgressProxy:
         entry = {"token": token}
         if node:
             entry["node"] = node
+        if channel:
+            entry["channel"] = channel
+        if allowlist is not None:
+            entry["allow"] = [str(a) for a in allowlist]
         self._rewrite(lambda state: state["sessions"].__setitem__(session_id, entry))
 
     def end_session(self, session_id: str) -> None:
@@ -253,13 +264,13 @@ class EgressProxy:
         if not self.managed:
             return self.url
         host = f"{PROXY_ALIAS}:{PROXY_PORT}"
-        return f"http://{session_id}:{token}@{host}"
+        return f"http://{quote(session_id, safe='')}:{quote(token, safe='')}@{host}"
 
     def gateway_proxy_url(self, session_id: str, token: str) -> str:
         """What the host-side gateway uses for this session's egress."""
         if not self.managed:
             return self.url
-        return f"http://{session_id}:{token}@127.0.0.1:{PROXY_PORT}"
+        return f"http://{quote(session_id, safe='')}:{quote(token, safe='')}@127.0.0.1:{PROXY_PORT}"
 
     # -- one session's network --------------------------------------------
 

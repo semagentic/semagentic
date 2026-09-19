@@ -39,7 +39,8 @@ _CONFIG_FILE = "settings.yaml"
 
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
 DEFAULT_RUN_HISTORY_LIMIT = 20
-DEFAULT_LOG_FILE = "log.jsonl"
+DEFAULT_CHANNEL_MESSAGE_MAX_CHARS = 8000
+DEFAULT_LOG_PATH = "logs"
 
 
 def system_dir() -> Path:
@@ -61,12 +62,9 @@ class SystemSettings:
     # copy of it away.
     global_system_prompt: str = ""
 
-    # Where the log file is written, and what it is called. Two fields rather
-    # than one path, so moving the log and renaming it are separate decisions: a
-    # second install writing beside the first needs only the name. An empty
-    # ``log_path`` means ``<install>/logs``.
-    log_path: str = ""
-    log_file: str = ""
+    # The directory for root-owned per-conversation audit logs. A relative path
+    # is resolved from the install root; an absolute path is used directly.
+    log_path: str = DEFAULT_LOG_PATH
 
     # How often an open editor checks for changed graph content and saves it.
     # An install setting because every editor connected to this supervisor
@@ -75,6 +73,16 @@ class SystemSettings:
 
     # How many recent runs a client keeps in its local history cache.
     workflow_run_history_limit: int = DEFAULT_RUN_HISTORY_LIMIT
+
+    # The largest channel message the supervisor will admit to a workflow.
+    # One install-wide bound because every channel enters the same workflow
+    # queue and the supervisor is the process protecting that boundary.
+    channel_message_max_chars: int = DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+
+    # Whether root keeps an ended conversation's ephemeral execution directory.
+    # Disabled by default: browser transcript/history is retained separately,
+    # and audit logs live outside the execution root.
+    retain_conversation: bool = False
 
     # What is done with a conversation that outgrows the model's context
     # window. It is the same choice as ``AgentConfig.context_management``, and
@@ -90,6 +98,14 @@ class SystemSettings:
     # a node may reach is then whatever that proxy allows, so a workflow's own
     # allowlist has no effect while this is set.
     egress_proxy_url: str = ""
+
+    # Whether the gateway's OS keychain holds any non-blank secret, as of the
+    # last time the "Manage secrets" dialog wrote to it. Computed by the
+    # gateway, the one process that reads the store, and kept here so a client
+    # can be told whether unlocking it at startup is worth asking for without
+    # this process touching the store itself. Not settable through
+    # ``save_system_settings`` — see ``known_field_names``.
+    secrets_stored: bool = False
 
     # -- reading -----------------------------------------------------------
 
@@ -108,25 +124,18 @@ class SystemSettings:
 
     # -- the fields that need answering for -------------------------------
 
-    def resolved_log_dir(self) -> Path:
-        """``<install>/logs`` unless the setting names somewhere else.
+    def resolved_log_dir(self, root: Optional[Path] = None) -> Path:
+        """The configured log directory relative to ``root`` when not absolute.
 
         Not the directory the process was started in: the supervisor writes the
         log and can be started from anywhere — under a service manager, from a
         shell in any folder — and a log that lands wherever that happened to be
         is a log nobody can find twice.
         """
-        directory = str(self.log_path or "").strip()
-        return Path(directory).expanduser() if directory else semagentic_home() / "logs"
-
-    def resolved_log_file(self) -> str:
-        """The log's file name. A name and not a path.
-
-        Any directory part is discarded. Where the log goes is ``log_path``'s
-        answer to give, and if both settings could move it they could disagree.
-        """
-        name = str(self.log_file or "").strip()
-        return Path(name).name if name else DEFAULT_LOG_FILE
+        directory = Path(str(self.log_path or DEFAULT_LOG_PATH).strip() or DEFAULT_LOG_PATH).expanduser()
+        if directory.is_absolute():
+            return directory
+        return (root or semagentic_home()) / directory
 
     def resolved_auto_save_interval(self) -> float:
         """The autosave delay, or the built-in default if the value is unusable."""
@@ -145,6 +154,18 @@ class SystemSettings:
         except (TypeError, ValueError):
             return DEFAULT_RUN_HISTORY_LIMIT
         return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
+
+    def resolved_channel_message_max_chars(self) -> int:
+        """The channel message limit, or the default if it is unusable."""
+        try:
+            limit = int(self.channel_message_max_chars)
+        except (TypeError, ValueError):
+            return DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+        return limit if limit > 0 else DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
+
+    def resolved_retain_conversation(self) -> bool:
+        """Whether ended conversation execution roots are retained."""
+        return self.retain_conversation is True
 
     def resolved_egress_proxy_url(self) -> str:
         return str(self.egress_proxy_url or "").strip()
@@ -213,10 +234,19 @@ def set_system_settings(settings: Optional[SystemSettings]) -> None:
     _settings = settings
 
 
+# Dataclass fields that are not a client's to set through
+# ``save_system_settings``: what they hold is a fact the supervisor or gateway
+# computed, not a preference a user typed in.
+_SERVER_COMPUTED_FIELDS = frozenset({"secrets_stored"})
+
+
 def known_field_names() -> frozenset:
     """The settings a client may send.
 
     Derived from the dataclass rather than listed, so adding a field above is
-    the only edit needed to make it settable.
+    the only edit needed to make it settable — unless it is named in
+    ``_SERVER_COMPUTED_FIELDS``, which keeps a computed fact off this list
+    while still letting it round-trip through ``to_dict``/``from_dict`` and
+    reach a client that only reads.
     """
-    return frozenset(f.name for f in fields(SystemSettings))
+    return frozenset(f.name for f in fields(SystemSettings)) - _SERVER_COMPUTED_FIELDS

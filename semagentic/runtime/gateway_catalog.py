@@ -120,8 +120,15 @@ class GatewayToolCatalog:
     def get(self, name: str) -> Optional[GatewayToolDescriptor]:
         return self._tools.get(name)
 
-    def names(self) -> List[str]:
-        return list(self._tools.keys())
+    def names(
+        self, allowed: Optional[List[str]] = None, disallowed: Optional[List[str]] = None
+    ) -> List[str]:
+        """The credentialed tools a caller under these grants has.
+
+        Derived from :meth:`defs` for the reason the registry's is: the list a
+        node is told it has is the list it is given.
+        """
+        return [d.name for d in self.defs(allowed, disallowed)]
 
     def defs(
         self,

@@ -1,8 +1,14 @@
-"""Filesystem path guard — scopes file tools to the agent's workspace.
+"""Filesystem path guard — scopes file tools to what the supervisor mounted.
 
 File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
-``WorkspacePath.check`` so a tool can't read or write outside the workspace the
-supervisor gave this node.
+``WorkspacePath.check`` so a tool can't read or write outside what this node was
+given.
+
+There are two roots, not one. The workspace is the node's own and is
+read-write. The source folder — ``/src``, when the supervisor assigned one — is
+read-only here because it is read-only underneath: it is bind-mounted ``ro``, so
+a write the guard let through would fail at the kernel anyway. The guard refuses
+it first to say why, and a node with no sources has no second root at all.
 
 One directory inside the workspace is reserved: ``spec/``, which holds what the
 node *is* — the spec and prompt the supervisor wrote there for it to read. It is
@@ -15,6 +21,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Optional
 
 from .errors import SandboxError
 
@@ -30,16 +37,31 @@ class WorkspacePath:
     # folder the supervisor assigned this agent.
     root: Path = Path.cwd()
 
+    # The read-only sources the supervisor assigned, or ``None`` for a node
+    # given none. Set once beside ``root``, from the same frame.
+    source: Optional[Path] = None
+
     @classmethod
     def set_root(cls, root: str | os.PathLike) -> None:
         cls.root = Path(root).resolve()
 
     @classmethod
-    def check(cls, raw_path: str, *, for_write: bool = False) -> Path:
-        """Resolve ``raw_path`` and confirm it stays inside the sandbox root.
+    def set_source(cls, source: Optional[str | os.PathLike]) -> None:
+        """Name the read-only source folder, or clear it.
 
-        Relative paths resolve against the sandbox root. Returns the
-        resolved absolute path; raises ``SandboxError`` on escape.
+        Cleared rather than left standing when there is none: this is class
+        state, and a root carried over from an earlier session would be a
+        directory this node was not given.
+        """
+        cls.source = Path(source).resolve() if source else None
+
+    @classmethod
+    def check(cls, raw_path: str, *, for_write: bool = False) -> Path:
+        """Resolve ``raw_path`` and confirm it stays inside a root this node has.
+
+        Relative paths resolve against the workspace root, which is where the
+        node works. Returns the resolved absolute path; raises ``SandboxError``
+        when the path is in neither root, or is a write to the read-only one.
         """
         p = Path(raw_path)
         if not p.is_absolute():
@@ -52,12 +74,19 @@ class WorkspacePath:
             resolved = Path(os.path.normpath(p))
 
         root = cls.root.resolve()
-        try:
-            resolved.relative_to(root)
-        except ValueError:
+        if not _within(resolved, root):
+            source = cls.source
+            if source is not None and _within(resolved, source):
+                if for_write:
+                    raise SandboxError(
+                        f"{source} holds this task's sources and is mounted read-only: "
+                        f"{raw_path}"
+                    )
+                return resolved
+            where = f"root is {root}" if source is None else f"roots are {root} and {source}"
             raise SandboxError(
                 f"path escapes the working directory sandbox: {raw_path} "
-                f"(resolved to {resolved}, root is {root})"
+                f"(resolved to {resolved}, {where})"
             )
 
         if for_write:
@@ -78,3 +107,12 @@ class WorkspacePath:
             return str(path.resolve().relative_to(cls.root.resolve()))
         except ValueError:
             return str(path)
+
+
+def _within(path: Path, root: Path) -> bool:
+    """Whether ``path`` is ``root`` or below it, both already resolved."""
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True

@@ -1,0 +1,127 @@
+"""The relay as a child process of the supervisor."""
+
+from __future__ import annotations
+
+import queue
+import subprocess
+import sys
+import threading
+from typing import Callable, Optional
+
+from ..logger import log_message
+from ..relay.message import OutboundMessage
+from ..relay.protocol import encode_frame
+from ..relay.spec import ChannelSpec
+from ..runtime.errors import EigenError
+from .log_drain import LogDrain
+from .relay_events import RelayEvents
+
+_SUPERVISOR = "super"
+_RELAY = "relay"
+_STOP = object()
+QUEUE_LIMIT = 128
+
+
+class RelayProcess:
+    """A relay worker running as a separate OS process."""
+
+    def __init__(self, command: Optional[list[str]] = None, on_event: Optional[Callable[[dict], None]] = None):
+        self.command = command or [sys.executable, "-m", "semagentic.relay"]
+        self.on_event = on_event or (lambda _event: None)
+        self._proc: Optional[subprocess.Popen] = None
+        self._log_drain: Optional[LogDrain] = None
+        self._event_drain: Optional[RelayEvents] = None
+        self._queue: "queue.Queue[dict | object]" = queue.Queue(maxsize=QUEUE_LIMIT)
+        self._writer: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        if self.is_running():
+            return
+        try:
+            self._proc = subprocess.Popen(
+                self.command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+        except OSError as e:
+            raise EigenError(f"failed to start relay worker: {e}")
+        self._log_drain = LogDrain(self._proc.stderr, name=_RELAY)
+        self._log_drain.start()
+        self._event_drain = RelayEvents(self._proc.stdout, self.on_event)
+        self._event_drain.start()
+        self._writer = threading.Thread(target=self._write_loop, name="relay-writer", daemon=True)
+        self._writer.start()
+
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def configure(self, specs: list[ChannelSpec], *, cursors: dict[str, str], proxies: dict[str, str]) -> bool:
+        return self._enqueue({
+            "type": "configure",
+            "proxy": proxies,
+            "channels": [spec.to_dict() for spec in specs],
+            "cursors": cursors,
+        })
+
+    def send(self, message: OutboundMessage) -> bool:
+        return self._enqueue(message.to_wire())
+
+    def close(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        self._enqueue({"type": "stop"})
+        try:
+            self._queue.put_nowait(_STOP)
+        except queue.Full:
+            pass
+        if self._writer is not None:
+            writer, self._writer = self._writer, None
+            writer.join(timeout=2.0)
+        self._proc = None
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        if self._event_drain is not None:
+            drain, self._event_drain = self._event_drain, None
+            drain.join()
+        if self._log_drain is not None:
+            drain, self._log_drain = self._log_drain, None
+            drain.join()
+
+    def _enqueue(self, frame: dict) -> bool:
+        if not self.is_running():
+            return False
+        try:
+            self._queue.put_nowait(frame)
+            return True
+        except queue.Full:
+            return False
+
+    def _write_loop(self) -> None:
+        while True:
+            frame = self._queue.get()
+            if frame is _STOP:
+                return
+            proc = self._proc
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                return
+            try:
+                log_message(_SUPERVISOR, _RELAY, frame, "send")
+                proc.stdin.write(encode_frame(frame))
+                proc.stdin.flush()
+            except OSError:
+                return

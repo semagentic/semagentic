@@ -86,6 +86,11 @@ class NodeKind(str, Enum):
 COMM_IN = "input"
 COMM_OUT = "output"
 
+# The tool a task produces its outputs with. Named here because the graph is
+# what decides a task has outputs at all, and so is what can tell that a task
+# granted no way to use them will never say anything.
+EMIT_TOOL = "Emit"
+
 
 @dataclass(frozen=True)
 class Port:
@@ -347,7 +352,39 @@ class NodeSpec:
                     "(expected '<path>:<callable>')"
                 )
 
+        found.extend(self._tool_grant_problems())
         return found
+
+    def _tool_grant_problems(self) -> List[str]:
+        """Whether this task's tool grants leave it able to produce anything.
+
+        ``allowed_tools`` is taken literally — a task may call what it names and
+        nothing else — so a list that leaves out ``Emit`` describes a task that
+        runs, ends its turn and delivers nothing, on every firing, for as long as
+        the workflow exists. That is a silent failure, and the only moment it can
+        be caught is here, before anything runs.
+
+        Checked only for a task with an output port. One with none has nothing to
+        emit, so ``Emit`` is not registered for it and naming it would be the
+        error instead.
+        """
+        if self.kind is not NodeKind.AGENT or not self.outputs:
+            return []
+        allowed = self.config.get("allowed_tools")
+        disallowed = self.config.get("disallowed_tools")
+        ports = ", ".join(self.output_names())
+        if isinstance(allowed, list) and EMIT_TOOL not in allowed:
+            return [
+                f"task '{self.name}': 'allowed_tools' does not include '{EMIT_TOOL}', so it "
+                f"cannot produce anything on {ports}. Add '{EMIT_TOOL}', or remove "
+                "'allowed_tools' to give it every tool"
+            ]
+        if isinstance(disallowed, list) and EMIT_TOOL in disallowed:
+            return [
+                f"task '{self.name}': 'disallowed_tools' withholds '{EMIT_TOOL}', so it cannot "
+                f"produce anything on {ports}"
+            ]
+        return []
 
 
 @dataclass(frozen=True)

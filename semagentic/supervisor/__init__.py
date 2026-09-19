@@ -8,11 +8,6 @@ from .backends import (
 )
 from .dispatcher import Dispatcher
 from .runner import mint_session_id, mint_session_token
-from .server import (
-    Supervisor,
-    main,
-    serve_clients,
-)
 from .session import Session
 from .transport import (
     DEFAULT_SUPERVISOR_PORT,
@@ -41,3 +36,17 @@ __all__ = [
     "mint_session_token",
     "serve_clients",
 ]
+
+
+def __getattr__(name):
+    """Load root-serving code only when a caller explicitly asks for it.
+
+    Utility modules such as ``workspace`` are also imported by root-owned
+    orchestration. Importing the server eagerly here would make that direction
+    circular.
+    """
+    if name in {"Supervisor", "main", "serve_clients"}:
+        from .server import Supervisor, main, serve_clients
+
+        return {"Supervisor": Supervisor, "main": main, "serve_clients": serve_clients}[name]
+    raise AttributeError(name)

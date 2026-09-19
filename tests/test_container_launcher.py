@@ -269,6 +269,57 @@ def test_the_container_sees_the_workspace_it_was_given(session):
 
 
 @needs_image
+def test_the_container_reads_the_sources_it_was_given(session, tmp_path):
+    """The folder an author prepared, mounted where the node is told to look."""
+    cfg, endpoint, _, _ = session
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "report.py").write_text("print('prepared')\n", encoding="utf-8")
+    argv = ContainerLauncher(image=IMAGE)._argv(
+        replace(cfg, source_dir=str(sources)), endpoint
+    )
+
+    probe = argv[: argv.index(IMAGE) + 1] + ["python", "/src/report.py"]
+    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+
+    assert done.returncode == 0, done.stderr
+    assert "prepared" in done.stdout
+
+
+@needs_image
+def test_the_sources_are_not_writable_from_inside(session, tmp_path):
+    """The `ro` on the mount, asserted against the kernel rather than the guard.
+
+    `WorkspacePath` refuses these writes too, but only for file tools. This is
+    what holds for `Bash` and for anything a node starts: one folder serves
+    every run of the node, so a run that could write it would change what every
+    later run reads.
+    """
+    cfg, endpoint, _, _ = session
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "report.py").write_text("print('prepared')\n", encoding="utf-8")
+    argv = ContainerLauncher(image=IMAGE)._argv(
+        replace(cfg, source_dir=str(sources)), endpoint
+    )
+
+    probe = argv[: argv.index(IMAGE) + 1] + [
+        "python", "-c",
+        "import pathlib\n"
+        "try:\n"
+        "    pathlib.Path('/src/planted.py').write_text('x')\n"
+        "    print('WRITABLE')\n"
+        "except OSError:\n"
+        "    print('REFUSED')\n",
+    ]
+    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "REFUSED"
+    assert not (sources / "planted.py").exists()
+
+
+@needs_image
 def test_the_container_does_not_run_as_root(session):
     """Not root is the property that matters; the particular uid is not."""
     cfg, endpoint, _, _ = session

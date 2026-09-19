@@ -474,6 +474,106 @@ def test_unlocking_a_store_that_takes_no_passphrase_is_an_error():
         _restore_keyring(old)
 
 
+class RotatableEncryptedKeyring(FakeKeyring):
+    """Models the real backend's file-existence-dependent ``keyring_key``.
+
+    ``FakeEncryptedKeyring`` above always checks a fixed passphrase, which
+    cannot tell a rotate (file removed, then recreated) from an ordinary wrong
+    guess. This one accepts whatever passphrase is given when its file does
+    not exist and only checks one given against an existing file — the same
+    split ``keyrings.cryptfile``'s own ``_init_file``/``_unlock`` makes.
+    """
+
+    def __init__(self, file_path: str, initial_passphrase: Optional[str] = None):
+        super().__init__()
+        self.file_path = file_path
+        self._keyring_key = None
+        self._file_passphrase = initial_passphrase
+        if initial_passphrase is not None:
+            Path(file_path).write_text("reference entry")
+
+    @property
+    def keyring_key(self):
+        raise AssertionError("reading keyring_key prompts; nothing may read it")
+
+    @keyring_key.setter
+    def keyring_key(self, value):
+        if not value.strip():
+            raise ValueError("Invalid blank password")
+        if os.path.exists(self.file_path):
+            if value != self._file_passphrase:
+                raise ValueError("Incorrect Password")
+        else:
+            Path(self.file_path).write_text("reference entry")
+            self._file_passphrase = value
+        self._keyring_key = value
+
+    @keyring_key.deleter
+    def keyring_key(self):
+        self._keyring_key = None
+
+
+def _use_encrypted_backend(backend):
+    """Configure the active backend to read and write through ``backend`` directly.
+
+    Unlike ``_swap_keyring_module``, this is for exercising ``get_secret``/
+    ``set_secret`` themselves, not just the passphrase helpers that go through
+    ``keyring_backend()`` — those calls resolve ``self._keyring_backend``
+    directly rather than by way of a module-level ``keyring`` proxy.
+    """
+    old = secrets_mod.active_secret_backend()
+    secrets_mod.configure_secret_backend(secrets_mod.KeyringSecret(keyring_backend=backend))
+    return old
+
+
+def test_set_secrets_rotates_the_passphrase_of_a_cleared_store():
+    """A store cleared to empty keeps its file and its old passphrase.
+
+    ``set_secrets`` is given the whole of what should be stored, so a
+    different passphrase does not need the old one to still open it — it
+    starts the file fresh, and only what is in ``values`` afterwards.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        backend = RotatableEncryptedKeyring(path, initial_passphrase="old-passphrase")
+        old = _use_encrypted_backend(backend)
+        try:
+            stored = secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-new"}, "brand-new-passphrase")
+            assert stored is True
+            assert backend._file_passphrase == "brand-new-passphrase"
+            assert secrets_mod.get_secret("anthropic_api_key") == "sk-new"
+        finally:
+            secrets_mod.configure_secret_backend(old)
+
+
+def test_set_secrets_requires_a_passphrase_when_the_backend_takes_one():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        backend = RotatableEncryptedKeyring(path)
+        old = _use_encrypted_backend(backend)
+        try:
+            secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-new"}, "")
+        except secrets_mod.SecretStoreError as e:
+            assert "a passphrase is required" in str(e)
+        else:
+            raise AssertionError("expected SecretStoreError")
+        finally:
+            secrets_mod.configure_secret_backend(old)
+
+
+def test_set_secrets_clears_a_blank_field_and_reports_status():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        backend = RotatableEncryptedKeyring(path)
+        old = _use_encrypted_backend(backend)
+        try:
+            assert secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-1"}, "pw") is True
+            assert secrets_mod.set_secrets({"ANTHROPIC_API_KEY": ""}, "pw") is False
+            assert secrets_mod.get_secret("anthropic_api_key") is None
+        finally:
+            secrets_mod.configure_secret_backend(old)
+
+
 if __name__ == "__main__":
     test_provider_kind_credential_flags()
     test_appconfig_does_not_load_dotenv_secrets()
