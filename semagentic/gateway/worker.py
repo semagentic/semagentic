@@ -38,8 +38,12 @@ from ..runtime.tools import ToolRegistry
 from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderError
 from ..secrets import (
     get_secret,
+    get_secrets,
+    known_secret_env_names,
     secret_name_from_env,
     secret_store_needs_passphrase,
+    secret_store_takes_passphrase,
+    set_secrets,
     unlock_secret_store,
 )
 from . import default as gateway_default
@@ -566,6 +570,46 @@ def main() -> int:
             try:
                 unlock_secret_store(str(req.get("passphrase") or ""))
                 _emit({"rid": rid, "ok": True, "result": "unlocked"}, _SUPERVISOR)
+            except EigenError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+            continue
+
+        if method == "secrets_status":
+            # What the "Manage secrets" dialog needs before it draws anything:
+            # the fields to offer, and whether opening it should ask for a
+            # passphrase first.
+            _emit(
+                {
+                    "rid": rid,
+                    "ok": True,
+                    "result": {
+                        "fields": known_secret_env_names(),
+                        "takes_passphrase": secret_store_takes_passphrase(),
+                    },
+                },
+                _SUPERVISOR,
+            )
+            continue
+
+        if method == "get_secrets":
+            # Read only after the dialog has unlocked the store (or the store
+            # takes no passphrase), so a value reaching this reply is one the
+            # caller is already entitled to see.
+            _emit({"rid": rid, "ok": True, "result": {"values": get_secrets()}}, _SUPERVISOR)
+            continue
+
+        if method == "set_secrets":
+            # Written from the dialog's fields as a whole set: a blank field
+            # clears that secret, so resetting every field and calling this is
+            # how all of them are removed. A passphrase that does not unlock
+            # the store leaves every secret untouched, which is what makes
+            # this fatal-free — the client retries with the field it typed
+            # wrong rather than losing the connection over it.
+            try:
+                raw_values = req.get("values")
+                values = raw_values if isinstance(raw_values, dict) else {}
+                stored = set_secrets(values, str(req.get("passphrase") or ""))
+                _emit({"rid": rid, "ok": True, "result": {"secrets_stored": stored}}, _SUPERVISOR)
             except EigenError as e:
                 _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
             continue

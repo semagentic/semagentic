@@ -721,7 +721,14 @@ class Dispatcher:
 
             # -- the gateway's keychain, which belongs to no session ----------
             elif method == "needs_unlock":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": self.gateway.needs_unlock(rid)}})
+                # A locked file is not the same question as "is anything
+                # stored in it": clearing every secret can leave the file
+                # behind holding nothing but its own reference entry, and
+                # asking for a passphrase to open that would gate the main UI
+                # on nothing. The persisted flag is checked first, so the
+                # gateway is asked only when there is something to unlock for.
+                needed = system_settings().secrets_stored and self.gateway.needs_unlock(rid)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": needed}})
             elif method == "unlock":
                 # Sent before the first session, once the gateway has
                 # reported a locked keychain. Forwarded, not held: this
@@ -730,6 +737,40 @@ class Dispatcher:
                 # reads none.
                 self.gateway.unlock(str(params.get("passphrase") or ""), rid)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"unlocked": True}})
+            elif method == "secrets_status":
+                # What the "Manage secrets" dialog needs before it draws
+                # anything. Forwarded, like ``unlock``: this process holds no
+                # secret, only the gateway that reads them.
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": self.gateway.secrets_status(rid),
+                })
+            elif method == "get_secrets":
+                # Every known secret's current value, so the dialog can show
+                # what is actually stored rather than asking blind. Forwarded
+                # the same way: this process never holds one either.
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": self.gateway.get_secrets(rid),
+                })
+            elif method == "set_secrets":
+                # The dialog's OK button. Forwarded whole, and the flag this
+                # install remembers is only ever set to what the gateway
+                # actually did — a passphrase that failed to unlock the store
+                # leaves every secret untouched, and the flag with it.
+                incoming = params.get("values")
+                stored = self.gateway.set_secrets(
+                    incoming if isinstance(incoming, dict) else {},
+                    str(params.get("passphrase") or ""),
+                    rid,
+                )
+                current = system_settings().to_dict()
+                current["secrets_stored"] = stored
+                apply_system_settings(SystemSettings.from_dict(current))
+                self._send({
+                    "rid": rid, "type": "result", "ok": True,
+                    "result": _client_system_settings(),
+                })
 
             # -- the authored graph, which outlives every session -------------
             # Each of these is a route and nothing more: what a graph is

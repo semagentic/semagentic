@@ -92,21 +92,41 @@ Semagentic reads API keys from the OS keychain only. No component reads them fro
 a config file, a `.env` file, or the environment, so the keychain is the only
 place a key can come from.
 
-Keys are put there once, with the import script. Copy `.secrets.local.example` to
-`.secrets.local`, fill in the keys you have, then:
+The practical way to put them there, or change them later, is the workflow
+editor's **Manage secrets** dialog, under System → Danger Zone. It has a field
+for each of the names below, and opening it may ask for the keychain passphrase
+first — see [below](#the-keychain-passphrase-linux) — before showing you what is
+actually stored, one field per key. **Clear** blanks every field on screen
+without writing anything; **OK** writes the whole set, and a field left blank is
+removed rather than left alone, so blanking every field and pressing OK is how
+all of them are removed from the keychain.
+
+**OK asks for a passphrase of its own before it writes**, separate from the one
+that opened the dialog (when it did). This is the passphrase your keychain is
+left protected by once the write is done — type the same one back to leave it
+unchanged, or a different one to change it there and then. Either way it takes:
+what unlocked the dialog only proved you could see and edit what was already
+there, and OK's own passphrase is what the write actually uses. On a fresh
+install with nothing stored yet there is nothing to unlock first, so this is
+the only passphrase prompt you see, and it is what the keychain is created
+with.
+
+The import script does the same write from a file instead of a browser, which is
+convenient for a fresh install or a scripted one:
 
 ```bash
 python tools/import_secrets_to_os_keychain.py --dry-run   # preview
 python tools/import_secrets_to_os_keychain.py             # write
 ```
 
-Delete the values from `.secrets.local` afterwards; nothing reads that file again.
-It is in `.gitignore`, but the keychain is the store, not the file.
+Copy `.secrets.local.example` to `.secrets.local` and fill in the keys you have
+first. Delete the values from `.secrets.local` afterwards; nothing reads that
+file again. It is in `.gitignore`, but the keychain is the store, not the file.
 
 The recognized names, and the keychain entry each becomes under the `semagentic`
 service:
 
-| In `.secrets.local` | Keychain entry | Used for |
+| Field name | Keychain entry | Used for |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
 | `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` models |
@@ -141,13 +161,20 @@ selection is used instead.
 
 ### The keychain passphrase (Linux)
 
-The encrypted keyring file is locked with the passphrase you set during the first
-import. Something has to supply it, so the editor asks once, at the door,
+The encrypted keyring file is locked with the passphrase you chose the first
+time a key was stored in it — through the import script or through **Manage
+secrets**. Something has to supply it, so the editor asks once, at the door,
 before it will show you anything:
 
 ```
 Keychain passphrase:
 ```
+
+The prompt is asked only when the install has something stored: an install
+where every field was cleared through **Manage secrets**, or where nothing was
+ever imported, opens straight to the workflow editor with no prompt at all — a
+workflow that reaches no credentialed model, no keyed search fallback and no
+message channel needs none.
 
 You get three attempts. The client does the asking because it is the only part
 of the system with a user in front of it — the gateway, which is the process
@@ -810,12 +837,13 @@ device and changes with it while the page is open, or `Light` or `Dark`
 outright — and the **Local model URL** that seeds the address box for the next
 task you give one to. It also shows the folder this supervisor keeps its files
 in — the graph, every task's spec and prompt, and the per-task workspaces under
-it — and holds **Reset workspace**.
+it — and holds **Manage secrets** and **Reset workspace**.
 
-Under those rows is the **Danger Zone**, and its one entry is **Reset
-workspace**: it deletes everything under the folder named above it — the graph,
-every task's spec and prompt, what each task wrote in its workspace, the log,
-and this install's settings and the model ids it remembered. The folder itself
+Under those rows is the **Danger Zone**. **Manage secrets** is the dialog
+described under [API keys](#api-keys) above. **Reset workspace** deletes
+everything under the folder named above it — the graph, every task's spec and
+prompt, what each task wrote in its workspace, the log, and this install's
+settings and the model ids it remembered. The folder itself
 stays, empty, which is the state a machine that has never run this is in. There
 is no going back and nothing is backed up first, so it opens a dialog that
 wants you to type `yes` — the button in it does nothing until you have — and it
@@ -1101,6 +1129,7 @@ default below.
 | `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory under `runs/<instance-id>/`. The browser transcript and root-owned audit log are retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
+| `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
 
 ### Where the install lives
 

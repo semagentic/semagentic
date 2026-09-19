@@ -179,6 +179,40 @@ class GatewayProcess:
         resp = self._call({"rid": rid, "method": "unlock", "passphrase": passphrase})
         self._raise_for_status(resp, "gateway could not unlock the keychain")
 
+    def secrets_status(self, rid: int) -> dict:
+        """What the "Manage secrets" dialog needs before it draws anything:
+        the fields to offer, and whether the store takes a passphrase at all.
+        """
+        resp = self._call({"rid": rid, "method": "secrets_status"})
+        self._raise_for_status(resp, "gateway would not report the keychain status")
+        result = resp.get("result") or {}
+        return {
+            "fields": list(result.get("fields") or []),
+            "takes_passphrase": bool(result.get("takes_passphrase")),
+        }
+
+    def get_secrets(self, rid: int) -> dict:
+        """Every known secret's current value, by env var name.
+
+        Called only once the store is unlocked (or takes no passphrase at
+        all): this process holds no secret itself, only the gateway that
+        decrypts them.
+        """
+        resp = self._call({"rid": rid, "method": "get_secrets"})
+        self._raise_for_status(resp, "gateway could not read the stored secrets")
+        return dict((resp.get("result") or {}).get("values") or {})
+
+    def set_secrets(self, values: dict, passphrase: str, rid: int) -> bool:
+        """Write the "Manage secrets" dialog's fields to the gateway's keychain.
+
+        Passed through rather than held: this process keeps neither the field
+        values nor the passphrase past the call, and the gateway is the one
+        process that reads the store they land in.
+        """
+        resp = self._call({"rid": rid, "method": "set_secrets", "values": values, "passphrase": passphrase})
+        self._raise_for_status(resp, "gateway could not store the secrets")
+        return bool((resp.get("result") or {}).get("secrets_stored"))
+
     def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         """Tell the gateway a session exists, and what will prove it.
 

@@ -352,6 +352,17 @@ def secret_store_needs_passphrase() -> bool:
         return False
 
 
+def secret_store_takes_passphrase() -> bool:
+    """Whether the active backend is unlocked with a passphrase at all.
+
+    Unlike :func:`secret_store_needs_passphrase`, this does not care whether
+    the file exists yet or is already open in this process — both answer the
+    same way for the life of the backend, which is what lets a caller decide
+    whether to collect one before it knows anything else about the store.
+    """
+    return _encrypted_file_keyring() is not None
+
+
 def unlock_secret_store(passphrase: str) -> None:
     """Unlock the active keyring file so later reads do not prompt.
 
@@ -431,3 +442,93 @@ def secret_status(secret_name: str) -> SecretStatus:
         return SecretStatus(name=secret_name, present=has_secret(secret_name))
     except SecretStoreError:
         return SecretStatus(name=secret_name, present=False)
+
+
+def known_secret_env_names() -> list:
+    """The env var names a caller may set through :func:`set_secrets`.
+
+    Constants, so answering this costs no read of the store at all — it is
+    what fields a "Manage secrets" UI has to draw, not what is in any of them.
+    """
+    return list(SECRET_NAMES.keys())
+
+
+def get_secrets() -> dict:
+    """Every known secret's current value, keyed by its env var name.
+
+    Blank for one that is not set. Reading a locked store also answers blank
+    rather than raising, the same as :func:`has_secret` does — a caller
+    populating a dialog with what is stored asks this only once the store is
+    already unlocked, so a locked read here is nothing being set rather than
+    the wrong question.
+    """
+    values = {}
+    for env_name, secret_name in SECRET_NAMES.items():
+        try:
+            values[env_name] = get_secret(secret_name) or ""
+        except SecretStoreError:
+            values[env_name] = ""
+    return values
+
+
+def _restart_encrypted_store(passphrase: str) -> None:
+    """Replace the encrypted keyring file with an empty one, keyed by ``passphrase``.
+
+    Removes whatever file is there first — including one left over from a
+    store that was fully cleared, which keeps its reference entry and its old
+    passphrase otherwise (:func:`secret_store_needs_passphrase`) — so
+    ``keyring_key``'s setter always takes the *init* path below rather than
+    the *unlock* one, and any passphrase given is accepted rather than checked
+    against a previous one.
+    """
+    backend = _encrypted_file_keyring()
+    if backend is None:
+        raise SecretStoreError("the active secret store does not take a passphrase")
+    try:
+        path = backend.file_path
+    except Exception:
+        path = None
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError as e:
+            raise SecretStoreError(f"could not replace the encrypted keychain file: {e}")
+    # A cached key from an earlier unlock in this process would otherwise make
+    # `_init_keyring` think the store is already open under the old passphrase.
+    # Set directly rather than through `del backend.keyring_key`: the deleter
+    # is `keyrings.cryptfile`'s to have, not this module's to depend on.
+    backend._keyring_key = None
+    unlock_secret_store(passphrase)
+
+
+def set_secrets(values: dict, passphrase: str) -> bool:
+    """Apply a full set of secret values, and report whether any is now stored.
+
+    ``values`` maps env var names (:data:`SECRET_NAMES` keys) to what a caller
+    typed; a blank or absent value clears that secret rather than leaving it
+    alone, so blanking every field and calling this is how all of them are
+    removed.
+
+    ``values`` is always the whole of what the store should hold afterwards,
+    not an edit to what a passphrase would otherwise have to unlock first — so
+    when the active backend takes a passphrase, this starts the encrypted file
+    fresh under the one given rather than requiring it to be the one that
+    already opens it. A caller choosing to type the same passphrase again gets
+    the same store back; one choosing a different one has just rotated it. A
+    blank passphrase still raises, since a store with no passphrase at all is
+    not what "starting fresh" means here.
+    """
+    if secret_store_takes_passphrase():
+        if not passphrase:
+            raise SecretStoreError("a passphrase is required to store secrets in the OS keychain")
+        _restart_encrypted_store(passphrase)
+
+    for env_name, secret_name in SECRET_NAMES.items():
+        value = str(values.get(env_name) or "").strip()
+        if value:
+            set_secret(secret_name, value)
+        elif has_secret(secret_name):
+            delete_secret(secret_name)
+
+    return any(has_secret(secret_name) for secret_name in SECRET_NAMES.values())
+

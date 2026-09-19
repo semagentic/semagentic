@@ -2216,16 +2216,20 @@ function renderSystemSettingsPanel(panel) {
     (settings.retain_conversation ? " checked" : "") + "></span></div>" +
     "</div>" +
 
-    // Everything that cannot be undone, in one place and named as such. There
-    // is one entry so far; the section exists because a control that empties
-    // the install must not sit in the same card as the one that renames the
-    // workflow.
+    // Everything that cannot be undone, in one place and named as such.
     '<div class="danger-hdr">' + icon("alert-triangle") + " Danger Zone</div>" +
     '<div class="panel-card danger-card">' +
     '<div class="danger-row"><div class="danger-what">' +
+    '<div class="danger-title">Manage secrets</div>' +
+    '<div class="danger-note">Store secrets such as API keys and tokens in the OS keychain. ' +
+    "Secrets are never stored in the server and a passphrase is required to access and updated them securely." +
+    "</div></div>" +
+    '<button class="danger-btn" id="sysSecretsBtn" type="button">Manage secrets</button>' +
+    "</div>" +
+    '<div class="danger-row"><div class="danger-what">' +
     '<div class="danger-title">Reset workspace</div>' +
     '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
-    "the install folder</span> — the graph, every task's spec and prompt, what each task " +
+    "the install folder</span> — the workflow, every task's spec and prompt, what each task " +
     "wrote in its workspace, the log, and this install's settings. There is no going back." +
     "</div></div>" +
     '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
@@ -2273,6 +2277,7 @@ function renderSystemSettingsPanel(panel) {
   const home = installHome();
   if (home) document.getElementById("sysResetHome").textContent = home;
   document.getElementById("sysResetBtn").onclick = resetWorkspace;   // in app.js
+  document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js
 }
 
 /** What this page has run, including detailed workflow records. */

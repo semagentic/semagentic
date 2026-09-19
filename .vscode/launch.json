@@ -89,6 +89,13 @@
       "console": "integratedTerminal",
       "redirectOutput": false,
       "justMyCode": true
+    },
+    {
+      "name": "Web client (Chrome)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8080/?token=bc363c9fbec50a8a2a00b2201c5c4789de290c26b68535a593173c85b7189939",
+      "webRoot": "${workspaceFolder}/semagentic/web"
     }
   ]
 }

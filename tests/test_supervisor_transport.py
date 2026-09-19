@@ -37,6 +37,10 @@ from semagentic.runtime.errors import (  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
 from semagentic.supervisor import server  # noqa: E402
+from semagentic.system_settings import (  # noqa: E402
+    SystemSettings,
+    set_system_settings,
+)
 from semagentic.supervisor.transport import (  # noqa: E402
     DEFAULT_SUPERVISOR_PORT,
     ClientSideRemoteTransport,
@@ -645,6 +649,9 @@ def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
 
     loop, listeners, gateways, served = _serving_loop(monkeypatch, LockedGateway)
     gateway = gateways[0]
+    # The dialog's flag is what gates asking at all; a locked gateway with
+    # nothing recorded as stored must not be asked either.
+    set_system_settings(SystemSettings(secrets_stored=True))
     try:
         port = listeners[0].port
 
@@ -669,6 +676,7 @@ def test_a_locked_keychain_is_unlocked_once_for_the_whole_server(monkeypatch):
         loop.join(timeout=30)
     finally:
         set_sink(None)
+        set_system_settings(None)
         for listener in listeners:
             listener.close()
 

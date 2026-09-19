@@ -1733,6 +1733,325 @@ async function resetWorkspace() {
   }
 }
 
+/** Store this install's API keys and tokens in the OS keychain.
+ *
+ * A store that already holds something is unlocked before anything is drawn,
+ * the same way the startup gate unlocks it, so the dialog can read back what
+ * is actually there instead of asking the user to retype every field blind.
+ * That passphrase is spent on the read alone: OK asks for one of its own to
+ * commit with, which the gateway accepts whatever it is — see
+ * `openSecretsDialog`.
+ */
+async function manageSecrets() {
+  if (!session.conn) {
+    saveState("bad", "not connected to a supervisor");
+    return;
+  }
+  let status;
+  try {
+    status = await session.conn.request("secrets_status", {});
+  } catch (e) {
+    saveState("bad", "could not read the keychain status: " + (e.message || e));
+    return;
+  }
+  const names = status.fields || [];
+  const takesPassphrase = !!status.takes_passphrase;
+  const alreadyStored = !!systemSettings().secrets_stored;
+
+  if (takesPassphrase && alreadyStored) {
+    if ((await unlockSecretsStore()) === null) return; // cancelled, or gave up after three tries
+  }
+
+  let values = {};
+  if (alreadyStored) {
+    try {
+      // The RPC's whole result is the values dict, keyed by env name — the
+      // same shape ``secrets_status``'s result is read in directly, with no
+      // further ``.values`` to unwrap.
+      values = (await session.conn.request("get_secrets", {})) || {};
+    } catch (e) {
+      saveState("bad", "could not read the stored secrets: " + (e.message || e));
+      return;
+    }
+  }
+
+  await openSecretsDialog(names, values, takesPassphrase);
+}
+
+/** Ask for the keychain passphrase and unlock the store with it, retrying a
+ * wrong one up to three times — the same shape {@link unlockIfNeeded} asks
+ * in at startup. Resolves the passphrase that worked, or `null` if the user
+ * cancelled or ran out of attempts.
+ */
+async function unlockSecretsStore() {
+  const ATTEMPTS = 3;
+  let error = "";
+  for (let left = ATTEMPTS; left > 0; left--) {
+    const typed = await askSecretsPassphrase({
+      title: "Unlock the keychain",
+      body: "Enter the passphrase that unlocks the OS keychain.",
+      action: "Unlock",
+      error,
+    });
+    if (typed === null) return null;
+    try {
+      await session.conn.request("unlock", { passphrase: typed });
+      return typed;
+    } catch (e) {
+      error = String(e.message || e);
+    }
+  }
+  saveState("bad", "could not unlock the keychain: " + error);
+  return null;
+}
+
+/** Wire every "show/hide" toggle a dialog drew next to a password field.
+ *
+ * One handler for all of them, called once after a dialog's markup is built:
+ * each button names the field beside it with `data-toggle`, so nothing here
+ * has to know how many fields a given dialog has.
+ */
+function wireSecretToggles(scrim) {
+  scrim.querySelectorAll(".field-eye").forEach((button) => {
+    button.onclick = (e) => {
+      e.preventDefault();
+      const input = scrim.querySelector("#" + button.dataset.toggle);
+      if (!input) return;
+      const reveal = input.type === "password";
+      input.type = reveal ? "text" : "password";
+      button.innerHTML = icon(reveal ? "eye-off" : "eye");
+      button.title = reveal ? "Hide" : "Show";
+    };
+  });
+}
+
+/** One password field with the show/hide toggle every field of this kind gets. */
+function secretField(id, placeholder = "", value = "") {
+  return (
+    '<div class="secrets-field">' +
+    '<input class="confirm-input mono" id="' + esc(id) + '" type="password" ' +
+    'autocomplete="off" spellcheck="false"' +
+    (placeholder ? ' placeholder="' + esc(placeholder) + '"' : "") +
+    ' value="' + esc(value) + '">' +
+    '<button class="field-eye" type="button" data-toggle="' + esc(id) + '" tabindex="-1" title="Show">' +
+    icon("eye") + "</button></div>"
+  );
+}
+
+/** A passphrase prompt of its own, apart from the fields dialog: one use
+ * unlocks a store that already holds something, another chooses the
+ * passphrase a new one is created with. Resolves the typed passphrase, or
+ * `null` for Cancel, Escape, or a click outside the card.
+ *
+ * `confirm: true` asks for it twice and holds the dialog open until the two
+ * match — for choosing a passphrase, not for recalling one that is already
+ * known, so only the commit prompt uses it.
+ */
+function askSecretsPassphrase({ title, body, action, error, confirm }) {
+  return new Promise((resolve) => {
+    const scrim = document.createElement("div");
+    scrim.className = "confirm";
+    scrim.innerHTML =
+      '<div class="confirm-card" role="dialog" aria-modal="true">' +
+      '<div class="confirm-title">' + esc(title) + "</div>" +
+      '<p class="confirm-body">' + esc(body) + "</p>" +
+      '<p class="secrets-error" id="secretsPassError"' + (error ? "" : " hidden") + '>' +
+      esc(error || "") + "</p>" +
+      secretField("secretsPassInput") +
+      (confirm ? secretField("secretsPassConfirm", "Retype to confirm") : "") +
+      '<div class="confirm-actions">' +
+      '<button class="btn" data-answer="cancel" type="button">Cancel</button>' +
+      '<button class="btn primary" data-answer="ok" type="button">' + esc(action) + "</button>" +
+      "</div></div>";
+    wireSecretToggles(scrim);
+
+    const errEl = () => scrim.querySelector("#secretsPassError");
+    const done = (answer) => {
+      document.removeEventListener("keydown", onKey, true);
+      scrim.remove();
+      resolve(answer);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        done(null);
+      }
+    };
+    const field = scrim.querySelector("#secretsPassInput");
+    const confirmField = confirm ? scrim.querySelector("#secretsPassConfirm") : null;
+    const submit = () => {
+      if (confirmField && field.value !== confirmField.value) {
+        errEl().textContent = "The two do not match.";
+        errEl().hidden = false;
+        confirmField.focus();
+        return;
+      }
+      done(field.value);
+    };
+    field.onkeydown = (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (confirmField) confirmField.focus();
+      else submit();
+    };
+    if (confirmField) {
+      confirmField.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submit();
+        }
+      };
+    }
+    scrim.onclick = (e) => {
+      if (e.target === scrim) {
+        done(null);
+        return;
+      }
+      const button = e.target.closest("[data-answer]");
+      if (!button) return;
+      if (button.dataset.answer === "cancel") done(null);
+      else submit();
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(scrim);
+    field.focus();
+  });
+}
+
+/** The "Manage secrets" dialog itself: one field per known secret, already
+ * unlocked and filled with what is actually stored. No passphrase field here
+ * — reading them used whatever unlocked the store on the way in, and OK asks
+ * for its own passphrase to commit with, which is the one this write leaves
+ * the store keyed by. Typing the same one back is fine; typing a different
+ * one rotates it — either way `set_secrets` starts the file fresh, so what it
+ * was keyed with before this write does not have to be given again.
+ *
+ * OK asks for that passphrase only when something on screen actually differs
+ * from what the dialog opened with — an OK pressed on an unedited form has
+ * nothing to commit, and asking to unlock the store for a write that changes
+ * nothing would be asking for nothing.
+ */
+function openSecretsDialog(names, values, takesPassphrase) {
+  return new Promise((resolve) => {
+    const scrim = document.createElement("div");
+    scrim.className = "confirm";
+    const rows = names.map((name) =>
+      '<div class="secrets-row">' +
+      '<label class="secrets-label" for="secret_' + esc(name) + '">' + esc(name) + "</label>" +
+      secretField("secret_" + name, "", values[name] || "") +
+      "</div>"
+    ).join("");
+    scrim.innerHTML =
+      '<div class="confirm-card secrets-card" role="dialog" aria-modal="true">' +
+      '<div class="confirm-title">Manage secrets</div>' +
+      '<p class="confirm-body">Secrets are stored in the OS keychain not in the workspace. ' +
+      "Clearing all fields requires a confirmation as it may result in loss of credentials " +
+      "needed for future service authentication.</p>" +
+      rows +
+      '<p class="secrets-error" id="secretsError" hidden></p>' +
+      '<div class="confirm-actions">' +
+      '<button class="btn" data-answer="clear" type="button">Clear</button>' +
+      '<button class="btn" data-answer="cancel" type="button">Cancel</button>' +
+      '<button class="btn primary" data-answer="ok" type="button" disabled>OK</button>' +
+      "</div></div>";
+    wireSecretToggles(scrim);
+
+    const errEl = () => scrim.querySelector("#secretsError");
+    const okButton = scrim.querySelector('[data-answer="ok"]');
+    // Disabled until a field differs from what the dialog opened with, so
+    // there is nothing to press OK on until there is something to commit.
+    const refreshOkState = () => {
+      okButton.disabled = names.every(
+        (name) => scrim.querySelector("#secret_" + name).value === (values[name] || "")
+      );
+    };
+    names.forEach((name) => {
+      scrim.querySelector("#secret_" + name).oninput = refreshOkState;
+    });
+    const close = () => {
+      document.removeEventListener("keydown", onKey, true);
+      scrim.remove();
+      resolve();
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    };
+    scrim.onclick = async (e) => {
+      if (e.target === scrim) {
+        close();
+        return;
+      }
+      const button = e.target.closest("[data-answer]");
+      if (!button) return;
+
+      if (button.dataset.answer === "cancel") {
+        close();
+        return;
+      }
+      if (button.dataset.answer === "clear") {
+        names.forEach((name) => {
+          scrim.querySelector("#secret_" + name).value = "";
+        });
+        refreshOkState();
+        return;
+      }
+
+      // OK: every field, as one write — unless nothing on screen differs from
+      // what the dialog opened with, in which case there is nothing to commit
+      // and asking for a passphrase to write it would be asking for nothing.
+      // The button is disabled in that case, but the check stays as the one
+      // that actually decides — the button only reflects it.
+      const newValues = {};
+      names.forEach((name) => {
+        newValues[name] = scrim.querySelector("#secret_" + name).value;
+      });
+      if (names.every((name) => newValues[name] === (values[name] || ""))) {
+        close();
+        return;
+      }
+
+      let writePassphrase = "";
+      if (takesPassphrase) {
+        // Asked here rather than reused from unlocking to read: a write always
+        // starts the store fresh, so this is the passphrase it is keyed by
+        // from now on, not a check against whatever it was keyed by before.
+        writePassphrase = await askSecretsPassphrase({
+          title: "Set a keychain passphrase",
+          body: "Choose the passphrase this update stores the keychain under. " +
+                "Typing the same one keeps it; typing a different one changes it. " +
+                "You will need whichever it is to change these secrets again.",
+          action: "OK",
+          confirm: true,
+        });
+        if (writePassphrase === null) return; // aborts the write; fields stay as typed
+      }
+
+      button.disabled = true;
+      errEl().hidden = true;
+      try {
+        const saved = await session.conn.request("set_secrets", {
+          values: newValues,
+          passphrase: writePassphrase || "",
+        });
+        applySystemSettings(saved);
+        close();
+        saveState("ok", "secrets updated · " + clockTime());
+      } catch (err) {
+        // Left open, not closed: a rejected passphrase is retried here rather
+        // than by reopening the dialog and retyping every field again.
+        button.disabled = false;
+        errEl().textContent = String(err.message || err);
+        errEl().hidden = false;
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(scrim);
+  });
+}
+
 /** Write the workflow this page holds, as the one graph it is.
  *
  * The supervisor takes a graph, never a node: a graph of one node is still a

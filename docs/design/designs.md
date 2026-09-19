@@ -186,7 +186,7 @@ sends is not about a session at all**:
 
 | Verb | Belongs to | Reaches `Session`? |
 | --- | --- | --- |
-| `needs_unlock`, `unlock` | the gateway's keychain | No — answered before any session exists |
+| `needs_unlock`, `unlock`, `secrets_status`, `get_secrets`, `set_secrets` | the gateway's keychain | No — answered before any session exists |
 | `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
 | `reset_workspace` | the install itself | No — but it is refused while a session is running |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
@@ -1027,6 +1027,95 @@ store without having been unlocked first will ask a question no one can answer �
 which is the supervisor's protocol pipe. The client's prompt covers every
 interactive run; a piped one-shot or a service-manager run that needs a key does
 not have one.
+
+### Writing secrets from the client
+
+`tools/import_secrets_to_os_keychain.py` is how a fresh install gets its first
+keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
+running one reads and changes them, without a shell on the install's own host.
+Four verbs carry the whole of it — `secrets_status`, `unlock`, `get_secrets`,
+`set_secrets` — and none of them leaves a value or a passphrase behind in the
+client or the supervisor: each is forwarded to the gateway exactly like `unlock`
+already was, the one process that reads the store they land in or come from.
+
+**Opening the dialog is itself a sequence, not one request**, because what it
+has to do first depends on what is already true of the install:
+
+1. `secrets_status` answers what to draw before anything else does: the known
+   env names (`known_secret_env_names()`, a constant — answering this costs no
+   read of the store) and whether the active backend takes a passphrase at all
+   (`secret_store_takes_passphrase()`).
+2. If the backend takes one *and* `SystemSettings.secrets_stored` says something
+   is already there, the client asks for it first — the same three-attempt
+   prompt `unlockIfNeeded` uses at startup — and sends `unlock`. Nothing further
+   happens until that succeeds; a wrong passphrase after three tries leaves the
+   dialog unopened.
+3. Once unlocked (or if nothing needed unlocking), `get_secrets` reads every
+   known secret's actual value and the dialog opens already filled with what is
+   really stored — not asking the user to retype values it could show them.
+   Skipped entirely when `secrets_stored` is false: there is nothing to read.
+
+The passphrase collected in step 2 is spent there and nowhere else — it proves
+the user may see and change what is already stored, and the dialog that opens
+shows no passphrase field of its own, because that question has already been
+answered before it drew anything.
+
+**An install with nothing stored yet** skips straight to step 3's outcome —
+blank fields, nothing to read — with no upfront prompt at all: there is nothing
+yet to prove the user may see.
+
+`set_secrets(values, passphrase)` is what OK sends: a whole set of values, keyed
+by env name, in one call. A blank value clears that secret rather than leaving
+it alone, which is what makes **Clear** (blanks every field on screen, a purely
+local edit) followed by **OK** the way to empty the keychain.
+
+**OK always asks for its own passphrase before it sends that call, whenever the
+backend takes one at all** — a second prompt, separate from step 2's, on every
+commit rather than only on the first. That is deliberate rather than a
+consequence of not reusing what was already typed: `set_secrets` does not
+*unlock* the store with the passphrase it is given, it *restarts* it
+(`_restart_encrypted_store`) — the existing encrypted file is removed and a
+fresh one is created keyed by whatever passphrase this call names, and the
+whole of `values` is written into it. Typing the same passphrase back leaves
+the store keyed the same way it was; typing a different one rotates it. Either
+way nothing about what the file was keyed with *before* this write has to be
+given again, which is what makes choosing a new passphrase on every commit
+something a user may do rather than something that fails against the one that
+opened the dialog.
+
+This is safe rather than a bypass of step 2's check, because step 2 already
+gated *reaching* the dialog on knowing the current passphrase whenever
+something was there to protect: an install with `secrets_stored` true cannot
+reach OK at all without having unlocked first, so a client answering OK's
+prompt is one that has already proven it, once, on the way in. An install with
+nothing stored had nothing to prove.
+
+**Whether clearing "took"** is therefore no longer a question of whether an old
+passphrase happened to match — it always does, because the write no longer
+checks one. `set_secrets` returns whether any known secret is present *after*
+the write, and the supervisor persists that as `SystemSettings.secrets_stored`.
+Blanking every field and pressing OK, then typing any passphrase at that
+prompt, empties the keychain in full. A backend that takes no passphrase at all
+(`KeyringSecret`, `WindowsKeyringSecret`) clears unconditionally, the same as
+before, because there is nothing to restart.
+
+`secrets_stored` is not one of the fields `known_field_names()` admits from
+`save_system_settings` — it is a fact the gateway computed, not a preference a
+client sent, and the two verbs stay separate for the same reason `unlock` is kept
+apart from `save_system_settings`: a payload naming this key must not be able to
+claim a keychain state that was never written.
+
+That flag is also what keeps `needs_unlock` honest against a store that still
+exists but holds nothing. Clearing every secret used to leave the encrypted
+file's own reference entry behind under its old passphrase — `set_secrets`
+restarting the file on every write now removes that file outright as part of
+emptying it, so this no longer happens for a store cleared through the dialog;
+`secret_store_needs_passphrase()` can still find a stale file left by some
+other means, which is why the dispatcher checks `secrets_stored` first and asks
+the gateway only when it is true, so an install that has never stored a
+secret, or has since cleared every one, reaches the editor with no prompt at all —
+which matters because a workflow using only a keyless model, a keyless search
+fallback, and no message channel needs no secret to run.
 
 ## Tools, split across the boundary
 

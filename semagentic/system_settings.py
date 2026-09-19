@@ -99,6 +99,14 @@ class SystemSettings:
     # allowlist has no effect while this is set.
     egress_proxy_url: str = ""
 
+    # Whether the gateway's OS keychain holds any non-blank secret, as of the
+    # last time the "Manage secrets" dialog wrote to it. Computed by the
+    # gateway, the one process that reads the store, and kept here so a client
+    # can be told whether unlocking it at startup is worth asking for without
+    # this process touching the store itself. Not settable through
+    # ``save_system_settings`` — see ``known_field_names``.
+    secrets_stored: bool = False
+
     # -- reading -----------------------------------------------------------
 
     @classmethod
@@ -226,10 +234,19 @@ def set_system_settings(settings: Optional[SystemSettings]) -> None:
     _settings = settings
 
 
+# Dataclass fields that are not a client's to set through
+# ``save_system_settings``: what they hold is a fact the supervisor or gateway
+# computed, not a preference a user typed in.
+_SERVER_COMPUTED_FIELDS = frozenset({"secrets_stored"})
+
+
 def known_field_names() -> frozenset:
     """The settings a client may send.
 
     Derived from the dataclass rather than listed, so adding a field above is
-    the only edit needed to make it settable.
+    the only edit needed to make it settable — unless it is named in
+    ``_SERVER_COMPUTED_FIELDS``, which keeps a computed fact off this list
+    while still letting it round-trip through ``to_dict``/``from_dict`` and
+    reach a client that only reads.
     """
-    return frozenset(f.name for f in fields(SystemSettings))
+    return frozenset(f.name for f in fields(SystemSettings)) - _SERVER_COMPUTED_FIELDS

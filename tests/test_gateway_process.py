@@ -415,6 +415,98 @@ def test_a_rejected_passphrase_is_answered_not_fatal(monkeypatch):
     assert second["ok"] is True and second["result"] == "pong"
 
 
+def test_the_gateway_reports_its_fields_and_whether_it_takes_a_passphrase(monkeypatch):
+    """The "Manage secrets" dialog asks this before it draws anything."""
+    monkeypatch.setattr(worker_mod, "known_secret_env_names", lambda: ["ANTHROPIC_API_KEY"])
+    monkeypatch.setattr(worker_mod, "secret_store_takes_passphrase", lambda: True)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secrets_status"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True}
+
+
+def test_the_gateway_reads_back_every_known_secrets_value(monkeypatch):
+    """Read only once the dialog has unlocked the store, or it takes none."""
+    monkeypatch.setattr(worker_mod, "get_secrets", lambda: {"ANTHROPIC_API_KEY": "sk-1"})
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "get_secrets"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"values": {"ANTHROPIC_API_KEY": "sk-1"}}
+
+
+def test_the_gateway_writes_a_full_set_of_secrets_from_the_control_channel(monkeypatch):
+    """The dialog's OK button, forwarded whole: values and passphrase together."""
+    seen = []
+    monkeypatch.setattr(
+        worker_mod,
+        "set_secrets",
+        lambda values, passphrase: seen.append((values, passphrase)) or True,
+    )
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(
+        json.dumps(
+            {
+                "rid": 1,
+                "method": "set_secrets",
+                "values": {"ANTHROPIC_API_KEY": "sk-1"},
+                "passphrase": "open sesame",
+            }
+        )
+        + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is True
+    assert reply["result"] == {"secrets_stored": True}
+    assert seen == [({"ANTHROPIC_API_KEY": "sk-1"}, "open sesame")]
+
+
+def test_a_failed_set_secrets_is_answered_not_fatal(monkeypatch):
+    """A wrong passphrase must leave every secret untouched and the gateway serving."""
+    def refuse(values, passphrase):
+        raise SecretStoreError("the keychain did not open with that passphrase")
+
+    monkeypatch.setattr(worker_mod, "set_secrets", refuse)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+
+    fake_in = io.StringIO(
+        json.dumps({"rid": 1, "method": "set_secrets", "values": {}, "passphrase": "wrong"}) + "\n"
+        + json.dumps({"rid": 2, "method": "ping"}) + "\n"
+    )
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    first, second = [json.loads(line) for line in fake_out.getvalue().splitlines()]
+    assert first["ok"] is False
+    assert "did not open with that passphrase" in first["error"]
+    assert second["ok"] is True and second["result"] == "pong"
+
+
 def test_the_tool_channel_will_not_unlock_the_keychain():
     """A sandbox must not be able to submit passphrases to the gateway.
 
