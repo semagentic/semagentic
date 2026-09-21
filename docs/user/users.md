@@ -234,7 +234,7 @@ from its own snapshot. The authored document is stored under `~/.semagentic`:
   system/settings.yaml      this install's system settings
   system/last_models.json   the model ids this install has run, offered in the picker
   channels/<channel>/       channel configuration, state and participant invites
-  runs/<instance-id>/       one isolated workflow execution
+  jobs/<instance-id>/       one isolated workflow execution
     mount/<name>/           that node's host-side mount point — the one folder it can reach
     queue/<name>/<port>/    supervisor-only pending graph messages
 ```
@@ -243,7 +243,7 @@ The editor writes this file as well, so a workflow authored in the page and one
 authored by hand use the same format. Model history and each node's workspace
 remain supervisor-managed data outside the workflow document.
 
-A node is given `runs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
+A node is given `jobs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
 read-only when you have put something in it. Nothing else: it cannot read root's
 `workflow/workflow.yaml`, or reach another node's mount point or another node's
 files. A copy of its own node
@@ -459,7 +459,7 @@ wrote, or had a coding agent write. It imports nothing from this project:
 ```
 
 ```python
-# ~/.semagentic/runs/<instance-id>/mount/scorer/fn/score.py
+# ~/.semagentic/jobs/<instance-id>/mount/scorer/fn/score.py
 def score(inputs):
     """inputs maps each port to a list of {node, port, id, content_type, text}."""
     return {"score": str(len(inputs["draft"][0]["text"]))}
@@ -672,8 +672,8 @@ and is started with the server rather than with each client, so a second session
 against a running supervisor is not asked again. Restarting the supervisor locks
 it again, because that is a new gateway with a store it has not opened.
 
-Each workflow conversation has its own audit log. It is retained after the
-conversation ends, even when its execution directory is removed.
+Each active workflow conversation has its own audit log. It is removed when the
+conversation ends unless `retain_conversation: true`.
 
 #### Tasks
 
@@ -1034,7 +1034,7 @@ reasoning parsers set.
 ## Permissions and the workspace
 
 Each node works in a folder of its own,
-`~/.semagentic/runs/<instance-id>/mount/<name>`, created when that execution
+`~/.semagentic/jobs/<instance-id>/mount/<name>`, created when that execution
 first runs. File tools are confined to it, and paths that resolve outside it are
 rejected. Under the `container` backend it is mounted into the sandbox at `/workspace`;
 the node is told nothing about where it sits on your disk. The only other host
@@ -1126,7 +1126,7 @@ default below.
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 | `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Job history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
-| `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory under `runs/<instance-id>/`. The browser transcript and root-owned audit log are retained independently. |
+| `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory and root-owned audit log. The browser transcript is retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 | `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
@@ -1191,9 +1191,9 @@ Root writes one audit log per workflow conversation at
 stream and the root-side gateway and child-supervisor frames for that workflow
 to the same file, so the complete execution trace is together. `log_path: logs/`
 is relative to the install directory. Set an absolute `log_path`, such
-as `~/semagentic/logs/`, to place audit logs elsewhere. The execution directory
-is removed when its conversation ends; its audit log remains. Set
-`retain_conversation: true` to keep the execution directory too.
+as `~/semagentic/logs/`, to place audit logs elsewhere. Both the execution
+directory and its audit log are removed when the conversation ends. Set
+`retain_conversation: true` to keep both.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are

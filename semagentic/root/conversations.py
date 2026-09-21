@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from ..relay.message import InboundMessage, OutboundMessage
 from ..runtime.errors import EigenError
-from ..supervisor.workspace import authored_graph_file, runs_root
+from ..supervisor.workspace import authored_graph_file, jobs_root
 from ..system_settings import system_settings
 from .supervisor_process import SupervisorProcess
 
@@ -104,12 +104,13 @@ class ConversationSupervisors:
         # Read here rather than on the teardown thread: whether to keep the run
         # is a decision about the moment the conversation ended, not about
         # whenever the thread gets to it.
-        self._retire(child, remove_root=not system_settings().resolved_retain_conversation())
+        retain = system_settings().resolved_retain_conversation()
+        self._retire(child, remove_root=not retain, remove_log=not retain)
 
-    def _retire(self, child: SupervisorProcess, *, remove_root: bool) -> None:
+    def _retire(self, child: SupervisorProcess, *, remove_root: bool, remove_log: bool) -> None:
         thread = threading.Thread(
             target=self._teardown,
-            args=(child, remove_root),
+            args=(child, remove_root, remove_log),
             name="conversation-teardown",
             daemon=True,
         )
@@ -117,11 +118,16 @@ class ConversationSupervisors:
             self._retiring.add(thread)
         thread.start()
 
-    def _teardown(self, child: SupervisorProcess, remove_root: bool) -> None:
+    def _teardown(self, child: SupervisorProcess, remove_root: bool, remove_log: bool) -> None:
         try:
             child.close()
             if remove_root:
                 shutil.rmtree(child.execution_root, ignore_errors=True)
+            if remove_log:
+                try:
+                    child.audit_log_path.unlink()
+                except FileNotFoundError:
+                    pass
         finally:
             with self._retiring_lock:
                 self._retiring.discard(threading.current_thread())
@@ -156,7 +162,7 @@ class ConversationSupervisors:
 
     @staticmethod
     def _new_execution_root():
-        root = runs_root()
+        root = jobs_root()
         for _ in range(8):
             candidate = root / secrets.token_hex(6)
             try:

@@ -79,9 +79,8 @@ class SystemSettings:
     # queue and the supervisor is the process protecting that boundary.
     channel_message_max_chars: int = DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
 
-    # Whether root keeps an ended conversation's ephemeral execution directory.
-    # Disabled by default: browser transcript/history is retained separately,
-    # and audit logs live outside the execution root.
+    # Whether root keeps an ended conversation's execution directory and audit log.
+    # Disabled by default: browser transcript/history is retained separately.
     retain_conversation: bool = False
 
     # What is done with a conversation that outgrows the model's context

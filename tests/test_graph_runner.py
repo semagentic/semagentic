@@ -718,8 +718,8 @@ def test_the_run_keeps_no_archive_of_itself():
     result, _, _ = _run(_PIPELINE)
 
     assert "run_dir" not in result
-    assert not hasattr(workspace_mod, "runs_dir")
-    assert not (workspace_mod.semagentic_home() / "runs").exists()
+    assert not hasattr(workspace_mod, "jobs_dir")
+    assert not (workspace_mod.semagentic_home() / "jobs").exists()
     # And what the run reported is still readable where it was produced.
     assert [e.text for e in Mailbox(node_workspace("critic"), "critic").outbox("review")] == ["sharp"]
 

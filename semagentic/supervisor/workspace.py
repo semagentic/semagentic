@@ -54,13 +54,13 @@ from .memory import semagentic_home
 
 WORKFLOW_DIR = "workflow"
 WORKFLOW_FILE = "workflow.yaml"
-RUNS_DIR = "runs"
+JOBS_DIR = "jobs"
 _execution_root: Optional[Path] = None
 
 
-def runs_root() -> Path:
-    """Where root creates opaque per-conversation execution directories."""
-    return semagentic_home() / RUNS_DIR
+def jobs_root() -> Path:
+    """Where root creates opaque per-conversation job directories."""
+    return semagentic_home() / JOBS_DIR
 
 
 def execution_root() -> Optional[Path]:

@@ -303,7 +303,7 @@ def test_a_relative_log_path_uses_the_execution_root_and_instance_filename(monke
     logger = _reload_logger()
     from semagentic import system_settings as settings_mod
 
-    execution_root = tmp_path / "runs" / "r_123"
+    execution_root = tmp_path / "jobs" / "r_123"
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": "logs"}))
     logger.set_execution_log_root(execution_root)
     try:

@@ -30,7 +30,7 @@ the tree belongs here first.
         state.json              cursor and last channel state.
         invites.json            pending participant invite hashes.
 
-    runs/<id>/                  One child supervisor's private execution root.
+    jobs/<id>/                  One child supervisor's private execution root.
                                 Root chooses an opaque id and copies its
                                 authored workflow to workflow.yaml here before
                                 starting the child. Root removes this whole
@@ -109,7 +109,7 @@ the tree belongs here first.
 ```
 
 **Who owns which half.** This module owns everything below
-`runs/<instance-id>/mount/<name>/` and is handed that path. `workflow/<name>/`
+`jobs/<instance-id>/mount/<name>/` and is handed that path. `workflow/<name>/`
 is the author's and is resolved by the supervisor, which is what decides whether
 it is mounted at all. Root turns the
 install into authored and execution roots; a child supervisor receives exactly

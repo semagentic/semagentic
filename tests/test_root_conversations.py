@@ -158,7 +158,7 @@ def test_root_does_not_forward_the_childs_duplicate_browser_prompt():
     assert events == []
 
 
-def test_ending_a_conversation_removes_its_run_and_keeps_its_audit_log():
+def test_ending_a_conversation_removes_its_run_and_audit_log():
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
@@ -175,7 +175,7 @@ def test_ending_a_conversation_removes_its_run_and_keeps_its_audit_log():
 
     assert child.closed is True
     assert not child.execution_root.exists()
-    assert child.audit_log_path.read_text(encoding="utf-8") == "audit\n"
+    assert not child.audit_log_path.exists()
 
 
 def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
