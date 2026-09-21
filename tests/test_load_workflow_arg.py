@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_config import load_workflow, write_workflow  # noqa: E402
-from semagentic.supervisor import server  # noqa: E402
+from semagentic.root import server  # noqa: E402
 from semagentic.supervisor.workspace import graph_file  # noqa: E402
 
 

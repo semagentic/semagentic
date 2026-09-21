@@ -355,8 +355,8 @@ def test_nothing_here_says_which_node_runs():
     """A supervisor that knew which node to start would be choosing one, and in
     a graph no node is the one it would choose. The user's graph says, per run.
     """
-    from semagentic.supervisor import server as server_mod
+    from semagentic.root import server as server_mod
 
     assert not hasattr(SystemSettings, "agent_zero")
     assert "agent_zero" not in known_field_names()
-    assert not hasattr(server_mod.Supervisor, "agent_id")
+    assert not hasattr(server_mod.Root, "agent_id")

@@ -26,7 +26,7 @@ import pytest  # noqa: E402
 from semagentic.home import semagentic_home  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 from semagentic.supervisor.models import recent_models, remember_model  # noqa: E402
-from semagentic.supervisor.server import Supervisor  # noqa: E402
+from semagentic.root.server import Root  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     graph_file,
     node_workspace,
@@ -44,7 +44,7 @@ from test_supervisor_transport import (  # noqa: E402
 def _through_supervisor(*requests) -> list:
     """Serve these requests against a supervisor whose sandbox is a fake."""
     transport = ScriptedTransport(list(requests))
-    Supervisor(
+    Root(
         FakeBackend(),
         transport=transport,
         gateway=FakeGateway(),

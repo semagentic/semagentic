@@ -815,7 +815,7 @@ condition is never met, so a reviewer that never approves costs a bounded number
 of turns rather than an unbounded one. Which model and provider a session is
 actually running is on the chat itself, where it applies.
 
-**Run history** is there too. Selecting a past run shows its transcript, and the
+**Job history** is there too. Selecting a past run shows its transcript, and the
 copy button in the corner puts the whole exchange on the clipboard — what was
 asked and what each task answered, without the tool calls in between. **Run
 workflow** shows the unified task transcript; the prompt box there can be
@@ -1124,7 +1124,7 @@ default below.
 | `global_system_prompt` | any text | empty | Instructions prepended to every agent task's prompt, on every workflow this install runs. It belongs to the install rather than to a workflow, so a workflow you open from somewhere else cannot bring its own in or replace yours. |
 | `log_path` | a path relative to the install root or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
-| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Run history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Job history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
 | `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory under `runs/<instance-id>/`. The browser transcript and root-owned audit log are retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |

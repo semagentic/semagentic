@@ -130,7 +130,7 @@ def test_supervisor_process_never_loads_the_secret_store():
     # Catches a transitive pull-in that no single file's imports reveal.
     proc = _probe(
         "import sys\n"
-        "import semagentic.supervisor.server\n"
+        "import semagentic.root.server\n"
         "import semagentic.runtime.server\n"
         "import semagentic.supervisor.gateway_process\n"
         "assert 'semagentic.secrets' not in sys.modules, "

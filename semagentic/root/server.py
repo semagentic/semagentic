@@ -1,0 +1,1012 @@
+"""Root's own served connection: what belongs to the process rather than to a session.
+
+- A client talks to this process over a transport; today that is the browser.
+  :class:`~semagentic.supervisor.dispatcher.Dispatcher` is this end of that seam:
+  it reads the frames, routes each verb to whatever it is about, and keeps the
+  record a later client is caught up from.
+- :class:`Root` owns the tool gateway, which outlives every session.
+- A session is a :class:`~semagentic.supervisor.session.Session` — one node's
+  runtime and what it runs with — and outlives the connections watching it.
+
+This module keeps the dispatcher separate from the transport, so the same session
+contract serves whatever connected — a browser over a WebSocket, a line client
+over a socket. Nothing here can tell which it is answering.
+
+Three lifetimes meet here, and keeping them apart is the design (architecture
+§3.4). The **gateway** is install-lifetime: started once when this process
+starts serving, shared by every session, stopped when this process exits. A
+**session** lasts until someone ends it: it mints its identity, registers it
+with the gateway *before* the runtime can make a single call, and revokes it on
+the way out. Registering first is not tidiness — a runtime whose first tool call
+reaches a gateway that has never heard of its session gets a correct refusal,
+which presents as a permissions bug.
+
+An **attachment** is the shortest of the three, and the one nothing else
+depends on. It is one connection watching a session, and it comes and goes
+freely: a session runs whether or not anything is attached, keeps what it
+produces for whoever attaches next, and is never ended by a client leaving.
+Only the session's own transcript travels between them, which is why a session
+holds one rather than writing straight to a socket.
+
+``Root`` is not a per-conversation supervisor -- that is
+:class:`~semagentic.root.supervisor_process.SupervisorProcess`, a real child
+process root spawns per conversation. This class is root's own handle on the
+one connection served directly here: the browser, in ``serve_clients`` below.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+try:
+    import termios
+    import tty
+except ImportError:  # pragma: no cover - not a POSIX terminal
+    # Windows, where this runs inside a WSL2 distribution and therefore has
+    # these anyway. Absent means the quit key is simply not offered.
+    termios = tty = None
+
+from ..logger import clear_log, set_output_type, write_entry
+from ..graph.workflow_config import load_workflow, write_workflow
+from ..runtime.errors import (
+    EXIT_ERROR,
+    EXIT_FATAL,
+    EXIT_OK,
+    EigenError,
+    PeerGoneError,
+)
+from ..egress import effective_allowlist
+from ..supervisor.backends import (
+    SandboxBackend,
+    CONTAINER,
+    build_backend,
+    gateway_bind_host_for,
+)
+from ..supervisor.channel_driver import ChannelDriver
+from ..supervisor.channel_store import read_channel_configs, read_channel_state, write_channel_state
+from ..supervisor.gateway_process import GatewayProcess
+from ..supervisor.memory import load_system_settings, set_home
+from ..supervisor.dispatcher import Dispatcher
+from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
+from ..supervisor.relay_process import RelayProcess
+from ..supervisor.runner import mint_session_token
+from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
+from ..supervisor.workspace import authored_graph_file, read_graph, reset_workspace as clear_workspace
+from .conversations import ConversationSupervisors
+from .services import RootServices
+from ..relay.message import InboundMessage
+from ..supervisor.transport import (
+    DEFAULT_SUPERVISOR_PORT,
+    SupervisorListener,
+    Transport,
+)
+
+
+def gateway_bind_host(backend, proxy: Optional[EgressProxy]) -> str:
+    """Where the gateway listens, given who will be connecting to it.
+
+    With a managed proxy in front of a containerized runtime, the only process
+    that ever connects to the gateway is the proxy: the sandbox reaches it by
+    asking for a tunnel. So the address is the one the proxy can reach this
+    machine on — its uplink network's gateway — rather than the one a sandbox
+    could have used, which on an internal network is no address at all.
+
+    Without a managed proxy, the container reaches the gateway directly on the
+    bridge address.
+    """
+    if proxy is not None and proxy.managed:
+        return proxy.gateway_address()
+    return backend.gateway_bind_host()
+
+
+def gateway_bind_host_for_name(name: str, proxy: Optional[EgressProxy]) -> str:
+    """The same decision as :func:`gateway_bind_host`, from the backend's name.
+
+    A server chooses this before it has built anything, and building a backend
+    only to ask it one question would leave one made and never used.
+    """
+    if proxy is not None and proxy.managed:
+        return proxy.gateway_address()
+    return gateway_bind_host_for(name)
+
+
+def start_proxy(
+    proxy: Optional[EgressProxy],
+    gateway: GatewayProcess,
+    rid: int = 0,
+    allowlist=None,
+) -> None:
+    """Start the egress proxy against the gateway that is already running.
+
+    In that order and not the other: the ACL that lets a sandbox tunnel to the
+    gateway names the port the OS gave it, which is not known until it has
+    bound. Called again after a gateway restart, where it notices the port
+    changed and re-renders rather than leaving an ACL pointing at a socket that
+    is gone.
+
+    ``allowlist`` is the running workflow's, when there is one. The proxy comes
+    up before any workflow does, so it starts on semagentic's own hosts and
+    :func:`~semagentic.supervisor.proxy_process.apply_workflow_allowlist` sets
+    the workflow's policy when a run begins.
+    """
+    if proxy is None or not proxy.managed:
+        return
+    host, port = gateway.get_endpoint(rid)
+    proxy.start(host, port, allowlist=effective_allowlist(allowlist))
+
+
+def _relay_session_id(channel: str) -> str:
+    return f"relay/{channel}"
+
+
+def _relay_cursors(specs) -> dict[str, str]:
+    cursors = {}
+    for spec in specs:
+        cursor = read_channel_state(spec.channel).get("cursor")
+        if cursor:
+            cursors[spec.key] = str(cursor)
+    return cursors
+
+
+def _relay_proxies(proxy: Optional[EgressProxy], specs, tokens: dict[str, str]) -> dict[str, str]:
+    proxies = {}
+    for spec in specs:
+        token = tokens.setdefault(spec.channel, mint_session_token())
+        session_id = _relay_session_id(spec.channel)
+        if proxy is not None:
+            proxy.register_session(
+                session_id,
+                token,
+                channel=spec.channel,
+                allowlist=spec.provider_hosts,
+            )
+            proxies[spec.key] = proxy.gateway_proxy_url(session_id, token)
+        else:
+            proxies[spec.key] = ""
+    return proxies
+
+
+def _end_relay_proxies(proxy: Optional[EgressProxy], tokens: dict[str, str]) -> None:
+    if proxy is None:
+        return
+    for channel in list(tokens):
+        proxy.end_session(_relay_session_id(channel))
+    tokens.clear()
+
+
+def _remember_relay_event(event: dict) -> None:
+    kind = event.get("type")
+    channel = str(event.get("channel") or "")
+    if not channel:
+        return
+    state = read_channel_state(channel)
+    if kind == "cursor":
+        state["cursor"] = str(event.get("value") or "")
+    elif kind == "channel_state":
+        state["last_state"] = str(event.get("state") or "")
+        detail = event.get("detail")
+        if detail:
+            state["detail"] = str(detail)
+        else:
+            state.pop("detail", None)
+    else:
+        return
+    write_channel_state(channel, state)
+
+
+def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool) -> list:
+    # The relay is not install-lifetime: it exists only while the workflow is
+    # active, same as the per-channel proxy grants it needs to reach a
+    # provider. Inactive tears both down rather than leaving them idle.
+    specs = read_channel_configs() if active else []
+    if not specs:
+        if relay.is_running():
+            relay.close()
+        _end_relay_proxies(proxy, tokens)
+        return []
+    relay.start()
+    relay.configure(
+        specs,
+        cursors=_relay_cursors(specs),
+        proxies=_relay_proxies(proxy, specs, tokens),
+    )
+    return specs
+
+
+def _new_served_session(
+    gateway: GatewayProcess,
+    proxy: Optional[EgressProxy],
+    workflow_handler: Optional[Callable[[dict], None]] = None,
+    workflow_ender: Optional[Callable[[str], None]] = None,
+    workflow_starter: Optional[Callable[[], Optional[str]]] = None,
+    workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
+    workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
+) -> Root:
+    session = Root(
+        build_backend(CONTAINER),
+        gateway=gateway,
+        proxy=proxy,
+        owns_gateway=False,
+        # A graph run needs a backend per node it runs at once, so it is given
+        # the means to make them rather than the one above, which serves this
+        # session itself.
+        backend_factory=lambda: build_backend(CONTAINER),
+        workflow_handler=workflow_handler,
+        workflow_ender=workflow_ender,
+        workflow_starter=workflow_starter,
+        workflow_stopper=workflow_stopper,
+        workspace_reset_guard=workspace_reset_guard,
+    )
+    session.start()
+    return session
+
+
+
+class Root:
+    """Root's own served connection: the gateway it owns, and the session it serves.
+
+    Not a per-conversation supervisor: that is
+    :class:`~semagentic.root.supervisor_process.SupervisorProcess`, spawned one
+    per conversation by :class:`~semagentic.root.conversations.ConversationSupervisors`.
+    This is root's single, reused handle on the browser connection --
+    :func:`serve_clients` builds exactly one and wires it to whatever channels
+    and jobs are active, but it runs no conversation of its own.
+
+    What is here is what belongs to the *process* rather than to any session —
+    the gateway, which is install-lifetime and shared (architecture §3.4), and
+    the log, which covers this process's run. A :class:`Session` holds
+    everything that belongs to the conversation itself, and outlives the
+    connections watching it.
+
+    One session for now, reached through :attr:`session`. The verbs a client
+    sends are still the session's, and this delegates to it.
+    """
+
+    def __init__(
+        self,
+        backend: SandboxBackend,
+        transport: Optional[Transport] = None,
+        gateway: Optional[GatewayProcess] = None,
+        owns_gateway: bool = True,
+        backend_factory: Optional[Callable[[], SandboxBackend]] = None,
+        graph_path: Optional[str] = None,
+        proxy: Optional[EgressProxy] = None,
+        workflow_handler: Optional[Callable[[dict], None]] = None,
+        workflow_ender: Optional[Callable[[str], None]] = None,
+        workflow_starter: Optional[Callable[[], Optional[str]]] = None,
+        workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
+        workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
+    ):
+        self.gateway = gateway or GatewayProcess()
+        # The egress proxy has the gateway's lifetime and is owned by whoever
+        # owns the gateway, for the same reason: both are install-lifetime, and
+        # a session that stopped either would take it from the next one.
+        # ``None`` where there is nothing for one to enforce — see
+        # :func:`egress_proxy_for`.
+        self.proxy = proxy if proxy is not None else egress_proxy_for()
+        # Whether starting and stopping the gateway is this process's to do.
+        #
+        # True for a supervisor that is the whole of its process's serving: the
+        # gateway is install-lifetime, and for that process the install and the
+        # session end together. False for one served by a server, where the
+        # gateway was started before any client arrived and outlives this
+        # session — stopping it there would take the keychain, the egress proxy
+        # and the unlocked store away from the next client.
+        #
+        # It also decides who clears the log, for the same reason: the log
+        # covers the run of the process that writes it, and on a server that
+        # run is the server's rather than one session's.
+        self.owns_gateway = owns_gateway
+        self.workflow_handler = workflow_handler
+        self.workflow_ender = workflow_ender
+        # Each returns an error string to refuse the request with, or ``None``
+        # to say it went through -- the same shape a client's own verbs answer
+        # with, just decided outside this class.
+        self.workflow_starter = workflow_starter
+        self.workflow_stopper = workflow_stopper
+        self.workspace_reset_guard = workspace_reset_guard
+        # Two objects, two lifetimes' worth of concerns. The session is one
+        # node's — its runtime, its identity at the gateway, what it runs with.
+        # The dispatcher is the client seam: the connections watching, the
+        # record they are caught up from, and the routing of every verb, most
+        # of which are not a session's at all.
+        self.session = Session(
+            backend,
+            gateway=self.gateway,
+            backend_factory=backend_factory,
+            graph_path=graph_path,
+            proxy=self.proxy,
+        )
+        self.dispatcher = Dispatcher(
+            self.session,
+            request_handler=self.handle_request,
+            gateway=self.gateway,
+            transport=transport,
+            graph_path=graph_path,
+        )
+
+    # -- what a client asks of this supervisor ------------------------------
+
+    @property
+    def backend(self) -> SandboxBackend:
+        return self.session.backend
+
+    @property
+    def ended(self) -> bool:
+        return self.dispatcher.ended
+
+    def attach(self, transport: Transport) -> None:
+        self.dispatcher.attach(transport)
+
+    def request_stop(self) -> None:
+        self.dispatcher.request_stop()
+
+    def handle_request(self, request: dict) -> None:
+        """Route one client request with access to supervisor-owned resources."""
+        if request.get("method") == "reset_workspace":
+            self._handle_reset_workspace(request)
+            return
+        if request.get("method") == "start_workflow":
+            self._handle_start_workflow(request)
+            return
+        if request.get("method") == "stop_workflow":
+            self._handle_stop_workflow(request)
+            return
+        if request.get("method") == "end_workflow":
+            self._handle_end_workflow(request)
+            return
+        if request.get("method") == "run_graph" and self.workflow_handler is not None:
+            self.workflow_handler(request)
+            return
+        self.dispatcher.dispatch_request(request)
+
+    def _handle_reset_workspace(self, request: dict) -> None:
+        rid = request.get("rid")
+        if self.workspace_reset_guard is not None:
+            error = self.workspace_reset_guard()
+            if error:
+                self.dispatcher.send_error(rid, error)
+                return
+        if self.session.started:
+            self.dispatcher.send_error(rid, "end the session before resetting the workspace")
+            return
+        try:
+            result = self.reset_workspace()
+        except EigenError as e:
+            self.dispatcher.send_error(rid, str(e))
+            return
+        self.dispatcher.send_result(rid, result)
+
+    def _handle_end_workflow(self, request: dict) -> None:
+        job_id = str((request.get("params") or {}).get("job_id") or "operator")
+        if self.workflow_ender is not None:
+            self.workflow_ender(job_id)
+        self.dispatcher.close_workflow(job_id)
+        self.dispatcher.send_result(request.get("rid"), {"closed": True})
+
+    def _handle_start_workflow(self, request: dict) -> None:
+        error = self.workflow_starter() if self.workflow_starter is not None else None
+        if error:
+            self.dispatcher.send_error(request.get("rid"), error)
+            return
+        self.dispatcher.send_result(request.get("rid"), {"active": True})
+
+    def _handle_stop_workflow(self, request: dict) -> None:
+        error = self.workflow_stopper() if self.workflow_stopper is not None else None
+        if error:
+            self.dispatcher.send_error(request.get("rid"), error)
+            return
+        self.dispatcher.send_result(request.get("rid"), {"active": False})
+
+    def reset_workspace(self) -> dict:
+        """Reset install files without leaving the managed proxy on stale mounts."""
+        if self.proxy is not None and self.proxy.managed:
+            self.proxy.close()
+        result = clear_workspace()
+        if self.proxy is not None and self.proxy.managed:
+            start_proxy(self.proxy, self.gateway, self.dispatcher.last_rid or 0)
+        return result
+
+    # -- the process's own lifecycle ---------------------------------------
+
+    def start(self) -> None:
+        """Start what this process owns, then the session it serves.
+
+        The gateway first and once: a gateway that cannot start is a supervisor
+        that cannot serve, said before any session exists rather than as a
+        puzzling tool failure at some later first tool call.
+        """
+        if self.owns_gateway:
+            # This process writes the log, so this process starts it. A session
+            # on a server does not: the log there was started with the server,
+            # and truncating it per client would throw away the record of the
+            # gateway they all share.
+            clear_log()
+            self.gateway.start(bind_host=gateway_bind_host(self.session.backend, self.proxy))
+            # After the gateway, because the ACL letting a sandbox tunnel to it
+            # names the port the gateway has just been given.
+            if self.proxy is not None:
+                start_proxy(self.proxy, self.gateway)
+        self.dispatcher.start()
+
+    def finish(self) -> int:
+        """End the session, then what this process owns. Returns its code.
+
+        Strict reverse of :meth:`start`: the session goes before the gateway it
+        was calling. A gateway this process did not start is left running — it
+        belongs to the server, and the next client is about to need it.
+        """
+        code = self.dispatcher.finish()
+        if self.owns_gateway:
+            self.gateway.close(self.dispatcher.last_rid)
+            if self.proxy is not None:
+                self.proxy.close()
+        return code
+
+    def serve(self) -> int:
+        """Serve one connection for the whole of this session's life.
+
+        What a supervisor that is its own process does: its client started it,
+        so that connection ending is the session ending, and there is no next
+        client to keep anything for. A server keeps its sessions instead — see
+        :func:`serve_clients`, which attaches connections to one that lives on.
+        """
+        self.start()
+        try:
+            return self.dispatcher.serve_one()
+        finally:
+            self.session.teardown(self.dispatcher.last_rid)
+            # Strict reverse of startup: the session goes before the gateway it
+            # was calling, and the gateway before this process's own transport.
+            # A gateway this supervisor did not start is left running — it
+            # belongs to the server, and the next client is about to need it.
+            if self.owns_gateway:
+                self.gateway.close(self.dispatcher.last_rid)
+                if self.proxy is not None:
+                    self.proxy.close()
+            self._drain_client_logs()
+            self.dispatcher.transport.close()
+
+    def _drain_client_logs(self) -> None:
+        """Write the client's last entries before this process stops writing.
+
+        The client records receiving the final result only after this process
+        has answered it and left the request loop, so that entry arrives with
+        nothing left to collect it — the one hop in the system logged as a send
+        with no receive.
+
+        Reading on to end-of-file is what collects it. The client closes this
+        pipe before waiting for the exit, so the end always comes; a client that
+        died instead closes it by dying, which is the same end.
+
+        Entries only. A session that ended fatally leaves this process reading
+        here while its client is still working through its own shutdown, and a
+        client blocked waiting for an answer never reaches the close that would
+        end this loop. So anything that is not an entry ends it instead: the
+        transport closes, and the client reads the end of the pipe rather than
+        an answer this process is no longer serving.
+        """
+        while True:
+            try:
+                msg = self.dispatcher.transport.receive()
+            except Exception:
+                return  # the pipe is gone, and with it anything still unread
+            if msg is None or msg.get("method") != "log":
+                return
+            write_entry((msg.get("params") or {}).get("entry") or {})
+
+
+
+
+_STOPPING_NOTICE = b"\nstopping: finishing the session in hand, then shutting down.\n"
+_FORCE_NOTICE = b"interrupt again to stop without an orderly shutdown.\n"
+
+
+class _StopSignals:
+    """Turn SIGINT and SIGTERM into the two endings this process already has.
+
+    A server is stopped by a signal — Ctrl-C at a shell, SIGTERM from a service
+    manager — and Python's default for SIGTERM ends the process where it
+    stands, leaving the gateway and the runtime with no parent.
+
+    This handler performs no teardown. It converts a signal into the exit
+    conditions the two layers already own, and each layer then ends the way it
+    ends every other time:
+
+    * the **listener** is closed, which is how the accept loop learns there
+      are no more clients;
+    * the **supervisor** is asked to stop through ``request_stop``, which is
+      how a session learns it is the last one. What that costs, and when it
+      takes effect, is the supervisor's business — this end does not know
+      whether a turn is running and does not need to.
+
+    Nothing here touches a transport, a child process or a session. That is
+    the point: the teardown sequence in ``Supervisor.serve`` predates the
+    accept loop, is the only teardown, and stays the only teardown.
+
+    A second signal restores the default disposition, so a third ends the
+    process the way an unhandled interrupt always would. Notices go out with
+    ``os.write``, which is a syscall — ``print`` would touch a buffered writer
+    the interrupted thread may be holding.
+    """
+
+    def __init__(self, listener: SupervisorListener):
+        self._listener = listener
+        self._supervisor: Optional["Root"] = None
+        self._signalled = False
+        self._previous: dict = {}
+
+    def serving(self, supervisor: Optional["Root"]) -> None:
+        """Note the supervisor to ask, if a signal arrives while it is serving."""
+        self._supervisor = supervisor
+
+    def request_stop(self) -> None:
+        """Ask the server to stop, whatever asked. Safe to call more than once.
+
+        The two conditions the loops above already own, and nothing else: the
+        listener is closed so the accept loop learns there are no more clients,
+        and the supervisor is asked to stop so a session learns it is the last.
+        No teardown happens here.
+
+        Called from a signal handler and from the quit-key thread, so it takes
+        no lock: both callers may pass the flag at once, and the cost of that
+        is closing an already-closed listener and setting a flag twice. A lock
+        held by a signal handler would be a worse trade.
+        """
+        if self._signalled:
+            return
+        self._signalled = True
+        self._listener.close()
+        supervisor = self._supervisor
+        if supervisor is not None:
+            supervisor.request_stop()
+
+    def _stop(self, signum, frame) -> None:
+        if self._signalled:
+            self._restore()
+            os.write(2, _FORCE_NOTICE)
+            return
+        os.write(2, _STOPPING_NOTICE)
+        self.request_stop()
+
+    def _restore(self) -> None:
+        previous, self._previous = self._previous, {}
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+    def __enter__(self) -> "_StopSignals":
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                self._previous[sig] = signal.signal(sig, self._stop)
+            except ValueError:
+                # Not the main thread, so this process's signals are not ours
+                # to take. A caller there is driving the loop itself.
+                pass
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._restore()
+
+
+class _QuitKey:
+    """Stop the server when the terminal it was started in says ``q``.
+
+    A convenience for the case where somebody is looking at the process they
+    started, and nothing more: it converts a keystroke into the same
+    ``request_stop`` a signal converts to, so there is still one way to stop
+    and one teardown. A server with no terminal — under a service manager, or
+    with its input piped — arms nothing and is stopped by SIGTERM as before.
+
+    **cbreak, not raw.** cbreak leaves ``ISIG`` set, so Ctrl-C still raises
+    SIGINT rather than arriving here as the byte ``0x03``. That is what keeps
+    the two ways to stop independent: adding this one must not quietly take
+    the other one away.
+
+    The terminal's settings are restored on the way out. The reader thread is
+    a daemon and may still be blocked in its read when that happens, which is
+    why it never touches them itself — the thread that changed them is the one
+    that puts them back.
+    """
+
+    def __init__(self, stop: Callable[[], None]):
+        self._stop = stop
+        self._fd: Optional[int] = None
+        self._saved = None
+
+    @property
+    def armed(self) -> bool:
+        """Whether a key will actually be read, and so worth telling a user about."""
+        return self._saved is not None
+
+    def __enter__(self) -> "_QuitKey":
+        if termios is None or tty is None:
+            return self
+        try:
+            if not sys.stdin.isatty():
+                return self
+            fd = sys.stdin.fileno()
+            saved = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+        except Exception:
+            # No terminal to put in cbreak, or one that will not have it. Not
+            # a reason to fail a server whose other way to stop is unaffected.
+            return self
+        self._fd, self._saved = fd, saved
+        threading.Thread(target=self._watch, name="quit-key", daemon=True).start()
+        return self
+
+    def _watch(self) -> None:
+        while True:
+            try:
+                key = os.read(self._fd, 1)
+            except (OSError, ValueError):
+                return  # the terminal went, or its settings were put back
+            if not key:
+                return  # end of input: nothing more will be typed
+            if key in (b"q", b"Q"):
+                os.write(2, _STOPPING_NOTICE)
+                self._stop()
+                return
+
+    def __exit__(self, *exc) -> None:
+        fd, saved = self._fd, self._saved
+        self._fd, self._saved = None, None
+        if fd is None or saved is None:
+            return
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        except Exception:
+            pass
+
+
+def serve_clients(address: str) -> int:
+    """Serve one session, to the clients that come and go against it.
+
+    This is the supervisor as a server: it is started by whoever runs the host
+    — a service manager, or a shell in a WSL distribution — and clients arrive
+    on its socket. They do not each get a session. There is one, held here
+    across connections, and a client that connects attaches to it: its
+    identity, its agent, its history and the overrides it has accumulated are
+    the session's, and every client watching sees the same one.
+
+    One session, because one node has one session and this server serves one
+    node's. The gateway itself holds many at once — its registry is keyed by
+    session id, which is what a graph run's parallel nodes depend on — so what
+    limits this is the shape of the server rather than anything the gateway
+    refuses. What §1.5 defers is per-agent *grants*: which tools each caller may
+    use, as opposed to which caller it is.
+
+    **A client going away is a detach.** It is not the end of anything: the
+    runtime, the history and any turn still running belong to the session, and
+    the next client is caught up from its record. Whether a client is still
+    there is not reliably knowable — a closed tab, a dropped tunnel and a
+    sleeping laptop look alike from here — so nothing is torn down on the
+    strength of a guess about it. A session ends when a client asks it to, or
+    when this loop does on the way out. An ended one is collected at the next
+    ``accept``; if it ended fatally the server stops with it, because that says
+    this process is in a state nobody reasoned about and the next client would
+    be attaching to exactly that.
+
+    **Accepting never waits on a connection.** Each one is read on a thread of
+    its own, so this loop returns to ``accept`` at once. Reading a connection
+    lasts as long as that client cares to stay, and doing it here would put
+    every later client behind whoever is currently connected.
+
+    **The gateway is the server's, not the session's** (architecture §3.4). It
+    is started here, before the first client can connect, and stopped when this
+    loop is done — so it is one process behind every session rather than one
+    per client. That is what the gateway was always documented to be, and it
+    buys three things a per-client gateway cannot:
+
+    * **The keychain is unlocked once per server run.** The passphrase opens
+      the store inside the gateway process, so a gateway that outlives the
+      client outlives the unlock, and the second client is not asked again.
+    * **Starting it is a startup failure.** A broken install says so before it
+      says it is listening, rather than once per client at their first tool
+      call.
+    * **A session costs a session.** Ending one no longer takes the egress
+      proxy and the secret store down with it.
+
+    Stopping is a signal, handled by ``_StopSignals``, or the ``q`` key when
+    there is a terminal to type it on (``_QuitKey``). Both reach the same
+    ``request_stop``, so there is one way to stop however it was asked for.
+    This loop ends when its listener says there are no more clients, which is
+    the same ending whether the listener was closed by a signal, a keystroke,
+    or the caller.
+    """
+    listener = SupervisorListener(address)
+    # Root does not retain a process-wide log. Conversation transport entries
+    # are routed to their owning instance audit log by ``conversations`` below.
+    set_output_type("none")
+    gateway = GatewayProcess()
+    proxy = egress_proxy_for()
+    # Asked once, from the backend name, because the gateway binds its socket
+    # at startup and every session here runs on the same kind of backend.
+    bind_host = gateway_bind_host_for_name(CONTAINER, proxy)
+    # The session being served, kept across connections. A client closing its
+    # tab is a detach, so the session it was watching outlives it and the next
+    # client attaches to that rather than starting a second one.
+    session: Optional[Root] = None
+    relay_tokens: dict[str, str] = {}
+    channel_driver: Optional[ChannelDriver] = None
+    root_services = RootServices(gateway, proxy)
+    conversations = ConversationSupervisors(service=root_services, relay=None)
+    root_services.route_gateway_log()
+    # Whether the operator has clicked Run workflow. Everything a message could
+    # arrive through -- the relay, and admission through a configured channel --
+    # exists only while this is true, so nothing reaches the graph while the
+    # workflow is still being authored.
+    workflow_active = False
+
+    def route_browser_workflow(request: dict) -> None:
+        if session is None:
+            return
+        if not workflow_active:
+            session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat")
+            return
+        params = request.get("params") or {}
+        # Names one browser conversation among possibly several -- the job
+        # queue's own identity for it, and this process's conversation key on
+        # ``conversations`` right alongside a real channel's.
+        job_id = str(params.get("job_id") or "operator")
+        inputs = params.get("inputs") or {}
+        endpoints = list(inputs)
+        if len(endpoints) > 1:
+            session.dispatcher.send_error(request.get("rid"), "a workflow conversation has one open input")
+            return
+        if endpoints:
+            values = inputs[endpoints[0]]
+            values = values if isinstance(values, list) else [values]
+            text = "\n".join(str(value) for value in values)
+            endpoint = str(endpoints[0])
+        else:
+            open_inputs = read_graph().open_inputs()
+            if len(open_inputs) != 1:
+                session.dispatcher.send_error(request.get("rid"), "this workflow does not have exactly one open input")
+                return
+            text = ""
+            endpoint = open_inputs[0]
+        rid = int(request.get("rid") or 0)
+        message = InboundMessage(
+            channel="browser",
+            conversation=job_id,
+            sender="operator",
+            message_id=f"browser-{rid}",
+            text=text,
+            sender_label="operator",
+        )
+        session.dispatcher.begin_external_workflow(
+            rid, job_id, {**params, "origin": {"channel": "browser", "sender": "operator", "conversation": job_id}}
+        )
+        conversations.submit(
+            message,
+            endpoint,
+            on_event=lambda event: session.dispatcher.receive_external_workflow_event(rid, job_id, dict(event)),
+            on_complete=lambda result: session.dispatcher.send_result(rid, {**result, "job_id": job_id}),
+        )
+
+    def end_browser_workflow(job_id: str) -> None:
+        conversations.end("browser", job_id)
+
+    def on_relay_event(event: dict) -> None:
+        _remember_relay_event(event)
+        if channel_driver is not None:
+            channel_driver.on_event(event)
+
+    relay = RelayProcess(on_event=on_relay_event)
+    conversations.relay = relay
+
+    def configure_channels() -> None:
+        nonlocal session, channel_driver
+        specs = read_channel_configs() if workflow_active else []
+        if specs:
+            if session is None:
+                session = _new_served_session(
+                    gateway,
+                    proxy,
+                    route_browser_workflow,
+                    end_browser_workflow,
+                    start_workflow,
+                    stop_workflow,
+                )
+            if channel_driver is None:
+                channel_driver = ChannelDriver(
+                    session.dispatcher,
+                    relay,
+                    {spec.key: spec for spec in specs},
+                    conversations=conversations,
+                )
+            else:
+                channel_driver.specs = {spec.key: spec for spec in specs}
+        elif channel_driver is not None:
+            # Cleared rather than left as it was when the workflow goes
+            # inactive: an empty map is what makes ``admit()`` refuse every
+            # message rather than judge them against a channel binding that is
+            # no longer armed.
+            channel_driver.specs = {}
+        _configure_relay(relay, proxy, relay_tokens, active=workflow_active)
+
+    def start_workflow() -> Optional[str]:
+        nonlocal workflow_active
+        workflow_active = True
+        configure_channels()
+        return None
+
+    def stop_workflow() -> Optional[str]:
+        nonlocal workflow_active
+        if conversations.active_count() > 0:
+            return "end every open job before stopping the workflow"
+        workflow_active = False
+        configure_channels()
+        return None
+
+    def reset_workflow_guard() -> Optional[str]:
+        if conversations.active_count() > 0:
+            return "there are still active jobs in the queue; stop the workflow before resetting the workspace"
+        return None
+
+    try:
+        # Before the first client, so a gateway that cannot start is reported
+        # by the process that failed to start it rather than by whoever
+        # happened to connect first.
+        gateway.start(bind_host=bind_host)
+        # After it, because the proxy is configured against the port the gateway
+        # was just given.
+        start_proxy(proxy, gateway)
+        with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
+            configure_channels()
+            if session is not None:
+                signals.serving(session)
+            # Printed from inside the contexts, so what it says about stopping
+            # is what is actually armed rather than what was hoped for.
+            print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
+            # The token is in the URL because that is how it reaches a browser:
+            # the user opens this, and the page hands it back on the socket it
+            # opens. A client that was never given this address cannot have it.
+            print(f"  open {listener.url}", file=sys.stderr)
+            stop_key = "press q to stop, or Ctrl-C" if quit_key.armed else "press Ctrl-C to stop"
+            print(f"  {stop_key}", file=sys.stderr)
+            while True:
+                transport = listener.accept()
+                if transport is None:
+                    return EXIT_OK
+                # Idempotent while it is running, and a restart for one that
+                # died under the previous client — which is the only thing that
+                # makes a shared gateway safe to depend on. A restarted gateway
+                # has a locked store again, and the next client is asked for
+                # the passphrase, which is the truthful answer.
+                gateway.start(bind_host=bind_host)
+                # A gateway that was restarted is on a different port, so the
+                # proxy's tunnel ACL is re-rendered against the new one rather
+                # than left pointing at a socket that has gone.
+                start_proxy(proxy, gateway)
+                if session is not None and session.ended:
+                    # Collected here rather than on the thread that ended it:
+                    # that thread is one attachment among several, and the
+                    # session is not its to bury.
+                    code = session.finish()
+                    session = None
+                    channel_driver = None
+                    if code == EXIT_FATAL:
+                        return code
+                if session is None:
+                    session = _new_served_session(
+                        gateway,
+                        proxy,
+                        route_browser_workflow,
+                        end_browser_workflow,
+                        start_workflow,
+                        stop_workflow,
+                        reset_workflow_guard,
+                    )
+                    signals.serving(session)
+                configure_channels()
+                # On a thread, so this loop goes straight back to accepting.
+                threading.Thread(
+                    target=_attach, args=(session, transport), daemon=True
+                ).start()
+    except KeyboardInterrupt:
+        return EXIT_OK
+    finally:
+        # The session outlives its clients but not its server: nothing else is
+        # going to end one that is still running, and leaving it would leave a
+        # runtime and its grant behind.
+        if session is not None:
+            session.finish()
+        conversations.close()
+        relay.close()
+        _end_relay_proxies(proxy, relay_tokens)
+        # The gateway goes with the server that started it, after the last
+        # session it served has ended. The proxy with it, and after it: a
+        # session network still standing is one a sandbox could still be on.
+        gateway.close(None)
+        if proxy is not None:
+            proxy.close()
+        listener.close()
+
+
+def _attach(session: "Root", transport: Transport) -> None:
+    """Read one connection into a session, and let go of it when it ends.
+
+    Nothing here ends the session. A client's connection dying — cleanly or
+    otherwise — is a detach: the runtime, the history and any turn in flight
+    stay with the session for whoever attaches next.
+    """
+    try:
+        session.attach(transport)
+    except PeerGoneError as e:
+        # The connection died in a way that could not be read as an ordinary
+        # end. Still only this client's affair.
+        print(f"client gone: {e}", file=sys.stderr)
+    except Exception as e:
+        # This runs on a thread of its own, so an exception escaping here would
+        # be lost and take nothing but this attachment with it. Said out loud
+        # instead, and the session goes on serving whoever attaches next.
+        print(f"attachment ended: {e!r}", file=sys.stderr)
+
+
+# Where the supervisor listens when nothing says otherwise. Loopback, and only
+# loopback, for the reason ``SupervisorListener`` refuses anything else.
+DEFAULT_LISTEN_ADDRESS = f"127.0.0.1:{DEFAULT_SUPERVISOR_PORT}"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="semagentic-supervisor")
+
+    # Which install to run against. A flag rather than a variable, because this
+    # locates the settings file itself: anything that could set it from outside
+    # would be choosing which install every other setting is read from.
+    parser.add_argument(
+        "--home",
+        metavar="DIR",
+        default=None,
+        help="the install folder to run against (default: ~/.semagentic)",
+    )
+
+    # Serving is the whole of what this process is for, so it serves whether
+    # or not an address was named — the flag says *where*, not *whether*.
+    parser.add_argument(
+        "--listen",
+        metavar="ADDRESS",
+        nargs="?",
+        const=DEFAULT_LISTEN_ADDRESS,
+        default=None,
+        help=(
+            f"serve clients on a socket (default: {DEFAULT_LISTEN_ADDRESS}). "
+            "Loopback only: clients elsewhere reach it through an SSH tunnel."
+        ),
+    )
+    parser.add_argument(
+        "-l",
+        "--load",
+        metavar="PATH",
+        default=None,
+        help="replace this install's authored workflow with the document at PATH before serving",
+    )
+    args = parser.parse_args(argv)
+
+    # In this order, and before anything resolves a path or an interval. The
+    # home says where the settings file is; the settings say where the log goes
+    # and what every node is told.
+    if args.home:
+        set_home(args.home)
+    load_system_settings()
+
+    try:
+        if args.load:
+            graph = load_workflow(Path(args.load).expanduser())
+            write_workflow(graph, authored_graph_file())
+        return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS)
+    except EigenError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    main()

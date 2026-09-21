@@ -35,8 +35,9 @@ from semagentic.runtime.errors import (  # noqa: E402
     SecretStoreError,
 )
 from semagentic.runtime.server import SessionStatus  # noqa: E402
-from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
-from semagentic.supervisor import server  # noqa: E402
+from semagentic.root import Root  # noqa: E402
+from semagentic.supervisor import SandboxBackend  # noqa: E402
+from semagentic.root import server  # noqa: E402
 from semagentic.system_settings import (  # noqa: E402
     SystemSettings,
     set_system_settings,
@@ -267,7 +268,7 @@ def test_supervisor_serve_uses_transport_contract():
     )
     backend = FakeBackend()
 
-    supervisor = Supervisor(backend, transport=transport, gateway=FakeGateway())
+    supervisor = Root(backend, transport=transport, gateway=FakeGateway())
     code = supervisor.serve()
 
     assert code == 0
@@ -301,7 +302,7 @@ def test_a_client_that_says_nothing_still_tears_down_cleanly():
     gateway = FakeGateway()
     backend = FakeBackend()
 
-    code = Supervisor(backend, transport=transport, gateway=gateway).serve()
+    code = Root(backend, transport=transport, gateway=gateway).serve()
 
     assert code == EXIT_OK
     assert backend.stopped is True
@@ -317,7 +318,7 @@ def test_supervisor_tears_down_on_secret_store_error():
     )
     backend = SecretFailBackend()
 
-    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
+    code = Root(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_FATAL
     assert backend.started is True
@@ -350,7 +351,7 @@ def test_every_reply_carries_the_supervisors_clock():
             {"rid": 3, "method": "shutdown", "params": {}},
         ]
     )
-    Supervisor(FakeBackend(), transport=transport, gateway=FakeGateway()).serve()
+    Root(FakeBackend(), transport=transport, gateway=FakeGateway()).serve()
 
     replies = [
         stamp for stamp, frame in zip(transport.stamped, transport.sent)
@@ -382,7 +383,7 @@ def test_supervisor_keeps_serving_after_a_recoverable_error():
     )
     backend = ProviderFailBackend()
 
-    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
+    code = Root(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_OK
     # The failed turn is reported without a fatal marker...
@@ -445,7 +446,7 @@ def test_a_client_and_a_supervisor_hold_a_session_over_a_socket():
     def serve() -> None:
         transport = listener.accept()
         assert transport is not None
-        served["code"] = Supervisor(backend, transport=transport, gateway=gateway).serve()
+        served["code"] = Root(backend, transport=transport, gateway=gateway).serve()
 
     server = threading.Thread(target=serve, name="supervisor", daemon=True)
     server.start()
@@ -729,7 +730,7 @@ def _serve_one(listener, backend, gateway, served: dict):
 
     def serve() -> None:
         transport = listener.accept()
-        served["supervisor"] = supervisor = Supervisor(
+        served["supervisor"] = supervisor = Root(
             backend, transport=transport, gateway=gateway
         )
         served["code"] = supervisor.serve()
@@ -1049,7 +1050,7 @@ def test_supervisor_treats_an_unknown_error_as_fatal():
     )
     backend = UnknownFailBackend()
 
-    code = Supervisor(backend, transport=transport, gateway=FakeGateway()).serve()
+    code = Root(backend, transport=transport, gateway=FakeGateway()).serve()
 
     assert code == EXIT_FATAL
     assert backend.stopped is True

@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.supervisor import worker as worker_mod  # noqa: E402
+from semagentic.supervisor import server as server_mod  # noqa: E402
 
 
 class FakeDispatcher:
@@ -33,20 +33,20 @@ class FakeDispatcher:
 
 def _run(monkeypatch, tmp_path, frames):
     """Drive the child's frame loop over ``frames``, returning it and its output."""
-    monkeypatch.setattr(worker_mod, "build_backend", lambda _kind: object())
-    monkeypatch.setattr(worker_mod, "Session", lambda *a, **k: object())
+    monkeypatch.setattr(server_mod, "build_backend", lambda _kind: object())
+    monkeypatch.setattr(server_mod, "Session", lambda *a, **k: object())
     dispatchers = []
 
     def make(session):
         dispatchers.append(FakeDispatcher(session))
         return dispatchers[-1]
 
-    monkeypatch.setattr(worker_mod, "Dispatcher", make)
+    monkeypatch.setattr(server_mod, "Dispatcher", make)
     monkeypatch.setattr(sys, "stdin", io.StringIO("".join(json.dumps(f) + "\n" for f in frames)))
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
 
-    worker_mod.main()
+    server_mod.main()
     return dispatchers[0], [json.loads(line) for line in out.getvalue().splitlines()]
 
 

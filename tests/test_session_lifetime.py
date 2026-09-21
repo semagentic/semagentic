@@ -26,7 +26,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import pytest  # noqa: E402
 
 from semagentic.runtime.errors import EXIT_OK  # noqa: E402
-from semagentic.supervisor import server  # noqa: E402
+from semagentic.root import server  # noqa: E402
 from semagentic.supervisor.memory import (  # noqa: E402
     config_path,
     semagentic_home,
@@ -259,6 +259,12 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
 
     srv = _Server(monkeypatch)
     try:
+        # A configured channel is not enough on its own: the relay exists only
+        # once the operator has started the workflow.
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["ok"] is True
+
         for _ in range(400):
             if FakeRelayProcess.instances:
                 break
@@ -274,6 +280,7 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
         assert [spec.provider_hosts for spec in specs] == [("api.telegram.org",)]
         assert cursors == {"telegram": "48211"}
         assert set(proxies) == {"telegram"}
+        _close(tab)
     finally:
         srv.stop()
 

@@ -2,11 +2,11 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Supervisor (remote server)",
+      "name": "Root (remote server)",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
-      "module": "semagentic.supervisor",
+      "module": "semagentic",
       "subProcess": true,
       "cwd": "${workspaceFolder}",
       "env": {

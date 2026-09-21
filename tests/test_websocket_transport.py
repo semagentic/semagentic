@@ -33,7 +33,7 @@ SILENCE_WAIT = 0.4
 
 from semagentic.logger import set_sink  # noqa: E402
 from semagentic.runtime.errors import EXIT_OK, WebSocketError  # noqa: E402
-from semagentic.supervisor import Supervisor  # noqa: E402
+from semagentic.root import Root  # noqa: E402
 from semagentic.web import dashboard  # noqa: E402
 from semagentic.supervisor.transport import (  # noqa: E402
     PENDING_SESSIONS,
@@ -161,7 +161,7 @@ def _serving_listener(**kwargs):
         served["transport"] = transport
         if transport is None:
             return
-        served["code"] = Supervisor(backend, transport=transport, gateway=gateway).serve()
+        served["code"] = Root(backend, transport=transport, gateway=gateway).serve()
 
     thread = threading.Thread(target=serve, name="supervisor", daemon=True)
     thread.start()
@@ -514,7 +514,7 @@ def test_a_second_client_waits_unanswered_and_is_served_when_its_turn_comes():
             transport = listener.accept()
             if transport is None:
                 return
-            served.append(Supervisor(backend, transport=transport, gateway=gateway).serve())
+            served.append(Root(backend, transport=transport, gateway=gateway).serve())
 
     thread = threading.Thread(target=serve_two, name="supervisor", daemon=True)
     thread.start()

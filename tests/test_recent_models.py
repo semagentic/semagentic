@@ -31,7 +31,7 @@ from semagentic.supervisor.models import (  # noqa: E402
     remember_model,
 )
 
-from semagentic.supervisor.server import Supervisor  # noqa: E402
+from semagentic.root.server import Root  # noqa: E402
 
 from support import declare_graph, declare_one_node  # noqa: E402
 from test_supervisor_transport import (  # noqa: E402
@@ -44,7 +44,7 @@ from test_supervisor_transport import (  # noqa: E402
 def _through_supervisor(*requests) -> list:
     """Serve these requests against a supervisor whose sandbox is a fake."""
     transport = ScriptedTransport(list(requests))
-    Supervisor(
+    Root(
         FakeBackend(),
         transport=transport,
         gateway=FakeGateway(),

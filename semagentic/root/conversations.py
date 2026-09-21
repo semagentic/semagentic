@@ -41,6 +41,14 @@ class ConversationSupervisors:
         self._retiring: set[threading.Thread] = set()
         self._retiring_lock = threading.Lock()
 
+    def active_count(self) -> int:
+        """How many conversations are still open.
+
+        What stopping the workflow waits on: a conversation still here has a
+        child supervisor behind it that has not finished or been terminated.
+        """
+        return len(self._children)
+
     def submit(
         self,
         message: InboundMessage,

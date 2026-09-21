@@ -36,7 +36,7 @@ from semagentic.runtime.errors import GraphError, ProviderError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
-from semagentic.supervisor.server import Supervisor  # noqa: E402
+from semagentic.root.server import Root  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from semagentic.supervisor.workspace import node_workspace  # noqa: E402
 from support import declare_graph  # noqa: E402
@@ -811,7 +811,7 @@ def _through_supervisor(request, script=None, recorder=None):
     """Serve one request against a supervisor whose sandboxes are scripted."""
     recorder = recorder or Recorder()
     transport = _ScriptedTransport([request])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend(script or _PIPELINE, recorder),
         transport=transport,
         gateway=FakeGateway(),
@@ -897,7 +897,7 @@ def test_a_failed_node_marks_the_workflow_failed_for_reconnect():
         {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
         {"rid": 2, "method": "attach", "params": {"after": 0}},
     ])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend(script, recorder),
         transport=transport,
         gateway=FakeGateway(),
@@ -927,7 +927,7 @@ def test_a_successful_interactive_pass_waits_for_the_next_user_input():
         {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
         {"rid": 2, "method": "attach", "params": {"after": 0}},
     ])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend(_PIPELINE, recorder),
         transport=transport,
         gateway=FakeGateway(),
@@ -948,7 +948,7 @@ def test_ending_a_workflow_closes_its_active_view_for_reconnect():
         {"rid": 2, "method": "end_workflow", "params": {}},
         {"rid": 3, "method": "attach", "params": {"after": 0}},
     ])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend(_PIPELINE, recorder),
         transport=transport,
         gateway=FakeGateway(),
@@ -969,7 +969,7 @@ def test_ending_an_inactive_workflow_clears_persisted_node_memory():
     workspace.mkdir(parents=True, exist_ok=True)
     write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "stale"}]}])
     transport = _ScriptedTransport([{"rid": 1, "method": "end_workflow", "params": {}}])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend(_PIPELINE, Recorder()),
         transport=transport,
         gateway=FakeGateway(),
@@ -989,7 +989,7 @@ def test_multiple_prompts_share_one_workflow_chat_transcript():
         {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:input": "two"}}},
         {"rid": 3, "method": "attach", "params": {"after": 0}},
     ])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend(_PIPELINE, recorder),
         transport=transport,
         gateway=FakeGateway(),
@@ -1016,7 +1016,7 @@ def test_each_workflow_turn_streams_events_on_its_own_request_id():
         {"rid": 1, "method": "run_graph", "params": {"inputs": {"researcher:input": "one"}}},
         {"rid": 2, "method": "run_graph", "params": {"inputs": {"researcher:input": "two"}}},
     ])
-    supervisor = Supervisor(
+    supervisor = Root(
         ScriptedBackend({"researcher": [("output", "reply")]}, recorder),
         transport=transport,
         gateway=FakeGateway(),
@@ -1068,7 +1068,7 @@ def test_a_graph_run_requires_a_backend_factory_for_retained_node_runtimes():
     transport = _ScriptedTransport(
         [{"rid": 1, "method": "run_graph", "params": {"inputs": {"operator:input": "b"}}}]
     )
-    Supervisor(
+    Root(
         ScriptedBackend(_PIPELINE, recorder),
         transport=transport,
         gateway=FakeGateway(),

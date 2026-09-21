@@ -1795,7 +1795,7 @@ writing the install's settings by describing a graph. A save takes only the
 fields `known_field_names()` names, writes the file, and applies the result to
 the running supervisor, so a client is never told a setting took while the
 supervisor still runs on the old one. The settings ride along with the `attach`
-reply as well: a client without them would autosave and trim its run history on
+reply as well: a client without them would autosave and trim its job history on
 the wrong numbers until a second request answered.
 
 **What is compiled in.** `constants.py` holds the values that are the same for

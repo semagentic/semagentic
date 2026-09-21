@@ -42,8 +42,9 @@ from semagentic.graph.layout import (  # noqa: E402
 )
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
-from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
-from semagentic.supervisor.server import INTERACTIVE_NODE  # noqa: E402
+from semagentic.root import Root  # noqa: E402
+from semagentic.supervisor import SandboxBackend  # noqa: E402
+from semagentic.root.server import INTERACTIVE_NODE  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     graph_file,
@@ -138,7 +139,7 @@ class ScriptedTransport(Transport):
 def _serve(backend, requests):
     """Run one supervisor over a scripted conversation and hand back the replies."""
     transport = ScriptedTransport(requests)
-    Supervisor(backend, transport=transport, gateway=StubGateway()).serve()
+    Root(backend, transport=transport, gateway=StubGateway()).serve()
     return transport.sent
 
 

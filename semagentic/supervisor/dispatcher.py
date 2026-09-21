@@ -202,11 +202,6 @@ class Dispatcher:
         """What a teardown outside this class attributes itself to."""
         return self._last_rid
 
-    @property
-    def workflow_run_id(self) -> Optional[str]:
-        """The root-visible id of the active workflow conversation."""
-        return self._workflow_run_id
-
     def request_stop(self) -> None:
         """Ask this supervisor to stop once the work in hand is done.
 
@@ -275,13 +270,24 @@ class Dispatcher:
         with self._send_lock:
             self._workflow_sinks.append(sink)
 
-    def begin_external_workflow(self, rid: int, params: dict) -> None:
+    def _send_job_event(self, rid: int, job_id: str, node: str, event: dict) -> None:
+        """Send one job's event, keyed so the client can route it to its chat.
+
+        Unlike :meth:`_send_workflow_event`, which serves this dispatcher's own
+        direct graph pass, a job has no transcript kept here: the browser page
+        holds it, the same way it holds a real channel conversation's.
+        """
+        full_event = {"rid": rid, "job_id": job_id, "type": "event", "event": {**event, "node": node}}
+        with self._send_lock:
+            if self._attachment is not None:
+                try:
+                    self._attachment.send(full_event)
+                except Exception:
+                    # Connection lost; detach will be handled on next receive.
+                    pass
+
+    def begin_external_workflow(self, rid: int, job_id: str, params: dict) -> None:
         """Record a root-routed workflow prompt before a child runs it."""
-        if self._workflow_run_id is None:
-            with self._send_lock:
-                self._workflow_run_id = uuid.uuid4().hex[:12]
-                self._workflow_transcript = []
-        self._workflow_status = "running" if params.get("inputs") else "ready"
         inputs = params.get("inputs") or {}
         if not inputs:
             return
@@ -297,11 +303,11 @@ class Dispatcher:
                 for key, value in origin.items()
                 if key in {"channel", "sender", "sender_label", "conversation"}
             }
-        self._send_workflow_event(rid, "", event)
+        self._send_job_event(rid, job_id, "", event)
 
-    def receive_external_workflow_event(self, rid: int, event: dict) -> None:
+    def receive_external_workflow_event(self, rid: int, job_id: str, event: dict) -> None:
         """Publish one event produced by a root-created child supervisor."""
-        self._send_workflow_event(rid, str(event.pop("node", "")), event)
+        self._send_job_event(rid, job_id, str(event.pop("node", "")), event)
 
     def remove_workflow_sink(self, sink: Callable[[dict], None]) -> None:
         with self._send_lock:
@@ -350,13 +356,15 @@ class Dispatcher:
         """Send a recoverable command error to the attached client."""
         self._send({"rid": rid, "type": "result", "ok": False, "error": error})
 
-    def close_workflow(self) -> None:
-        """End the conversation this workflow was holding.
+    def close_workflow(self, job_id: str) -> None:
+        """End one job's conversation.
 
-        The identity minted on its first prompt is dropped, and with it what
-        every task remembers of it. That pairing is the whole definition of how
-        long a memory lasts: it begins with the first thing said and ends when
-        somebody says the exchange is over, never at the end of a turn.
+        What every task in it remembers ends with it -- a pairing that begins
+        with the first thing said and ends when somebody says the exchange is
+        over, never at the end of a turn. ``job_id`` names the browser job this
+        came from, for callers that route several; this dispatcher's own single
+        direct graph pass (below) has no job id of its own, so it is the one
+        that is actually reset here.
         """
         with self._send_lock:
             self._workflow_run_id = None
@@ -711,7 +719,7 @@ class Dispatcher:
                             "home": str(semagentic_home()),
                             # Sent with the catch-up rather than left to a
                             # second request, because a client without them
-                            # would autosave and trim its run history on the
+                            # would autosave and trim its job history on the
                             # wrong numbers until the answer arrived.
                             "system_settings": _client_system_settings(),
                         },
@@ -721,13 +729,10 @@ class Dispatcher:
 
             # -- the gateway's keychain, which belongs to no session ----------
             elif method == "needs_unlock":
-                # A locked file is not the same question as "is anything
-                # stored in it": clearing every secret can leave the file
-                # behind holding nothing but its own reference entry, and
-                # asking for a passphrase to open that would gate the main UI
-                # on nothing. The persisted flag is checked first, so the
-                # gateway is asked only when there is something to unlock for.
-                needed = system_settings().secrets_stored and self.gateway.needs_unlock(rid)
+                # The gateway owns the keychain state. Asking it on every
+                # fresh attachment avoids relying on a stale install setting;
+                # it also knows whether an empty store needs no passphrase.
+                needed = self.gateway.needs_unlock(rid)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": needed}})
             elif method == "unlock":
                 # Sent before the first session, once the gateway has

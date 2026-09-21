@@ -32,7 +32,7 @@ class SupervisorProcess:
         self.log_path = log_path
         self.service = service
         self.on_event = on_event
-        self.command = command or [sys.executable, "-m", "semagentic.supervisor.worker"]
+        self.command = command or [sys.executable, "-m", "semagentic.supervisor.server"]
         self._proc: Optional[subprocess.Popen] = None
         self._queue: "queue.Queue[dict | object]" = queue.Queue(maxsize=128)
         self._writer: Optional[threading.Thread] = None

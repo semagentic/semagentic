@@ -38,7 +38,7 @@ import pytest  # noqa: E402
 
 from semagentic.graph.workflow_config import load_workflow  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
-from semagentic.supervisor.server import Supervisor  # noqa: E402
+from semagentic.root.server import Root  # noqa: E402
 from semagentic.supervisor.transport import SupervisorListener  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     check_graph,
@@ -425,7 +425,7 @@ def _serving():
         transport = listener.accept()
         if transport is None:
             return
-        served["code"] = Supervisor(
+        served["code"] = Root(
             build(), transport=transport, gateway=FakeGateway(), backend_factory=build
         ).serve()
 

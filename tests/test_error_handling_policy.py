@@ -65,8 +65,8 @@ NO_THROW_PATHS = {
 # would otherwise be lost with it.
 FATAL_BOUNDARIES = {
     "semagentic/relay/__main__.py",
-    "semagentic/supervisor/worker.py",
     "semagentic/supervisor/server.py",
+    "semagentic/root/server.py",
     "semagentic/supervisor/dispatcher.py",
     "semagentic/supervisor/session.py",
     "semagentic/gateway/worker.py",

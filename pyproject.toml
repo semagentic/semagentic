@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.scripts]
-semagentic = "semagentic.supervisor.server:main"
+semagentic = "semagentic.root.server:main"
 
 [tool.setuptools]
 packages = [
@@ -31,6 +31,9 @@ packages = [
 	"semagentic.gateway",
 	"semagentic.graph",
 	"semagentic.proxy",
+	"semagentic.relay",
+	"semagentic.relay.plugins",
+	"semagentic.root",
 	"semagentic.runtime",
 	"semagentic.runtime.providers",
 	"semagentic.runtime.tools",

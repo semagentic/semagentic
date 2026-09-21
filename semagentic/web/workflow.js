@@ -235,8 +235,9 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "settings" | "system" | "history" | "status"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "history" | "history-run"
   taskId: null,      // which task, when panel is "task"
+  jobId: null,       // which job's chat, when panel is "run"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
   graphZoom: 1,      // how far the graph tab is zoomed in, 1 being life size
   // Whether the run view is showing only the conversation. A view setting, not
@@ -865,7 +866,7 @@ function openDropdown(anchor, choices, chosen, remove) {
 
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
-  { panel: "history", label: "Run history", icon: "history" },
+  { panel: "history", label: "Job history", icon: "history" },
 ];
 
 // What belongs to the install rather than to the workflow open in this tab.
@@ -902,28 +903,36 @@ function renderSidebar() {
   const panels = document.getElementById("sbWorkflow");
   panels.innerHTML = "";
 
-  const workflowStatusActive = session.workflowStatusOpen || session.workflowRunning || view.panel === "run" || view.panel === "status";
-  if (workflowStatusActive) {
-    const statusRow = document.createElement("div");
-    statusRow.className = "sb-settings" + (view.panel === "status" || view.panel === "run" ? " active" : "");
-    statusRow.innerHTML = icon("message-chatbot") + "Status";
-    statusRow.onclick = () => {
-      session.workflowStatusOpen = true;
-      view.panel = "status";
+  const settingsEntry = WORKFLOW_PANELS.find((entry) => entry.panel === "settings");
+  const historyEntry = WORKFLOW_PANELS.find((entry) => entry.panel === "history");
+
+  const settingsRow = document.createElement("div");
+  settingsRow.className = "sb-settings" + (view.panel === "settings" ? " active" : "");
+  settingsRow.innerHTML = icon(settingsEntry.icon) + esc(settingsEntry.label);
+  settingsRow.onclick = () => selectPanel("settings");
+  panels.append(settingsRow);
+
+  // Shown only once the workflow is active: before that there is no queue to
+  // open, and a workflow whose authoring is unsaved must not look ready for
+  // messages it has not actually been armed to take.
+  if (session.workflowActive) {
+    const jobsRow = document.createElement("div");
+    const jobsActive = view.panel === "jobs" || view.panel === "run";
+    jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
+    jobsRow.innerHTML = icon("subtask") + "Job queue";
+    jobsRow.onclick = () => {
+      view.panel = "jobs";
       render();
     };
-    panels.append(statusRow);
+    panels.append(jobsRow);
   }
 
-  for (const entry of WORKFLOW_PANELS) {
-    const row = document.createElement("div");
-    const active = view.panel === entry.panel ||
-      (entry.panel === "history" && view.panel === "history-run");
-    row.className = "sb-settings" + (active ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label);
-    row.onclick = () => selectPanel(entry.panel);
-    panels.append(row);
-  }
+  const historyRow = document.createElement("div");
+  const historyActive = view.panel === "history" || view.panel === "history-run";
+  historyRow.className = "sb-settings" + (historyActive ? " active" : "");
+  historyRow.innerHTML = icon(historyEntry.icon) + esc(historyEntry.label);
+  historyRow.onclick = () => selectPanel("history");
+  panels.append(historyRow);
 
   const systemPanels = document.getElementById("sbSystem");
   systemPanels.innerHTML = "";
@@ -937,26 +946,24 @@ function renderSidebar() {
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
-    // What stops a run from being started: nothing to run, nowhere to run it,
-    // one already running, or the run panel already on screen — that panel
-    // starts its own runs from the prompt box, and this button beside it would
-    // be a second way to do the one thing. `workflowStatusOpen` is not among
-    // them. It keeps the Status row in the sidebar once a run has been opened,
-    // which outlives the run itself: a run that has ended, failed included, is
-    // one the user may fix and start again.
-    runBtn.disabled = Boolean(
-      !workflow.tasks.length ||
-      session.workflowRunning ||
-      view.panel === "run" ||
-      view.panel === "status" ||
-      !session.conn
-    );
+    const stopping = session.workflowActive;
+    // Once active, what blocks *stopping* is the workflow's own jobs rather
+    // than anything about this button: a job still queued or still running is
+    // a conversation on the other end that has not finished or been
+    // terminated, and stopping out from under it is not this button's call.
+    runBtn.disabled = stopping
+      ? session.jobs.length > 0
+      : Boolean(!workflow.tasks.length || !session.conn);
+    runBtn.innerHTML = stopping
+      ? icon("player-stop") + " Stop workflow"
+      : icon("player-play") + " Run workflow";
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
-      session.workflowStatusOpen = true;
-      view.panel = "run";
-      render();
-      runWorkflow();
+      if (session.workflowActive) {
+        stopWorkflow();
+      } else {
+        startWorkflow();
+      }
     };
   }
 }
@@ -1020,7 +1027,8 @@ function renderDetail() {
 /** The panel itself, one function per thing the sidebar can select. */
 function drawDetail() {
   const panel = document.getElementById("detailPanel");
-  if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
+  if (view.panel === "jobs") return renderJobQueue(panel);
+  if (view.panel === "run") return renderWorkflowRun(panel, false, view.jobId);
   if (view.panel === "history-run") return renderWorkflowRun(panel, true);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
@@ -2207,7 +2215,7 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
     '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Run history limit</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Job history limit</span>" +
     '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
     '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
@@ -2310,11 +2318,11 @@ function renderHistoryPanel(panel) {
   panel.innerHTML =
     '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
     'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("history") + '</span>' +
-    '<span class="dt-title">Run history</span>' +
+    '<span class="dt-title">Job history</span>' +
     '<button class="btn" id="clearRunHistoryBtn" type="button"' +
-    (removable ? "" : " disabled") + '>Clear run history</button></div>' +
+    (removable ? "" : " disabled") + '>Clear job history</button></div>' +
     '<div class="dt-body">' +
-    '<p class="panel-note">Select a past workflow run to inspect its transcript.</p>' +
+    '<p class="panel-note">Select a past workflow job to inspect its transcript.</p>' +
     '<div class="panel-card">' + rows + "</div></div>";
 
   document.getElementById("clearRunHistoryBtn").onclick = clearRunHistory;
