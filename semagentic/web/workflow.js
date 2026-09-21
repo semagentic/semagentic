@@ -2221,7 +2221,7 @@ function renderSystemSettingsPanel(panel) {
     '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
     '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
-    (settings.retain_conversation ? " checked" : "") + "></span></div>" +
+    (settings.audit_mode ? " checked" : "") + "></span></div>" +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such.
@@ -2273,7 +2273,7 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
   saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
-  saveOnChange("sysRetainRuns", "retain_conversation", (f) => f.checked);
+  saveOnChange("sysRetainRuns", "audit_mode", (f) => f.checked);
 
   // The one fact only the supervisor holds: where this install keeps its files
   // — the graph, every node's spec and prompt, and the per-node workspaces

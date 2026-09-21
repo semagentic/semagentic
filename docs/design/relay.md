@@ -124,7 +124,7 @@ concurrently, subject to install-wide limits.
 `queue/` remains outside `mount/`: a node sees only the messages the supervisor
 has delivered into its inbox, not work waiting to be scheduled. Conversation end
 stops its supervisor and removes `jobs/<instance-id>/` and its separate audit
-log by default. `retain_conversation: true` keeps both instead; it defaults to
+log by default. `audit_mode: true` keeps both instead; it defaults to
 false. Reset workspace stops root and every supervisor, then deletes the whole
 install tree.
 

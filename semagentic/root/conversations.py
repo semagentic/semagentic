@@ -104,7 +104,7 @@ class ConversationSupervisors:
         # Read here rather than on the teardown thread: whether to keep the run
         # is a decision about the moment the conversation ended, not about
         # whenever the thread gets to it.
-        retain = system_settings().resolved_retain_conversation()
+        retain = system_settings().resolved_audit_mode()
         self._retire(child, remove_root=not retain, remove_log=not retain)
 
     def _retire(self, child: SupervisorProcess, *, remove_root: bool, remove_log: bool) -> None:

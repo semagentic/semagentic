@@ -186,7 +186,7 @@ def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
     monkeypatch.setattr(
         settings_mod,
         "_settings",
-        settings_mod.SystemSettings(retain_conversation=True),
+        settings_mod.SystemSettings(audit_mode=True),
     )
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
     root.submit(_message("one"), "operator:input")

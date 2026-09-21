@@ -81,7 +81,7 @@ class SystemSettings:
 
     # Whether root keeps an ended conversation's execution directory and audit log.
     # Disabled by default: browser transcript/history is retained separately.
-    retain_conversation: bool = False
+    audit_mode: bool = False
 
     # What is done with a conversation that outgrows the model's context
     # window. It is the same choice as ``AgentConfig.context_management``, and
@@ -162,9 +162,9 @@ class SystemSettings:
             return DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
         return limit if limit > 0 else DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
 
-    def resolved_retain_conversation(self) -> bool:
-        """Whether ended conversation execution roots are retained."""
-        return self.retain_conversation is True
+    def resolved_audit_mode(self) -> bool:
+        """Whether ended conversation execution roots and audit logs are retained."""
+        return self.audit_mode is True
 
     def resolved_egress_proxy_url(self) -> str:
         return str(self.egress_proxy_url or "").strip()

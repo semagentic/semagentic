@@ -673,7 +673,7 @@ against a running supervisor is not asked again. Restarting the supervisor locks
 it again, because that is a new gateway with a store it has not opened.
 
 Each active workflow conversation has its own audit log. It is removed when the
-conversation ends unless `retain_conversation: true`.
+conversation ends unless `audit_mode: true`.
 
 #### Tasks
 
@@ -1126,7 +1126,7 @@ default below.
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 | `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Job history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
-| `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory and root-owned audit log. The browser transcript is retained independently. |
+| `audit_mode` | `true`, `false` | `false` | Keep an ended conversation's execution directory and root-owned audit log. The browser transcript is retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 | `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
@@ -1193,7 +1193,7 @@ to the same file, so the complete execution trace is together. `log_path: logs/`
 is relative to the install directory. Set an absolute `log_path`, such
 as `~/semagentic/logs/`, to place audit logs elsewhere. Both the execution
 directory and its audit log are removed when the conversation ends. Set
-`retain_conversation: true` to keep both.
+`audit_mode: true` to keep both.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are

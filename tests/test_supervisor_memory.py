@@ -345,7 +345,7 @@ def test_every_field_is_one_a_client_may_send():
         "auto_save_interval_seconds",
         "workflow_run_history_limit",
         "channel_message_max_chars",
-        "retain_conversation",
+        "audit_mode",
         "egress_proxy_url",
         "history_policy",
     }
