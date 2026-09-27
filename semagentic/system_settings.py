@@ -2,8 +2,8 @@
 
 One file, ``~/.semagentic/system/settings.yaml``. It survives every session
 and every node, because what it records is the install rather than a run of it:
-where the log goes, how often an editor saves, the global prompt every node is
-given, the egress proxy this install did not start.
+where the log goes, how often an editor saves, and the egress proxy this
+install did not start.
 
 Three levels of configuration, and this is the middle one. A node's own config
 (:class:`~semagentic.config.AgentConfig`) is per-session and goes to the
@@ -54,13 +54,6 @@ def config_path() -> Path:
 @dataclass
 class SystemSettings:
     """What this install runs with. Every field is user-facing and editable."""
-
-    # Instructions prepended to every agent node's prompt, on every workflow
-    # this install runs. It belongs to the install rather than to a workflow
-    # because it is where an operator says what holds on their machine, and a
-    # workflow authored elsewhere must not be able to overrule that or carry a
-    # copy of it away.
-    global_system_prompt: str = ""
 
     # The directory for root-owned per-conversation audit logs. A relative path
     # is resolved from the install root; an absolute path is used directly.

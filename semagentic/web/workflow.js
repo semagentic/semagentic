@@ -2200,10 +2200,6 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input mono" id="sysProxyUrl" spellcheck="false" ' +
     'placeholder="none — use built-in proxy server" value="' +
     esc(settings.egress_proxy_url || "") + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Global prompt</span>" +
-    '<span class="settings-val"><textarea class="settings-input" id="sysGlobalPrompt" rows="3" ' +
-    'placeholder="Instructions every task is given.">' +
-    esc(settings.global_system_prompt || "") + "</textarea></span></div>" +
     "</div>" +
 
     '<div class="panel-hdr">' + icon("file-text") + " Logging and saving</div>" +
@@ -2264,7 +2260,6 @@ function renderSystemSettingsPanel(panel) {
     const field = document.getElementById(id);
     field.onchange = () => saveSystemSettings({ [key]: read(field) });
   };
-  saveOnChange("sysGlobalPrompt", "global_system_prompt", (f) => f.value);
   // Every task's `context_management` is written from this as the graph is
   // saved, so a task already on disk keeps the policy it was saved with until
   // the next save.

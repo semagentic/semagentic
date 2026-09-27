@@ -24,18 +24,16 @@ from semagentic.graph.spec import NodeSpec, Port  # noqa: E402
 
 def test_the_nodes_own_prompt_is_the_instruction():
     prompt = build_system_prompt(
-        "You are the bookkeeper. Reconcile ledgers.", ["Read"], ""
+        "You are the bookkeeper. Reconcile ledgers.", ["Read"]
     )
 
     assert prompt.startswith("You are the bookkeeper. Reconcile ledgers.")
 
 
-def test_the_global_prompt_precedes_the_nodes_objective():
-    prompt = build_system_prompt(
-        "Reconcile ledgers.", ["Read"], "Introduce yourself first."
-    )
+def test_the_node_objective_precedes_runtime_context():
+    prompt = build_system_prompt("Reconcile ledgers.", ["Read"])
 
-    assert prompt.startswith("Introduce yourself first.\n\n---\n\nReconcile ledgers.")
+    assert prompt.startswith("Reconcile ledgers.\n\n---\n\n# Runtime context")
 
 
 def test_build_system_prompt_includes_runtime_context_date():
@@ -65,6 +63,7 @@ def test_emit_rules_are_stable_system_instructions():
     prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
 
     assert "Use the Emit tool for every message that must leave this node" in prompt
+    assert "always call Emit on an external output port with a substantive reply" in prompt
     assert "Input ports receive messages:" in prompt
     assert "- `input`: from outside this workflow" in prompt
     assert "- `research`: from another node" in prompt
@@ -99,11 +98,10 @@ def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
         outputs=(Port("triage", returns=("research",)), Port("output")),
     )
     spec.prompt = "Listen to the customer and summarize the complaint for triage."
-    global_prompt = "You are the operator."
     tools = ["Emit"]
 
-    workflow_prompt = build_system_prompt(spec.prompt, tools, global_prompt, node_spec=spec)
-    test_prompt = build_system_prompt(spec.prompt, tools, global_prompt, node_spec=spec)
+    workflow_prompt = build_system_prompt(spec.prompt, tools, node_spec=spec)
+    test_prompt = build_system_prompt(spec.prompt, tools, node_spec=spec)
 
     assert workflow_prompt == test_prompt
     assert "Listen to the customer and summarize the complaint for triage." in workflow_prompt
@@ -112,51 +110,25 @@ def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
 
 def test_nothing_is_added_to_a_node_that_asked_for_nothing():
     """No base prompt, so a node with an empty prompt gets context and no persona."""
-    prompt = build_system_prompt("", [], "")
+    prompt = build_system_prompt("", [])
 
     assert prompt.startswith("# Runtime context")
 
 
-def test_an_install_with_no_global_prompt_adds_nothing():
-    prompt = build_system_prompt("Reconcile ledgers.", ["Read"])
-
-    assert prompt.startswith("Reconcile ledgers.")
-
-
-def test_the_installs_global_prompt_reaches_a_nodes_workspace(tmp_path):
-    """The runtime may be in a container, which cannot reach the settings file,
-    so the prompt is copied in beside the node's own."""
-    from semagentic.graph.layout import prepare_workspace, read_global_prompt
+def test_node_workspace_contains_no_install_wide_prompt(tmp_path):
+    from semagentic.graph.layout import prepare_workspace, read_node_spec, spec_dir
     from semagentic.graph.spec import NodeSpec
 
     spec = NodeSpec.from_dict("researcher", {"kind": "agent"})
     spec.prompt = "Reconcile ledgers."
-    workspace = prepare_workspace(
-        tmp_path / "researcher", spec, global_prompt="Introduce yourself first."
-    )
-
-    assert read_global_prompt(workspace) == "Introduce yourself first."
-    assert build_system_prompt(spec.prompt, [], read_global_prompt(workspace)).startswith(
-        "Introduce yourself first.\n\n---\n\nReconcile ledgers."
-    )
-
-
-def test_a_workspace_prepared_without_one_still_runs(tmp_path):
-    from semagentic.graph.layout import prepare_workspace, read_global_prompt
-    from semagentic.graph.spec import NodeSpec
-
-    spec = NodeSpec.from_dict("researcher", {"kind": "agent"})
-    from semagentic.graph.layout import global_prompt_file
-
     workspace = prepare_workspace(tmp_path / "researcher", spec)
-    global_prompt_file(workspace).unlink()
 
-    assert read_global_prompt(workspace) == ""
+    assert not (spec_dir(workspace) / "global_prompt.md").exists()
+    assert build_system_prompt(read_node_spec(workspace).prompt, []).startswith("Reconcile ledgers.")
 
 
 def test_a_workflow_cannot_carry_a_global_prompt(tmp_path):
-    """It is the operator's instruction for this machine, so a workflow
-    authored elsewhere can neither bring one in nor replace it."""
+    """A workflow cannot inject install-wide instructions into its settings."""
     from semagentic.graph.workflow_settings import WorkflowSettings
 
     settings = WorkflowSettings.from_data(

@@ -1451,7 +1451,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .msg.user {
-  align-self: flex-end;
+  align-self: flex-start;
   max-width: 85%;
   padding: 6px 10px;
   border-radius: var(--radius);
@@ -1467,8 +1467,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
    a turn also emits — thinking, tool calls, the done line — are not: they are
    a margin note on the answer rather than another side of the conversation. */
 .msg.agent {
-  align-self: flex-start;
-  max-width: 85%;
+  align-self: flex-end;
+  width: 90%;
   padding: 6px 10px;
   border-radius: var(--radius);
   background: var(--surface-2);
@@ -1572,12 +1572,21 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .msg.markdown th { background: var(--surface-1); font-weight: 600; }
 
 .msg.thinking {
+  align-self: flex-end;
+  width: 90%;
   white-space: pre-wrap;
   color: var(--text-muted);
   font-style: italic;
   font-size: 14px;
   border-left: 2px solid var(--border);
   padding-left: 10px;
+}
+
+.msg.thinking.pending {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  border-left: 0;
 }
 
 /* What a task wrote outside a tool call: its own working, narrated. Set apart
@@ -1587,8 +1596,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
    the reply, which tells the reader the two are the same kind of thing while
    the conversation filter treats them as opposites. */
 .msg.agent.aside {
-  align-self: stretch;
-  max-width: 100%;
+  align-self: flex-end;
   background: none;
   border-radius: 0;
   border-left: 2px solid var(--border);
@@ -1607,7 +1615,15 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .msg.system.bad { color: var(--text-danger); }
 .msg.system.note { color: var(--text-warning); }
 
+.msg.system.bad,
+.msg.system.note {
+  align-self: flex-end;
+  width: 90%;
+}
+
 .tool {
+  align-self: flex-end;
+  width: 90%;
   font-family: var(--font-mono);
   font-size: 13px;
   border-left: 2px solid var(--border-strong);
@@ -1626,7 +1642,13 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .tool .out.bad { color: var(--text-danger); }
 
-.done { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); }
+.done {
+  align-self: flex-end;
+  width: 90%;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
 
 /* -- approvals ----------------------------------------------------------- */
 

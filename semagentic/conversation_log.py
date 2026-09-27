@@ -36,17 +36,17 @@ from .logger import write_entry, write_entry_to
 # value, so there is no shared slot for one to overwrite for another.
 _current_tag: ContextVar[str] = ContextVar("conversation_tag", default="")
 
-# Every live conversation's audit log, for entries that arrive with a tag but
-# no caller. Written by the thread that starts or stops a child supervisor and
+# Every live conversation's audit destination, or None when logging is off.
+# Written by the thread that starts or stops a child supervisor and
 # read by the gateway's drain thread, which is what ``dict`` already makes safe
 # for whole-key reads and writes.
-_paths: dict[str, Path] = {}
+_paths: dict[str, Optional[Path]] = {}
 
 
-def register(tag: str, path: Path) -> None:
-    """Record where a conversation's entries go while it is running."""
+def register(tag: str, path: Optional[Path]) -> None:
+    """Record whether and where a conversation's entries go while it is running."""
     if tag:
-        _paths[tag] = Path(path)
+        _paths[tag] = Path(path) if path is not None else None
 
 
 def forget(tag: str) -> None:
@@ -75,8 +75,10 @@ def current_tag() -> str:
 
 def write_conversation_entry(entry: dict) -> None:
     """File one gateway entry under the conversation that caused it."""
-    path = _paths.get(str(entry.get("tag") or ""))
-    if path is None:
+    tag = str(entry.get("tag") or "")
+    if tag not in _paths:
         write_entry(entry)
         return
-    write_entry_to(path, entry)
+    path = _paths[tag]
+    if path is not None:
+        write_entry_to(path, entry)

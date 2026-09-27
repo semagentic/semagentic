@@ -1078,6 +1078,9 @@ class TurnView {
     if (this.answerNode) this._renderAnswer();
     this.answerNode = null;
     this.answerRaw = "";
+    const stick = atBottom();
+    if (this.thinkingNode) this.thinkingNode.classList.remove("pending");
+    if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
     this.thinkingNode = null;
     this.lastTool = null;
   }
@@ -1095,6 +1098,9 @@ class TurnView {
    */
   _answer(text) {
     if (!text) return;
+    const stick = atBottom();
+    if (this.thinkingNode) this.thinkingNode.classList.remove("pending");
+    if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
     this.thinkingNode = null;
     this.lastTool = null;
     if (this.answerNode === null) {
@@ -1145,10 +1151,14 @@ class TurnView {
   _chunk(slot, kind, text) {
     if (!text) return;
     this.lastTool = null;
-    if (!this[slot]) this[slot] = say("", kind, this._label("thinking"));
+    const stick = atBottom();
+    if (!this[slot]) this[slot] = say("", kind + " pending", this._label("thinking"));
     const body = messageBody(this[slot]);
     body.textContent += text;
-    if (atBottom() && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    if (range.getClientRects().length > 1) this[slot].classList.remove("pending");
+    if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
   _plain(text, kind) {
@@ -1300,8 +1310,11 @@ class WorkflowView {
       // is that the pass is over, which a workflow that spoke has no need of and
       // one that said nothing does.
       const result = ev.result || {};
-      if (!(result.outputs || []).length && result.status !== "ready") {
-        say("This pass produced nothing on any open output port.", "system");
+      if (!(result.outputs || []).length && result.status !== "ready" &&
+          (result.nodes || []).length &&
+          result.nodes.every((outcome) => outcome.status === "ok" &&
+            !Object.values(outcome.produced || {}).some(Boolean))) {
+        say("No reply was sent. The agent ended without using Emit on an open output port.", "system bad");
       }
       return;
     }

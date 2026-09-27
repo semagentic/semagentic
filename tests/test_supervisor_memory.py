@@ -340,7 +340,6 @@ def test_saving_writes_the_file_and_this_process_runs_with_it():
 def test_every_field_is_one_a_client_may_send():
     """Derived from the dataclass, so a field added needs one edit rather than two."""
     assert known_field_names() == {
-        "global_system_prompt",
         "log_path",
         "auto_save_interval_seconds",
         "workflow_run_history_limit",

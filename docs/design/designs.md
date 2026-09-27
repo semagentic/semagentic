@@ -1493,6 +1493,13 @@ used only for their documented work, never to compose or deliver a reply, and a
 completed message leaves only through `Emit`. This is guidance to the model,
 not a Test-mode rewrite or an automatic conversion of assistant text into an
 output.
+The node communication instructions tell an agent addressed by a user (also in
+Test) to call `Emit` on an external output port before ending its turn. Internal
+handoffs can wait without a status placeholder. The runtime does not retry,
+convert assistant text into an output, or guarantee the model follows the
+instruction: only a successful `Emit` call delivers a message. A successful
+pass that produces nothing on any port gets a no-reply notice in the full
+transcript.
 
 the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
@@ -1763,7 +1770,6 @@ The settings, and what each one decides:
 
 | Key | Meaning |
 | --- | --- |
-| `global_system_prompt` | Prepended to every agent node's prompt, on every workflow this install runs. |
 | `log_path` | A directory for root-owned per-conversation audit logs, default `logs/`, resolved from the install root unless absolute. |
 | `auto_save_interval_seconds` | How often an open editor saves the graph. |
 | `workflow_run_history_limit` | How many runs a client keeps in its history cache. |
@@ -1859,11 +1865,15 @@ supervisor that crashed can find and remove what it orphaned (§3.6).
 
 ## Logging
 
-One root-owned JSONL audit file per conversation, at
+When `audit_mode: true`, one root-owned JSONL audit file per conversation, at
 `~/.semagentic/logs/<instance-id>_log.jsonl`. The `log_path` system setting is
 a directory relative to the install root unless it is absolute. The root routes
 its child-supervisor and gateway frames for an execution into that execution's
-audit file.
+audit file. With audit mode off (the default), no audit file is created:
+`ConversationSupervisors` gives its child no audit path, so transport and child
+entries are drained without writing, and tagged gateway entries for that
+conversation are discarded. Ending the conversation removes its execution
+root; with audit mode on, the root and audit log are retained.
 
 **How an entry finds its conversation.** Most entries route by identity.
 `SupervisorProcess` writes its own transport entries, and drains its child's

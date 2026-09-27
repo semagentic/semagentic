@@ -17,7 +17,7 @@ class WorkflowSettings:
 
     These travel with the authored document, so a workflow opened on another
     install runs with the same answers. What belongs to the machine instead —
-    where the log goes, the global prompt every node is given — is in
+    where the log goes — is in
     :mod:`semagentic.system_settings`.
     """
 

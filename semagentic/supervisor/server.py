@@ -33,8 +33,7 @@ def main() -> int:
     root = RootLink(requests.request)
     dispatcher = None
     # This conversation's pass ids. Minted here rather than by root because a
-    # pass id only has to be unique within the log it appears in, and this
-    # process owns exactly one conversation and one audit log. Root cannot mint
+    # pass id only has to be unique within this conversation. Root cannot mint
     # a useful one anyway: a channel message arrives with no client request to
     # take an id from, and a browser's ids restart at 1 on every reconnect.
     passes = 0

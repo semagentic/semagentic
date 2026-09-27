@@ -117,16 +117,16 @@ concurrently, subject to install-wide limits.
     workflow.yaml                root's snapshot at instance creation
     mount/<node>/                one node's sandbox-visible workspace
     queue/<node>/<port>/         supervisor-only pending envelopes
-  logs/<instance-id>_log.jsonl    this execution's complete audit log
+  logs/<instance-id>_log.jsonl    this execution's audit log (audit mode only)
   proxy/                           shared proxy configuration and grants
 ```
 
 `queue/` remains outside `mount/`: a node sees only the messages the supervisor
 has delivered into its inbox, not work waiting to be scheduled. Conversation end
-stops its supervisor and removes `jobs/<instance-id>/` and its separate audit
-log by default. `audit_mode: true` keeps both instead; it defaults to
-false. Reset workspace stops root and every supervisor, then deletes the whole
-install tree.
+stops its supervisor and removes `jobs/<instance-id>/` by default. No audit log
+is written unless `audit_mode: true`; that setting retains both the run and its
+audit log after conversation end. Reset workspace stops root and every
+supervisor, then deletes the whole install tree.
 
 **Ending a conversation happens in two parts.** `ConversationSupervisors.end`
 removes the registry entry itself. It then starts a thread to stop the child

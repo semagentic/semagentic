@@ -14,6 +14,7 @@ from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_config import write_workflow  # noqa: E402
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
 from semagentic.root.conversations import ConversationSupervisors  # noqa: E402
+from semagentic.root.supervisor_process import SupervisorProcess  # noqa: E402
 from semagentic.supervisor.workspace import authored_graph_file  # noqa: E402
 
 
@@ -22,7 +23,7 @@ class FakeProcess:
 
     def __init__(self, execution_root, *, audit_log_path, log_path, service, on_event):
         self.execution_root = Path(execution_root)
-        self.audit_log_path = Path(audit_log_path)
+        self.audit_log_path = Path(audit_log_path) if audit_log_path is not None else None
         self.log_path = log_path
         self.service = service
         self.on_event = on_event
@@ -75,10 +76,8 @@ def test_root_isolates_conversations_in_separate_execution_roots():
     assert (second.execution_root / "workflow.yaml").is_file()
     assert [request["params"]["inputs"] for request in first.requests] == [{"operator:input": ["first"]}]
     assert [request["params"]["inputs"] for request in second.requests] == [{"operator:input": ["second"]}]
-    # What keeps the two apart is the execution root and the audit log named
-    # after it, not a pass id. Each child numbers its own passes from 1, so both
-    # conversations use the same ones and neither can see the other's.
-    assert first.audit_log_path != second.audit_log_path
+    assert first.audit_log_path is None
+    assert second.audit_log_path is None
     assert all("rid" not in request for request in first.requests + second.requests)
 
 
@@ -115,7 +114,7 @@ def test_root_serializes_messages_for_one_conversation():
         {"operator:input": ["first"]}, {"operator:input": ["second"]},
     ]
     # Root sends no rid at all: the child mints one per pass, because a pass id
-    # only has to be unique within the one conversation's log it appears in.
+    # only has to be unique within its conversation.
     assert all("rid" not in request for request in child.requests)
 
 
@@ -158,15 +157,14 @@ def test_root_does_not_forward_the_childs_duplicate_browser_prompt():
     assert events == []
 
 
-def test_ending_a_conversation_removes_its_run_and_audit_log():
+def test_ending_a_conversation_removes_its_run_without_writing_an_audit_log():
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
     root.submit(_message("one"), "operator:input")
     child = FakeProcess.instances[0]
     (child.execution_root / "mount" / "operator").mkdir(parents=True)
-    child.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-    child.audit_log_path.write_text("audit\n", encoding="utf-8")
+    assert child.audit_log_path is None
 
     root.end("telegram", "one")
     # The teardown runs behind the caller now, so an assertion about the run
@@ -175,7 +173,6 @@ def test_ending_a_conversation_removes_its_run_and_audit_log():
 
     assert child.closed is True
     assert not child.execution_root.exists()
-    assert not child.audit_log_path.exists()
 
 
 def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
@@ -191,12 +188,37 @@ def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
     root.submit(_message("one"), "operator:input")
     child = FakeProcess.instances[0]
+    assert child.audit_log_path is not None
+    child.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+    child.audit_log_path.write_text("audit\n", encoding="utf-8")
 
     root.end("telegram", "one")
     root.wait_for_ended()
 
     assert child.closed is True
     assert child.execution_root.is_dir()
+    assert child.audit_log_path.read_text(encoding="utf-8") == "audit\n"
+
+
+def test_ending_an_audited_conversation_after_disabling_audit_removes_its_log(monkeypatch):
+    from semagentic import system_settings as settings_mod
+
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings(audit_mode=True))
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+    assert child.audit_log_path is not None
+    child.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+    child.audit_log_path.write_text("audit\n", encoding="utf-8")
+
+    monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings(audit_mode=False))
+    root.end("telegram", "one")
+    root.wait_for_ended()
+
+    assert not child.execution_root.exists()
+    assert not child.audit_log_path.exists()
 
 
 def test_root_files_gateway_entries_under_the_conversation_that_tagged_them(tmp_path):
@@ -227,6 +249,59 @@ def test_root_files_gateway_entries_under_the_conversation_that_tagged_them(tmp_
     assert '"tag": "aaa"' in first.read_text(encoding="utf-8")
     assert '"tag": "bbb"' in second.read_text(encoding="utf-8")
     assert len(second.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_gateway_entries_for_unaudited_conversations_are_not_written(monkeypatch, tmp_path):
+    fallback = []
+    monkeypatch.setattr(conversation_log, "write_entry", fallback.append)
+    conversation_log.register("unaudited", None)
+    try:
+        conversation_log.write_conversation_entry({
+            "time": "2026-01-01T00:00:00.000000",
+            "status": "send", "from": "gate", "to": "agent",
+            "tag": "unaudited", "message": {"rid": 1},
+        })
+    finally:
+        conversation_log.forget("unaudited")
+
+    assert fallback == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_child_supervisor_writes_audit_entries_only_when_enabled(tmp_path):
+    script = (
+        "import json, sys\n"
+        "for raw in sys.stdin:\n"
+        "    frame = json.loads(raw)\n"
+        "    sys.stderr.write(json.dumps({'status': 'send', 'from': 'super', "
+        "'to': 'root', 'message': frame}) + '\\n')\n"
+        "    sys.stderr.flush()\n"
+        "    sys.stdout.write(json.dumps({'type': 'ready'}) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+        "    if frame['type'] == 'stop': break\n"
+    )
+    for enabled in (False, True):
+        path = tmp_path / f"{enabled}_log.jsonl"
+        ready = threading.Event()
+        child = SupervisorProcess(
+            str(tmp_path / str(enabled)),
+            audit_log_path=str(path) if enabled else None,
+            log_path="logs",
+            service=lambda _method, _params: {},
+            on_event=lambda _frame: ready.set(),
+            command=[sys.executable, "-c", script],
+        )
+        child.start()
+        try:
+            assert ready.wait(timeout=5)
+            if not enabled:
+                assert not path.exists()
+        finally:
+            child.close()
+        assert path.exists() is enabled
+        if enabled:
+            assert '"from": "super"' in path.read_text(encoding="utf-8")
+            assert '"from": "root"' in path.read_text(encoding="utf-8")
 
 
 def test_root_keeps_an_entry_it_cannot_place_rather_than_dropping_it(monkeypatch):

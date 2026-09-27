@@ -459,15 +459,11 @@ def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] 
     runtime started as a plain process needs the folder just as much: it roots
     its file tools there.
 
-    ``settings`` is the graph-wide configuration this node may read. The
-    install's global prompt is copied in beside it, because the runtime may be
-    in a container, which cannot reach the settings file it comes from.
+    ``settings`` is the graph-wide configuration this node may read.
     """
     path = node_workspace(spec.name)
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
-    return prepare_workspace(
-        path, spec, settings, global_prompt=system_settings().global_system_prompt
-    )
+    return prepare_workspace(path, spec, settings)

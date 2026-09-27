@@ -672,8 +672,8 @@ and is started with the server rather than with each client, so a second session
 against a running supervisor is not asked again. Restarting the supervisor locks
 it again, because that is a new gateway with a store it has not opened.
 
-Each active workflow conversation has its own audit log. It is removed when the
-conversation ends unless `audit_mode: true`.
+Workflow conversations write audit logs only when `audit_mode: true`. The setting
+defaults to false, so no conversation audit file is created otherwise.
 
 #### Tasks
 
@@ -791,6 +791,12 @@ describe any of that in a prompt — it comes from the connections you drew.
 A task's answer leaves it through the `Emit` tool, on whichever port you name.
 The workflow's own output is what its interactive task puts on `output`,
 and a task without one is not asked to produce at all.
+The system instructions tell a task addressed by a user, including in its Test
+tab, to send a reply through `Emit` on an open output port before ending its
+turn. Plain assistant text is shown as a note in the full transcript, not
+delivered as a reply. If no output is produced, the full transcript shows a
+no-reply error; the prompt does not guarantee model compliance. A task waiting
+on another task may end its turn without sending a status placeholder.
 
 Adding a dependency is two steps: name the task it depends on, then name the
 connection. **That second name is the port at both ends**, which is why you are
@@ -829,8 +835,8 @@ nothing from the record, so a run copied while the toggle is on is still the
 whole run, and turning it back off brings the working back as it was.
 
 The **System** section below it holds what is not this workflow's: **Settings**
-has the global prompt, the history policy, the egress proxy URL, where the log
-goes, the autosave interval and the run-history limit — all of them written to
+has the history policy, the egress proxy URL, where the log goes, the autosave
+interval and the run-history limit — all of them written to
 `~/.semagentic/system/settings.yaml` as you change them. Two rows in it stay
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
@@ -1121,12 +1127,11 @@ default below.
 
 | Key | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `global_system_prompt` | any text | empty | Instructions prepended to every agent task's prompt, on every workflow this install runs. It belongs to the install rather than to a workflow, so a workflow you open from somewhere else cannot bring its own in or replace yours. |
 | `log_path` | a path relative to the install root or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 | `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Job history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
-| `audit_mode` | `true`, `false` | `false` | Keep an ended conversation's execution directory and root-owned audit log. The browser transcript is retained independently. |
+| `audit_mode` | `true`, `false` | `false` | Write and retain a conversation's root-owned audit log and retain its execution directory. When false, no audit log is written. The browser transcript is retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 | `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
@@ -1186,14 +1191,14 @@ process reads them from the keychain.
 
 ## Logs
 
-Root writes one audit log per workflow conversation at
+With `audit_mode: true`, root writes one audit log per workflow conversation at
 `~/.semagentic/logs/<instance-id>_log.jsonl`. It routes the child supervisor's
 stream and the root-side gateway and child-supervisor frames for that workflow
 to the same file, so the complete execution trace is together. `log_path: logs/`
 is relative to the install directory. Set an absolute `log_path`, such
-as `~/semagentic/logs/`, to place audit logs elsewhere. Both the execution
-directory and its audit log are removed when the conversation ends. Set
-`audit_mode: true` to keep both.
+as `~/semagentic/logs/`, to place audit logs elsewhere. With audit mode off
+(the default), no conversation audit log is created and the execution directory
+is removed when the conversation ends. With audit mode on, both are retained.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are

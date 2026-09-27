@@ -90,8 +90,8 @@ the tree belongs here first.
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
 
-    system/settings.yaml        The root's own settings: global prompt,
-                                history policy, egress proxy URL, log
+    system/settings.yaml        The root's own settings: history policy,
+                                egress proxy URL, log
                                 destination, autosave interval, and run-history
                                 limit. Not a node's config: these describe the
                                 machine, not any agent on it.
@@ -172,7 +172,6 @@ from .workflow_settings import WorkflowSettings
 
 NODE_FILE = "node.json"
 PROMPT_FILE = "prompt.md"
-GLOBAL_PROMPT_FILE = "global_prompt.md"
 WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
@@ -190,10 +189,6 @@ def node_file(workspace: Path) -> Path:
 
 def prompt_file(workspace: Path) -> Path:
     return spec_dir(workspace) / PROMPT_FILE
-
-
-def global_prompt_file(workspace: Path) -> Path:
-    return spec_dir(workspace) / GLOBAL_PROMPT_FILE
 
 
 def workflow_settings_file(workspace: Path) -> Path:
@@ -263,7 +258,6 @@ def prepare_workspace(
     workspace: Path,
     spec: NodeSpec,
     settings: Optional[WorkflowSettings] = None,
-    global_prompt: str = "",
 ) -> Path:
     """Make the workspace ready for one run of ``spec``, and return it.
 
@@ -272,11 +266,9 @@ def prepare_workspace(
     directory the daemon finds missing it creates as root, leaving the node a
     workspace it cannot write in.
 
-    ``settings`` is the graph-wide configuration this node may read at runtime,
-    and ``global_prompt`` the install's own instructions for every node. Both
-    are copied in rather than looked up at runtime, for the same reason the
-    node's prompt is: the runtime may be in a container, which can reach neither
-    the workflow document nor the install's settings file.
+    ``settings`` is the graph-wide configuration this node may read at runtime.
+    It is copied in rather than looked up at runtime, because the runtime may
+    be in a container that cannot reach the workflow document.
     """
     workspace = Path(workspace)
     try:
@@ -295,7 +287,6 @@ def prepare_workspace(
             json.dumps(spec.to_workspace_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
-        global_prompt_file(workspace).write_text(global_prompt or "", encoding="utf-8")
         workflow_settings_file(workspace).write_text(
             json.dumps((settings or WorkflowSettings()).to_dict(), indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
@@ -353,18 +344,6 @@ def read_node_spec(workspace: Path) -> NodeSpec:
     spec = NodeSpec.from_dict(str(data.get("name") or Path(workspace).name), data)
     spec.prompt = read_prompt(workspace)
     return spec
-
-
-def read_global_prompt(workspace: Path) -> str:
-    """The install's instructions for every node, as copied into this workspace.
-
-    A workspace with no such file reads as no instructions rather than as an
-    error, so a node prepared without one still runs.
-    """
-    try:
-        return global_prompt_file(workspace).read_text(encoding="utf-8")
-    except OSError:
-        return ""
 
 
 def read_workflow_settings(workspace: Path) -> WorkflowSettings:

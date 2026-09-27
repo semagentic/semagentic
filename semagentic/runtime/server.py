@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import read_global_prompt, read_memory, read_node_spec, write_memory
+from ..graph.layout import read_memory, read_node_spec, write_memory
 from ..graph.mailbox import Mailbox
 from ..graph.spec import NodeKind, NodeSpec
 from . import gateway_link
@@ -112,21 +112,15 @@ def serialize_agent_event(ev) -> dict:
 def build_system_prompt(
     node_prompt: str,
     tool_names: List[str],
-    global_prompt: str = "",
     node_spec: Optional[NodeSpec] = None,
     source_dir: str = "",
 ) -> str:
-    """A node's system prompt: global context, its own objective, plus context about this run.
+    """A node's system prompt: its objective, plus context about this run.
 
-    The global prompt, if there is one, comes first. It is the install's own
-    instruction to every node: an operator saying what holds on this machine.
-    It comes from the system settings rather than from the workflow, so a
-    workflow authored elsewhere can neither bring one in nor replace this one.
-
-    The node's prompt is its own objective. There is no shared base text underneath it
-    (other than the global prompt above), because a base prompt describes one agent and this
-    system runs several with different scopes — a bookkeeping node told it is a
-    coding assistant is being told something false, and every node would carry
+    The node's prompt is its own objective. There is no shared base text
+    underneath it because a base prompt describes one agent and this system
+    runs several with different scopes — a bookkeeping node told it is a coding
+    assistant is being told something false, and every node would carry
     instructions about work that is not theirs.
 
     What is added is context rather than instruction: the date, the tools this
@@ -144,11 +138,6 @@ def build_system_prompt(
     else's.
     """
     parts = []
-
-    # The install's instructions for every node, if it has any.
-    preamble = (global_prompt or "").strip()
-    if preamble:
-        parts.append(preamble)
 
     # Node-specific objective
     objective = (node_prompt or "").strip()
@@ -188,6 +177,10 @@ def _node_communication(spec: NodeSpec) -> str:
         "",
         "Use the Emit tool for every message that must leave this node; ordinary assistant text "
         "is not delivered.",
+        "When a user addresses this node, whether from outside the workflow or in a Test "
+        "session, always call Emit on an external output port with a substantive reply "
+        "before ending the turn. If you need information, ask a focused question; if you "
+        "delegate work, tell the user what happens next.",
         "",
         "Input ports receive messages:",
     ]
@@ -214,8 +207,8 @@ def _node_communication(spec: NodeSpec) -> str:
             "Use other tools only when their documented action is needed for the objective, "
             "never to compose or deliver a reply. Never write a completed message as ordinary "
             "assistant text: it is not delivered. Never invent or probe port names. Do not emit "
-            "a waiting or status placeholder; "
-            "when waiting for another message, end the turn without another tool call.",
+            "a waiting or status placeholder when no external input needs a reply; "
+            "when waiting for an internal message, end the turn without another tool call.",
             "When the objective is ambiguous or information needed to proceed is missing, ask "
             "one focused question on an external output port when one is available. Do not invent "
             "missing facts or silently change this node's role.",
@@ -270,7 +263,6 @@ class RuntimeServer:
                 self.spec.prompt,
                 self.registry.names(cfg.allowed_tools, cfg.disallowed_tools)
                 + self.gateway_catalog.names(cfg.allowed_tools, cfg.disallowed_tools),
-                read_global_prompt(cfg.working_dir),
                 node_spec=self.spec,
                 source_dir=cfg.source_dir,
             )

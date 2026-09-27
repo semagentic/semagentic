@@ -123,7 +123,7 @@ class ConversationSupervisors:
             child.close()
             if remove_root:
                 shutil.rmtree(child.execution_root, ignore_errors=True)
-            if remove_log:
+            if remove_log and child.audit_log_path is not None:
                 try:
                     child.audit_log_path.unlink()
                 except FileNotFoundError:
@@ -150,10 +150,12 @@ class ConversationSupervisors:
             shutil.copy2(authored_graph_file(), root / "workflow.yaml")
         except OSError as e:
             raise EigenError(f"could not snapshot authored workflow: {e}")
+        settings = system_settings()
+        audit_log_path = str(settings.resolved_log_dir() / f"{root.name}_log.jsonl") if settings.resolved_audit_mode() else None
         child = self.process_factory(
             str(root),
-            audit_log_path=str(system_settings().resolved_log_dir() / f"{root.name}_log.jsonl"),
-            log_path=system_settings().log_path,
+            audit_log_path=audit_log_path,
+            log_path=settings.log_path,
             service=self.service,
             on_event=lambda event: self._event(child, event),
         )
