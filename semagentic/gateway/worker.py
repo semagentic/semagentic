@@ -586,6 +586,7 @@ def main() -> int:
                     "result": {
                         "fields": known_secret_env_names(),
                         "takes_passphrase": secret_store_takes_passphrase(),
+                        "has_stored": not secret_store_needs_passphrase() and any(get_secrets().values()),
                     },
                 },
                 _SUPERVISOR,

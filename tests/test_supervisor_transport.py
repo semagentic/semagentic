@@ -86,6 +86,9 @@ class FakeGateway:
     def telegram_token_present(self, rid: int) -> bool:
         return False
 
+    def secrets_status(self, rid: int) -> dict:
+        return {"takes_passphrase": False}
+
     def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         self.sessions.append((session_id, token))
 

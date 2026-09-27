@@ -826,18 +826,29 @@ In **System > Channels**, open **Telegram**. Use **Manage secrets** to set
 `TELEGRAM_BOT_TOKEN` to the token. In **Workflow > Settings**, select **Telegram**
 as Input and start the workflow. The token is stored in the install's secret
 store, not in the workflow. Until the token is stored, the Telegram option is
-disabled in the Input picker; its adjacent setup button opens **System > Channels
-> Telegram**. Once Manage secrets closes, the picker refreshes. A workflow
+unavailable in the Input menu; hover over it for the reason, or use its setup
+button to open **System > Channels > Telegram**. Once Manage secrets closes,
+the picker refreshes. A workflow
 already set to Telegram keeps that selection visible if the token is removed.
 The workflow saves only `input: telegram`.
 The install creates Telegram's channel configuration on the first invite or
 when a Telegram-bound workflow starts; opening the Channels page does not
-create it. The channel connects only while that workflow runs. A missing or
+create it. On Linux, starting a Telegram workflow prompts for the encrypted
+keychain passphrase again so the separate relay process can unlock its own
+keychain. Prompt workflows do not start or unlock the relay. The channel connects only while that workflow runs. A missing or
 invalid token prevents the relay from connecting; the channel status reports
 relay activity, not a separate operator-controlled enable switch. "Plugin
 running" means the transport started, not that Telegram has verified the bot
 token; missing credentials and connection failures are reported when the
 workflow runs.
+
+Telegram chats are separate from the browser's **Job queue** and **Job history**;
+those panels track chats begun in the browser. A Telegram pass may take time to
+run, and messages sent in the same chat wait behind the current pass. **Stop
+workflow** ends its Telegram conversations, including any pass or queued
+messages still running. With **Audit mode** off, no per-conversation audit log
+is written and the execution directory is removed on stop. Turn on Audit mode
+before a run if you need a retained trace in the configured log directory.
 
 For each participant, optionally enter a name or unit as an invite label and
 press **Create invite**. Share the displayed `/start CODE` command privately

@@ -172,6 +172,7 @@ class RecordingRegistry:
 def test_relay_configure_reads_channel_secret_and_proxy(monkeypatch):
     plugin = RecordingPlugin()
     emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
     monkeypatch.setattr(relay_mod, "get_secret", lambda name: {"telegram_bot_token": "token"}.get(name, ""))
     relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
 
@@ -191,9 +192,22 @@ def test_relay_configure_reads_channel_secret_and_proxy(monkeypatch):
     ]
 
 
+def test_locked_relay_never_prompts_for_a_keychain_password(monkeypatch):
+    emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: True)
+    monkeypatch.setattr(relay_mod, "get_secret", lambda _name: pytest.fail("locked keyring was read"))
+    relay = Relay(RecordingRegistry(RecordingPlugin()), emitted.append, lambda _line: None)
+
+    relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])
+
+    assert emitted[0]["state"] == "failed"
+    assert "unlock it in the browser" in emitted[0]["detail"]
+
+
 def test_relay_send_delegates_to_configured_plugin(monkeypatch):
     plugin = RecordingPlugin()
     emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
     monkeypatch.setattr(relay_mod, "get_secret", lambda _name: "token")
     relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
     relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])

@@ -189,6 +189,7 @@ class GatewayProcess:
         return {
             "fields": list(result.get("fields") or []),
             "takes_passphrase": bool(result.get("takes_passphrase")),
+            "has_stored": bool(result.get("has_stored")),
         }
 
     def telegram_token_present(self, rid: int) -> bool:

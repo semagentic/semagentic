@@ -36,7 +36,10 @@ def main() -> int:
         log_message(_SUPERVISOR, _RELAY, frame, "receive")
         kind = frame.get("type")
         try:
-            if kind == "configure":
+            if kind == "unlock":
+                relay.unlock(str(frame.get("passphrase") or ""))
+                _emit({"type": "unlocked"})
+            elif kind == "configure":
                 specs = [ChannelSpec.from_dict(item) for item in frame.get("channels") or []]
                 relay.configure(specs, cursors=frame.get("cursors") or {}, proxies=frame.get("proxy") or {})
             elif kind == "send":

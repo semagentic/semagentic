@@ -70,6 +70,9 @@ class RelayProcess:
     def send(self, message: OutboundMessage) -> bool:
         return self._enqueue(message.to_wire())
 
+    def unlock(self, passphrase: str) -> bool:
+        return self._enqueue({"type": "unlock", "passphrase": passphrase})
+
     def close(self) -> None:
         proc = self._proc
         if proc is None:

@@ -49,6 +49,15 @@ class ConversationSupervisors:
         """
         return len(self._children)
 
+    def has_other_channels(self, channel: str) -> bool:
+        return any(key[0] != channel for key in self._children)
+
+    def end_channel(self, channel: str) -> None:
+        """End every conversation on a stopped channel, including active passes."""
+        for key in list(self._children):
+            if key[0] == channel:
+                self.end(*key)
+
     def submit(
         self,
         message: InboundMessage,

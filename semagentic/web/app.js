@@ -1754,9 +1754,8 @@ async function resetWorkspace() {
 
 /** Store this install's API keys and tokens in the OS keychain.
  *
- * A store that already holds something is unlocked before anything is drawn,
- * the same way the startup gate unlocks it, so the dialog can read back what
- * is actually there instead of asking the user to retype every field blind.
+ * The gateway reports whether the store needs unlocking and whether it holds
+ * keys, so the dialog asks for a passphrase before reading existing values.
  * That passphrase is spent on the read alone: OK asks for one of its own to
  * commit with, which the gateway accepts whatever it is — see
  * `openSecretsDialog`.
@@ -1775,25 +1774,24 @@ async function manageSecrets() {
   }
   const names = status.fields || [];
   const takesPassphrase = !!status.takes_passphrase;
-  const alreadyStored = !!systemSettings().secrets_stored;
-
-  if (takesPassphrase && alreadyStored) {
+  let needsUnlock;
+  try {
+    needsUnlock = (await session.conn.request("needs_unlock", {})).needed;
+  } catch (e) {
+    saveState("bad", "could not read the keychain state: " + (e.message || e));
+    return;
+  }
+  if (takesPassphrase && (needsUnlock || status.has_stored)) {
     if ((await unlockSecretsStore()) === null) return; // cancelled, or gave up after three tries
   }
 
-  let values = {};
-  if (alreadyStored) {
-    try {
-      // The RPC's whole result is the values dict, keyed by env name — the
-      // same shape ``secrets_status``'s result is read in directly, with no
-      // further ``.values`` to unwrap.
-      values = (await session.conn.request("get_secrets", {})) || {};
-    } catch (e) {
-      saveState("bad", "could not read the stored secrets: " + (e.message || e));
-      return;
-    }
+  let values;
+  try {
+    values = (await session.conn.request("get_secrets", {})) || {};
+  } catch (e) {
+    saveState("bad", "could not read the stored secrets: " + (e.message || e));
+    return;
   }
-
   await openSecretsDialog(names, values, takesPassphrase);
 }
 
@@ -2646,15 +2644,35 @@ function renderWorkflowRun(panel, historical = false, jobId = null) {
  */
 async function startWorkflow() {
   if (!session.conn) return;
+  let started = false;
   try {
     setState("working", "saving workflow");
     await saveWorkflow(session.conn);
     setState("working", "starting workflow");
-    await session.conn.request("start_workflow", {});
+    const result = await session.conn.request("start_workflow", {});
+    started = true;
+    if (result.relay_unlock_required) {
+      const passphrase = await askSecretsPassphrase({
+        title: "Unlock the Telegram channel",
+        body: "Enter the keychain passphrase to start the Telegram relay.",
+        action: "Unlock",
+      });
+      if (passphrase === null) {
+        await session.conn.request("stop_workflow", {});
+        setState("idle", "workflow not started");
+        render();
+        return;
+      }
+      await session.conn.request("unlock", { passphrase });
+    }
     session.workflowActive = true;
+    if (workflow.input === "telegram") await loadTelegramSettings();
     view.panel = "jobs";
     setState("idle", "workflow active");
   } catch (e) {
+    if (started) {
+      try { await session.conn.request("stop_workflow", {}); } catch (_error) { /* Preserve the startup error. */ }
+    }
     setState("error", "could not start workflow: " + (e.message || e));
   }
   render();
@@ -2671,6 +2689,7 @@ async function stopWorkflow() {
     setState("working", "stopping workflow");
     await session.conn.request("stop_workflow", {});
     session.workflowActive = false;
+    if (workflow.input === "telegram") await loadTelegramSettings();
     view.panel = "task";
     setState("idle", "workflow stopped");
   } catch (e) {

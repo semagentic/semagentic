@@ -118,6 +118,27 @@ def test_root_serializes_messages_for_one_conversation():
     assert all("rid" not in request for request in child.requests)
 
 
+def test_stopping_channel_ends_queued_telegram_passes_but_keeps_browser_job():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root.submit(_message("one", "first"), "operator:input")
+    root.submit(_message("one", "second"), "operator:input")
+    root.submit(InboundMessage("browser", "job", "operator", "browser-1", "hello"), "operator:input")
+    telegram_child, browser_child = FakeProcess.instances
+
+    assert root.has_other_channels("telegram") is True
+    root.end_channel("telegram")
+    root.wait_for_ended()
+
+    assert telegram_child.closed is True
+    assert len(telegram_child.requests) == 1
+    assert browser_child.closed is False
+    assert root.active_count() == 1
+    assert root.has_other_channels("telegram") is True
+    root.close()
+
+
 def test_root_forwards_one_child_pass_to_its_browser_callbacks():
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []

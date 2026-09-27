@@ -187,9 +187,7 @@ body {
 
 /* -- icons --------------------------------------------------------------- */
 
-/* The sprite in `icons.js` is bare geometry; the stroke is here, so an icon
-   takes the colour of the text around it and one rule changes the weight of
-   every icon at once. */
+/* Tabler icons are stroked; filled brand symbols override these rules below. */
 .ic {
   width: 1em;
   height: 1em;
@@ -201,6 +199,8 @@ body {
   stroke-linejoin: round;
   vertical-align: -0.15em;
 }
+
+.ic.telegram-brand { fill: currentColor; stroke: none; }
 
 /* -- the frame ----------------------------------------------------------- */
 
@@ -1034,9 +1034,26 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .settings-input.mono { font-family: var(--font-mono); font-size: 14px; }
 .settings-input:focus { outline: none; border-color: var(--text-accent); }
 
-.input-channel-picker { display: inline-flex; align-items: center; gap: 6px; width: 100%; }
-.input-channel-picker select { flex: 1; min-width: 0; }
-.input-channel-picker .icon-btn { flex: none; }
+.input-channel-picker { position: relative; width: min(100%, 280px); }
+.input-channel-picker summary { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; }
+.input-channel-picker summary::-webkit-details-marker { display: none; }
+.input-channel-picker summary .ic { transform: rotate(90deg); }
+.input-channel-options {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  width: 100%;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-menu);
+}
+.input-channel-options button { width: 100%; padding: 5px 8px; border: 0; background: none; color: var(--text-primary); text-align: left; font: inherit; cursor: pointer; }
+.input-channel-options button:hover { background: var(--bg-accent); }
+.input-channel-unavailable { display: flex; align-items: center; padding-left: 8px; color: var(--text-muted); cursor: not-allowed; }
+.input-channel-unavailable span { flex: 1; padding: 5px 0; }
+.input-channel-unavailable button { width: auto; color: var(--text-secondary); cursor: pointer; }
 
 .telegram-invite {
   display: flex;
@@ -1047,6 +1064,21 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 .telegram-invite code { overflow-wrap: anywhere; }
 .telegram-invite .panel-note { width: 100%; }
+.telegram-guide {
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: var(--surface-1);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.telegram-guide-title { color: var(--text-primary); font-weight: 500; margin-bottom: 6px; }
+.telegram-guide ol { margin: 0; padding-left: 20px; }
+.telegram-guide li { margin: 3px 0; }
+.telegram-guide p { margin: 8px 0 0; color: var(--text-muted); }
+.telegram-guide code { font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
 .telegram-settings .settings-row:not(.telegram-participants) .panel-note { display: block; margin-top: 5px; }
 .telegram-status .settings-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .telegram-participants .settings-input { max-width: 320px; }
@@ -1492,7 +1524,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .msg.user {
-  align-self: flex-start;
+  align-self: flex-end;
   max-width: 85%;
   padding: 6px 10px;
   border-radius: var(--radius);
@@ -1508,8 +1540,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
    a turn also emits — thinking, tool calls, the done line — are not: they are
    a margin note on the answer rather than another side of the conversation. */
 .msg.agent {
-  align-self: flex-end;
-  width: 90%;
+  align-self: flex-start;
+  max-width: 85%;
   padding: 6px 10px;
   border-radius: var(--radius);
   background: var(--surface-2);
@@ -1613,7 +1645,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .msg.markdown th { background: var(--surface-1); font-weight: 600; }
 
 .msg.thinking {
-  align-self: flex-end;
+  align-self: flex-start;
   width: 90%;
   white-space: pre-wrap;
   color: var(--text-muted);
@@ -1637,7 +1669,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
    the reply, which tells the reader the two are the same kind of thing while
    the conversation filter treats them as opposites. */
 .msg.agent.aside {
-  align-self: flex-end;
+  align-self: flex-start;
   background: none;
   border-radius: 0;
   border-left: 2px solid var(--border);
@@ -1658,12 +1690,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .msg.system.bad,
 .msg.system.note {
-  align-self: flex-end;
+  align-self: flex-start;
   width: 90%;
 }
 
 .tool {
-  align-self: flex-end;
+  align-self: flex-start;
   width: 90%;
   font-family: var(--font-mono);
   font-size: 13px;
@@ -1684,7 +1716,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .tool .out.bad { color: var(--text-danger); }
 
 .done {
-  align-self: flex-end;
+  align-self: flex-start;
   width: 90%;
   font-family: var(--font-mono);
   font-size: 12px;

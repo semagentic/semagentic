@@ -158,13 +158,25 @@ def test_a_keychain_passphrase_never_reaches_the_log(monkeypatch, tmp_path):
         {"rid": 1, "method": "unlock", "passphrase": "correct horse"},
         "send",
     )
+    logger.log_message(
+        "super", "relay",
+        {"type": "unlock", "passphrase": "correct horse"},
+        "send",
+    )
+    logger.log_message(
+        "super", "relay",
+        {"type": "unlock", "passphrase": "correct horse"},
+        "receive",
+    )
 
     raw = log_path.read_text(encoding="utf-8")
     assert "correct horse" not in raw
 
-    client_hop, gateway_hop = [json.loads(line) for line in raw.splitlines()]
+    client_hop, gateway_hop, relay_send, relay_receive = [json.loads(line) for line in raw.splitlines()]
     assert client_hop["message"]["params"]["passphrase"] == "<redacted>"
     assert gateway_hop["message"]["passphrase"] == "<redacted>"
+    assert relay_send["message"]["passphrase"] == "<redacted>"
+    assert relay_receive["message"]["passphrase"] == "<redacted>"
     # The frame is still recognisable as the unlock that happened.
     assert gateway_hop["message"]["method"] == "unlock"
 

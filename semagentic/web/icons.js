@@ -1,14 +1,18 @@
 /* The icon set the page draws with, as one SVG sprite.
  *
  * Tabler Icons 3.6.0, outline set, MIT licensed (https://tabler.io/icons).
+ * The Telegram brand symbol is from images/telegram.svg: Font Awesome Free
+ * 7.3.1, Copyright 2026 Fonticons, Inc., CC BY 4.0
+ * (https://creativecommons.org/licenses/by/4.0/). Source:
+ * https://github.com/FortAwesome/Font-Awesome. Its original geometry is
+ * embedded below as a sprite symbol; the original SVG retains its notice.
  * Only the icons this page names are here — the sprite is written out rather
  * than fetched, for the same reason the supervisor has no third-party
  * dependency: a page served from loopback must not need somebody else's CDN to
  * finish drawing itself.
  *
- * Each symbol is bare path geometry. The stroke, its width and its joins are
- * CSS on `.ic` in `app.css`, so an icon takes the colour of the text around it
- * and one rule changes the weight of every icon at once.
+ * Tabler symbols use the stroke rules on `.ic` in `app.css`. The filled Telegram
+ * symbol uses `.telegram-brand`; both take the colour of the surrounding text.
  */
 
 "use strict";
@@ -61,6 +65,7 @@ const ICON_SYMBOLS = [
   '<symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></symbol>',
   '<symbol id="i-subtask" viewBox="0 0 24 24"><path d="M6 9l6 0"/><path d="M4 5l4 0"/><path d="M6 5v11a1 1 0 0 0 1 1h5"/><path d="M12 7m0 1a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1z"/><path d="M12 15m0 1a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1z"/></symbol>',
   '<symbol id="i-tag" viewBox="0 0 24 24"><path d="M7.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.592 -5.592a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z"/></symbol>',
+  '<symbol id="i-telegram" viewBox="0 0 512 512"><path d="M256 8a248 248 0 1 0 0 496 248 248 0 1 0 0-496zM371 176.7c-3.7 39.2-19.9 134.4-28.1 178.3-3.5 18.6-10.3 24.8-16.9 25.4-14.4 1.3-25.3-9.5-39.3-18.7-21.8-14.3-34.2-23.2-55.3-37.2-24.5-16.1-8.6-25 5.3-39.5 3.7-3.8 67.1-61.5 68.3-66.7 .2-.7 .3-3.1-1.2-4.4s-3.6-.8-5.1-.5c-2.2 .5-37.1 23.5-104.6 69.1-9.9 6.8-18.9 10.1-26.9 9.9-8.9-.2-25.9-5-38.6-9.1-15.5-5-27.9-7.7-26.8-16.3 .6-4.5 6.7-9 18.4-13.7 72.3-31.5 120.5-52.3 144.6-62.3 68.9-28.6 83.2-33.6 92.5-33.8 2.1 0 6.6 .5 9.6 2.9 2 1.7 3.2 4.1 3.5 6.7 .5 3.2 .6 6.5 .4 9.8z"/></symbol>',
   '<symbol id="i-temperature" viewBox="0 0 24 24"><path d="M10 13.5a4 4 0 1 0 4 0v-8.5a2 2 0 0 0 -4 0v8.5"/><path d="M10 9l4 0"/></symbol>',
   '<symbol id="i-terminal-2" viewBox="0 0 24 24"><path d="M8 9l3 3l-3 3"/><path d="M13 15l3 0"/><path d="M3 4m0 2a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/></symbol>',
   '<symbol id="i-tool" viewBox="0 0 24 24"><path d="M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"/></symbol>',
@@ -93,12 +98,13 @@ function installIcons() {
 
 /** One icon, as markup, for the places that build a block of HTML at a time.
  *
- * `name` is a Tabler name without the `ti-` prefix. An unknown one draws
+ * `name` is a sprite symbol name. An unknown one draws
  * nothing rather than throwing: an icon is decoration, and a missing symbol
  * must not take the panel it was going in with it.
  */
 function icon(name, cls) {
-  return '<svg class="ic ' + (cls || "") + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  return '<svg class="ic ' + (name === "telegram" ? "telegram-brand " : "") + (cls || "") +
+    '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
 }
 
 /** The same, as an element, for the places that append nodes. */

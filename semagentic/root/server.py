@@ -234,6 +234,7 @@ def _new_served_session(
     workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
     workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[], bool]] = None,
+    relay_unlocker: Optional[Callable[[str], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -250,6 +251,7 @@ def _new_served_session(
         workflow_stopper=workflow_stopper,
         workspace_reset_guard=workspace_reset_guard,
         channel_running=channel_running,
+        relay_unlocker=relay_unlocker,
     )
     session.start()
     return session
@@ -291,6 +293,7 @@ class Root:
         workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
         workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[], bool]] = None,
+        relay_unlocker: Optional[Callable[[str], None]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -321,6 +324,7 @@ class Root:
         self.workflow_stopper = workflow_stopper
         self.workspace_reset_guard = workspace_reset_guard
         self.channel_running = channel_running
+        self.relay_unlocker = relay_unlocker
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -359,6 +363,16 @@ class Root:
 
     def handle_request(self, request: dict) -> None:
         """Route one client request with access to supervisor-owned resources."""
+        if request.get("method") == "unlock" and self.relay_unlocker is not None and self.channel_running():
+            rid = request.get("rid")
+            passphrase = str((request.get("params") or {}).get("passphrase") or "")
+            try:
+                self.gateway.unlock(passphrase, rid)
+                self.relay_unlocker(passphrase)
+                self.dispatcher.send_result(rid, {"unlocked": True})
+            except EigenError as error:
+                self.dispatcher.send_error(rid, str(error))
+            return
         if request.get("method") in {"get_telegram_channel", "create_telegram_invite"}:
             self._handle_telegram(request)
             return
@@ -439,7 +453,13 @@ class Root:
         if error:
             self.dispatcher.send_error(request.get("rid"), error)
             return
-        self.dispatcher.send_result(request.get("rid"), {"active": True})
+        rid = request.get("rid")
+        needs_relay_unlock = bool(
+            self.relay_unlocker is not None and self.channel_running()
+            and self.gateway.secrets_status(rid)["takes_passphrase"]
+            and self.gateway.telegram_token_present(rid)
+        )
+        self.dispatcher.send_result(rid, {"active": True, "relay_unlock_required": needs_relay_unlock})
 
     def _handle_stop_workflow(self, request: dict) -> None:
         error = self.workflow_stopper() if self.workflow_stopper is not None else None
@@ -846,6 +866,11 @@ def serve_clients(address: str) -> int:
     relay = RelayProcess(on_event=on_relay_event)
     conversations.relay = relay
 
+    def unlock_running_relay(passphrase: str) -> None:
+        if not relay.is_running() or not relay.unlock(passphrase):
+            raise EigenError("relay is not running to unlock")
+        configure_channels()
+
     def configure_channels() -> None:
         nonlocal session, channel_driver
         channel = read_graph().settings.input if workflow_active else ""
@@ -862,6 +887,7 @@ def serve_clients(address: str) -> int:
                     start_workflow,
                     stop_workflow,
                     channel_running=lambda: workflow_active and relay.is_running(),
+                    relay_unlocker=unlock_running_relay,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -888,9 +914,18 @@ def serve_clients(address: str) -> int:
 
     def stop_workflow() -> Optional[str]:
         nonlocal workflow_active
-        if conversations.active_count() > 0:
-            return "end every open job before stopping the workflow"
-        workflow_active = False
+        channel = read_graph().settings.input if workflow_active else ""
+        if channel == "telegram":
+            if conversations.has_other_channels("telegram"):
+                return "end every open job before stopping the workflow"
+            workflow_active = False
+            if channel_driver is not None:
+                channel_driver.specs = {}
+            conversations.end_channel("telegram")
+        else:
+            if conversations.active_count() > 0:
+                return "end every open job before stopping the workflow"
+            workflow_active = False
         configure_channels()
         return None
 
@@ -953,6 +988,7 @@ def serve_clients(address: str) -> int:
                         stop_workflow,
                         reset_workflow_guard,
                         lambda: workflow_active and relay.is_running(),
+                        unlock_running_relay,
                     )
                     signals.serving(session)
                 configure_channels()

@@ -25,7 +25,7 @@ Anything a user configures belongs in [the user guide](../user/users.md) instead
 | --- | --- | --- |
 | Client | `semagentic.web` | The browser page that speaks the protocol: a workflow editor. Authors nodes, renders events, collects approvals and the keychain passphrase. Reads no long-lived credential. |
 | Supervisor | `semagentic.supervisor` | Session lifecycle. Starts the gateway and the agent runtime, mints session identities, writes the log. |
-| Gateway | `semagentic.gateway` | The user's secrets and the credentialed tools. The only process that reads the keychain, and the only one that makes an outbound request. |
+| Gateway | `semagentic.gateway` | Model and tool-provider secrets and credentialed tools. Reads those keys from the keychain; channel-provider credentials belong to the relay. |
 | Agent runtime | `semagentic.runtime` | The agent loop, the provider adapters, and the workspace tools. The process the model's output gets to act inside. |
 
 The adversary in this design is the agent itself, so the runtime is the process
@@ -235,6 +235,18 @@ the graph. Root asks the gateway for a presence-only Telegram token status to
 inform the workflow input picker. The option is unavailable without a stored
 token, but an existing Telegram binding remains visible. The browser receives
 only a boolean, never the token value; this does not verify Telegram connectivity.
+The relay starts only for a running channel-bound workflow. On a passphrase
+keychain, the browser prompts again after relay startup: gateway validates the
+passphrase, then root forwards it to the already-running relay over its control
+pipe. An unlock frame precedes reconfiguration on that pipe; both hops redact
+the passphrase from logs. The relay refuses to read a locked encrypted keyring
+instead of invoking an interactive prompt on its protocol stdin. Prompt
+workflows neither start the relay nor forward an unlock to it.
+Stopping a Telegram-bound workflow ends its channel conversations before
+stopping the relay, even if a pass is still in flight. Browser conversations
+keep their own end-of-chat guard. Channel passes do not enter the browser's
+Job queue or browser-local Job history; retained child execution roots and
+audit logs follow the install's audit mode.
 
 The **transcript** is the seam's, not the session's, and the reason is the same
 one: it is a record of frames sent to clients, in the shape a client reads them
@@ -1047,36 +1059,32 @@ not have one.
 `tools/import_secrets_to_os_keychain.py` is how a fresh install gets its first
 keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
 running one reads and changes them, without a shell on the install's own host.
-Four verbs carry the whole of it — `secrets_status`, `unlock`, `get_secrets`,
-`set_secrets` — and none of them leaves a value or a passphrase behind in the
+Five verbs carry the whole of it — `secrets_status`, `needs_unlock`, `unlock`,
+`get_secrets`, `set_secrets` — and none of them leaves a value or a passphrase behind in the
 client or the supervisor: each is forwarded to the gateway exactly like `unlock`
 already was, the one process that reads the store they land in or come from.
 
 **Opening the dialog is itself a sequence, not one request**, because what it
 has to do first depends on what is already true of the install:
 
-1. `secrets_status` answers what to draw before anything else does: the known
-   env names (`known_secret_env_names()`, a constant — answering this costs no
-   read of the store) and whether the active backend takes a passphrase at all
-   (`secret_store_takes_passphrase()`).
-2. If the backend takes one *and* `SystemSettings.secrets_stored` says something
-   is already there, the client asks for it first — the same three-attempt
-   prompt `unlockIfNeeded` uses at startup — and sends `unlock`. Nothing further
-   happens until that succeeds; a wrong passphrase after three tries leaves the
-   dialog unopened.
-3. Once unlocked (or if nothing needed unlocking), `get_secrets` reads every
-   known secret's actual value and the dialog opens already filled with what is
-   really stored — not asking the user to retype values it could show them.
-   Skipped entirely when `secrets_stored` is false: there is nothing to read.
+1. `secrets_status` answers the known env names, whether the backend takes a
+  passphrase, and whether any secret is present. The gateway does not read a
+  locked store to determine presence.
+2. `needs_unlock` asks the gateway whether the store is locked. When it is, or
+  when an already-unlocked passphrase store holds secrets, the client prompts
+  and sends `unlock` before requesting any values. A rejected passphrase
+  leaves the dialog unopened.
+3. `get_secrets` reads every known secret's actual value after that check,
+  including for an empty store. The dialog opens with those values rather
+  than asking the user to retype them.
 
 The passphrase collected in step 2 is spent there and nowhere else — it proves
 the user may see and change what is already stored, and the dialog that opens
 shows no passphrase field of its own, because that question has already been
 answered before it drew anything.
 
-**An install with nothing stored yet** skips straight to step 3's outcome —
-blank fields, nothing to read — with no upfront prompt at all: there is nothing
-yet to prove the user may see.
+**An install with nothing stored yet** opens blank fields without an upfront
+prompt, provided there is no encrypted store file still requiring an unlock.
 
 `set_secrets(values, passphrase)` is what OK sends: a whole set of values, keyed
 by env name, in one call. A blank value clears that secret rather than leaving
@@ -1097,12 +1105,9 @@ given again, which is what makes choosing a new passphrase on every commit
 something a user may do rather than something that fails against the one that
 opened the dialog.
 
-This is safe rather than a bypass of step 2's check, because step 2 already
-gated *reaching* the dialog on knowing the current passphrase whenever
-something was there to protect: an install with `secrets_stored` true cannot
-reach OK at all without having unlocked first, so a client answering OK's
-prompt is one that has already proven it, once, on the way in. An install with
-nothing stored had nothing to prove.
+The dialog requires the current passphrase before showing stored values, even
+if the gateway was unlocked earlier in this server run. OK's passphrase then
+names the key for the complete replacement set.
 
 **Whether clearing "took"** is therefore no longer a question of whether an old
 passphrase happened to match — it always does, because the write no longer
@@ -1119,17 +1124,10 @@ client sent, and the two verbs stay separate for the same reason `unlock` is kep
 apart from `save_system_settings`: a payload naming this key must not be able to
 claim a keychain state that was never written.
 
-That flag is also what keeps `needs_unlock` honest against a store that still
-exists but holds nothing. Clearing every secret used to leave the encrypted
-file's own reference entry behind under its old passphrase — `set_secrets`
-restarting the file on every write now removes that file outright as part of
-emptying it, so this no longer happens for a store cleared through the dialog;
-`secret_store_needs_passphrase()` can still find a stale file left by some
-other means, which is why the dispatcher checks `secrets_stored` first and asks
-the gateway only when it is true, so an install that has never stored a
-secret, or has since cleared every one, reaches the editor with no prompt at all —
-which matters because a workflow using only a keyless model, a keyless search
-fallback, and no message channel needs no secret to run.
+The browser does not use `secrets_stored` to decide whether to unlock or read:
+that setting records only the last dialog write and may not reflect keys
+imported by another path. The gateway answers `needs_unlock` from the active
+store; a locked encrypted file is opened before its contents are read.
 
 ## Tools, split across the boundary
 
