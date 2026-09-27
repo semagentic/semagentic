@@ -1034,6 +1034,47 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .settings-input.mono { font-family: var(--font-mono); font-size: 14px; }
 .settings-input:focus { outline: none; border-color: var(--text-accent); }
 
+.input-channel-picker { display: inline-flex; align-items: center; gap: 6px; width: 100%; }
+.input-channel-picker select { flex: 1; min-width: 0; }
+.input-channel-picker .icon-btn { flex: none; }
+
+.telegram-invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.telegram-invite code { overflow-wrap: anywhere; }
+.telegram-invite .panel-note { width: 100%; }
+.telegram-settings .settings-row:not(.telegram-participants) .panel-note { display: block; margin-top: 5px; }
+.telegram-status .settings-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.telegram-participants .settings-input { max-width: 320px; }
+.telegram-participants .settings-val > .panel-note { display: inline-block; margin-left: 8px; }
+
+.channel-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 8px;
+  border: 0;
+  border-bottom: 0.5px solid var(--border);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.channel-row:hover { background: var(--bg-accent); }
+.channel-row .ic { flex: none; }
+.channel-state { margin-left: auto; color: var(--text-secondary); font-size: 13px; }
+
+@media (max-width: 560px) {
+  .settings-row { align-items: flex-start; flex-wrap: wrap; }
+  .settings-key { width: 100%; }
+}
+
 .run-row {
   display: flex;
   align-items: center;

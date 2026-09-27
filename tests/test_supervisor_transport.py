@@ -83,6 +83,9 @@ class FakeGateway:
         # so a suite run with one attached takes the same path as one without.
         return False
 
+    def telegram_token_present(self, rid: int) -> bool:
+        return False
+
     def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
         self.sessions.append((session_id, token))
 

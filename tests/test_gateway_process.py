@@ -433,6 +433,25 @@ def test_the_gateway_reports_its_fields_and_whether_it_takes_a_passphrase(monkey
     assert reply["result"] == {"fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True}
 
 
+@pytest.mark.parametrize("present", [False, True])
+def test_telegram_token_status_reports_presence_without_the_token(monkeypatch, present):
+    def token_present(name):
+        assert name == "telegram_bot_token"
+        return present
+
+    monkeypatch.setattr(worker_mod, "has_secret", token_present)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "telegram_token_status"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["result"] == {"present": present}
+
+
 def test_the_gateway_reads_back_every_known_secrets_value(monkeypatch):
     """Read only once the dialog has unlocked the store, or it takes none."""
     monkeypatch.setattr(worker_mod, "get_secrets", lambda: {"ANTHROPIC_API_KEY": "sk-1"})

@@ -20,7 +20,6 @@ class ChannelSpec:
     channel: str
     secret_key: str = ""
     allow_from: Tuple[str, ...] = ()
-    enabled: bool = True
     provider_hosts: Tuple[str, ...] = ()
 
     @property
@@ -47,7 +46,6 @@ class ChannelSpec:
             channel=channel,
             secret_key=secret_key,
             allow_from=tuple(str(v) for v in allow_from),
-            enabled=bool(data.get("enabled", True)),
             provider_hosts=tuple(str(v).strip().lower() for v in hosts if str(v).strip()),
         )
 
@@ -56,7 +54,6 @@ class ChannelSpec:
             "channel": self.channel,
             "secret_key": self.secret_key,
             "allow_from": list(self.allow_from),
-            "enabled": self.enabled,
             "provider_hosts": list(self.provider_hosts),
         }
 

@@ -182,7 +182,7 @@ def is_unlogged(payload: dict) -> bool:
     Both are asked on the way out and on the way in, so neither end records
     what the other declined to.
     """
-    return _is_log_frame(payload) or _is_replay(payload)
+    return _is_log_frame(payload) or _is_replay(payload) or payload.get("unlogged") is True
 
 
 def parse_address(text: str) -> Tuple[str, int]:

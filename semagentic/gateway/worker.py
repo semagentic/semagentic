@@ -39,6 +39,7 @@ from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderE
 from ..secrets import (
     get_secret,
     get_secrets,
+    has_secret,
     known_secret_env_names,
     secret_name_from_env,
     secret_store_needs_passphrase,
@@ -589,6 +590,14 @@ def main() -> int:
                 },
                 _SUPERVISOR,
             )
+            continue
+
+        if method == "telegram_token_status":
+            _emit({
+                "rid": rid,
+                "ok": True,
+                "result": {"present": has_secret(secret_name_from_env("TELEGRAM_BOT_TOKEN"))},
+            }, _SUPERVISOR)
             continue
 
         if method == "get_secrets":

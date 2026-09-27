@@ -123,6 +123,7 @@ class ProtocolError extends Error {
  */
 function isUnlogged(payload) {
   if (!payload) return true;
+  if (payload.unlogged === true) return true;
   if (payload.method === "log") return true;
   return Boolean(payload.result && Array.isArray(payload.result.events));
 }
@@ -767,6 +768,8 @@ async function enterApp() {
 
   const conn = new Connection(socketUrl());
   session.conn = conn;
+  telegramSettings = null;
+  telegramError = "";
   conn.onWaiting = () => setState("working", "still connecting");
   conn.onDetached = (reason) => {
     session.conn = null;

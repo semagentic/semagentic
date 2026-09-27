@@ -568,6 +568,7 @@ function selectTask(node) {
 function selectPanel(panel) {
   view.panel = panel;
   render();
+  if (panel === "settings" && telegramSettings) loadTelegramSettings();
 }
 
 /* -- the workflow as a graph, and back ----------------------------------- */
@@ -874,6 +875,7 @@ const WORKFLOW_PANELS = [
 // workflow authored elsewhere carries none of them in.
 const SYSTEM_PANELS = [
   { panel: "system", label: "Settings", icon: "adjustments" },
+  { panel: "channels", label: "Channels", icon: "message-chatbot" },
 ];
 
 function renderSidebar() {
@@ -938,7 +940,8 @@ function renderSidebar() {
   systemPanels.innerHTML = "";
   for (const entry of SYSTEM_PANELS) {
     const row = document.createElement("div");
-    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
+    row.className = "sb-settings" +
+      (view.panel === entry.panel || (entry.panel === "channels" && view.panel === "telegram") ? " active" : "");
     row.innerHTML = icon(entry.icon) + esc(entry.label);
     row.onclick = () => selectPanel(entry.panel);
     systemPanels.append(row);
@@ -1032,6 +1035,8 @@ function drawDetail() {
   if (view.panel === "history-run") return renderWorkflowRun(panel, true);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
+  if (view.panel === "channels") return renderChannelsPanel(panel);
+  if (view.panel === "telegram") return renderTelegramPanel(panel);
   if (view.panel === "history") return renderHistoryPanel(panel);
 
   const task = currentTask();
@@ -2063,6 +2068,7 @@ function panelHeader(iconName, title) {
  * instead is in the System panel.
  */
 function renderSettingsPanel(panel) {
+  const tokenMissing = !telegramSettings || !telegramSettings.token_present;
   panel.innerHTML =
     panelHeader("adjustments", "Workflow settings") +
     '<div class="dt-body"><div class="panel-card">' +
@@ -2070,9 +2076,17 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" value="' +
     esc(workflow.name) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
+    '<span class="settings-val"><span class="input-channel-picker"' +
+    (tokenMissing ? ' title="Set the Telegram bot token in System > Channels > Telegram"' : "") + '>' +
+    '<select class="settings-input" id="wfInput" style="max-width:280px">' +
     '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
-    "</select></span></div>" +
+    '<option value="telegram"' + (workflow.input === "telegram" ? " selected" : "") +
+    (tokenMissing ? " disabled" : "") + ">Telegram</option>" +
+    "</select>" +
+    (tokenMissing ? '<button class="icon-btn" id="telegramSetupLink" type="button" ' +
+      'title="Set the Telegram bot token in System > Channels > Telegram" ' +
+      'aria-label="Set up Telegram in System Channels">' + icon("message-chatbot") + '</button>' : "") +
+    "</span></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
     'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
@@ -2092,7 +2106,10 @@ function renderSettingsPanel(panel) {
   };
   document.getElementById("wfInput").onchange = (e) => {
     workflow.input = e.target.value;
+    render();
   };
+  const setup = document.getElementById("telegramSetupLink");
+  if (setup) setup.onclick = () => selectPanel("telegram");
   const firings = document.getElementById("wfMaxFirings");
   firings.onchange = () => {
     // One is the floor, the same one the supervisor holds it to. A blank box or
@@ -2107,6 +2124,108 @@ function renderSettingsPanel(panel) {
     applyPermissions();      // in app.js: a live session takes it now
   };
   wireAllowlistCard();
+  if (!telegramSettings && !telegramError) loadTelegramSettings();
+}
+
+let telegramSettings = null;
+let telegramInvite = null;
+let telegramError = "";
+let telegramLoading = false;
+
+function telegramStatus() {
+  if (!telegramSettings) return telegramError || "Loading…";
+  if (!telegramSettings.token_present) return "Bot token missing";
+  if (!telegramSettings.running) return "Not running";
+  if (telegramSettings.state === "failed" || telegramSettings.state === "degraded") {
+    return telegramSettings.detail || telegramSettings.state;
+  }
+  return telegramSettings.state === "connected" ? "Plugin running" : "Connecting…";
+}
+
+function renderChannelsPanel(panel) {
+  panel.innerHTML = panelHeader("message-chatbot", "Channels") +
+    '<div class="dt-body"><div class="panel-hdr">Input channels</div>' +
+    '<button class="channel-row" id="openTelegram" type="button">' +
+    icon("message-chatbot") + '<span>Telegram</span><span class="channel-state">' +
+    esc(telegramStatus()) + '</span>' + icon("arrow-bar-right") + '</button></div>';
+  document.getElementById("openTelegram").onclick = () => selectPanel("telegram");
+  if (!telegramSettings && !telegramError) loadTelegramSettings();
+}
+
+function renderTelegramPanel(panel) {
+  panel.innerHTML = panelHeader("message-chatbot", "Telegram") +
+    '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
+    icon("arrow-left") + ' Channels</button><div class="panel-hdr">Channel settings</div>' +
+    '<div class="panel-card telegram-settings">' + renderTelegramSettings() + '</div></div>';
+  document.getElementById("backToChannels").onclick = () => selectPanel("channels");
+  wireTelegramSettings();
+}
+
+function renderTelegramSettings() {
+  const senders = telegramSettings && telegramSettings.allow_from.length
+    ? telegramSettings.allow_from.join(", ") : "No participants yet";
+  return '<div class="settings-row telegram-status"><span class="settings-key">' + icon("message-chatbot") +
+    ' Status</span><span class="settings-val">' + esc(telegramStatus()) +
+    ' <button class="icon-btn" id="telegramRefresh" type="button" title="Refresh channel and allowed users">' +
+    icon("refresh") + "</button></span></div>" +
+    '<div class="settings-row"><span class="settings-key">Bot token</span>' +
+    '<span class="settings-val"><button class="btn" id="telegramSecrets" type="button">Manage secrets</button>' +
+    ' <span class="panel-note">Set TELEGRAM_BOT_TOKEN from BotFather. Connection is checked when the Telegram workflow runs.</span></span></div>' +
+    '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
+    '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
+    '<div class="settings-row telegram-participants"><span class="settings-key">Invite a user</span>' +
+    '<span class="settings-val"><input class="settings-input" id="telegramLabel" ' +
+    'placeholder="Name or unit (optional)" maxlength="120" spellcheck="false"> ' +
+    '<button class="btn" id="telegramCreateInvite" type="button">Create invite</button>' +
+    '<span class="panel-note">One use, expires in 7 days.</span>' +
+    (telegramInvite ? '<div class="telegram-invite"><code>/start ' +
+      esc(telegramInvite.code) + '</code> <button class="icon-btn" id="telegramCopy" type="button" ' +
+      'title="Copy invite command">' + icon("clipboard-text") + '</button><span class="panel-note">' +
+      'Share this once. The recipient sends it to your bot in Telegram.</span></div>' : "") +
+    (telegramError ? '<p class="secrets-error">' + esc(telegramError) + "</p>" : "") +
+    "</span></div>";
+}
+
+async function loadTelegramSettings() {
+  if (telegramLoading || !session.conn) return;
+  telegramLoading = true;
+  try {
+    telegramSettings = await session.conn.request("get_telegram_channel", {});
+    telegramError = "";
+  } catch (error) {
+    telegramError = String(error.message || error);
+  } finally {
+    telegramLoading = false;
+    if (view.panel === "telegram" || view.panel === "channels" || view.panel === "settings") render();
+  }
+}
+
+function wireTelegramSettings() {
+  if (!telegramSettings && !telegramError) loadTelegramSettings();
+  document.getElementById("telegramRefresh").onclick = loadTelegramSettings;
+  document.getElementById("telegramSecrets").onclick = async () => {
+    await manageSecrets();
+    await loadTelegramSettings();
+  };
+  document.getElementById("telegramCreateInvite").onclick = async () => {
+    const label = document.getElementById("telegramLabel").value.trim();
+    try {
+      telegramInvite = await session.conn.request("create_telegram_invite", { label });
+      telegramError = "";
+    } catch (error) {
+      telegramError = String(error.message || error);
+    }
+    render();
+  };
+  const copy = document.getElementById("telegramCopy");
+  if (copy) copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText("/start " + telegramInvite.code);
+    } catch (error) {
+      telegramError = "Could not copy the invite command. Select the text to copy it.";
+      render();
+    }
+  };
 }
 
 /* -- the egress allowlist ------------------------------------------------- */
@@ -2335,6 +2454,7 @@ function renderHistoryPanel(panel) {
 /* -- wiring -------------------------------------------------------------- */
 
 function render() {
+  if (view.panel !== "telegram") telegramInvite = null;
   renderSidebar();
   renderDetail();
   // Last, because what was just drawn decides where the connection's state

@@ -222,6 +222,20 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
+Telegram selection is a workflow input binding; channel setup and admission
+remain install-owned. The editor puts Telegram configuration under System >
+Channels, separate from the workflow's input picker. Root creates the channel
+spec when the first invite is issued or a Telegram-bound workflow starts, and
+keeps hashed invites and allowed senders in the channel store. A stored config
+does not start the relay for a Prompt workflow; an empty sender allowlist admits
+no ordinary messages. The channel spec has no manual enable switch.
+Only the raw invite response is sent without transcript or transport logging;
+the bot token is entered through the existing keychain secret dialog, never in
+the graph. Root asks the gateway for a presence-only Telegram token status to
+inform the workflow input picker. The option is unavailable without a stored
+token, but an existing Telegram binding remains visible. The browser receives
+only a boolean, never the token value; this does not verify Telegram connectivity.
+
 The **transcript** is the seam's, not the session's, and the reason is the same
 one: it is a record of frames sent to clients, in the shape a client reads them
 back. It survives connections because `Dispatcher` is process-lifetime, not

@@ -79,6 +79,17 @@ def write_channel_config(spec: ChannelSpec) -> Path:
     return path
 
 
+def ensure_telegram_channel() -> ChannelSpec:
+    spec = read_channel_config("telegram")
+    if spec is None:
+        spec = ChannelSpec(
+            channel="telegram", secret_key="TELEGRAM_BOT_TOKEN",
+            provider_hosts=("api.telegram.org",),
+        )
+        write_channel_config(spec)
+    return spec
+
+
 def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
     spec = read_channel_config(channel)
     if spec is None:
@@ -91,7 +102,6 @@ def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
         channel=spec.channel,
         secret_key=spec.secret_key,
         allow_from=tuple(allow_from),
-        enabled=spec.enabled,
         provider_hosts=spec.provider_hosts,
     )
     write_channel_config(updated)

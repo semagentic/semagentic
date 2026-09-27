@@ -33,7 +33,7 @@ from semagentic.supervisor.memory import (  # noqa: E402
     system_settings,
 )
 from semagentic.relay.spec import ChannelSpec  # noqa: E402
-from semagentic.supervisor.channel_store import read_channel_state, write_channel_config, write_channel_state  # noqa: E402
+from semagentic.supervisor.channel_store import read_channel_config, read_channel_state, write_channel_config, write_channel_state  # noqa: E402
 
 from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
 from test_websocket_transport import BrowserLikeClient  # noqa: E402
@@ -252,6 +252,9 @@ def test_attaching_says_which_install_this_is(monkeypatch):
 
 
 def test_server_configures_relay_from_channel_install_state(monkeypatch):
+    from support import declare_graph
+
+    declare_graph({"solo": {"can_interact": True}}, input="telegram")
     FakeRelayProcess.instances = []
     monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
     write_channel_config(ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}))
@@ -285,6 +288,58 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
         srv.stop()
 
     assert FakeRelayProcess.instances[0].closed is True
+
+
+def test_prompt_workflow_does_not_start_configured_telegram_channel(monkeypatch):
+    FakeRelayProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    write_channel_config(ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}))
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["ok"] is True
+        assert FakeRelayProcess.instances[0].started is False
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypatch):
+    from support import declare_graph
+
+    declare_graph({"solo": {"can_interact": True}}, input="telegram")
+    assert read_channel_config("telegram") is None
+    FakeRelayProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 0, "method": "get_telegram_channel", "params": {}})
+        assert tab.read_json()["result"]["running"] is False
+        assert read_channel_config("telegram") is None
+        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["ok"] is True
+        assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
+        assert FakeRelayProcess.instances[0].configured[-1][0][0].channel == "telegram"
+        tab.send_json({"rid": 2, "method": "get_telegram_channel", "params": {}})
+        assert tab.read_json()["result"]["running"] is True
+
+        tab.send_json({"rid": 3, "method": "create_telegram_invite", "params": {"label": "Unit 4B"}})
+        invite = tab.read_json()
+        assert invite["unlogged"] is True
+        assert invite["result"]["code"]
+        tab.send_json({"rid": 4, "method": "attach", "params": {}})
+        assert invite["result"]["code"] not in json.dumps(tab.read_json()["result"])
+
+        tab.send_json({"rid": 5, "method": "stop_workflow", "params": {}})
+        assert tab.read_json()["result"]["active"] is False
+        assert FakeRelayProcess.instances[0].closed is True
+        tab.send_json({"rid": 6, "method": "get_telegram_channel", "params": {}})
+        assert tab.read_json()["result"]["running"] is False
+        _close(tab)
+    finally:
+        srv.stop()
 
 
 def test_server_persists_relay_cursor_and_channel_state():

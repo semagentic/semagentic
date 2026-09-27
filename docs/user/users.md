@@ -821,6 +821,38 @@ condition is never met, so a reviewer that never approves costs a bounded number
 of turns rather than an unbounded one. Which model and provider a session is
 actually running is on the chat itself, where it applies.
 
+To use Telegram, create a bot with BotFather and keep its token and bot username.
+In **System > Channels**, open **Telegram**. Use **Manage secrets** to set
+`TELEGRAM_BOT_TOKEN` to the token. In **Workflow > Settings**, select **Telegram**
+as Input and start the workflow. The token is stored in the install's secret
+store, not in the workflow. Until the token is stored, the Telegram option is
+disabled in the Input picker; its adjacent setup button opens **System > Channels
+> Telegram**. Once Manage secrets closes, the picker refreshes. A workflow
+already set to Telegram keeps that selection visible if the token is removed.
+The workflow saves only `input: telegram`.
+The install creates Telegram's channel configuration on the first invite or
+when a Telegram-bound workflow starts; opening the Channels page does not
+create it. The channel connects only while that workflow runs. A missing or
+invalid token prevents the relay from connecting; the channel status reports
+relay activity, not a separate operator-controlled enable switch. "Plugin
+running" means the transport started, not that Telegram has verified the bot
+token; missing credentials and connection failures are reported when the
+workflow runs.
+
+For each participant, optionally enter a name or unit as an invite label and
+press **Create invite**. Share the displayed `/start CODE` command privately
+and tell them the bot's username, so they can open that bot in Telegram and
+send the command to it. The code is shown once, expires after seven days and
+can be redeemed once. They do not need to give you their Telegram user ID or
+phone number first: redemption records their numeric Telegram sender ID in
+the channel's allowed-user list. The label is for the operator; it does not
+restrict who may redeem the code. Treat the code as a bearer grant, send a
+different one to each person, and use **Refresh channel and allowed users**
+to see who has joined. Invite creation works before the workflow starts.
+Leaving the Telegram page clears the displayed code;
+it cannot be retrieved later. A person who already has a known numeric Telegram user
+ID can also be listed directly in the install's channel configuration.
+
 **Job history** is there too. Selecting a past run shows its transcript, and the
 copy button in the corner puts the whole exchange on the clipboard — what was
 asked and what each task answered, without the tool calls in between. **Run
@@ -834,7 +866,9 @@ caller would see. Off, it shows everything the run did: every tool call, every
 nothing from the record, so a run copied while the toggle is on is still the
 whole run, and turning it back off brings the working back as it was.
 
-The **System** section below it holds what is not this workflow's: **Settings**
+The **System** section below it holds what is not this workflow's: **Channels**
+lists install-level input services, with each channel's configuration and
+participants on its own page. **Settings**
 has the history policy, the egress proxy URL, where the log goes, the autosave
 interval and the run-history limit — all of them written to
 `~/.semagentic/system/settings.yaml` as you change them. Two rows in it stay

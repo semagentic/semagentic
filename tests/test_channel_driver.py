@@ -59,6 +59,12 @@ def test_admission_accepts_only_bound_allowed_messages():
     assert admit(_message(message_id="11"), spec, seen, workflow_input="slack/work", channel_message_max_chars=8000).decision is Admission.REFUSE
 
 
+def test_empty_allowlist_does_not_admit_uninvited_sender():
+    spec = ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN")
+    result = admit(_message(), spec, SeenMessages(), workflow_input="telegram", channel_message_max_chars=8000)
+    assert result.decision is Admission.REFUSE
+
+
 def test_admission_uses_the_global_message_size_limit():
     spec = ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", allow_from=("123",))
 

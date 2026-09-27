@@ -69,7 +69,10 @@ from ..supervisor.backends import (
     gateway_bind_host_for,
 )
 from ..supervisor.channel_driver import ChannelDriver
-from ..supervisor.channel_store import read_channel_configs, read_channel_state, write_channel_state
+from ..supervisor.channel_store import (
+    create_invite, ensure_telegram_channel, read_channel_config, read_channel_configs,
+    read_channel_state, write_channel_state,
+)
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.memory import load_system_settings, set_home
 from ..supervisor.dispatcher import Dispatcher
@@ -204,7 +207,10 @@ def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: 
     # The relay is not install-lifetime: it exists only while the workflow is
     # active, same as the per-channel proxy grants it needs to reach a
     # provider. Inactive tears both down rather than leaving them idle.
-    specs = read_channel_configs() if active else []
+    channel = read_graph().settings.input if active else ""
+    if channel == "telegram":
+        ensure_telegram_channel()
+    specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
     if not specs:
         if relay.is_running():
             relay.close()
@@ -227,6 +233,7 @@ def _new_served_session(
     workflow_starter: Optional[Callable[[], Optional[str]]] = None,
     workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
     workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
+    channel_running: Optional[Callable[[], bool]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -242,6 +249,7 @@ def _new_served_session(
         workflow_starter=workflow_starter,
         workflow_stopper=workflow_stopper,
         workspace_reset_guard=workspace_reset_guard,
+        channel_running=channel_running,
     )
     session.start()
     return session
@@ -282,6 +290,7 @@ class Root:
         workflow_starter: Optional[Callable[[], Optional[str]]] = None,
         workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
         workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
+        channel_running: Optional[Callable[[], bool]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -311,6 +320,7 @@ class Root:
         self.workflow_starter = workflow_starter
         self.workflow_stopper = workflow_stopper
         self.workspace_reset_guard = workspace_reset_guard
+        self.channel_running = channel_running
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -349,6 +359,9 @@ class Root:
 
     def handle_request(self, request: dict) -> None:
         """Route one client request with access to supervisor-owned resources."""
+        if request.get("method") in {"get_telegram_channel", "create_telegram_invite"}:
+            self._handle_telegram(request)
+            return
         if request.get("method") == "reset_workspace":
             self._handle_reset_workspace(request)
             return
@@ -365,6 +378,37 @@ class Root:
             self.workflow_handler(request)
             return
         self.dispatcher.dispatch_request(request)
+
+    def _handle_telegram(self, request: dict) -> None:
+        rid = request.get("rid")
+        method = request.get("method")
+        params = request.get("params") or {}
+        try:
+            if not isinstance(params, dict):
+                raise EigenError("Telegram settings must be an object")
+            spec = read_channel_config("telegram")
+            if method == "create_telegram_invite":
+                label = params.get("label", "")
+                if not isinstance(label, str) or len(label) > 120:
+                    raise EigenError("invite label must be at most 120 characters")
+                ensure_telegram_channel()
+                code, invite = create_invite("telegram", label=label.strip())
+                self.dispatcher._send({
+                    "rid": rid, "type": "result", "ok": True, "unlogged": True,
+                    "result": {"code": code, "expires_at": invite.expires_at},
+                }, record=False)
+                return
+            state = read_channel_state("telegram")
+            self.dispatcher.send_result(rid, {
+                "configured": spec is not None,
+                "token_present": self.gateway.telegram_token_present(rid),
+                "allow_from": list(spec.allow_from) if spec else [],
+                "running": self.channel_running() if getattr(self, "channel_running", None) else False,
+                "state": state.get("last_state", ""),
+                "detail": state.get("detail", ""),
+            })
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error))
 
     def _handle_reset_workspace(self, request: dict) -> None:
         rid = request.get("rid")
@@ -804,7 +848,10 @@ def serve_clients(address: str) -> int:
 
     def configure_channels() -> None:
         nonlocal session, channel_driver
-        specs = read_channel_configs() if workflow_active else []
+        channel = read_graph().settings.input if workflow_active else ""
+        if channel == "telegram":
+            ensure_telegram_channel()
+        specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
         if specs:
             if session is None:
                 session = _new_served_session(
@@ -814,6 +861,7 @@ def serve_clients(address: str) -> int:
                     end_browser_workflow,
                     start_workflow,
                     stop_workflow,
+                    channel_running=lambda: workflow_active and relay.is_running(),
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -904,6 +952,7 @@ def serve_clients(address: str) -> int:
                         start_workflow,
                         stop_workflow,
                         reset_workflow_guard,
+                        lambda: workflow_active and relay.is_running(),
                     )
                     signals.serving(session)
                 configure_channels()

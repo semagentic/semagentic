@@ -61,7 +61,6 @@ def test_relay_process_configures_and_sends_over_writer_thread():
         "channel": "telegram",
         "secret_key": "TELEGRAM_BOT_TOKEN",
         "allow_from": [],
-        "enabled": True,
         "provider_hosts": ["api.telegram.org"],
     }]
     assert frames[0]["cursors"] == {"telegram": "48211"}

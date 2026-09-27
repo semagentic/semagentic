@@ -56,9 +56,7 @@ def admit(
     if seen.seen(message):
         return AdmissionResult(Admission.IGNORE, "duplicate message")
     seen.mark(message)
-    if not spec.enabled:
-        return AdmissionResult(Admission.IGNORE, "channel disabled")
-    if spec.allow_from and message.sender not in spec.allow_from:
+    if message.sender not in spec.allow_from:
         return AdmissionResult(Admission.REFUSE, "sender is not allowed")
     if len(message.text) > channel_message_max_chars:
         return AdmissionResult(Admission.REFUSE, "message is too long")
