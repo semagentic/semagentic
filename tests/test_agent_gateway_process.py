@@ -58,7 +58,8 @@ class ScriptedProvider(Provider):
 def test_agent_websearch_uses_gateway_process_path():
     old = secrets_mod.keyring
     fake = FakeKeyring()
-    # Keep keychain keys empty so WebSearch falls back to DDG path and still routes through gateway process.
+    # An empty query fails in the worker before any key is read, so the call
+    # crosses to the gateway process without touching the keychain there.
     secrets_mod.keyring = fake
 
     with tempfile.TemporaryDirectory() as d:
@@ -67,7 +68,7 @@ def test_agent_websearch_uses_gateway_process_path():
             [
                 MessageStart(model="fake"),
                 ToolUseStart(id="t1", name="WebSearch"),
-                ToolUseDelta(partial_json='{"query":"x","engine":"ddg","max_results":1}'),
+                ToolUseDelta(partial_json='{"query":"","max_results":1}'),
                 ContentBlockStop(),
                 MessageStop(stop_reason="tool_use", usage=Usage()),
             ],

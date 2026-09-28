@@ -956,7 +956,7 @@ function renderSidebar() {
     // a conversation on the other end that has not finished or been
     // terminated, and stopping out from under it is not this button's call.
     runBtn.disabled = stopping
-      ? session.jobs.length > 0
+      ? session.jobs.some((job) => !job.channel)
       : Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"

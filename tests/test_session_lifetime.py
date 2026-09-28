@@ -422,8 +422,65 @@ def test_stop_telegram_workflow_ends_running_chat(monkeypatch):
         assert len(FakeProcess.instances) == 1
 
         tab.send_json({"rid": 2, "method": "stop_workflow", "params": {}})
-        assert tab.read_json()["result"]["active"] is False
+        reply = tab.read_json()
+        while reply.get("type") == "channel_job":
+            reply = tab.read_json()
+        assert reply["result"]["active"] is False
         assert relay.closed is True
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
+    from support import declare_graph
+    from semagentic.relay.message import InboundMessage
+    from semagentic.root.conversations import ConversationSupervisors
+    from test_root_conversations import FakeProcess
+
+    declare_graph({"solo": {"can_interact": True}}, input="telegram")
+    write_channel_config(ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", allow_from=("123",)))
+    FakeRelayProcess.instances = []
+    FakeProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    monkeypatch.setattr(
+        server, "ConversationSupervisors",
+        lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs),
+    )
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["ok"] is True
+        FakeRelayProcess.instances[0].on_event(
+            InboundMessage("telegram", "chat", "123", "message-1", "hello", "@ada").to_wire()
+        )
+        prompt = tab.read_json()
+        assert prompt["type"] == "channel_job"
+        assert prompt["event"]["type"] == "workflow_prompt"
+        assert prompt["sender_label"] == "@ada"
+        assert tab.read_json()["event"]["type"] == "channel_notice"
+        FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
+            "type": "event", "event": {"type": "agent_started", "node": "solo"},
+        }})
+        assert tab.read_json()["event"]["type"] == "agent_started"
+
+        tab.send_json({"rid": 2, "method": "list_channel_jobs", "params": {}})
+        snapshot = tab.read_json()["result"]
+        assert snapshot["active"] is True
+        assert len(snapshot["jobs"]) == 1
+        job = snapshot["jobs"][0]
+        assert job["job_id"] == prompt["job_id"]
+        assert [event["type"] for event in job["events"]] == ["workflow_prompt", "channel_notice", "agent_started"]
+
+        reattached = srv.tab()
+        reattached.send_json({"rid": 3, "method": "list_channel_jobs", "params": {}})
+        assert reattached.read_json()["result"]["jobs"][0]["job_id"] == job["job_id"]
+        reattached.send_json({"rid": 4, "method": "stop_workflow", "params": {}})
+        frames = [reattached.read_json(), reattached.read_json()]
+        assert any(frame.get("type") == "channel_job" and frame.get("closed") for frame in frames)
+        assert any(frame.get("type") == "result" and frame.get("result", {}).get("active") is False for frame in frames)
+        _close(reattached)
         _close(tab)
     finally:
         srv.stop()

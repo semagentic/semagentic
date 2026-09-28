@@ -7,8 +7,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest  # noqa: E402
+
 import semagentic.secrets as secrets_mod  # noqa: E402
 from semagentic.gateway.search import WebSearchTool  # noqa: E402
+from semagentic.runtime.errors import ToolError  # noqa: E402
 
 
 class FakeKeyring:
@@ -45,7 +48,7 @@ def _restore(old):
     secrets_mod.configure_secret_backend(old_backend)
 
 
-def test_candidates_auto_with_keys_and_ddg_floor():
+def test_candidates_auto_tries_every_keyed_engine_in_order():
     old, _ = _use_fake_keyring(
         {
             "tavily_api_key": "t",
@@ -56,43 +59,49 @@ def test_candidates_auto_with_keys_and_ddg_floor():
     try:
         tool = WebSearchTool()
         chain = [b.name for b in tool._resolve_candidates("auto")]
-        assert chain == ["tavily", "brave", "serpapi", "duckduckgo"]
+        assert chain == ["tavily", "brave", "serpapi"]
     finally:
         _restore(old)
 
 
-def test_candidates_auto_without_keys_uses_ddg_only():
+def test_candidates_auto_skips_engines_without_a_key():
+    old, _ = _use_fake_keyring({"brave_search_api_key": "b"})
+    try:
+        tool = WebSearchTool()
+        chain = [b.name for b in tool._resolve_candidates("auto")]
+        assert chain == ["brave"]
+    finally:
+        _restore(old)
+
+
+def test_no_key_at_all_is_an_error_naming_the_keys():
     old, _ = _use_fake_keyring()
     try:
         tool = WebSearchTool()
-        chain = [b.name for b in tool._resolve_candidates("auto")]
-        assert chain == ["duckduckgo"]
+        with pytest.raises(ToolError) as e:
+            tool._resolve_candidates("auto")
+        assert "TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY" in str(e.value)
     finally:
         _restore(old)
 
 
-def test_candidates_pinned_engine_still_falls_back_to_ddg():
-    old, _ = _use_fake_keyring({"tavily_api_key": "t"})
+def test_a_pinned_engine_does_not_fall_back_to_another():
+    old, _ = _use_fake_keyring({"tavily_api_key": "t", "brave_search_api_key": "b"})
     try:
         tool = WebSearchTool()
         chain = [b.name for b in tool._resolve_candidates("tavily")]
-        assert chain == ["tavily", "duckduckgo"]
+        assert chain == ["tavily"]
     finally:
         _restore(old)
 
 
-def test_candidates_pinned_ddg_has_no_extra_fallback():
-    old, _ = _use_fake_keyring(
-        {
-            "tavily_api_key": "t",
-            "brave_search_api_key": "b",
-            "serpapi_api_key": "s",
-        }
-    )
+def test_a_pinned_engine_without_its_key_names_only_that_key():
+    old, _ = _use_fake_keyring({"tavily_api_key": "t"})
     try:
         tool = WebSearchTool()
-        chain = [b.name for b in tool._resolve_candidates("ddg")]
-        assert chain == ["duckduckgo"]
+        with pytest.raises(ToolError) as e:
+            tool._resolve_candidates("brave")
+        assert str(e.value).endswith("set BRAVE_SEARCH_API_KEY to use WebSearch")
     finally:
         _restore(old)
 
@@ -133,30 +142,19 @@ def _use_secret_backend(backend):
     return old
 
 
-def test_an_explicit_ddg_search_reads_no_secret_at_all():
-    """The keyless engine must not touch the keychain to be chosen.
+def test_a_pinned_engine_reads_only_its_own_key():
+    """Reading a key the call has no use for is not merely wasted work.
 
-    Reading one is not merely wasted work. A key comes from the OS keychain,
-    and a passphrase-locked store with no terminal to prompt on *blocks* the
-    read rather than failing it — so a credential the call has no use for is
-    enough to hang the call.
+    A key comes from the OS keychain, and a passphrase-locked store with no
+    terminal to prompt on *blocks* the read rather than failing it — so a
+    credential the call has no use for is enough to hang the call.
     """
     recorder = RecordingSecret()
     old = _use_secret_backend(recorder)
     try:
         tool = WebSearchTool()
-        assert [b.name for b in tool._resolve_candidates("ddg")] == ["duckduckgo"]
-        assert recorder.reads == []
-    finally:
-        secrets_mod.configure_secret_backend(old)
-
-
-def test_a_pinned_engine_reads_only_its_own_key():
-    recorder = RecordingSecret()
-    old = _use_secret_backend(recorder)
-    try:
-        tool = WebSearchTool()
-        tool._resolve_candidates("brave")
+        with pytest.raises(ToolError):
+            tool._resolve_candidates("brave")
         assert recorder.reads == ["brave_search_api_key"]
     finally:
         secrets_mod.configure_secret_backend(old)
@@ -167,18 +165,19 @@ def test_auto_reads_every_keyed_engine_because_it_may_use_any():
     old = _use_secret_backend(recorder)
     try:
         tool = WebSearchTool()
-        tool._resolve_candidates("auto")
+        with pytest.raises(ToolError):
+            tool._resolve_candidates("auto")
         assert recorder.reads == ["tavily_api_key", "brave_search_api_key", "serpapi_api_key"]
     finally:
         secrets_mod.configure_secret_backend(old)
 
 
-def test_a_store_that_will_not_open_still_leaves_duckduckgo():
-    """A keychain failure costs the keyed engines, not the search."""
+def test_a_store_that_will_not_open_is_not_reported_as_a_missing_key():
     old = _use_secret_backend(LockedSecret())
     try:
         tool = WebSearchTool()
-        assert [b.name for b in tool._resolve_candidates("auto")] == ["duckduckgo"]
+        with pytest.raises(secrets_mod.SecretStoreError):
+            tool._resolve_candidates("auto")
     finally:
         secrets_mod.configure_secret_backend(old)
 
@@ -189,33 +188,32 @@ def test_source_header_includes_backend_name():
 
     # Monkeypatch backend resolution and fetch to keep this test offline.
     tool._resolve_candidates = lambda engine: [
-        type("B", (), {"name": "duckduckgo", "display_name": "DuckDuckGo", "key": None})()
+        type("B", (), {"name": "tavily", "display_name": "Tavily", "key": "t"})()
     ]
     tool._search_backend = lambda backend, query, max_results: "1. Example (https://example.com)\n   Snippet"
 
     try:
         out = tool.call({"query": "example"})
-        assert out.startswith("Source: DuckDuckGo (web search)")
+        assert out.startswith("Source: Tavily (web search)")
     finally:
         _restore(old)
 
 
-def test_parse_ddg_lite_single_quote_markup():
-    tool = WebSearchTool()
-    sample = """
-    <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com&amp;rut=abc" class='result-link'>Example Title</a>
-    <td class='result-snippet'>Example <b>snippet</b> text.</td>
-    """
-    links, snippets = tool._parse_ddg_results(sample, 5)
-    assert links == [("Example Title", "https://example.com")]
-    assert snippets == ["Example snippet text."]
+def test_tavily_sends_its_key_as_a_bearer_header(monkeypatch):
+    import io
+    import json
 
+    import semagentic.gateway.search as search_mod
 
-if __name__ == "__main__":
-    test_candidates_auto_with_keys_and_ddg_floor()
-    test_candidates_auto_without_keys_uses_ddg_only()
-    test_candidates_pinned_engine_still_falls_back_to_ddg()
-    test_candidates_pinned_ddg_has_no_extra_fallback()
-    test_source_header_includes_backend_name()
-    test_parse_ddg_lite_single_quote_markup()
-    print("all tests passed")
+    sent = []
+
+    def fake_urlopen(req, timeout):
+        sent.append(req)
+        return io.BytesIO(b'{"results": [{"title": "T", "url": "https://t.example", "content": "c"}]}')
+
+    monkeypatch.setattr(search_mod, "egress_urlopen", fake_urlopen)
+    out = WebSearchTool()._search_tavily("q", 3, "tvly-k")
+
+    assert out.startswith("1. T (https://t.example)")
+    assert sent[0].get_header("Authorization") == "Bearer tvly-k"
+    assert "api_key" not in json.loads(sent[0].data)

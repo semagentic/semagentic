@@ -235,6 +235,7 @@ def _new_served_session(
     workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[], bool]] = None,
     relay_unlocker: Optional[Callable[[str], None]] = None,
+    channel_jobs: Optional[Callable[[], dict]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -252,6 +253,7 @@ def _new_served_session(
         workspace_reset_guard=workspace_reset_guard,
         channel_running=channel_running,
         relay_unlocker=relay_unlocker,
+        channel_jobs=channel_jobs,
     )
     session.start()
     return session
@@ -294,6 +296,7 @@ class Root:
         workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[], bool]] = None,
         relay_unlocker: Optional[Callable[[str], None]] = None,
+        channel_jobs: Optional[Callable[[], dict]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -325,6 +328,7 @@ class Root:
         self.workspace_reset_guard = workspace_reset_guard
         self.channel_running = channel_running
         self.relay_unlocker = relay_unlocker
+        self.channel_jobs = channel_jobs
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -363,6 +367,9 @@ class Root:
 
     def handle_request(self, request: dict) -> None:
         """Route one client request with access to supervisor-owned resources."""
+        if request.get("method") == "list_channel_jobs":
+            self.dispatcher.send_result(request.get("rid"), self.channel_jobs() if self.channel_jobs else {"active": False, "jobs": []})
+            return
         if request.get("method") == "unlock" and self.relay_unlocker is not None and self.channel_running():
             rid = request.get("rid")
             passphrase = str((request.get("params") or {}).get("passphrase") or "")
@@ -799,8 +806,13 @@ def serve_clients(address: str) -> int:
     session: Optional[Root] = None
     relay_tokens: dict[str, str] = {}
     channel_driver: Optional[ChannelDriver] = None
+
+    def on_channel_event(event: dict) -> None:
+        if session is not None:
+            session.dispatcher.send_channel_event(event)
+
     root_services = RootServices(gateway, proxy)
-    conversations = ConversationSupervisors(service=root_services, relay=None)
+    conversations = ConversationSupervisors(service=root_services, relay=None, on_channel_event=on_channel_event)
     root_services.route_gateway_log()
     # Whether the operator has clicked Run workflow. Everything a message could
     # arrive through -- the relay, and admission through a configured channel --
@@ -888,6 +900,8 @@ def serve_clients(address: str) -> int:
                     stop_workflow,
                     channel_running=lambda: workflow_active and relay.is_running(),
                     relay_unlocker=unlock_running_relay,
+                    channel_jobs=lambda: {"active": workflow_active, "revision": conversations.channel_revision,
+                                          "jobs": conversations.channel_jobs()},
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -989,6 +1003,8 @@ def serve_clients(address: str) -> int:
                         reset_workflow_guard,
                         lambda: workflow_active and relay.is_running(),
                         unlock_running_relay,
+                        lambda: {"active": workflow_active, "revision": conversations.channel_revision,
+                                 "jobs": conversations.channel_jobs()},
                     )
                     signals.serving(session)
                 configure_channels()

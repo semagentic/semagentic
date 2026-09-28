@@ -286,6 +286,10 @@ class Dispatcher:
                     # Connection lost; detach will be handled on next receive.
                     pass
 
+    def send_channel_event(self, event: dict) -> None:
+        """Stream a root-owned channel conversation without duplicating its transcript."""
+        self._send(event, record=False)
+
     def begin_external_workflow(self, rid: int, job_id: str, params: dict) -> None:
         """Record a root-routed workflow prompt before a child runs it."""
         inputs = params.get("inputs") or {}

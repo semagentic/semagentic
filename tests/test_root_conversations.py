@@ -13,6 +13,7 @@ from semagentic import conversation_log  # noqa: E402
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_config import write_workflow  # noqa: E402
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
+from semagentic.root import conversations as conversations_mod  # noqa: E402
 from semagentic.root.conversations import ConversationSupervisors  # noqa: E402
 from semagentic.root.supervisor_process import SupervisorProcess  # noqa: E402
 from semagentic.supervisor.workspace import authored_graph_file  # noqa: E402
@@ -93,19 +94,24 @@ def test_root_routes_child_output_only_to_its_conversation():
         "rid": -1, "type": "event", "event": {"type": "output", "output": {"text": "answer"}},
     }})
 
-    assert relay.sent == [OutboundMessage("telegram", "one", "answer", reply_to="reply")]
+    assert relay.sent == [
+        OutboundMessage("telegram", "one", "Working on your request.", reply_to="reply"),
+        OutboundMessage("telegram", "one", "answer", reply_to="reply"),
+    ]
 
 
 def test_root_serializes_messages_for_one_conversation():
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    relay = FakeRelay()
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=relay, process_factory=FakeProcess)
 
     root.submit(_message("one", "first"), "operator:input")
     root.submit(_message("one", "second"), "operator:input")
     child = FakeProcess.instances[0]
 
     assert [request["params"]["inputs"] for request in child.requests] == [{"operator:input": ["first"]}]
+    assert [message.text for message in relay.sent] == ["Working on your request.", "Your message is queued."]
     child.on_event({"type": "workflow_event", "event": {
         "rid": -1, "type": "event", "event": {"type": "pass_complete"},
     }})
@@ -113,9 +119,26 @@ def test_root_serializes_messages_for_one_conversation():
     assert [request["params"]["inputs"] for request in child.requests] == [
         {"operator:input": ["first"]}, {"operator:input": ["second"]},
     ]
+    assert [message.text for message in relay.sent] == [
+        "Working on your request.", "Your message is queued.",
+        "This request finished without a reply. Please try again.", "Working on your request.",
+    ]
     # Root sends no rid at all: the child mints one per pass, because a pass id
     # only has to be unique within its conversation.
     assert all("rid" not in request for request in child.requests)
+
+
+def test_channel_pass_with_output_does_not_send_no_reply_notice():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    relay = FakeRelay()
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=relay, process_factory=FakeProcess)
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+    child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "output", "output": {"text": "answer"}}}})
+    child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "pass_complete"}}})
+
+    assert [message.text for message in relay.sent] == ["Working on your request.", "answer"]
 
 
 def test_stopping_channel_ends_queued_telegram_passes_but_keeps_browser_job():
@@ -162,6 +185,109 @@ def test_root_forwards_one_child_pass_to_its_browser_callbacks():
 
     assert [event["type"] for event in events] == ["agent_started", "pass_complete"]
     assert completed == [{"status": "ok"}]
+
+
+def test_channel_job_snapshot_tracks_live_pass_and_closes_with_conversation():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    updates = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(),
+                                   process_factory=FakeProcess, on_channel_event=updates.append)
+
+    root.submit(_message("one", "hello"), "operator:input")
+    child = FakeProcess.instances[0]
+    job = root.channel_jobs()[0]
+    assert job["job_id"] == "telegram:" + child.execution_root.name
+    assert job["events"][0]["type"] == "workflow_prompt"
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": 1, "type": "event", "event": {"type": "agent_started", "node": "operator"},
+    }})
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": 1, "type": "event", "event": {"type": "pass_complete"},
+    }})
+    assert root.channel_jobs()[0]["status"] == "waiting_for_input"
+    assert [event["type"] for event in root.channel_jobs()[0]["events"]] == [
+        "workflow_prompt", "channel_notice", "agent_started", "pass_complete", "channel_notice",
+    ]
+    assert [event["seq"] for event in updates] == [1, 2, 3, 4, 5]
+
+    root.end("telegram", "one")
+    root.wait_for_ended()
+    assert root.channel_jobs() == []
+    assert updates[-1]["closed"] is True
+
+
+def _pass_complete(child):
+    child.on_event({"type": "workflow_event", "event": {
+        "rid": 1, "type": "event", "event": {"type": "pass_complete"},
+    }})
+
+
+def _idle_root(monkeypatch, updates=None):
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    monkeypatch.setattr(conversations_mod, "CHANNEL_IDLE_SECONDS", 0.05)
+    return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(),
+                                   process_factory=FakeProcess, on_channel_event=updates.append if updates is not None else None)
+
+
+def _wait_until(condition, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+def test_a_channel_conversation_waiting_on_its_user_ends_after_the_cutoff(monkeypatch):
+    updates = []
+    root = _idle_root(monkeypatch, updates)
+
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+    _pass_complete(child)
+
+    assert _wait_until(lambda: root.active_count() == 0)
+    root.wait_for_ended()
+    assert child.closed
+    assert root.channel_jobs() == []
+    assert updates[-1]["closed"] is True
+
+
+def test_a_running_pass_is_never_cut_off(monkeypatch):
+    root = _idle_root(monkeypatch)
+
+    root.submit(_message("one"), "operator:input")
+    time.sleep(0.2)
+
+    assert root.active_count() == 1
+    root.close()
+
+
+def test_a_new_message_stops_the_cutoff(monkeypatch):
+    root = _idle_root(monkeypatch)
+
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+    _pass_complete(child)
+    root.submit(_message("one", "again"), "operator:input")
+    time.sleep(0.2)
+
+    assert root.active_count() == 1
+    assert FakeProcess.instances == [child]
+    assert len(child.requests) == 2
+    root.close()
+
+
+def test_a_browser_conversation_has_no_cutoff(monkeypatch):
+    root = _idle_root(monkeypatch)
+
+    message = InboundMessage("browser", "job-1", "operator", "browser-1", "hello", "operator")
+    root.submit(message, "operator:input")
+    _pass_complete(FakeProcess.instances[0])
+    time.sleep(0.2)
+
+    assert root.active_count() == 1
+    root.close()
 
 
 def test_root_does_not_forward_the_childs_duplicate_browser_prompt():

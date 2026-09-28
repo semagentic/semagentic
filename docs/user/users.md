@@ -135,8 +135,12 @@ service:
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 
-The search keys are optional. WebSearch falls back to keyless DuckDuckGo HTML
-when none is present.
+WebSearch needs at least one of the three search keys. With none stored, every
+search fails with:
+
+```text
+no web search key is configured; set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY to use WebSearch
+```
 
 ## Where secrets are stored
 
@@ -566,12 +570,14 @@ The editor does not put `Emit` in the tool picker, because answering is not one
 of the choices an author makes — but it does write `Emit` into the list it
 saves, so the file still says exactly what the node may call.
 
-`WebSearch` takes `engine=auto` by default and falls back across Tavily, Brave,
-SerpAPI, and keyless DuckDuckGo HTML, using whichever keys are in the keychain.
-Its result names the engine that answered:
+`WebSearch` takes `engine=auto` by default and tries Tavily, then Brave, then
+SerpAPI, skipping any whose key is not in the keychain. A node can instead name
+one engine with `engine=tavily`, `brave` or `serpapi`; that engine is the only
+one tried, and a missing key for it is an error. The result names the engine
+that answered:
 
 ```text
-Source: DuckDuckGo (web search)
+Source: Tavily (web search)
 
 1. Title (https://example.com)
   Snippet text...
@@ -842,10 +848,21 @@ running" means the transport started, not that Telegram has verified the bot
 token; missing credentials and connection failures are reported when the
 workflow runs.
 
-Telegram chats are separate from the browser's **Job queue** and **Job history**;
-those panels track chats begun in the browser. A Telegram pass may take time to
-run, and messages sent in the same chat wait behind the current pass. **Stop
-workflow** ends its Telegram conversations, including any pass or queued
+Each active Telegram chat appears in the browser's **Job queue**. Select it to
+watch the conversation and the task's live workflow events; this view is read-only
+and remains available across browser reconnects while the server-side chat is open.
+Telegram chats do not enter the browser-local **Job history**. The bot acknowledges an admitted
+message when work begins, and says when another message is queued behind an
+active pass. A pass can still take time to run. If it completes without an
+outward reply, the bot says so instead of remaining silent. The interactive
+task must use `Emit` on its open `output` port to send a substantive answer.
+Telegram has no way to end a chat, so the server ends one after one minute with
+no new message once its last pass has finished. A chat is never ended while a
+pass is running or a message is queued. The bot sends nothing when it ends a
+chat; the person's next message starts a new conversation with no memory of the
+last one.
+**Stop workflow** ends all Telegram conversations,
+including any pass or queued
 messages still running. With **Audit mode** off, no per-conversation audit log
 is written and the execution directory is removed on stop. Turn on Audit mode
 before a run if you need a retained trace in the configured log directory.
@@ -1217,7 +1234,7 @@ panel.
 | Setting | Meaning |
 | --- | --- |
 | Name, Input, Permissions | What the whole workflow runs with. |
-| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
+| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
 
 ### Notes
 

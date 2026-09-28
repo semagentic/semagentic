@@ -244,9 +244,24 @@ instead of invoking an interactive prompt on its protocol stdin. Prompt
 workflows neither start the relay nor forward an unlock to it.
 Stopping a Telegram-bound workflow ends its channel conversations before
 stopping the relay, even if a pass is still in flight. Browser conversations
-keep their own end-of-chat guard. Channel passes do not enter the browser's
-Job queue or browser-local Job history; retained child execution roots and
-audit logs follow the install's audit mode.
+keep their own end-of-chat guard. A channel has no end-of-chat of its own, so
+`ConversationSupervisors` ends a channel conversation that has waited
+`CHANNEL_IDLE_SECONDS` for its user. The timer starts only where a pass ends
+with nothing queued, so a running or queued pass is never cut off. A new
+message and the firing timer both take `_idle_lock`: the message either
+reaches the old child or starts a new one, never one being torn down. Channel passes do not enter browser-local
+Job history. Root keeps a live per-channel job transcript and
+streams events to the browser's read-only Job queue view; a fresh browser tab
+requests the active-job snapshot to catch up. The transcript disappears from
+the queue when the conversation ends; retained child execution roots and audit
+logs follow the install's audit mode.
+Root acknowledges admitted channel input
+or queueing immediately and sends a no-reply notice only when a pass completes
+without an outward `output`; those transport messages are not model-authored
+content. The node's authored prompt still decides how it should answer and
+whether to use tools. No wall-time limit is enforced by these messages:
+canceling a timed-out child supervisor would require a separate deadline and
+termination policy for an in-flight graph pass.
 
 The **transcript** is the seam's, not the session's, and the reason is the same
 one: it is a record of frames sent to clients, in the shape a client reads them
@@ -1349,6 +1364,9 @@ With the managed proxy, the running workflow's `egress_allowlist` is the
 allowlist. An empty list allows everything, which is the default. Provider API
 calls are outbound requests too, but the curated baseline already covers them,
 so a list only has to name the sites a workflow's tools should fetch.
+An entry is an fnmatch glob on the host (`egress.host_matches`). A plain domain
+also covers its `www.` host and no other subdomain, so an author who writes
+`espn.com` reaches `www.espn.com` too.
 
 It belongs to the workflow rather than to a node because the proxy enforces one
 policy for the whole run and cannot tell which node a request came from. One
@@ -1972,7 +1990,7 @@ asserted in prose:
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_request_preparer.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
-| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, and that a second caller cannot interleave on one link. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |

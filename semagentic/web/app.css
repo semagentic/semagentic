@@ -483,6 +483,10 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   flex: none;
 }
 
+.channel-job-heading { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.channel-job-heading .dt-title { flex: none; font-size: 16px; line-height: 1.2; overflow-wrap: anywhere; }
+.channel-job-heading .dt-node { overflow-wrap: anywhere; }
+
 .dt-badge {
   font-size: 13px;
   padding: 2px 8px;

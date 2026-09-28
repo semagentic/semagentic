@@ -393,6 +393,11 @@ class Connection {
       return;
     }
 
+    if (msg.type === "channel_job") {
+      this.onChannelJob(msg);
+      return;
+    }
+
     const rid = msg.rid;
 
     if (this.ignored.has(rid)) {
@@ -533,6 +538,54 @@ function beginJobRun(job, prompt, inputs) {
   return job.run;
 }
 
+function updateChannelJob(frame) {
+  const versions = session.channelJobVersions;
+  if ((versions.get(frame.job_id) || 0) >= frame.seq) return;
+  versions.set(frame.job_id, frame.seq);
+  if (frame.closed) {
+    session.jobs = session.jobs.filter((job) => job.jobId !== frame.job_id);
+    if (view.panel === "run" && view.jobId === frame.job_id) view.panel = "jobs";
+    render();
+    return;
+  }
+  let job = jobById(frame.job_id);
+  if (!job) {
+    job = { jobId: frame.job_id, channel: "telegram", senderLabel: frame.sender_label, seq: 0,
+      run: { kind: "workflow", node: workflow.name, runId: frame.job_id, prompt: "", inputs: {},
+        events: [], status: "running" } };
+    session.jobs.push(job);
+  }
+  job.seq = frame.seq;
+  job.revision = frame.revision;
+  job.senderLabel = frame.sender_label || job.senderLabel;
+  job.run.status = frame.status;
+  if (frame.event.type === "workflow_prompt") job.run.prompt = frame.event.text;
+  job.run.events.push({ type: "event", event: frame.event });
+  if (view.panel === "run" && view.jobId === job.jobId && session.workflowView) {
+    session.workflowView.handle(frame.event);
+  } else if (view.panel === "jobs" || frame.event.type === "workflow_prompt") {
+    render();
+  }
+}
+
+function restoreChannelJobs(snapshot) {
+  const present = new Set();
+  const jobs = (snapshot.jobs || []).map((entry) => {
+    present.add(entry.job_id);
+    const current = jobById(entry.job_id);
+    if (current && current.seq > entry.seq) return current;
+    if ((session.channelJobVersions.get(entry.job_id) || 0) > entry.seq) return null;
+    session.channelJobVersions.set(entry.job_id, entry.seq);
+    return { jobId: entry.job_id, channel: entry.channel, senderLabel: entry.sender_label,
+      seq: entry.seq, revision: entry.revision,
+      run: { kind: "workflow", node: workflow.name, runId: entry.job_id, prompt: entry.prompt,
+        inputs: {}, events: entry.events.map((event) => ({ type: "event", event })), status: entry.status } };
+  }).filter(Boolean);
+  session.jobs = [...session.jobs.filter((job) => !job.channel || (!present.has(job.jobId) &&
+    job.revision > (snapshot.revision || 0))), ...jobs];
+  session.workflowActive = snapshot.active === true;
+}
+
 /** Take one job out of the queue, archiving what it ran into Job history.
  *
  * A job that never sent a prompt has no run to archive -- **Begin chat**
@@ -567,6 +620,7 @@ const session = {
   // Run workflow activates the workflow, and again once every job in it has
   // ended.
   jobs: [],
+  channelJobVersions: new Map(),
   historyWorkflowRunId: null,
   // Where the supervisor keeps its files, as `attach` reported it. The same
   // answer for every session, so it is asked for once and not per session.
@@ -768,6 +822,10 @@ async function enterApp() {
 
   const conn = new Connection(socketUrl());
   session.conn = conn;
+  session.jobs = [];
+  session.channelJobVersions.clear();
+  session.workflowActive = false;
+  conn.onChannelJob = updateChannelJob;
   telegramSettings = null;
   telegramError = "";
   conn.onWaiting = () => setState("working", "still connecting");
@@ -831,11 +889,7 @@ async function enterApp() {
     const caughtUp = await conn.request("attach", { after: 0 });
     session.home = caughtUp.home || "";
     applySystemSettings(caughtUp.system_settings);
-    // The job queue is this page's own memory of what it opened, not the
-    // server's: reattaching starts it empty, and a job whose conversation is
-    // still running server-side is reachable again only by starting a new one.
-    session.jobs = [];
-    session.workflowActive = false;
+    restoreChannelJobs(await conn.request("list_channel_jobs", {}));
 
     if (caughtUp.started) {
       session.status = await conn.request("status", {});
@@ -1285,13 +1339,18 @@ class TurnView {
 
 /** Draw the events of a graph run in one continuous, node-labeled transcript. */
 class WorkflowView {
-  constructor() {
+  constructor(channel = "") {
     this.turns = new Map();
+    this.channel = channel;
   }
 
   handle(ev) {
     if (ev.type === "workflow_prompt") {
       say(ev.text || "", "user");
+      return;
+    }
+    if (ev.type === "channel_notice") {
+      say(ev.text || "", "system spoken");
       return;
     }
     const node = ev.node || "";
@@ -1313,7 +1372,7 @@ class WorkflowView {
       // is that the pass is over, which a workflow that spoke has no need of and
       // one that said nothing does.
       const result = ev.result || {};
-      if (!(result.outputs || []).length && result.status !== "ready" &&
+      if (!this.channel && !(result.outputs || []).length && result.status !== "ready" &&
           (result.nodes || []).length &&
           result.nodes.every((outcome) => outcome.status === "ok" &&
             !Object.values(outcome.produced || {}).some(Boolean))) {
@@ -2462,23 +2521,26 @@ function workflowPromptInputs() {
 function renderJobQueue(panel) {
   const rows = session.jobs.map((job) => {
     const run = job.run;
-    const statusText = "running";
+    const statusText = job.channel ? (run.status === "waiting_for_input" ? "waiting" : "working") : "running";
     return (
       '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '">' +
-      icon("message-chatbot") +
-      '<span class="label">' + esc(run ? (run.prompt || "(no prompt yet)") : "New chat") + "</span>" +
+      icon(job.channel === "telegram" ? "telegram" : "message-chatbot") +
+      '<span class="label">' + esc(job.channel ? ("Telegram · " + (job.senderLabel || "chat") +
+        (run.prompt ? " · " + run.prompt : "")) : (run ? (run.prompt || "(no prompt yet)") : "New chat")) + "</span>" +
       '<span class="job-status job-status-running"><span class="job-status-dot"></span>' + esc(statusText) + "</span>" +
       "</div>"
     );
   });
   const empty = rows.length
     ? ""
-    : '<div class="empty" style="padding:6px 14px">No chats yet. Begin one to send the workflow its first message.</div>';
+    : '<div class="empty" style="padding:6px 14px">' +
+      (workflow.input === "telegram" ? "No Telegram chats yet." : "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Job queue</span>' +
-    '<span class="dt-hdr-end"><button class="btn" id="beginChat" title="Start a conversation as a new workflow job">' +
-    icon("plus") + " Begin chat</button></span></div>" +
+    '<span class="dt-hdr-end">' + (workflow.input === "Prompt" ?
+      '<button class="btn" id="beginChat" title="Start a conversation as a new workflow job">' +
+      icon("plus") + " Begin chat</button>" : "") + '</span></div>' +
     '<div class="dt-body"><div class="sb-list">' + rows.join("") + empty + "</div></div>";
 
   for (const row of panel.querySelectorAll(".job-row")) {
@@ -2507,7 +2569,7 @@ function renderWorkflowRun(panel, historical = false, jobId = null) {
   const run = historical ? workflowRunById(session.historyWorkflowRunId) : (job ? job.run : null);
   const running = Boolean(run && run.status === "running");
   const stateText = job ? "running" : (running ? "running" : (run ? run.status : "ready"));
-  const showPromptBox = !historical && workflow.input === "Prompt";
+  const showPromptBox = !historical && !job?.channel && workflow.input === "Prompt";
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
       '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Type a prompt for the workflow…" spellcheck="false"></textarea>' +
@@ -2528,6 +2590,10 @@ function renderWorkflowRun(panel, historical = false, jobId = null) {
     '<button class="icon-btn" id="cleanChat" type="button" ' +
     'title="' + (clean ? "Show the full transcript" : "Show only the conversation") + '">' +
     icon(clean ? "list-tree" : "message-chatbot") + "</button>";
+  const jobHeading = job?.channel
+    ? '<span class="channel-job-heading"><span class="dt-title">Telegram</span>' +
+      '<span class="dt-node">' + esc(job.senderLabel || "chat") + '</span></span>'
+    : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
   const header = historical
     ? '<div class="dt-hdr"><button class="icon-btn history-back" id="historyBack" title="Back to job history">' +
@@ -2536,13 +2602,13 @@ function renderWorkflowRun(panel, historical = false, jobId = null) {
       '<button class="icon-btn" id="copyRun" type="button" ' +
       'title="Copy text to clipboard">' + icon("clipboard-text") + "</button></span></div>"
     : '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to the job queue">' +
-      icon("arrow-left") + '</button><span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>' +
+      icon("arrow-left") + '</button>' + jobHeading +
       '<span class="dt-hdr-end">' + cleanBtn + "</span></div>";
   const footer = historical
     ? ""
     : '<div class="chat-foot"><span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
       stateText + "</span></span>" +
-      '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>' +
+      (job?.channel ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>') +
       '</div>';
 
   panel.innerHTML =
@@ -2556,7 +2622,7 @@ function renderWorkflowRun(panel, historical = false, jobId = null) {
   if (clean) chat.msgs.classList.add("conversation-only");
 
   // Replay the client mirror of the server transcript after rebuilding the panel.
-  session.workflowView = new WorkflowView();
+  session.workflowView = new WorkflowView(job?.channel || "");
   if (run) {
     for (const frame of run.events || []) {
       if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
