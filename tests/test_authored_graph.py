@@ -303,6 +303,7 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
     assert open_graph() == {
         "nodes": [],
         "edges": [],
+        "name": "",
         "max_parallel": 4,
         "max_firings": 64,
         "input": "Prompt",

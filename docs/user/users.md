@@ -268,6 +268,7 @@ version: 0.1
 defaults:
   max_tokens: 8192
 settings:
+  name: Research desk
   max_parallel: 4
   max_firings: 64
   idle_timeout_minutes: 5
@@ -308,6 +309,7 @@ stays readable and multiline.
 
 | Setting | Meaning |
 | --- | --- |
+| `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
 | `max_firings` | How many times one task may fire in a pass. Default 64. A pass normally ends because nothing can fire; this stops a feedback loop whose condition is never met. |
 | `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |

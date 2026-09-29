@@ -198,7 +198,9 @@ const STATUS = {
 /* -- the workflow -------------------------------------------------------- */
 
 const workflow = {
-  name: "Untitled workflow",
+  // Blank until someone names it. Saved blank rather than as the placeholder,
+  // so "Untitled workflow" is only ever what the page shows.
+  name: "",
   // Applied to every task's session. A permission mode is a property of the
   // run rather than of one node's prompt, which is why it is here and not on
   // the Agent tab.
@@ -657,6 +659,7 @@ function workflowIntoGraph() {
       prompt: task.agent.prompt,
     })),
     edges: edges,
+    name: workflow.name.trim(),
     max_parallel: workflow.maxParallel,
     max_firings: workflow.maxFirings,
     input: workflow.input,
@@ -718,6 +721,7 @@ function taskFromNode(node) {
  */
 function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
+  workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.maxFirings = graph.max_firings || workflow.maxFirings;
   workflow.input = graph.input || workflow.input;
@@ -2067,7 +2071,8 @@ function renderSettingsPanel(panel) {
     panelHeader("adjustments", "Workflow settings") +
     '<div class="dt-body"><div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Name</span>" +
-    '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" value="' +
+    '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" ' +
+    'placeholder="Untitled workflow" value="' +
     esc(workflow.name) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
     '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +

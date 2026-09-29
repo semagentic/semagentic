@@ -22,6 +22,9 @@ class WorkflowSettings:
     :mod:`semagentic.system_settings`.
     """
 
+    # What the workflow is called on screen. Blank is a workflow nobody has
+    # named yet, which the client shows as "Untitled workflow".
+    name: str = ""
     max_parallel: int = DEFAULT_MAX_PARALLEL
     # How many times one node may fire in a pass. A pass normally ends because
     # nothing can fire, not because of this; it is the stop for a feedback loop
@@ -44,6 +47,7 @@ class WorkflowSettings:
     @classmethod
     def from_data(cls, data: dict, where: str) -> "WorkflowSettings":
         return cls(
+            name=_name(data.get("name"), where),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
             max_firings=_max_firings(data.get("max_firings", DEFAULT_MAX_FIRINGS), where),
             input=str(data.get("input", "Prompt")),
@@ -55,12 +59,22 @@ class WorkflowSettings:
 
     def to_dict(self) -> dict:
         return {
+            "name": self.name,
             "max_parallel": self.max_parallel,
             "max_firings": self.max_firings,
             "input": self.input,
             "idle_timeout_minutes": self.idle_timeout_minutes,
             "egress_allowlist": list(self.egress_allowlist),
         }
+
+
+def _name(raw, where: str) -> str:
+    """The workflow's display name, trimmed. Absent means blank."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise GraphError(f"{where}: 'name' must be a string")
+    return raw.strip()
 
 
 def _max_parallel(raw, where: str) -> int:
