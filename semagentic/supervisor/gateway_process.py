@@ -189,7 +189,14 @@ class GatewayProcess:
         return {
             "fields": list(result.get("fields") or []),
             "takes_passphrase": bool(result.get("takes_passphrase")),
+            "has_stored": bool(result.get("has_stored")),
         }
+
+    def telegram_token_present(self, rid: int) -> bool:
+        """Ask the gateway whether the bot token is stored, without reading it."""
+        resp = self._call({"rid": rid, "method": "telegram_token_status"})
+        self._raise_for_status(resp, "gateway would not report the Telegram token status")
+        return bool((resp.get("result") or {}).get("present"))
 
     def get_secrets(self, rid: int) -> dict:
         """Every known secret's current value, by env var name.

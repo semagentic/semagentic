@@ -42,6 +42,10 @@ const RECENT_SHOWN = 3;
 // own default, repeated here because a new workflow has to show a number.
 const DEFAULT_MAX_FIRINGS = 64;
 
+// How long a channel chat waits for its user's next message before it ends.
+// `WorkflowSettings.idle_timeout_minutes`'s own default, for the same reason.
+const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
 const DEFAULT_MODEL = "gpt-5.6-luna";
@@ -194,7 +198,9 @@ const STATUS = {
 /* -- the workflow -------------------------------------------------------- */
 
 const workflow = {
-  name: "Untitled workflow",
+  // Blank until someone names it. Saved blank rather than as the placeholder,
+  // so "Untitled workflow" is only ever what the page shows.
+  name: "",
   // Applied to every task's session. A permission mode is a property of the
   // run rather than of one node's prompt, which is why it is here and not on
   // the Agent tab.
@@ -215,6 +221,9 @@ const workflow = {
   // never met, so that a reviewer who never approves costs a bounded number of
   // turns rather than an unbounded one.
   maxFirings: DEFAULT_MAX_FIRINGS,
+  // How many whole minutes a channel chat waits for its user's next message
+  // before it ends. A channel such as Telegram has no "end chat" of its own.
+  idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
   // Whether `load_graph` has answered. Saving writes the graph it is given, so
   // a page that never learned what was on disk must not offer to replace it:
   // this is what the Save button is held to.
@@ -235,8 +244,9 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "settings" | "system" | "history" | "status"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "channels" | "telegram"
   taskId: null,      // which task, when panel is "task"
+  jobId: null,       // which job's chat, when panel is "run"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
   graphZoom: 1,      // how far the graph tab is zoomed in, 1 being life size
   // Whether the run view is showing only the conversation. A view setting, not
@@ -567,6 +577,8 @@ function selectTask(node) {
 function selectPanel(panel) {
   view.panel = panel;
   render();
+  if (panel === "settings" && telegramSettings) loadTelegramSettings();
+  if ((panel === "channels" || panel === "telegram") && telegramSettings) loadTelegramSettings();
 }
 
 /* -- the workflow as a graph, and back ----------------------------------- */
@@ -647,9 +659,11 @@ function workflowIntoGraph() {
       prompt: task.agent.prompt,
     })),
     edges: edges,
+    name: workflow.name.trim(),
     max_parallel: workflow.maxParallel,
     max_firings: workflow.maxFirings,
     input: workflow.input,
+    idle_timeout_minutes: workflow.idleTimeoutMinutes,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
 }
@@ -707,9 +721,11 @@ function taskFromNode(node) {
  */
 function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
+  workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.maxFirings = graph.max_firings || workflow.maxFirings;
   workflow.input = graph.input || workflow.input;
+  workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
@@ -865,7 +881,6 @@ function openDropdown(anchor, choices, chosen, remove) {
 
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
-  { panel: "history", label: "Run history", icon: "history" },
 ];
 
 // What belongs to the install rather than to the workflow open in this tab.
@@ -873,6 +888,7 @@ const WORKFLOW_PANELS = [
 // workflow authored elsewhere carries none of them in.
 const SYSTEM_PANELS = [
   { panel: "system", label: "Settings", icon: "adjustments" },
+  { panel: "channels", label: "Channels", icon: "message-chatbot" },
 ];
 
 function renderSidebar() {
@@ -902,34 +918,30 @@ function renderSidebar() {
   const panels = document.getElementById("sbWorkflow");
   panels.innerHTML = "";
 
-  const workflowStatusActive = session.workflowStatusOpen || session.workflowRunning || view.panel === "run" || view.panel === "status";
-  if (workflowStatusActive) {
-    const statusRow = document.createElement("div");
-    statusRow.className = "sb-settings" + (view.panel === "status" || view.panel === "run" ? " active" : "");
-    statusRow.innerHTML = icon("message-chatbot") + "Status";
-    statusRow.onclick = () => {
-      session.workflowStatusOpen = true;
-      view.panel = "status";
-      render();
-    };
-    panels.append(statusRow);
-  }
+  const settingsEntry = WORKFLOW_PANELS.find((entry) => entry.panel === "settings");
 
-  for (const entry of WORKFLOW_PANELS) {
-    const row = document.createElement("div");
-    const active = view.panel === entry.panel ||
-      (entry.panel === "history" && view.panel === "history-run");
-    row.className = "sb-settings" + (active ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label);
-    row.onclick = () => selectPanel(entry.panel);
-    panels.append(row);
-  }
+  const settingsRow = document.createElement("div");
+  settingsRow.className = "sb-settings" + (view.panel === "settings" ? " active" : "");
+  settingsRow.innerHTML = icon(settingsEntry.icon) + esc(settingsEntry.label);
+  settingsRow.onclick = () => selectPanel("settings");
+  panels.append(settingsRow);
+
+  // Shown whether or not the workflow is active: ended jobs are there to be
+  // read either way. What the workflow being inactive takes away is Begin
+  // chat, which the queue panel itself withholds.
+  const jobsRow = document.createElement("div");
+  const jobsActive = view.panel === "jobs" || view.panel === "run";
+  jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
+  jobsRow.innerHTML = icon("subtask") + "Job queue";
+  jobsRow.onclick = () => selectPanel("jobs");
+  panels.append(jobsRow);
 
   const systemPanels = document.getElementById("sbSystem");
   systemPanels.innerHTML = "";
   for (const entry of SYSTEM_PANELS) {
     const row = document.createElement("div");
-    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
+    row.className = "sb-settings" +
+      (view.panel === entry.panel || (entry.panel === "channels" && view.panel === "telegram") ? " active" : "");
     row.innerHTML = icon(entry.icon) + esc(entry.label);
     row.onclick = () => selectPanel(entry.panel);
     systemPanels.append(row);
@@ -937,26 +949,24 @@ function renderSidebar() {
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
-    // What stops a run from being started: nothing to run, nowhere to run it,
-    // one already running, or the run panel already on screen — that panel
-    // starts its own runs from the prompt box, and this button beside it would
-    // be a second way to do the one thing. `workflowStatusOpen` is not among
-    // them. It keeps the Status row in the sidebar once a run has been opened,
-    // which outlives the run itself: a run that has ended, failed included, is
-    // one the user may fix and start again.
-    runBtn.disabled = Boolean(
-      !workflow.tasks.length ||
-      session.workflowRunning ||
-      view.panel === "run" ||
-      view.panel === "status" ||
-      !session.conn
-    );
+    const stopping = session.workflowActive;
+    // Once active, what blocks *stopping* is the workflow's own jobs rather
+    // than anything about this button: a job still queued or still running is
+    // a conversation on the other end that has not finished or been
+    // terminated, and stopping out from under it is not this button's call.
+    runBtn.disabled = stopping
+      ? session.jobs.some((job) => !job.channel && !(job.run && job.run.status === "ended"))
+      : Boolean(!workflow.tasks.length || !session.conn);
+    runBtn.innerHTML = stopping
+      ? icon("player-stop") + " Stop workflow"
+      : icon("player-play") + " Run workflow";
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
-      session.workflowStatusOpen = true;
-      view.panel = "run";
-      render();
-      runWorkflow();
+      if (session.workflowActive) {
+        stopWorkflow();
+      } else {
+        startWorkflow();
+      }
     };
   }
 }
@@ -1020,11 +1030,12 @@ function renderDetail() {
 /** The panel itself, one function per thing the sidebar can select. */
 function drawDetail() {
   const panel = document.getElementById("detailPanel");
-  if (view.panel === "run" || view.panel === "status") return renderWorkflowRun(panel);
-  if (view.panel === "history-run") return renderWorkflowRun(panel, true);
+  if (view.panel === "jobs") return renderJobQueue(panel);
+  if (view.panel === "run") return renderWorkflowRun(panel, view.jobId);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
-  if (view.panel === "history") return renderHistoryPanel(panel);
+  if (view.panel === "channels") return renderChannelsPanel(panel);
+  if (view.panel === "telegram") return renderTelegramPanel(panel);
 
   const task = currentTask();
   if (!task) return renderNoTaskPanel(panel);
@@ -2055,16 +2066,32 @@ function panelHeader(iconName, title) {
  * instead is in the System panel.
  */
 function renderSettingsPanel(panel) {
+  const tokenMissing = !telegramSettings || !telegramSettings.token_present;
   panel.innerHTML =
     panelHeader("adjustments", "Workflow settings") +
     '<div class="dt-body"><div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Name</span>" +
-    '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" value="' +
+    '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" ' +
+    'placeholder="Untitled workflow" value="' +
     esc(workflow.name) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfInput" style="max-width:280px">' +
-    '<option value="Prompt"' + (workflow.input === "Prompt" ? " selected" : "") + ">Prompt</option>" +
-    "</select></span></div>" +
+    '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +
+    '<summary class="settings-input">' + esc(workflow.input === "telegram" ? "Telegram" : "Prompt") +
+    icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
+    '<button type="button" data-workflow-input="Prompt">Prompt</button>' +
+    (tokenMissing
+      ? '<div class="input-channel-unavailable" title="Set the Telegram bot token in System > Channels > Telegram">' +
+        '<span aria-disabled="true">Telegram</span><button type="button" id="telegramSetupLink" ' +
+        'title="Set the Telegram bot token in System > Channels > Telegram" ' +
+        'aria-label="Set up Telegram in System Channels">' + icon("telegram") + '</button></div>'
+      : '<button type="button" data-workflow-input="telegram">Telegram</button>') +
+    "</div></details></span></div>" +
+    // Only for a channel: a browser chat is ended by its user and never times out.
+    (workflow.input === "Prompt" ? "" :
+      '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Idle timeout</span>" +
+      '<span class="settings-val"><input class="settings-input" id="wfIdleTimeout" type="number" ' +
+      'min="1" step="1" style="max-width:120px" value="' + esc(workflow.idleTimeoutMinutes) + '">' +
+      ' <span class="panel-note" style="margin:0">minutes</span></span></div>') +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
     'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
@@ -2082,8 +2109,17 @@ function renderSettingsPanel(panel) {
   document.getElementById("wfName").oninput = (e) => {
     workflow.name = e.target.value;
   };
-  document.getElementById("wfInput").onchange = (e) => {
-    workflow.input = e.target.value;
+  document.querySelectorAll("[data-workflow-input]").forEach((button) => {
+    button.onclick = () => {
+      workflow.input = button.dataset.workflowInput;
+      render();
+    };
+  });
+  const setup = document.getElementById("telegramSetupLink");
+  if (setup) setup.onclick = () => selectPanel("telegram");
+  const inputPicker = document.getElementById("wfInput");
+  inputPicker.onkeydown = (event) => {
+    if (event.key === "Escape") inputPicker.open = false;
   };
   const firings = document.getElementById("wfMaxFirings");
   firings.onchange = () => {
@@ -2094,11 +2130,137 @@ function renderSettingsPanel(panel) {
     workflow.maxFirings = Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_FIRINGS;
     firings.value = workflow.maxFirings;
   };
+  const idleTimeout = document.getElementById("wfIdleTimeout");
+  if (idleTimeout) idleTimeout.onchange = () => {
+    // Whole minutes, one at the least, which is all the supervisor accepts. A
+    // fraction, a blank box or anything under a minute puts back the value
+    // that was there, rather than rounding to a number nobody typed.
+    const asked = Number(idleTimeout.value);
+    if (idleTimeout.value.trim() !== "" && Number.isInteger(asked) && asked > 0) {
+      workflow.idleTimeoutMinutes = asked;
+    }
+    idleTimeout.value = workflow.idleTimeoutMinutes;
+  };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
     applyPermissions();      // in app.js: a live session takes it now
   };
   wireAllowlistCard();
+  if (!telegramSettings && !telegramError) loadTelegramSettings();
+}
+
+document.addEventListener("click", (event) => {
+  const inputPicker = document.getElementById("wfInput");
+  if (inputPicker && !inputPicker.contains(event.target)) inputPicker.open = false;
+});
+
+let telegramSettings = null;
+let telegramInvite = null;
+let telegramError = "";
+let telegramLoading = false;
+
+function telegramStatus() {
+  if (!telegramSettings) return telegramError || "Loading…";
+  if (!telegramSettings.token_present) return "Bot token missing";
+  if (!telegramSettings.running) return "Not running";
+  if (telegramSettings.state === "failed" || telegramSettings.state === "degraded") {
+    return telegramSettings.detail || telegramSettings.state;
+  }
+  return telegramSettings.state === "connected" ? "Running" : "Connecting…";
+}
+
+function renderChannelsPanel(panel) {
+  panel.innerHTML = panelHeader("message-chatbot", "Channels") +
+    '<div class="dt-body"><div class="panel-hdr">Input channels</div>' +
+    '<button class="channel-row" id="openTelegram" type="button">' +
+    icon("telegram") + '<span>Telegram</span><span class="channel-state">' +
+    esc(telegramStatus()) + '</span>' + icon("arrow-bar-right") + '</button></div>';
+  document.getElementById("openTelegram").onclick = () => selectPanel("telegram");
+  if (!telegramSettings && !telegramError) loadTelegramSettings();
+}
+
+function renderTelegramPanel(panel) {
+  panel.innerHTML = panelHeader("telegram", "Telegram") +
+    '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
+    icon("arrow-left") + ' Channels</button>' +
+    '<div class="telegram-guide"><div class="telegram-guide-title">Set up this channel</div>' +
+    '<ol><li>In Telegram, create a bot with <strong>BotFather</strong> and copy its token.</li>' +
+    '<li>Use <strong>Manage secrets</strong> below to store it as <code>TELEGRAM_BOT_TOKEN</code>.</li>' +
+    '<li>Select <strong>Telegram</strong> in Workflow &gt; Settings as the workflow input.</li>' +
+    '<li>Create an invite for each participant and have them send the <code>/start</code> command with the invite code to your bot.</li></ol>' +
+    '<p>The relay connects when the Telegram workflow runs. The token stays in the OS keychain, not in the workflow.</p></div>' +
+    '<div class="panel-hdr">Channel settings</div>' +
+    '<div class="panel-card telegram-settings">' + renderTelegramSettings() + '</div></div>';
+  document.getElementById("backToChannels").onclick = () => selectPanel("channels");
+  wireTelegramSettings();
+}
+
+function renderTelegramSettings() {
+  const senders = telegramSettings && telegramSettings.allow_from.length
+    ? telegramSettings.allow_from.join(", ") : "No participants yet";
+  return '<div class="settings-row telegram-status"><span class="settings-key">' + icon("telegram") +
+    ' Status</span><span class="settings-val">' + esc(telegramStatus()) +
+    ' <button class="icon-btn" id="telegramRefresh" type="button" title="Refresh channel and allowed users">' +
+    icon("refresh") + "</button></span></div>" +
+    '<div class="settings-row"><span class="settings-key">Bot token</span>' +
+    '<span class="settings-val"><button class="btn" id="telegramSecrets" type="button" ' +
+    'title="Set TELEGRAM_BOT_TOKEN from BotFather. Connection is checked when the Telegram workflow runs.">' +
+    'Manage secrets</button></span></div>' +
+    '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
+    '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
+    '<div class="settings-row telegram-participants"><span class="settings-key">Invite a user</span>' +
+    '<span class="settings-val"><input class="settings-input" id="telegramLabel" ' +
+    'placeholder="Name or unit (optional)" maxlength="120" spellcheck="false"> ' +
+    '<button class="btn" id="telegramCreateInvite" type="button">Create invite</button>' +
+    '<span class="panel-note">One use, expires in 7 days.</span>' +
+    (telegramInvite ? '<div class="telegram-invite"><code>/start ' +
+      esc(telegramInvite.code) + '</code> <button class="icon-btn" id="telegramCopy" type="button" ' +
+      'title="Copy invite command">' + icon("clipboard-text") + '</button><span class="panel-note">' +
+      'Share this once. The recipient sends it to your bot in Telegram.</span></div>' : "") +
+    (telegramError ? '<p class="secrets-error">' + esc(telegramError) + "</p>" : "") +
+    "</span></div>";
+}
+
+async function loadTelegramSettings() {
+  if (telegramLoading || !session.conn) return;
+  telegramLoading = true;
+  try {
+    telegramSettings = await session.conn.request("get_telegram_channel", {});
+    telegramError = "";
+  } catch (error) {
+    telegramError = String(error.message || error);
+  } finally {
+    telegramLoading = false;
+    if (view.panel === "telegram" || view.panel === "channels" || view.panel === "settings") render();
+  }
+}
+
+function wireTelegramSettings() {
+  if (!telegramSettings && !telegramError) loadTelegramSettings();
+  document.getElementById("telegramRefresh").onclick = loadTelegramSettings;
+  document.getElementById("telegramSecrets").onclick = async () => {
+    await manageSecrets();
+    await loadTelegramSettings();
+  };
+  document.getElementById("telegramCreateInvite").onclick = async () => {
+    const label = document.getElementById("telegramLabel").value.trim();
+    try {
+      telegramInvite = await session.conn.request("create_telegram_invite", { label });
+      telegramError = "";
+    } catch (error) {
+      telegramError = String(error.message || error);
+    }
+    render();
+  };
+  const copy = document.getElementById("telegramCopy");
+  if (copy) copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText("/start " + telegramInvite.code);
+    } catch (error) {
+      telegramError = "Could not copy the invite command. Select the text to copy it.";
+      render();
+    }
+  };
 }
 
 /* -- the egress allowlist ------------------------------------------------- */
@@ -2192,10 +2354,6 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input mono" id="sysProxyUrl" spellcheck="false" ' +
     'placeholder="none — use built-in proxy server" value="' +
     esc(settings.egress_proxy_url || "") + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Global prompt</span>" +
-    '<span class="settings-val"><textarea class="settings-input" id="sysGlobalPrompt" rows="3" ' +
-    'placeholder="Instructions every task is given.">' +
-    esc(settings.global_system_prompt || "") + "</textarea></span></div>" +
     "</div>" +
 
     '<div class="panel-hdr">' + icon("file-text") + " Logging and saving</div>" +
@@ -2207,13 +2365,13 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
     '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Run history limit</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Ended jobs kept</span>" +
     '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
-    '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
+    '"> <span class="panel-note" style="margin:0">jobs</span></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
     '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
-    (settings.retain_conversation ? " checked" : "") + "></span></div>" +
+    (settings.audit_mode ? " checked" : "") + "></span></div>" +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such.
@@ -2256,7 +2414,6 @@ function renderSystemSettingsPanel(panel) {
     const field = document.getElementById(id);
     field.onchange = () => saveSystemSettings({ [key]: read(field) });
   };
-  saveOnChange("sysGlobalPrompt", "global_system_prompt", (f) => f.value);
   // Every task's `context_management` is written from this as the graph is
   // saved, so a task already on disk keeps the policy it was saved with until
   // the next save.
@@ -2265,7 +2422,7 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
   saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
-  saveOnChange("sysRetainRuns", "retain_conversation", (f) => f.checked);
+  saveOnChange("sysRetainRuns", "audit_mode", (f) => f.checked);
 
   // The one fact only the supervisor holds: where this install keeps its files
   // — the graph, every node's spec and prompt, and the per-node workspaces
@@ -2280,58 +2437,10 @@ function renderSystemSettingsPanel(panel) {
   document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js
 }
 
-/** What this page has run, including detailed workflow records. */
-/** What names a run in the list: the prompt it was given, on one line. */
-function runLabel(run) {
-  const named = run.kind === "workflow" ? run.prompt || run.node : run.node;
-  return String(named || "").replace(/\s+/g, " ").trim();
-}
-
-function renderHistoryPanel(panel) {
-  const runs = testRuns();
-  const removable = runs.length > 0;
-  const outcomeLabel = (run) => run.ok === false ? "failed" : "success";
-  const rows = runs.length
-    ? runs.map(
-        (run) =>
-          '<div class="run-row" data-run-id="' + esc(run.runId || "") + '">' +
-          // Whitespace flattened, because a prompt typed over several lines is
-          // still one prompt and the row shows it on one line. What does not
-          // fit is cut with an ellipsis by the stylesheet, which knows how wide
-          // the panel is; the whole of it is on the row's tooltip.
-          '<span class="run-id" title="' + esc(runLabel(run)) + '">' +
-          esc(runLabel(run)) + "</span>" +
-          '<span class="pill ' + (run.ok === false ? "bad" : "ok") + '">' +
-          outcomeLabel(run) + "</span>" +
-          '<span class="run-when">' + esc(run.model || "task session") + " · " + esc(run.when) + "</span></div>"
-      ).join("")
-    : '<div class="empty" style="padding:10px 0">Nothing has run yet.</div>';
-
-  panel.innerHTML =
-    '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
-    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("history") + '</span>' +
-    '<span class="dt-title">Run history</span>' +
-    '<button class="btn" id="clearRunHistoryBtn" type="button"' +
-    (removable ? "" : " disabled") + '>Clear run history</button></div>' +
-    '<div class="dt-body">' +
-    '<p class="panel-note">Select a past workflow run to inspect its transcript.</p>' +
-    '<div class="panel-card">' + rows + "</div></div>";
-
-  document.getElementById("clearRunHistoryBtn").onclick = clearRunHistory;
-
-  panel.querySelectorAll("[data-run-id]").forEach((row) => {
-    if (!row.dataset.runId || !workflowRunById(row.dataset.runId)) return;
-    row.onclick = () => {
-      session.historyWorkflowRunId = row.dataset.runId;
-      view.panel = "history-run";
-      render();
-    };
-  });
-}
-
 /* -- wiring -------------------------------------------------------------- */
 
 function render() {
+  if (view.panel !== "telegram") telegramInvite = null;
   renderSidebar();
   renderDetail();
   // Last, because what was just drawn decides where the connection's state

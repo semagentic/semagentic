@@ -47,7 +47,8 @@ from semagentic.runtime.errors import (  # noqa: E402
 )
 from semagentic.runtime.gateway_link import GatewayLink  # noqa: E402
 from semagentic.runtime.server import RuntimeServer, SessionStatus  # noqa: E402
-from semagentic.supervisor import SandboxBackend, Supervisor  # noqa: E402
+from semagentic.root import Root  # noqa: E402
+from semagentic.supervisor import SandboxBackend  # noqa: E402
 from semagentic.supervisor.backends import ContainerSandboxBackend  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
 from support import declare_one_node  # noqa: E402
@@ -313,7 +314,7 @@ class ScriptedTransport(Transport):
 def _serve(backend, gateway, requests):
     # A session is one node's, so a scripted one names a node that exists.
     declare_one_node()
-    return Supervisor(backend, transport=ScriptedTransport(requests), gateway=gateway).serve()
+    return Root(backend, transport=ScriptedTransport(requests), gateway=gateway).serve()
 
 
 def test_the_gateway_starts_before_serving_and_stops_on_the_way_out():
@@ -401,7 +402,7 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
         # is the only way in: the home locates the settings file, so nothing
         # this process's environment holds can point the child at it.
         [
-            sys.executable, "-m", "semagentic.supervisor",
+            sys.executable, "-m", "semagentic",
             "--home", str(home),
             "--listen", "127.0.0.1:0",
         ],
@@ -470,7 +471,7 @@ def test_teardown_stops_reading_at_the_first_thing_it_cannot_answer():
     outside kills them, which is the opposite of the orderly teardown an
     unrecoverable error is supposed to produce.
     """
-    import semagentic.supervisor.server as server_mod
+    import semagentic.root.server as server_mod
 
     written = []
     original, server_mod.write_entry = server_mod.write_entry, written.append
@@ -482,7 +483,7 @@ def test_teardown_stops_reading_at_the_first_thing_it_cannot_answer():
         ]
     )
     try:
-        Supervisor(
+        Root(
             RecordingBackend(), transport=transport, gateway=RecordingGateway()
         )._drain_client_logs()
     finally:

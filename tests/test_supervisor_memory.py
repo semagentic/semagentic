@@ -340,12 +340,11 @@ def test_saving_writes_the_file_and_this_process_runs_with_it():
 def test_every_field_is_one_a_client_may_send():
     """Derived from the dataclass, so a field added needs one edit rather than two."""
     assert known_field_names() == {
-        "global_system_prompt",
         "log_path",
         "auto_save_interval_seconds",
         "workflow_run_history_limit",
         "channel_message_max_chars",
-        "retain_conversation",
+        "audit_mode",
         "egress_proxy_url",
         "history_policy",
     }
@@ -355,8 +354,8 @@ def test_nothing_here_says_which_node_runs():
     """A supervisor that knew which node to start would be choosing one, and in
     a graph no node is the one it would choose. The user's graph says, per run.
     """
-    from semagentic.supervisor import server as server_mod
+    from semagentic.root import server as server_mod
 
     assert not hasattr(SystemSettings, "agent_zero")
     assert "agent_zero" not in known_field_names()
-    assert not hasattr(server_mod.Supervisor, "agent_id")
+    assert not hasattr(server_mod.Root, "agent_id")

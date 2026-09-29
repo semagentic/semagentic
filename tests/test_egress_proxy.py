@@ -40,6 +40,13 @@ def test_a_glob_covers_subdomains_and_not_the_domain_itself():
     assert not host_matches("example.com", "*.example.com")
 
 
+def test_a_plain_domain_also_covers_its_www_host_and_no_other_subdomain():
+    assert host_matches("www.espn.com", "espn.com")
+    assert host_matches("espn.com", "espn.com")
+    assert not host_matches("site.api.espn.com", "espn.com")
+    assert not host_matches("www.www.espn.com", "www.espn.com")
+
+
 def test_matching_ignores_case_and_surrounding_space():
     assert host_matches("API.Example.COM", "  api.example.com  ")
 

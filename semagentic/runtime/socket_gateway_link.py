@@ -37,6 +37,12 @@ from .types import ToolResultContent
 _AGENT = "agent"
 _GATEWAY = "gate"
 
+# How much longer this end waits for a stream's next chunk than it asks the
+# gateway to wait for its upstream. The gateway's timeout then fires first and
+# answers with an error frame, which ends the stream in step with this end; this
+# end's own timeout is the backstop for a gateway that has stopped answering.
+STREAM_TIMEOUT_GRACE_SECS = 10.0
+
 
 @dataclass(frozen=True)
 class GatewayEndpoint:
@@ -296,6 +302,12 @@ class SocketGatewayLink(GatewayLink):
         whole response, which is the only form of the question that makes sense
         for a stream: a model still producing tokens is healthy however long the
         turn runs, and one that has stopped producing them is not.
+
+        The gateway is asked to wait on its upstream for the same
+        ``chunk_timeout``, in place of ``timeout``, so a provider that goes
+        silent is given up on at both ends together. Otherwise the gateway would
+        hold the request open behind a runtime that has stopped listening, until
+        its own longer timeout ran out.
         """
         payload = {
             "rid": rid,
@@ -305,7 +317,7 @@ class SocketGatewayLink(GatewayLink):
                 "url": url,
                 "headers": headers,
                 "body": body,
-                "timeout": timeout,
+                "timeout": chunk_timeout or timeout,
             },
         }
 
@@ -317,7 +329,7 @@ class SocketGatewayLink(GatewayLink):
                 self._connect()
                 if chunk_timeout and self._sock is not None:
                     previous = self._sock.gettimeout()
-                    self._sock.settimeout(chunk_timeout)
+                    self._sock.settimeout(chunk_timeout + STREAM_TIMEOUT_GRACE_SECS)
                 self._send(payload)
             except GatewayClientError as e:
                 raise RequesterError(str(e)) from e

@@ -2,8 +2,8 @@
 
 One file, ``~/.semagentic/system/settings.yaml``. It survives every session
 and every node, because what it records is the install rather than a run of it:
-where the log goes, how often an editor saves, the global prompt every node is
-given, the egress proxy this install did not start.
+where the log goes, how often an editor saves, and the egress proxy this
+install did not start.
 
 Three levels of configuration, and this is the middle one. A node's own config
 (:class:`~semagentic.config.AgentConfig`) is per-session and goes to the
@@ -55,13 +55,6 @@ def config_path() -> Path:
 class SystemSettings:
     """What this install runs with. Every field is user-facing and editable."""
 
-    # Instructions prepended to every agent node's prompt, on every workflow
-    # this install runs. It belongs to the install rather than to a workflow
-    # because it is where an operator says what holds on their machine, and a
-    # workflow authored elsewhere must not be able to overrule that or carry a
-    # copy of it away.
-    global_system_prompt: str = ""
-
     # The directory for root-owned per-conversation audit logs. A relative path
     # is resolved from the install root; an absolute path is used directly.
     log_path: str = DEFAULT_LOG_PATH
@@ -71,7 +64,7 @@ class SystemSettings:
     # writes the same authored graph.
     auto_save_interval_seconds: float = DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
 
-    # How many recent runs a client keeps in its local history cache.
+    # How many ended jobs root keeps in the job queue, and a page in its cache.
     workflow_run_history_limit: int = DEFAULT_RUN_HISTORY_LIMIT
 
     # The largest channel message the supervisor will admit to a workflow.
@@ -79,10 +72,9 @@ class SystemSettings:
     # queue and the supervisor is the process protecting that boundary.
     channel_message_max_chars: int = DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
 
-    # Whether root keeps an ended conversation's ephemeral execution directory.
-    # Disabled by default: browser transcript/history is retained separately,
-    # and audit logs live outside the execution root.
-    retain_conversation: bool = False
+    # Whether root keeps an ended conversation's execution directory and audit log.
+    # Disabled by default: browser transcript/history is retained separately.
+    audit_mode: bool = False
 
     # What is done with a conversation that outgrows the model's context
     # window. It is the same choice as ``AgentConfig.context_management``, and
@@ -163,9 +155,9 @@ class SystemSettings:
             return DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
         return limit if limit > 0 else DEFAULT_CHANNEL_MESSAGE_MAX_CHARS
 
-    def resolved_retain_conversation(self) -> bool:
-        """Whether ended conversation execution roots are retained."""
-        return self.retain_conversation is True
+    def resolved_audit_mode(self) -> bool:
+        """Whether ended conversation execution roots and audit logs are retained."""
+        return self.audit_mode is True
 
     def resolved_egress_proxy_url(self) -> str:
         return str(self.egress_proxy_url or "").strip()

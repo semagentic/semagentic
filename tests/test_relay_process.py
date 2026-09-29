@@ -61,7 +61,6 @@ def test_relay_process_configures_and_sends_over_writer_thread():
         "channel": "telegram",
         "secret_key": "TELEGRAM_BOT_TOKEN",
         "allow_from": [],
-        "enabled": True,
         "provider_hosts": ["api.telegram.org"],
     }]
     assert frames[0]["cursors"] == {"telegram": "48211"}
@@ -73,3 +72,16 @@ def test_relay_process_send_reports_false_when_not_running():
     process = RelayProcess()
 
     assert process.send(OutboundMessage("telegram", "42", "hello")) is False
+
+
+def test_running_relay_unlock_precedes_reconfiguration():
+    process = RelayProcess()
+    process._proc = FakeProcess()
+    assert process.unlock("test-passphrase") is True
+    assert process.configure(
+        [ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN")],
+        cursors={}, proxies={},
+    ) is True
+
+    assert process._queue.get() == {"type": "unlock", "passphrase": "test-passphrase"}
+    assert process._queue.get()["type"] == "configure"

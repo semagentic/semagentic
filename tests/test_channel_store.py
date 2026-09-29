@@ -5,16 +5,20 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.relay.spec import ChannelSpec  # noqa: E402
+from semagentic.root.server import Root  # noqa: E402
+from semagentic.supervisor.transport import is_unlogged  # noqa: E402
 from semagentic.supervisor.channel_store import (  # noqa: E402
     add_allowed_sender,
     channel_config_path,
     channel_invites_path,
     channel_state_path,
     create_invite,
+    ensure_telegram_channel,
     read_channel_config,
     read_channel_state,
     read_invites,
@@ -97,3 +101,40 @@ def test_multi_use_invite_keeps_remaining_uses():
     assert remaining[0].id == invite.id
     assert remaining[0].remaining_uses == 1
     assert add_allowed_sender("telegram", "123").allow_from == ("123",)
+
+
+def test_telegram_editor_commands_create_private_one_use_invite():
+    responses = []
+    root = Root.__new__(Root)
+    token = {"present": False}
+    root.gateway = SimpleNamespace(telegram_token_present=lambda rid: token["present"])
+    root.dispatcher = SimpleNamespace(
+        send_result=lambda rid, result: responses.append(result),
+        send_error=lambda rid, error: responses.append({"error": error}),
+        _send=lambda frame, record=True: responses.append((frame, record)),
+    )
+    root._handle_telegram({"rid": 1, "method": "get_telegram_channel"})
+    assert responses[-1]["configured"] is False
+    assert responses[-1]["token_present"] is False
+    assert read_channel_config("telegram") is None
+    token["present"] = True
+    root._handle_telegram({"rid": 1, "method": "get_telegram_channel"})
+    assert responses[-1]["token_present"] is True
+    assert read_channel_config("telegram") is None
+
+    root._handle_telegram({"rid": 2, "method": "create_telegram_invite", "params": {"label": "Unit 4B"}})
+    assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
+    frame, recorded = responses[-1]
+    code = frame["result"]["code"]
+    assert recorded is False
+    assert is_unlogged(frame)
+    assert code not in channel_invites_path("telegram").read_text(encoding="utf-8")
+    assert redeem_invite("telegram", code, "123456789").ok is True
+    root._handle_telegram({"rid": 3, "method": "get_telegram_channel"})
+    assert responses[-1]["allow_from"] == ["123456789"]
+
+    root._handle_telegram({"rid": 4, "method": "get_telegram_channel"})
+    assert read_channel_config("telegram").allow_from == ("123456789",)
+    assert ensure_telegram_channel().allow_from == ("123456789",)
+    root._handle_telegram({"rid": 5, "method": "create_telegram_invite", "params": ["label"]})
+    assert "object" in responses[-1]["error"]

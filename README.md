@@ -12,7 +12,7 @@ The adversary is not another customer — it is the agent itself, behaving badly
 
 ## Requirements
 
-- **Python 3.9+**
+- **Python 3.10+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
 - **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy. On macOS and Windows, Docker Desktop is the tested path.
 - **Linux or macOS.** On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](docs/user/users.md#windows).

@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.supervisor import Supervisor  # noqa: E402
+from semagentic.root import Root  # noqa: E402
 from semagentic.supervisor.backends import build_backend  # noqa: E402
 from semagentic.supervisor.memory import load_system_settings, set_home  # noqa: E402
 from semagentic.supervisor.transport import ServerSideRemoteTransport  # noqa: E402
@@ -60,7 +60,7 @@ def main() -> int:
     conn, _ = listener.accept()
     listener.close()
 
-    return Supervisor(
+    return Root(
         build_backend("container"),
         transport=ServerSideRemoteTransport(conn),
         backend_factory=lambda: build_backend("container"),

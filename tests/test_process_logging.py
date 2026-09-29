@@ -158,13 +158,25 @@ def test_a_keychain_passphrase_never_reaches_the_log(monkeypatch, tmp_path):
         {"rid": 1, "method": "unlock", "passphrase": "correct horse"},
         "send",
     )
+    logger.log_message(
+        "super", "relay",
+        {"type": "unlock", "passphrase": "correct horse"},
+        "send",
+    )
+    logger.log_message(
+        "super", "relay",
+        {"type": "unlock", "passphrase": "correct horse"},
+        "receive",
+    )
 
     raw = log_path.read_text(encoding="utf-8")
     assert "correct horse" not in raw
 
-    client_hop, gateway_hop = [json.loads(line) for line in raw.splitlines()]
+    client_hop, gateway_hop, relay_send, relay_receive = [json.loads(line) for line in raw.splitlines()]
     assert client_hop["message"]["params"]["passphrase"] == "<redacted>"
     assert gateway_hop["message"]["passphrase"] == "<redacted>"
+    assert relay_send["message"]["passphrase"] == "<redacted>"
+    assert relay_receive["message"]["passphrase"] == "<redacted>"
     # The frame is still recognisable as the unlock that happened.
     assert gateway_hop["message"]["method"] == "unlock"
 
@@ -303,7 +315,7 @@ def test_a_relative_log_path_uses_the_execution_root_and_instance_filename(monke
     logger = _reload_logger()
     from semagentic import system_settings as settings_mod
 
-    execution_root = tmp_path / "runs" / "r_123"
+    execution_root = tmp_path / "jobs" / "r_123"
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": "logs"}))
     logger.set_execution_log_root(execution_root)
     try:

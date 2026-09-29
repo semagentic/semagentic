@@ -21,7 +21,7 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 
 | | |
 | --- | --- |
-| Python | 3.9 or newer |
+| Python | 3.10 or newer |
 | Packages | `keyring`, plus `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
 | Container runtime | Docker. Required for the agent runtime and the managed egress proxy. On macOS and Windows, Docker Desktop is the tested path. |
 | Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](#windows). |
@@ -135,8 +135,12 @@ service:
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 
-The search keys are optional. WebSearch falls back to keyless DuckDuckGo HTML
-when none is present.
+WebSearch needs at least one of the three search keys. With none stored, every
+search fails with:
+
+```text
+no web search key is configured; set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY to use WebSearch
+```
 
 ## Where secrets are stored
 
@@ -213,10 +217,11 @@ to a node and exists because something started one — the editor's Test tab
 starts one by running a graph of a single node, which is what its chat is.
 
 **Running a multi-node graph** is a supervisor verb (`run_graph`) rather than a
-command you type: it schedules every node in the graph, streams what each one
-does, and returns what came out. **Run workflow** in the editor saves the
-authored graph and starts that run; its transcript labels each task as work
-transitions through the graph. A workflow whose input is **Prompt** starts from
+command you type: it schedules every node in the graph and runs the pass as one
+job. The request is answered as soon as the pass is accepted. What each task
+does, and the pass's end, reach the browser as updates to that job. **Run
+workflow** in the editor saves the authored graph and opens the **Job queue**;
+each chat's transcript labels each task as work transitions through the graph. A workflow whose input is **Prompt** starts from
 what you type in that transcript's prompt box, and that prompt goes to the one
 task nothing else feeds. Every other task has to be reachable from it: a second
 task with nothing wired into it has no input to run on, and the run is refused
@@ -234,7 +239,7 @@ from its own snapshot. The authored document is stored under `~/.semagentic`:
   system/settings.yaml      this install's system settings
   system/last_models.json   the model ids this install has run, offered in the picker
   channels/<channel>/       channel configuration, state and participant invites
-  runs/<instance-id>/       one isolated workflow execution
+  jobs/<instance-id>/       one isolated workflow execution
     mount/<name>/           that node's host-side mount point — the one folder it can reach
     queue/<name>/<port>/    supervisor-only pending graph messages
 ```
@@ -243,7 +248,7 @@ The editor writes this file as well, so a workflow authored in the page and one
 authored by hand use the same format. Model history and each node's workspace
 remain supervisor-managed data outside the workflow document.
 
-A node is given `runs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
+A node is given `jobs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
 read-only when you have put something in it. Nothing else: it cannot read root's
 `workflow/workflow.yaml`, or reach another node's mount point or another node's
 files. A copy of its own node
@@ -263,8 +268,10 @@ version: 0.1
 defaults:
   max_tokens: 8192
 settings:
+  name: Research desk
   max_parallel: 4
   max_firings: 64
+  idle_timeout_minutes: 5
   egress_allowlist: []
 nodes:
 - name: operator
@@ -302,9 +309,11 @@ stays readable and multiline.
 
 | Setting | Meaning |
 | --- | --- |
+| `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
 | `max_firings` | How many times one task may fire in a pass. Default 64. A pass normally ends because nothing can fire; this stops a feedback loop whose condition is never met. |
 | `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
+| `idle_timeout_minutes` | How many minutes a channel chat, such as a Telegram one, waits for its user's next message before it ends. A whole number, 1 or more; a fraction is refused. Default 5. A browser chat has no timeout. |
 | `egress_allowlist` | Host patterns this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. Empty narrows nothing. |
 
 The remaining node fields are:
@@ -403,6 +412,7 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
 | `max_firings` | How many times one node may fire in a pass. Default 64. |
+| `idle_timeout_minutes` | How many whole minutes a channel chat waits for its user before it ends. Default 5. |
 | `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
 ### nodes/&lt;name&gt;.json
@@ -459,7 +469,7 @@ wrote, or had a coding agent write. It imports nothing from this project:
 ```
 
 ```python
-# ~/.semagentic/runs/<instance-id>/mount/scorer/fn/score.py
+# ~/.semagentic/jobs/<instance-id>/mount/scorer/fn/score.py
 def score(inputs):
     """inputs maps each port to a list of {node, port, id, content_type, text}."""
     return {"score": str(len(inputs["draft"][0]["text"]))}
@@ -566,12 +576,14 @@ The editor does not put `Emit` in the tool picker, because answering is not one
 of the choices an author makes — but it does write `Emit` into the list it
 saves, so the file still says exactly what the node may call.
 
-`WebSearch` takes `engine=auto` by default and falls back across Tavily, Brave,
-SerpAPI, and keyless DuckDuckGo HTML, using whichever keys are in the keychain.
-Its result names the engine that answered:
+`WebSearch` takes `engine=auto` by default and tries Tavily, then Brave, then
+SerpAPI, skipping any whose key is not in the keychain. A node can instead name
+one engine with `engine=tavily`, `brave` or `serpapi`; that engine is the only
+one tried, and a missing key for it is an error. The result names the engine
+that answered:
 
 ```text
-Source: DuckDuckGo (web search)
+Source: Tavily (web search)
 
 1. Title (https://example.com)
   Snippet text...
@@ -672,8 +684,8 @@ and is started with the server rather than with each client, so a second session
 against a running supervisor is not asked again. Restarting the supervisor locks
 it again, because that is a new gateway with a store it has not opened.
 
-Each workflow conversation has its own audit log. It is retained after the
-conversation ends, even when its execution directory is removed.
+Workflow conversations write audit logs only when `audit_mode: true`. The setting
+defaults to false, so no conversation audit file is created otherwise.
 
 #### Tasks
 
@@ -791,6 +803,12 @@ describe any of that in a prompt — it comes from the connections you drew.
 A task's answer leaves it through the `Emit` tool, on whichever port you name.
 The workflow's own output is what its interactive task puts on `output`,
 and a task without one is not asked to produce at all.
+The system instructions tell a task addressed by a user, including in its Test
+tab, to send a reply through `Emit` on an open output port before ending its
+turn. Plain assistant text is shown as a note in the full transcript, not
+delivered as a reply. If no output is produced, the full transcript shows a
+no-reply error; the prompt does not guarantee model compliance. A task waiting
+on another task may end its turn without sending a status placeholder.
 
 Adding a dependency is two steps: name the task it depends on, then name the
 connection. **That second name is the port at both ends**, which is why you are
@@ -806,31 +824,111 @@ renames the port, and dropping the last connection wearing a name takes the port
 with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, **Max turns per task**, the
+**Settings** has the workflow's name, input channel, **Idle timeout** when the
+input is a channel such as Telegram, **Max turns per task**, the
 permission mode every session starts with (`ask`, `auto` or `plan`, the same
-three as `--permissions`), and the egress allowlist. Max turns per task is
+three as `--permissions`), and the egress allowlist. Idle timeout takes whole
+minutes only: a fraction, or anything under one, puts back the value that was
+there. Max turns per task is
 `max_firings`: how many times one task may run in a single pass. A pass normally
 ends because nothing is left to do; this is the stop for a feedback loop whose
 condition is never met, so a reviewer that never approves costs a bounded number
 of turns rather than an unbounded one. Which model and provider a session is
 actually running is on the chat itself, where it applies.
 
-**Run history** is there too. Selecting a past run shows its transcript, and the
-copy button in the corner puts the whole exchange on the clipboard — what was
-asked and what each task answered, without the tool calls in between. **Run
-workflow** shows the unified task transcript; the prompt box there can be
-dragged taller, and a task can still be tested on its own from its Test tab.
+To use Telegram, create a bot with BotFather and keep its token and bot username.
+In **System > Channels**, open **Telegram**. Use **Manage secrets** to set
+`TELEGRAM_BOT_TOKEN` to the token. In **Workflow > Settings**, select **Telegram**
+as Input and start the workflow. The token is stored in the install's secret
+store, not in the workflow. Until the token is stored, the Telegram option is
+unavailable in the Input menu; hover over it for the reason, or use its setup
+button to open **System > Channels > Telegram**. Once Manage secrets closes,
+the picker refreshes. A workflow
+already set to Telegram keeps that selection visible if the token is removed.
+The workflow saves only `input: telegram`.
+The install creates Telegram's channel configuration on the first invite or
+when a Telegram-bound workflow starts; opening the Channels page does not
+create it. On Linux, starting a Telegram workflow prompts for the encrypted
+keychain passphrase again so the separate relay process can unlock its own
+keychain. Prompt workflows do not start or unlock the relay. The channel connects only while that workflow runs. A missing or
+invalid token prevents the relay from connecting; the channel status reports
+relay activity, not a separate operator-controlled enable switch. "Plugin
+running" means the transport started, not that Telegram has verified the bot
+token; missing credentials and connection failures are reported when the
+workflow runs.
 
-Both views have a **conversation** toggle in the corner. On, the screen shows
+Each Telegram chat appears in the browser's **Job queue**. Select it to
+watch the conversation and the task's live workflow events. This view is read-only
+and remains available across browser reconnects. The bot acknowledges an admitted
+message when work begins, and says when another message is queued behind an
+active pass. A pass can still take time to run. If it completes without an
+outward reply, the bot says so instead of remaining silent. The bot shows the
+model's Markdown as Telegram formatting: bold, italics, inline code, code
+blocks, links and lists. A long reply is split into several messages. The interactive
+task must use `Emit` on its open `output` port to send a substantive answer.
+Telegram has no way to end a chat, so the server ends one when no new message
+has arrived for the workflow's **Idle timeout** (five minutes unless you set
+another) after its last pass finished. A chat is never ended while a
+pass is running or a message is queued. The bot sends nothing when it ends a
+chat; the person's next message starts a new conversation with no memory of the
+last one. The ended chat stays in the Job queue, marked *ended*, and a new
+message after that is a new job.
+**Stop workflow** ends all Telegram conversations,
+including any pass or queued
+messages still running. With **Audit mode** off, no per-conversation audit log
+is written and the execution directory is removed on stop. Turn on Audit mode
+before a run if you need a retained trace in the configured log directory.
+
+For each participant, optionally enter a name or unit as an invite label and
+press **Create invite**. Share the displayed `/start CODE` command privately
+and tell them the bot's username, so they can open that bot in Telegram and
+send the command to it. The code is shown once, expires after seven days and
+can be redeemed once. They do not need to give you their Telegram user ID or
+phone number first: redemption records their numeric Telegram sender ID in
+the channel's allowed-user list. The label is for the operator; it does not
+restrict who may redeem the code. Treat the code as a bearer grant, send a
+different one to each person, and use **Refresh channel and allowed users**
+to see who has joined. Invite creation works before the workflow starts.
+Leaving the Telegram page clears the displayed code;
+it cannot be retrieved later. A person who already has a known numeric Telegram user
+ID can also be listed directly in the install's channel configuration.
+
+The **Job queue** holds every job, whether it came from **Begin chat** or from
+a channel. Open jobs are listed first, marked *working* while a pass runs and
+*waiting* while the chat waits for its next message. Several jobs can run at
+once. When a job ends — **End this chat**, a channel's idle cutoff, or **Stop
+workflow** — it stays in the queue marked *ended*, below the open ones, as the
+record of what it did. Selecting it shows its transcript read-only, and the copy
+button in the corner puts the whole exchange on the clipboard: what was asked
+and what each task answered, without the tool calls in between.
+
+The server keeps the queue in memory, so a reload catches up with it and a
+server restart empties it. The browser also keeps ended jobs in its own
+storage, and puts them back in the queue after a restart. That storage belongs
+to the address the page was opened from, so a server started on a different
+host or port starts with no history in the browser. Both keep the most
+recently ended jobs, up to **Ended jobs kept** in System settings. **Clear
+history** removes every ended job from the server and from this browser's
+storage. The browser's copy is kept whether **Audit mode** is on or off. Audit
+mode decides only what the server writes to disk: with it on, each job's audit
+log is written to the log directory.
+
+The queue can be opened at any time. **Begin chat** appears only while the
+workflow is running. The prompt box in a chat can be dragged taller, and a task
+can still be tested on its own from its Test tab.
+
+A job's chat has a **conversation** toggle in the corner. On, the screen shows
 only what was asked and what a task put on a communication port — the exchange a
 caller would see. Off, it shows everything the run did: every tool call, every
 `Emit` and how many bytes it wrote, and each task thinking aloud. It hides
 nothing from the record, so a run copied while the toggle is on is still the
 whole run, and turning it back off brings the working back as it was.
 
-The **System** section below it holds what is not this workflow's: **Settings**
-has the global prompt, the history policy, the egress proxy URL, where the log
-goes, the autosave interval and the run-history limit — all of them written to
+The **System** section below it holds what is not this workflow's: **Channels**
+lists install-level input services, with each channel's configuration and
+participants on its own page. **Settings**
+has the history policy, the egress proxy URL, where the log goes, the autosave
+interval and how many ended jobs to keep — all of them written to
 `~/.semagentic/system/settings.yaml` as you change them. Two rows in it stay
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
@@ -1034,7 +1132,7 @@ reasoning parsers set.
 ## Permissions and the workspace
 
 Each node works in a folder of its own,
-`~/.semagentic/runs/<instance-id>/mount/<name>`, created when that execution
+`~/.semagentic/jobs/<instance-id>/mount/<name>`, created when that execution
 first runs. File tools are confined to it, and paths that resolve outside it are
 rejected. Under the `container` backend it is mounted into the sandbox at `/workspace`;
 the node is told nothing about where it sits on your disk. The only other host
@@ -1095,7 +1193,7 @@ API keys are never read from these files.
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
-| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
+| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. |
 
 Example `~/.semagentic/defaults.json`:
 
@@ -1121,12 +1219,11 @@ default below.
 
 | Key | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `global_system_prompt` | any text | empty | Instructions prepended to every agent task's prompt, on every workflow this install runs. It belongs to the install rather than to a workflow, so a workflow you open from somewhere else cannot bring its own in or replace yours. |
 | `log_path` | a path relative to the install root or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
-| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Run history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of ended jobs kept in the Job queue, by the server and by the browser's own copy. The ones that ended longest ago are dropped first. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
-| `retain_conversation` | `true`, `false` | `false` | Keep an ended conversation's execution directory under `runs/<instance-id>/`. The browser transcript and root-owned audit log are retained independently. |
+| `audit_mode` | `true`, `false` | `false` | Write and retain a conversation's root-owned audit log and retain its execution directory. When false, no audit log is written. The browser transcript is retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 | `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
@@ -1167,7 +1264,7 @@ panel.
 | Setting | Meaning |
 | --- | --- |
 | Name, Input, Permissions | What the whole workflow runs with. |
-| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
+| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
 
 ### Notes
 
@@ -1186,14 +1283,14 @@ process reads them from the keychain.
 
 ## Logs
 
-Root writes one audit log per workflow conversation at
+With `audit_mode: true`, root writes one audit log per workflow conversation at
 `~/.semagentic/logs/<instance-id>_log.jsonl`. It routes the child supervisor's
 stream and the root-side gateway and child-supervisor frames for that workflow
 to the same file, so the complete execution trace is together. `log_path: logs/`
 is relative to the install directory. Set an absolute `log_path`, such
-as `~/semagentic/logs/`, to place audit logs elsewhere. The execution directory
-is removed when its conversation ends; its audit log remains. Set
-`retain_conversation: true` to keep the execution directory too.
+as `~/semagentic/logs/`, to place audit logs elsewhere. With audit mode off
+(the default), no conversation audit log is created and the execution directory
+is removed when the conversation ends. With audit mode on, both are retained.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are

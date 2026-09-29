@@ -25,7 +25,7 @@ Anything a user configures belongs in [the user guide](../user/users.md) instead
 | --- | --- | --- |
 | Client | `semagentic.web` | The browser page that speaks the protocol: a workflow editor. Authors nodes, renders events, collects approvals and the keychain passphrase. Reads no long-lived credential. |
 | Supervisor | `semagentic.supervisor` | Session lifecycle. Starts the gateway and the agent runtime, mints session identities, writes the log. |
-| Gateway | `semagentic.gateway` | The user's secrets and the credentialed tools. The only process that reads the keychain, and the only one that makes an outbound request. |
+| Gateway | `semagentic.gateway` | Model and tool-provider secrets and credentialed tools. Reads those keys from the keychain; channel-provider credentials belong to the relay. |
 | Agent runtime | `semagentic.runtime` | The agent loop, the provider adapters, and the workspace tools. The process the model's output gets to act inside. |
 
 The adversary in this design is the agent itself, so the runtime is the process
@@ -221,6 +221,97 @@ cannot read one another's settings. Before any sandbox starts, the supervisor
 writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
+
+Telegram selection is a workflow input binding; channel setup and admission
+remain install-owned. The editor puts Telegram configuration under System >
+Channels, separate from the workflow's input picker. Root creates the channel
+spec when the first invite is issued or a Telegram-bound workflow starts, and
+keeps hashed invites and allowed senders in the channel store. A stored config
+does not start the relay for a Prompt workflow; an empty sender allowlist admits
+no ordinary messages. The channel spec has no manual enable switch.
+Only the raw invite response is sent without transcript or transport logging;
+the bot token is entered through the existing keychain secret dialog, never in
+the graph. Root asks the gateway for a presence-only Telegram token status to
+inform the workflow input picker. The option is unavailable without a stored
+token, but an existing Telegram binding remains visible. The browser receives
+only a boolean, never the token value; this does not verify Telegram connectivity.
+The relay starts only for a running channel-bound workflow. On a passphrase
+keychain, the browser prompts again after relay startup: gateway validates the
+passphrase, then root forwards it to the already-running relay over its control
+pipe. An unlock frame precedes reconfiguration on that pipe; both hops redact
+the passphrase from logs. The relay refuses to read a locked encrypted keyring
+instead of invoking an interactive prompt on its protocol stdin. Prompt
+workflows neither start the relay nor forward an unlock to it.
+Stopping a Telegram-bound workflow ends its channel conversations before
+stopping the relay, even if a pass is still in flight. Browser conversations
+keep their own end-of-chat guard. A channel has no end-of-chat of its own, so
+`ConversationSupervisors` ends a channel conversation that has waited the
+workflow's `idle_timeout_minutes` for its user. The timeout is read from the
+workflow snapshot the conversation's child runs, when the child starts, so a
+workflow edited during a conversation changes neither the graph it runs nor
+how long it waits. The setting is whole minutes, one or more, and
+`WorkflowSettings` refuses a fraction rather than rounding it. The timer starts
+only where a pass ends with nothing queued, so a running or queued pass is
+never cut off. A new message and the firing timer both take `_idle_lock`: the
+message either reaches the old child or starts a new one, never one being torn
+down.
+
+The Telegram plugin sends a reply's formatting as message entities, not as
+MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's
+Markdown to plain text plus entities, and split it to Telegram's 4096-unit
+limit, which is counted in UTF-16 code units. With the formatting beside the
+text rather than in it, nothing needs escaping, so no character the model wrote
+can make Telegram refuse the message. The conversion is in the plugin because
+it is Telegram's format; root and the rest of the relay pass Markdown through
+unchanged.
+
+**The job queue is root's, for every channel, the browser included.**
+`ConversationSupervisors` keeps one record per job — a conversation from its
+first message to its end — with its transcript, status and times. Browser jobs
+and channel jobs follow one path. Every change is sent as a `job` frame through
+`Dispatcher.send_job_event`, with a per-job `seq` the client uses to drop
+anything older than what it has, and a queue-wide `revision` it compares against
+a `list_jobs` snapshot. Updates leave under `_jobs_lock`, so a job's frames go
+out in the order they were made. A job's id names it for its whole life. A
+browser job is named by the page, and that name is its conversation key, so
+`submit` refuses to run an ended one again. A channel conversation has no end of
+its own, so each run of one is a new job named `<channel>:<execution root>`.
+Its audit log is named after the same execution root. Ending a conversation marks its job `ended`, and
+the job stays as the record of what it did. Root trims ended jobs to
+`workflow_run_history_limit`, dropping the ones that ended longest ago, and
+`clear_jobs` drops them all. Each removal is sent as a `removed` frame. The
+queue is in memory, so a restart empties it. Retained child execution roots and
+audit logs follow the install's audit mode.
+
+**The page keeps the history root cannot.** `app.js` caches ended jobs in
+localStorage (`persistJobHistory`), trimmed to the same limit, newest-ended
+first, and dropping the oldest when the browser's quota is full. On connect, the
+page loads the cache before asking for `list_jobs`, and `restoreJobs` merges the
+two. Root's copy of a job wins. A cached ended job that root does not list is
+kept, and that is how history outlives a root restart. The cache stores neither
+`seq` nor `revision`: both number root's updates since it started, and a
+restarted root counts again from zero. The page applies the limit to its own
+queue too, or a restarted root's new jobs and the cache's old ones would add up
+to twice it. `clear_jobs` clears root's ended jobs, and the page drops its own
+and the cache's, since the cache can hold jobs root never had. The cache ignores
+audit mode, which governs only what root writes to disk.
+
+A browser's `run_graph` is answered once root accepts the pass, not when the
+pass ends. Its events and its `pass_complete` reach the page as job updates.
+The request's `rid` therefore lives only as long as the acceptance takes. That
+keeps the connection's one streamed turn free for a Test session, and lets
+several browser jobs run passes at once. It also means a page that reloads
+mid-pass cannot be sent a stale result under a `rid` its new connection has
+reused. The page's `rid` is not the audit log's: each child numbers its own
+passes, and that number is the one its log entries carry.
+
+Root acknowledges admitted channel input
+or queueing immediately and sends a no-reply notice only when a pass completes
+without an outward `output`; those transport messages are not model-authored
+content. The node's authored prompt still decides how it should answer and
+whether to use tools. No wall-time limit is enforced by these messages:
+canceling a timed-out child supervisor would require a separate deadline and
+termination policy for an in-flight graph pass.
 
 The **transcript** is the seam's, not the session's, and the reason is the same
 one: it is a record of frames sent to clients, in the shape a client reads them
@@ -1033,36 +1124,32 @@ not have one.
 `tools/import_secrets_to_os_keychain.py` is how a fresh install gets its first
 keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
 running one reads and changes them, without a shell on the install's own host.
-Four verbs carry the whole of it — `secrets_status`, `unlock`, `get_secrets`,
-`set_secrets` — and none of them leaves a value or a passphrase behind in the
+Five verbs carry the whole of it — `secrets_status`, `needs_unlock`, `unlock`,
+`get_secrets`, `set_secrets` — and none of them leaves a value or a passphrase behind in the
 client or the supervisor: each is forwarded to the gateway exactly like `unlock`
 already was, the one process that reads the store they land in or come from.
 
 **Opening the dialog is itself a sequence, not one request**, because what it
 has to do first depends on what is already true of the install:
 
-1. `secrets_status` answers what to draw before anything else does: the known
-   env names (`known_secret_env_names()`, a constant — answering this costs no
-   read of the store) and whether the active backend takes a passphrase at all
-   (`secret_store_takes_passphrase()`).
-2. If the backend takes one *and* `SystemSettings.secrets_stored` says something
-   is already there, the client asks for it first — the same three-attempt
-   prompt `unlockIfNeeded` uses at startup — and sends `unlock`. Nothing further
-   happens until that succeeds; a wrong passphrase after three tries leaves the
-   dialog unopened.
-3. Once unlocked (or if nothing needed unlocking), `get_secrets` reads every
-   known secret's actual value and the dialog opens already filled with what is
-   really stored — not asking the user to retype values it could show them.
-   Skipped entirely when `secrets_stored` is false: there is nothing to read.
+1. `secrets_status` answers the known env names, whether the backend takes a
+  passphrase, and whether any secret is present. The gateway does not read a
+  locked store to determine presence.
+2. `needs_unlock` asks the gateway whether the store is locked. When it is, or
+  when an already-unlocked passphrase store holds secrets, the client prompts
+  and sends `unlock` before requesting any values. A rejected passphrase
+  leaves the dialog unopened.
+3. `get_secrets` reads every known secret's actual value after that check,
+  including for an empty store. The dialog opens with those values rather
+  than asking the user to retype them.
 
 The passphrase collected in step 2 is spent there and nowhere else — it proves
 the user may see and change what is already stored, and the dialog that opens
 shows no passphrase field of its own, because that question has already been
 answered before it drew anything.
 
-**An install with nothing stored yet** skips straight to step 3's outcome —
-blank fields, nothing to read — with no upfront prompt at all: there is nothing
-yet to prove the user may see.
+**An install with nothing stored yet** opens blank fields without an upfront
+prompt, provided there is no encrypted store file still requiring an unlock.
 
 `set_secrets(values, passphrase)` is what OK sends: a whole set of values, keyed
 by env name, in one call. A blank value clears that secret rather than leaving
@@ -1083,12 +1170,9 @@ given again, which is what makes choosing a new passphrase on every commit
 something a user may do rather than something that fails against the one that
 opened the dialog.
 
-This is safe rather than a bypass of step 2's check, because step 2 already
-gated *reaching* the dialog on knowing the current passphrase whenever
-something was there to protect: an install with `secrets_stored` true cannot
-reach OK at all without having unlocked first, so a client answering OK's
-prompt is one that has already proven it, once, on the way in. An install with
-nothing stored had nothing to prove.
+The dialog requires the current passphrase before showing stored values, even
+if the gateway was unlocked earlier in this server run. OK's passphrase then
+names the key for the complete replacement set.
 
 **Whether clearing "took"** is therefore no longer a question of whether an old
 passphrase happened to match — it always does, because the write no longer
@@ -1105,17 +1189,10 @@ client sent, and the two verbs stay separate for the same reason `unlock` is kep
 apart from `save_system_settings`: a payload naming this key must not be able to
 claim a keychain state that was never written.
 
-That flag is also what keeps `needs_unlock` honest against a store that still
-exists but holds nothing. Clearing every secret used to leave the encrypted
-file's own reference entry behind under its old passphrase — `set_secrets`
-restarting the file on every write now removes that file outright as part of
-emptying it, so this no longer happens for a store cleared through the dialog;
-`secret_store_needs_passphrase()` can still find a stale file left by some
-other means, which is why the dispatcher checks `secrets_stored` first and asks
-the gateway only when it is true, so an install that has never stored a
-secret, or has since cleared every one, reaches the editor with no prompt at all —
-which matters because a workflow using only a keyless model, a keyless search
-fallback, and no message channel needs no secret to run.
+The browser does not use `secrets_stored` to decide whether to unlock or read:
+that setting records only the last dialog write and may not reflect keys
+imported by another path. The gateway answers `needs_unlock` from the active
+store; a locked encrypted file is opened before its contents are read.
 
 ## Tools, split across the boundary
 
@@ -1235,6 +1312,17 @@ rather than for the whole response, which is the only form of the question that
 suits a stream: a turn running for ten minutes while tokens keep arriving is
 healthy, and one that has gone quiet for two is not.
 
+The gateway is held to the same bound. `SocketGatewayLink.http_stream` sends
+the chunk timeout as the gateway's upstream timeout, and waits
+`STREAM_TIMEOUT_GRACE_SECS` longer itself. So when a provider goes silent, the
+gateway gives up first and answers with an ordinary error frame. The stream
+ends in step at both ends, the link stays usable, and the gateway does not hold
+a request open behind a runtime that has stopped listening. urllib raises a
+timeout while it waits for the status line or reads the body as a bare
+`TimeoutError`, not a `URLError`. The worker catches it by name and turns it
+into a recoverable `ProviderError`. Otherwise it would reach the fatal boundary,
+and one silent request would be reported as a gateway failure.
+
 ## Egress
 
 There is one egress boundary: the configured proxy. The gateway controls
@@ -1337,6 +1425,9 @@ With the managed proxy, the running workflow's `egress_allowlist` is the
 allowlist. An empty list allows everything, which is the default. Provider API
 calls are outbound requests too, but the curated baseline already covers them,
 so a list only has to name the sites a workflow's tools should fetch.
+An entry is an fnmatch glob on the host (`egress.host_matches`). A plain domain
+also covers its `www.` host and no other subdomain, so an author who writes
+`espn.com` reaches `www.espn.com` too.
 
 It belongs to the workflow rather than to a node because the proxy enforces one
 policy for the whole run and cannot tell which node a request came from. One
@@ -1493,6 +1584,13 @@ used only for their documented work, never to compose or deliver a reply, and a
 completed message leaves only through `Emit`. This is guidance to the model,
 not a Test-mode rewrite or an automatic conversion of assistant text into an
 output.
+The node communication instructions tell an agent addressed by a user (also in
+Test) to call `Emit` on an external output port before ending its turn. Internal
+handoffs can wait without a status placeholder. The runtime does not retry,
+convert assistant text into an output, or guarantee the model follows the
+instruction: only a successful `Emit` call delivers a message. A successful
+pass that produces nothing on any port gets a no-reply notice in the full
+transcript.
 
 the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
@@ -1763,10 +1861,9 @@ The settings, and what each one decides:
 
 | Key | Meaning |
 | --- | --- |
-| `global_system_prompt` | Prepended to every agent node's prompt, on every workflow this install runs. |
 | `log_path` | A directory for root-owned per-conversation audit logs, default `logs/`, resolved from the install root unless absolute. |
 | `auto_save_interval_seconds` | How often an open editor saves the graph. |
-| `workflow_run_history_limit` | How many runs a client keeps in its history cache. |
+| `workflow_run_history_limit` | How many ended jobs root keeps in the job queue, and the page keeps in its cache. |
 | `history_policy` | What is done with a conversation that outgrows the context window. The editor writes it into every node's `context_management` as it saves, which is where it takes effect. |
 | `egress_proxy_url` | An organisation's proxy this install did not start. Setting it stops semagentic running one of its own. |
 
@@ -1795,8 +1892,8 @@ writing the install's settings by describing a graph. A save takes only the
 fields `known_field_names()` names, writes the file, and applies the result to
 the running supervisor, so a client is never told a setting took while the
 supervisor still runs on the old one. The settings ride along with the `attach`
-reply as well: a client without them would autosave and trim its run history on
-the wrong numbers until a second request answered.
+reply as well: a client without them would autosave on the wrong interval until
+a second request answered.
 
 **What is compiled in.** `constants.py` holds the values that are the same for
 every run of a version: the runtime and proxy images, the container CLI, the
@@ -1859,11 +1956,15 @@ supervisor that crashed can find and remove what it orphaned (§3.6).
 
 ## Logging
 
-One root-owned JSONL audit file per conversation, at
+When `audit_mode: true`, one root-owned JSONL audit file per conversation, at
 `~/.semagentic/logs/<instance-id>_log.jsonl`. The `log_path` system setting is
 a directory relative to the install root unless it is absolute. The root routes
 its child-supervisor and gateway frames for an execution into that execution's
-audit file.
+audit file. With audit mode off (the default), no audit file is created:
+`ConversationSupervisors` gives its child no audit path, so transport and child
+entries are drained without writing, and tagged gateway entries for that
+conversation are discarded. Ending the conversation removes its execution
+root; with audit mode on, the root and audit log are retained.
 
 **How an entry finds its conversation.** Most entries route by identity.
 `SupervisorProcess` writes its own transport entries, and drains its child's
@@ -1950,7 +2051,7 @@ asserted in prose:
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_request_preparer.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
-| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, and that a second caller cannot interleave on one link. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |

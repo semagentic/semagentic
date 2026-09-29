@@ -1,4 +1,10 @@
-"""Supervisor package: the client seam, session lifecycle, the gateway, transport."""
+"""Supervisor package: the client seam, session lifecycle, the gateway, transport.
+
+What one conversation's execution needs, used by root's own served connection
+and by the per-conversation child process alike. Root-owned orchestration --
+``serve_clients``, channel admission, the conversation registry -- lives in
+:mod:`semagentic.root`, not here.
+"""
 
 from .gateway_process import GatewayProcess
 from .backends import (
@@ -29,24 +35,7 @@ __all__ = [
     "GatewayProcess",
     "Dispatcher",
     "Session",
-    "Supervisor",
     "Transport",
-    "main",
     "mint_session_id",
     "mint_session_token",
-    "serve_clients",
 ]
-
-
-def __getattr__(name):
-    """Load root-serving code only when a caller explicitly asks for it.
-
-    Utility modules such as ``workspace`` are also imported by root-owned
-    orchestration. Importing the server eagerly here would make that direction
-    circular.
-    """
-    if name in {"Supervisor", "main", "serve_clients"}:
-        from .server import Supervisor, main, serve_clients
-
-        return {"Supervisor": Supervisor, "main": main, "serve_clients": serve_clients}[name]
-    raise AttributeError(name)

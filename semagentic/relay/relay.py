@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
 from ..runtime.errors import EigenError, ReportedError
-from ..secrets import get_secret, secret_name_from_env
+from ..secrets import get_secret, secret_name_from_env, secret_store_needs_passphrase, unlock_secret_store
 from .channel_http import ChannelHttp, HttpResponse
 from .message import InboundMessage, OutboundMessage
 from .spec import ChannelSpec, channel_key
@@ -68,6 +68,9 @@ class Relay:
         self.log = log
         self._plugins: dict[str, ChannelPlugin] = {}
         self._stopping: dict[str, threading.Event] = {}
+
+    def unlock(self, passphrase: str) -> None:
+        unlock_secret_store(passphrase)
 
     def configure(
         self,
@@ -148,6 +151,8 @@ class Relay:
 
 
 def _channel_secret(credential: str) -> str:
+    if secret_store_needs_passphrase():
+        raise ReportedError("channel keychain is locked; unlock it in the browser before starting the workflow")
     try:
         secret_name = secret_name_from_env(credential)
     except KeyError:

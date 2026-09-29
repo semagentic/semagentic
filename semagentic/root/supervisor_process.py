@@ -23,16 +23,16 @@ _STOP = object()
 class SupervisorProcess:
     """One child supervisor with an asynchronous root-services wire."""
 
-    def __init__(self, execution_root: str, *, audit_log_path: str, log_path: str, service: Callable[[str, dict], dict], on_event: Callable[[dict], None], command: Optional[list[str]] = None):
+    def __init__(self, execution_root: str, *, audit_log_path: Optional[str], log_path: str, service: Callable[[str, dict], dict], on_event: Callable[[dict], None], command: Optional[list[str]] = None):
         self.execution_root = execution_root
-        self.audit_log_path = Path(audit_log_path)
+        self.audit_log_path = Path(audit_log_path) if audit_log_path is not None else None
         # What the gateway stamps on the entries it streams for this
         # conversation, so root can file them without a globally unique rid.
         self.log_tag = Path(execution_root).name
         self.log_path = log_path
         self.service = service
         self.on_event = on_event
-        self.command = command or [sys.executable, "-m", "semagentic.supervisor.worker"]
+        self.command = command or [sys.executable, "-m", "semagentic.supervisor.server"]
         self._proc: Optional[subprocess.Popen] = None
         self._queue: "queue.Queue[dict | object]" = queue.Queue(maxsize=128)
         self._writer: Optional[threading.Thread] = None
@@ -50,7 +50,7 @@ class SupervisorProcess:
         self._log_drain = LogDrain(
             self._proc.stderr,
             name=_SUPERVISOR,
-            write=lambda entry: write_entry_to(self.audit_log_path, entry),
+            write=lambda entry: write_entry_to(self.audit_log_path, entry) if self.audit_log_path is not None else None,
         )
         self._log_drain.start()
         self._writer = threading.Thread(target=self._write_loop, name="child-supervisor-writer", daemon=True)
@@ -145,6 +145,8 @@ class SupervisorProcess:
                 self.on_event(frame)
 
     def _write_message(self, sender: str, receiver: str, frame: dict, status: str) -> None:
+        if self.audit_log_path is None:
+            return
         entry = message_entry(sender, receiver, frame, status)
         if entry is not None:
             write_entry_to(self.audit_log_path, entry)

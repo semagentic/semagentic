@@ -85,23 +85,41 @@ def test_telegram_update_ignores_unusable_payloads():
     assert telegram_message({"edited_message": {}}) is None
 
 
-def test_telegram_chunks_prefer_paragraph_boundaries():
-    text = "first paragraph\n\n" + "x" * MAX_MESSAGE_CHARS
+def test_telegram_chunks_carry_markdown_as_entities():
+    [(text, entities)] = telegram_chunks(
+        "**Hurts** threw `3 TD`, see [recap](https://example.com/a_b).\n\n```py\nprint(1)\n```"
+    )
 
-    chunks = list(telegram_chunks(text))
+    assert text == "Hurts threw 3 TD, see recap.\n\nprint(1)"
+    assert entities == [
+        {"type": "bold", "offset": 0, "length": 5},
+        {"type": "code", "offset": 12, "length": 4},
+        {"type": "text_link", "offset": 22, "length": 5, "url": "https://example.com/a_b"},
+        {"type": "pre", "offset": 30, "length": 8, "language": "py"},
+    ]
 
-    assert chunks[0] == "first paragraph"
-    assert "" not in chunks
-    assert all(len(chunk) <= MAX_MESSAGE_CHARS for chunk in chunks)
+
+def test_telegram_chunks_leave_characters_markdownv2_would_need_escaped():
+    [(text, entities)] = telegram_chunks("Score: 24-17 (final). Next: #1 seed!")
+
+    assert text == "Score: 24-17 (final). Next: #1 seed!"
+    assert entities == []
 
 
-def test_telegram_chunks_avoid_cutting_inside_fenced_code_when_possible():
-    text = "```\n" + "x" * (MAX_MESSAGE_CHARS - 10) + "\n```\n\nnext"
+def test_telegram_chunks_split_at_the_limit_in_utf16_units():
+    # Each emoji is two UTF-16 code units, so this is over the limit in
+    # Telegram's count while under it in Python's.
+    text = "first paragraph\n\n" + "\U0001F3C8" * (MAX_MESSAGE_CHARS // 2)
 
-    chunks = list(telegram_chunks(text))
+    chunks = telegram_chunks(text)
 
-    assert chunks[0].endswith("```")
-    assert chunks[1] == "next"
+    assert chunks[0][0].strip() == "first paragraph"
+    assert all(len(chunk.encode("utf-16-le")) // 2 <= MAX_MESSAGE_CHARS for chunk, _ in chunks)
+    assert "".join(chunk for chunk, _ in chunks).count("\U0001F3C8") == MAX_MESSAGE_CHARS // 2
+
+
+def test_telegram_chunks_send_nothing_for_blank_text():
+    assert telegram_chunks("  \n ") == []
 
 
 class FakeHttp:
@@ -140,6 +158,20 @@ def test_telegram_send_calls_bot_api_without_logging_token():
     assert call["body"] == {"chat_id": "42", "text": "hello", "reply_to_message_id": 9}
 
 
+def test_telegram_send_puts_formatting_in_entities():
+    http = FakeHttp()
+    channel = TelegramChannel()
+    channel._ctx = _ctx(http)
+
+    channel.send(OutboundMessage("telegram", "42", "a **bold** move", id="m1"))
+
+    assert http.calls[0]["body"] == {
+        "chat_id": "42",
+        "text": "a bold move",
+        "entities": [{"type": "bold", "offset": 2, "length": 4}],
+    }
+
+
 class RecordingPlugin(ChannelPlugin):
     id = "recording"
 
@@ -172,6 +204,7 @@ class RecordingRegistry:
 def test_relay_configure_reads_channel_secret_and_proxy(monkeypatch):
     plugin = RecordingPlugin()
     emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
     monkeypatch.setattr(relay_mod, "get_secret", lambda name: {"telegram_bot_token": "token"}.get(name, ""))
     relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
 
@@ -191,9 +224,22 @@ def test_relay_configure_reads_channel_secret_and_proxy(monkeypatch):
     ]
 
 
+def test_locked_relay_never_prompts_for_a_keychain_password(monkeypatch):
+    emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: True)
+    monkeypatch.setattr(relay_mod, "get_secret", lambda _name: pytest.fail("locked keyring was read"))
+    relay = Relay(RecordingRegistry(RecordingPlugin()), emitted.append, lambda _line: None)
+
+    relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])
+
+    assert emitted[0]["state"] == "failed"
+    assert "unlock it in the browser" in emitted[0]["detail"]
+
+
 def test_relay_send_delegates_to_configured_plugin(monkeypatch):
     plugin = RecordingPlugin()
     emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
     monkeypatch.setattr(relay_mod, "get_secret", lambda _name: "token")
     relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
     relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])

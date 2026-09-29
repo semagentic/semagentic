@@ -415,10 +415,18 @@ def test_a_rejected_passphrase_is_answered_not_fatal(monkeypatch):
     assert second["ok"] is True and second["result"] == "pong"
 
 
-def test_the_gateway_reports_its_fields_and_whether_it_takes_a_passphrase(monkeypatch):
+@pytest.mark.parametrize("locked, present", [(False, True), (True, False)])
+def test_the_gateway_reports_secret_presence_without_reading_a_locked_store(monkeypatch, locked, present):
     """The "Manage secrets" dialog asks this before it draws anything."""
     monkeypatch.setattr(worker_mod, "known_secret_env_names", lambda: ["ANTHROPIC_API_KEY"])
     monkeypatch.setattr(worker_mod, "secret_store_takes_passphrase", lambda: True)
+    monkeypatch.setattr(worker_mod, "secret_store_needs_passphrase", lambda: locked)
+
+    def read_secrets():
+        assert not locked
+        return {"ANTHROPIC_API_KEY": "stored-key"}
+
+    monkeypatch.setattr(worker_mod, "get_secrets", read_secrets)
     monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
 
     fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secrets_status"}) + "\n")
@@ -430,7 +438,28 @@ def test_the_gateway_reports_its_fields_and_whether_it_takes_a_passphrase(monkey
 
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["ok"] is True
-    assert reply["result"] == {"fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True}
+    assert reply["result"] == {
+        "fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True, "has_stored": present,
+    }
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_telegram_token_status_reports_presence_without_the_token(monkeypatch, present):
+    def token_present(name):
+        assert name == "telegram_bot_token"
+        return present
+
+    monkeypatch.setattr(worker_mod, "has_secret", token_present)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "telegram_token_status"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["result"] == {"present": present}
 
 
 def test_the_gateway_reads_back_every_known_secrets_value(monkeypatch):

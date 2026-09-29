@@ -94,6 +94,44 @@ def test_an_egress_allowlist_that_is_not_a_list_is_refused():
         GraphSpec.from_authored({"nodes": [], "egress_allowlist": "docs.example.com"})
 
 
+def test_a_workflow_name_is_kept_through_a_load_and_a_save():
+    graph = GraphSpec.from_authored({"nodes": [], "name": "  GameDay bot  "})
+
+    assert graph.settings.name == "GameDay bot"
+    assert graph.to_authored()["name"] == "GameDay bot"
+
+
+def test_a_graph_without_a_name_is_unnamed():
+    assert GraphSpec.from_authored({"nodes": []}).settings.name == ""
+
+
+def test_a_workflow_name_that_is_not_a_string_is_refused():
+    with pytest.raises(GraphError) as e:
+        GraphSpec.from_authored({"nodes": [], "name": 7})
+
+    assert "'name'" in str(e.value)
+
+
+def test_a_graph_without_an_idle_timeout_waits_five_minutes():
+    assert GraphSpec.from_authored({"nodes": []}).settings.idle_timeout_minutes == 5
+
+
+@pytest.mark.parametrize("authored", [3, 3.0, "3"])
+def test_an_idle_timeout_is_whole_minutes(authored):
+    graph = GraphSpec.from_authored({"nodes": [], "idle_timeout_minutes": authored})
+
+    assert graph.settings.idle_timeout_minutes == 3
+    assert graph.to_authored()["idle_timeout_minutes"] == 3
+
+
+@pytest.mark.parametrize("authored", [2.5, "2.5", 0, -1, True, "soon", None])
+def test_an_idle_timeout_that_is_not_whole_minutes_is_refused(authored):
+    with pytest.raises(GraphError) as e:
+        GraphSpec.from_authored({"nodes": [], "idle_timeout_minutes": authored})
+
+    assert "idle_timeout_minutes" in str(e.value)
+
+
 # -- what a node is ---------------------------------------------------------
 
 def test_a_port_may_be_written_as_a_name_or_an_object():

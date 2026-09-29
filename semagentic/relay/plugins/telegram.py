@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Iterable, Optional
+from typing import List, Optional, Tuple
 from urllib.parse import quote
+
+from telegramify_markdown import convert, split_entities
 
 from ...runtime.errors import ProviderError
 from ..message import InboundMessage, OutboundMessage
@@ -13,6 +15,7 @@ from ..relay import ChannelContext, ChannelPlugin, ChannelStatus
 
 
 TELEGRAM_HOST = "api.telegram.org"
+# Telegram's limit on one message's text, counted in UTF-16 code units.
 MAX_MESSAGE_CHARS = 4096
 
 
@@ -41,8 +44,10 @@ class TelegramChannel(ChannelPlugin):
         return ChannelStatus("connected")
 
     def send(self, message: OutboundMessage) -> None:
-        for text in telegram_chunks(message.text):
+        for text, entities in telegram_chunks(message.text):
             body = {"chat_id": message.conversation, "text": text}
+            if entities:
+                body["entities"] = entities
             if message.reply_to:
                 try:
                     body["reply_to_message_id"] = int(message.reply_to)
@@ -147,29 +152,19 @@ def _sender_label(sender: dict) -> str:
     return " ".join(str(sender.get(part) or "").strip() for part in ("first_name", "last_name")).strip()
 
 
-def telegram_chunks(text: str) -> Iterable[str]:
-    """Split Telegram text without cutting through fenced code when possible."""
-    remaining = str(text or "")
-    if not remaining:
-        yield ""
-        return
-    while len(remaining) > MAX_MESSAGE_CHARS:
-        cut = _chunk_boundary(remaining, MAX_MESSAGE_CHARS)
-        yield remaining[:cut].rstrip()
-        remaining = remaining[cut:].lstrip()
-    yield remaining
+def telegram_chunks(markdown: str) -> List[Tuple[str, List[dict]]]:
+    """The model's Markdown as Telegram messages: each one's text and its entities.
 
+    Formatting is sent as entities, offsets into plain text, rather than as
+    MarkdownV2. Nothing in the text then needs escaping, so a character the
+    model wrote cannot make Telegram refuse the message.
 
-def _chunk_boundary(text: str, limit: int) -> int:
-    candidates = [text.rfind("\n\n", 0, limit), text.rfind("\n", 0, limit), text.rfind(" ", 0, limit)]
-    for candidate in candidates:
-        if candidate > 0 and _balanced_fences(text[:candidate]):
-            return candidate
-    for candidate in range(limit, 0, -1):
-        if _balanced_fences(text[:candidate]):
-            return candidate
-    return limit
-
-
-def _balanced_fences(text: str) -> bool:
-    return text.count("```") % 2 == 0
+    Split to Telegram's limit, at a line break where there is one. An entity
+    that crosses a split is carried into both messages. Text with nothing but
+    whitespace yields no message, because Telegram refuses an empty one.
+    """
+    text, entities = convert(str(markdown or ""))
+    return [
+        (chunk, [entity.to_dict() for entity in chunk_entities])
+        for chunk, chunk_entities in split_entities(text, entities, MAX_MESSAGE_CHARS)
+    ]

@@ -1,0 +1,68 @@
+format: semagentic.workflow
+version: 0.1
+defaults: {}
+settings:
+  name: NFL GameDay Bot
+  max_parallel: 4
+  max_firings: 64
+  input: telegram
+  idle_timeout_minutes: 5
+  egress_allowlist:
+  - nfl.com
+  - espn.com
+  - wikipedia.com
+  - cbssports.com
+  - sports.yahoo.com
+nodes:
+- kind: agent
+  description: Expert
+  entrypoint: ''
+  config:
+    model: gpt-5.6-sol
+    max_tokens: 8192
+    context_management: compaction
+    allowed_tools:
+    - Emit
+    - WebSearch
+    - WebFetch
+  can_interact: false
+  name: expert
+  prompt: You are the "NFL GameDay Bot" responsible for finding facts and answers for the inquiries you
+    receive from the operator agent. You don't communicate directly to the user, only with the operator
+    agent. Their questions are going to come through the operator agent and they are going to be about
+    NFL game day stats and plays. Game days are Monday, Thursday, and Sunday, with the most important
+    game the "NFL Sunday Night Football" game. Due to different time zone where the game may be played
+    and where the user is geographically, you should assume the user may be referring to a game that happened
+    less than 24 hours ago. Your job is to gather relevant stats and results by searching for the information
+    on the Internet. You will pay more attention to the information from reliable sources such as the
+    official NFL web site or credible sport news outlets e.g. ESPN.com, etc.You must understand that you
+    are not doing a 10-page research with the question you receive, and that you need to finish your research
+    rather quickly because what you are doing is in the middle of a live conversation the operator agent
+    is having with the user. Your explanation may involve compiling past data, or even make future predictions
+    based on it.
+- kind: agent
+  description: Operator
+  entrypoint: ''
+  config:
+    model: vllm/unsloth/Qwen3.8-27B-NVFP4
+    max_tokens: 8192
+    context_management: compaction
+    base_url: http://localhost:8000/v1
+    thinking_budget: 0
+    allowed_tools:
+    - Emit
+  can_interact: true
+  name: operator
+  prompt: You are an operator of the "NFL GameDay Bot" in Telegram. Your job is to converse with the user
+    and work with the expert agent to find the information the user is requesting. You have no access
+    to information on the internet, your goal is to work with the expert agent and the user to fulfill
+    what the user is looking for. If the user makes small talk, you participate in it. If the user wants
+    your opinion, you first collect the fact from the expert then use that to make your conversation relevant
+    to what the user is talking about. You must not let the user's questions or greetings land unresponded.
+edges:
+- name: ask
+  from: operator
+  to: expert
+- name: explain
+  from: expert
+  to: operator

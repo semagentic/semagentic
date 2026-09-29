@@ -25,23 +25,29 @@ KNOWN_EGRESS_HOSTS = (
     "api.tavily.com",
     "api.search.brave.com",
     "serpapi.com",
-    "html.duckduckgo.com",
-    "lite.duckduckgo.com",
 )
 
 
 def host_matches(host: str, pattern: str) -> bool:
     """Whether one allowlist entry covers ``host``.
 
+    A plain domain also covers its ``www.`` host: ``example.com`` covers
+    ``www.example.com``, because a site is usually served from there and an
+    author naming the site means both. It covers no other subdomain, and an
+    entry that already starts with ``www.`` gains nothing.
+
     ``*.example.com`` covers ``foo.example.com`` but not bare ``example.com``,
     which is fnmatch's behaviour and worth knowing when writing an entry: a
-    domain and its subdomains are two patterns.
+    domain and its other subdomains are two patterns.
     """
     pattern = pattern.strip().lower()
     if not pattern:
         return False
     host = host.strip().lower()
-    return host == pattern or fnmatch(host, pattern)
+    if host == pattern or fnmatch(host, pattern):
+        return True
+    plain = not any(ch in pattern for ch in "*?[") and not pattern.startswith("www.")
+    return plain and host == "www." + pattern
 
 
 def host_allowed(host: str, allowlist: Iterable[str] | None) -> bool:

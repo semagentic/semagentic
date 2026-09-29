@@ -130,7 +130,7 @@ def test_supervisor_process_never_loads_the_secret_store():
     # Catches a transitive pull-in that no single file's imports reveal.
     proc = _probe(
         "import sys\n"
-        "import semagentic.supervisor.server\n"
+        "import semagentic.root.server\n"
         "import semagentic.runtime.server\n"
         "import semagentic.supervisor.gateway_process\n"
         "assert 'semagentic.secrets' not in sys.modules, "
@@ -217,9 +217,10 @@ class ScriptedProvider(Provider):
 def test_credentialed_tool_call_reads_no_secret_in_the_runtime_process():
     """The whole point, end to end.
 
-    WebSearch resolves three keychain entries before it touches the network, so
-    a run that completes with the tripwire clean proves the read happened in the
-    worker process. Network failure is fine -- the keychain read precedes it.
+    The runtime dispatches a WebSearch call and the tripwire stays clean, so
+    nothing on the runtime's side of the call reached for a secret. The query is
+    empty so the worker rejects it before reading a key: the worker's store is
+    the real keychain, which a test cannot unlock.
     """
     tripwire = TripwireSecret()
     original = secrets_mod.active_secret_backend()
@@ -229,7 +230,7 @@ def test_credentialed_tool_call_reads_no_secret_in_the_runtime_process():
         [
             MessageStart(model="fake"),
             ToolUseStart(id="t1", name="WebSearch"),
-            ToolUseDelta(partial_json='{"query":"x","engine":"ddg","max_results":1}'),
+            ToolUseDelta(partial_json='{"query":"","max_results":1}'),
             ContentBlockStop(),
             MessageStop(stop_reason="tool_use", usage=Usage()),
         ],
