@@ -306,6 +306,7 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "max_parallel": 4,
         "max_firings": 64,
         "input": "Prompt",
+        "idle_timeout_minutes": 5,
         "egress_allowlist": [],
     }
 

@@ -270,48 +270,13 @@ class Dispatcher:
         with self._send_lock:
             self._workflow_sinks.append(sink)
 
-    def _send_job_event(self, rid: int, job_id: str, node: str, event: dict) -> None:
-        """Send one job's event, keyed so the client can route it to its chat.
+    def send_job_event(self, event: dict) -> None:
+        """Stream one update to a root-owned job.
 
-        Unlike :meth:`_send_workflow_event`, which serves this dispatcher's own
-        direct graph pass, a job has no transcript kept here: the browser page
-        holds it, the same way it holds a real channel conversation's.
+        Not added to the transcript: root keeps each job's own record, and a
+        client catches up from that with ``list_jobs``.
         """
-        full_event = {"rid": rid, "job_id": job_id, "type": "event", "event": {**event, "node": node}}
-        with self._send_lock:
-            if self._attachment is not None:
-                try:
-                    self._attachment.send(full_event)
-                except Exception:
-                    # Connection lost; detach will be handled on next receive.
-                    pass
-
-    def send_channel_event(self, event: dict) -> None:
-        """Stream a root-owned channel conversation without duplicating its transcript."""
         self._send(event, record=False)
-
-    def begin_external_workflow(self, rid: int, job_id: str, params: dict) -> None:
-        """Record a root-routed workflow prompt before a child runs it."""
-        inputs = params.get("inputs") or {}
-        if not inputs:
-            return
-        prompt_parts = []
-        for value in inputs.values():
-            values = value if isinstance(value, list) else [value]
-            prompt_parts.extend(str(item) for item in values)
-        event = {"type": "workflow_prompt", "text": "\n".join(prompt_parts)}
-        origin = params.get("origin")
-        if isinstance(origin, dict):
-            event["origin"] = {
-                key: str(value)
-                for key, value in origin.items()
-                if key in {"channel", "sender", "sender_label", "conversation"}
-            }
-        self._send_job_event(rid, job_id, "", event)
-
-    def receive_external_workflow_event(self, rid: int, job_id: str, event: dict) -> None:
-        """Publish one event produced by a root-created child supervisor."""
-        self._send_job_event(rid, job_id, str(event.pop("node", "")), event)
 
     def remove_workflow_sink(self, sink: Callable[[dict], None]) -> None:
         with self._send_lock:
@@ -723,8 +688,8 @@ class Dispatcher:
                             "home": str(semagentic_home()),
                             # Sent with the catch-up rather than left to a
                             # second request, because a client without them
-                            # would autosave and trim its job history on the
-                            # wrong numbers until the answer arrived.
+                            # would autosave on the wrong interval until the
+                            # answer arrived.
                             "system_settings": _client_system_settings(),
                         },
                     },

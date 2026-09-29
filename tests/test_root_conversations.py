@@ -11,11 +11,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic import conversation_log  # noqa: E402
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
+from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.graph.workflow_config import write_workflow  # noqa: E402
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
 from semagentic.root import conversations as conversations_mod  # noqa: E402
 from semagentic.root.conversations import ConversationSupervisors  # noqa: E402
 from semagentic.root.supervisor_process import SupervisorProcess  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.supervisor.workspace import authored_graph_file  # noqa: E402
 
 
@@ -162,41 +164,47 @@ def test_stopping_channel_ends_queued_telegram_passes_but_keeps_browser_job():
     root.close()
 
 
-def test_root_forwards_one_child_pass_to_its_browser_callbacks():
+def _browser_message(job_id, text="hello"):
+    return InboundMessage("browser", job_id, "operator", "browser-1", text, "operator")
+
+
+def _job_root(updates=None):
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []
-    events = []
-    completed = []
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess,
+                                   on_job_event=updates.append if updates is not None else None)
 
-    root.submit(
-        _message("operator", "hello"),
-        "operator:input",
-        on_event=events.append,
-        on_complete=completed.append,
-    )
+
+def test_a_browser_job_is_recorded_like_a_channel_job():
+    updates = []
+    root = _job_root(updates)
+
+    root.submit(_browser_message("job-1"), "operator:input")
     child = FakeProcess.instances[0]
     child.on_event({"type": "workflow_event", "event": {
-        "rid": -1, "type": "event", "event": {"type": "agent_started", "node": "operator"},
+        "rid": 1, "type": "event", "event": {"type": "agent_started", "node": "operator"},
     }})
     child.on_event({"type": "workflow_event", "event": {
-        "rid": -1, "type": "event", "event": {"type": "pass_complete", "result": {"status": "ok"}},
+        "rid": 1, "type": "event", "event": {"type": "pass_complete", "result": {"status": "ok"}},
     }})
 
-    assert [event["type"] for event in events] == ["agent_started", "pass_complete"]
-    assert completed == [{"status": "ok"}]
+    job = root.jobs()[0]
+    assert job["job_id"] == "job-1"
+    assert job["channel"] == "browser"
+    assert job["status"] == "waiting_for_input"
+    assert [event["type"] for event in job["events"]] == ["workflow_prompt", "agent_started", "pass_complete"]
+    assert [update["job_id"] for update in updates] == ["job-1"] * 3
+    assert root.relay.sent == []
+    root.close()
 
 
-def test_channel_job_snapshot_tracks_live_pass_and_closes_with_conversation():
-    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
-    FakeProcess.instances = []
+def test_channel_job_snapshot_tracks_live_pass_and_is_kept_when_its_conversation_ends():
     updates = []
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(),
-                                   process_factory=FakeProcess, on_channel_event=updates.append)
+    root = _job_root(updates)
 
     root.submit(_message("one", "hello"), "operator:input")
     child = FakeProcess.instances[0]
-    job = root.channel_jobs()[0]
+    job = root.jobs()[0]
     assert job["job_id"] == "telegram:" + child.execution_root.name
     assert job["events"][0]["type"] == "workflow_prompt"
     child.on_event({"type": "workflow_event", "event": {
@@ -205,16 +213,21 @@ def test_channel_job_snapshot_tracks_live_pass_and_closes_with_conversation():
     child.on_event({"type": "workflow_event", "event": {
         "rid": 1, "type": "event", "event": {"type": "pass_complete"},
     }})
-    assert root.channel_jobs()[0]["status"] == "waiting_for_input"
-    assert [event["type"] for event in root.channel_jobs()[0]["events"]] == [
+    assert root.jobs()[0]["status"] == "waiting_for_input"
+    assert [event["type"] for event in root.jobs()[0]["events"]] == [
         "workflow_prompt", "channel_notice", "agent_started", "pass_complete", "channel_notice",
     ]
     assert [event["seq"] for event in updates] == [1, 2, 3, 4, 5]
 
     root.end("telegram", "one")
     root.wait_for_ended()
-    assert root.channel_jobs() == []
-    assert updates[-1]["closed"] is True
+    [ended] = root.jobs()
+    assert ended["job_id"] == job["job_id"]
+    assert ended["status"] == "ended"
+    assert ended["ended"] is not None
+    assert len(ended["events"]) == 5
+    assert updates[-1]["status"] == "ended"
+    assert updates[-1]["seq"] == 6
 
 
 def _pass_complete(child):
@@ -223,12 +236,13 @@ def _pass_complete(child):
     }})
 
 
-def _idle_root(monkeypatch, updates=None):
-    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+def _idle_root(monkeypatch, updates=None, minutes=1):
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)},
+                             settings=WorkflowSettings(idle_timeout_minutes=minutes)), authored_graph_file())
     FakeProcess.instances = []
-    monkeypatch.setattr(conversations_mod, "CHANNEL_IDLE_SECONDS", 0.05)
+    monkeypatch.setattr(conversations_mod, "SECONDS_PER_MINUTE", 0.05)
     return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(),
-                                   process_factory=FakeProcess, on_channel_event=updates.append if updates is not None else None)
+                                   process_factory=FakeProcess, on_job_event=updates.append if updates is not None else None)
 
 
 def _wait_until(condition, timeout=2.0):
@@ -249,8 +263,37 @@ def test_a_channel_conversation_waiting_on_its_user_ends_after_the_cutoff(monkey
     assert _wait_until(lambda: root.active_count() == 0)
     root.wait_for_ended()
     assert child.closed
-    assert root.channel_jobs() == []
-    assert updates[-1]["closed"] is True
+    assert [job["status"] for job in root.jobs()] == ["ended"]
+    assert updates[-1]["status"] == "ended"
+
+
+def test_a_channel_conversation_that_resumes_after_the_cutoff_is_a_new_job(monkeypatch):
+    root = _idle_root(monkeypatch)
+
+    root.submit(_message("one"), "operator:input")
+    _pass_complete(FakeProcess.instances[0])
+    assert _wait_until(lambda: root.active_count() == 0)
+    root.submit(_message("one", "again"), "operator:input")
+
+    first, second = root.jobs()
+    assert first["status"] == "ended"
+    assert second["status"] == "running"
+    assert first["job_id"] != second["job_id"]
+    assert second["prompt"] == "again"
+    root.close()
+
+
+def test_the_cutoff_is_the_idle_timeout_of_the_workflow_the_job_runs(monkeypatch):
+    root = _idle_root(monkeypatch, minutes=3)
+    root.submit(_message("one"), "operator:input")
+    # Edited after the job began. The job runs the snapshot it started with,
+    # and so does its cutoff.
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)},
+                             settings=WorkflowSettings(idle_timeout_minutes=9)), authored_graph_file())
+    _pass_complete(FakeProcess.instances[0])
+
+    assert root._idle_timers[("telegram", "one")].interval == 3 * 0.05
+    root.close()
 
 
 def test_a_running_pass_is_never_cut_off(monkeypatch):
@@ -290,18 +333,71 @@ def test_a_browser_conversation_has_no_cutoff(monkeypatch):
     root.close()
 
 
-def test_root_does_not_forward_the_childs_duplicate_browser_prompt():
-    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
-    FakeProcess.instances = []
-    events = []
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+def test_root_does_not_record_the_childs_duplicate_prompt():
+    root = _job_root()
 
-    root.submit(_message("operator", "hello"), "operator:input", on_event=events.append)
+    root.submit(_browser_message("job-1"), "operator:input")
     FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
-        "rid": -1, "type": "event", "event": {"type": "workflow_prompt", "text": "hello"},
+        "rid": 1, "type": "event", "event": {"type": "workflow_prompt", "text": "hello"},
     }})
 
-    assert events == []
+    assert [event["type"] for event in root.jobs()[0]["events"]] == ["workflow_prompt"]
+    root.close()
+
+
+def test_an_ended_browser_job_cannot_be_run_again():
+    root = _job_root()
+    root.submit(_browser_message("job-1"), "operator:input")
+    root.end("browser", "job-1")
+
+    try:
+        root.submit(_browser_message("job-1", "again"), "operator:input")
+    except EigenError as e:
+        assert "ended" in str(e)
+    else:
+        raise AssertionError("an ended job was run again")
+    assert len(FakeProcess.instances) == 1
+    assert [job["status"] for job in root.jobs()] == ["ended"]
+    root.close()
+
+
+def test_a_browser_pass_that_cannot_start_says_so_in_its_transcript(monkeypatch):
+    root = _job_root()
+    monkeypatch.setattr(FakeProcess, "run_graph", lambda self, request: False)
+    root.submit(_browser_message("job-1"), "operator:input")
+
+    job = root.jobs()[0]
+    assert job["status"] == "waiting_for_input"
+    assert job["events"][-1]["type"] == "channel_notice"
+    assert root.relay.sent == []
+    root.close()
+
+
+def test_ended_jobs_are_kept_up_to_the_history_limit(monkeypatch):
+    from semagentic.system_settings import SystemSettings, set_system_settings
+
+    set_system_settings(SystemSettings(workflow_run_history_limit=2))
+    try:
+        updates = []
+        root = _job_root(updates)
+        for name in ("job-1", "job-2", "job-3"):
+            root.submit(_browser_message(name), "operator:input")
+        root.submit(_message("open"), "operator:input")
+        # Ended out of the order they began in: the limit keeps the ones that
+        # ended last.
+        for name in ("job-2", "job-1", "job-3"):
+            root.end("browser", name)
+
+        assert [(job["job_id"], job["status"]) for job in root.jobs()] == [
+            ("job-1", "ended"), ("job-3", "ended"), ("telegram:" + FakeProcess.instances[3].execution_root.name, "running"),
+        ]
+        assert any(update["job_id"] == "job-2" and update.get("removed") for update in updates)
+
+        root.clear_ended()
+        assert [job["status"] for job in root.jobs()] == ["running"]
+        root.close()
+    finally:
+        set_system_settings(None)
 
 
 def test_ending_a_conversation_removes_its_run_without_writing_an_audit_log():

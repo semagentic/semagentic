@@ -245,16 +245,66 @@ workflows neither start the relay nor forward an unlock to it.
 Stopping a Telegram-bound workflow ends its channel conversations before
 stopping the relay, even if a pass is still in flight. Browser conversations
 keep their own end-of-chat guard. A channel has no end-of-chat of its own, so
-`ConversationSupervisors` ends a channel conversation that has waited
-`CHANNEL_IDLE_SECONDS` for its user. The timer starts only where a pass ends
-with nothing queued, so a running or queued pass is never cut off. A new
-message and the firing timer both take `_idle_lock`: the message either
-reaches the old child or starts a new one, never one being torn down. Channel passes do not enter browser-local
-Job history. Root keeps a live per-channel job transcript and
-streams events to the browser's read-only Job queue view; a fresh browser tab
-requests the active-job snapshot to catch up. The transcript disappears from
-the queue when the conversation ends; retained child execution roots and audit
-logs follow the install's audit mode.
+`ConversationSupervisors` ends a channel conversation that has waited the
+workflow's `idle_timeout_minutes` for its user. The timeout is read from the
+workflow snapshot the conversation's child runs, when the child starts, so a
+workflow edited during a conversation changes neither the graph it runs nor
+how long it waits. The setting is whole minutes, one or more, and
+`WorkflowSettings` refuses a fraction rather than rounding it. The timer starts
+only where a pass ends with nothing queued, so a running or queued pass is
+never cut off. A new message and the firing timer both take `_idle_lock`: the
+message either reaches the old child or starts a new one, never one being torn
+down.
+
+The Telegram plugin sends a reply's formatting as message entities, not as
+MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's
+Markdown to plain text plus entities, and split it to Telegram's 4096-unit
+limit, which is counted in UTF-16 code units. With the formatting beside the
+text rather than in it, nothing needs escaping, so no character the model wrote
+can make Telegram refuse the message. The conversion is in the plugin because
+it is Telegram's format; root and the rest of the relay pass Markdown through
+unchanged.
+
+**The job queue is root's, for every channel, the browser included.**
+`ConversationSupervisors` keeps one record per job — a conversation from its
+first message to its end — with its transcript, status and times. Browser jobs
+and channel jobs follow one path. Every change is sent as a `job` frame through
+`Dispatcher.send_job_event`, with a per-job `seq` the client uses to drop
+anything older than what it has, and a queue-wide `revision` it compares against
+a `list_jobs` snapshot. Updates leave under `_jobs_lock`, so a job's frames go
+out in the order they were made. A job's id names it for its whole life. A
+browser job is named by the page, and that name is its conversation key, so
+`submit` refuses to run an ended one again. A channel conversation has no end of
+its own, so each run of one is a new job named `<channel>:<execution root>`.
+Its audit log is named after the same execution root. Ending a conversation marks its job `ended`, and
+the job stays as the record of what it did. Root trims ended jobs to
+`workflow_run_history_limit`, dropping the ones that ended longest ago, and
+`clear_jobs` drops them all. Each removal is sent as a `removed` frame. The
+queue is in memory, so a restart empties it. Retained child execution roots and
+audit logs follow the install's audit mode.
+
+**The page keeps the history root cannot.** `app.js` caches ended jobs in
+localStorage (`persistJobHistory`), trimmed to the same limit, newest-ended
+first, and dropping the oldest when the browser's quota is full. On connect, the
+page loads the cache before asking for `list_jobs`, and `restoreJobs` merges the
+two. Root's copy of a job wins. A cached ended job that root does not list is
+kept, and that is how history outlives a root restart. The cache stores neither
+`seq` nor `revision`: both number root's updates since it started, and a
+restarted root counts again from zero. The page applies the limit to its own
+queue too, or a restarted root's new jobs and the cache's old ones would add up
+to twice it. `clear_jobs` clears root's ended jobs, and the page drops its own
+and the cache's, since the cache can hold jobs root never had. The cache ignores
+audit mode, which governs only what root writes to disk.
+
+A browser's `run_graph` is answered once root accepts the pass, not when the
+pass ends. Its events and its `pass_complete` reach the page as job updates.
+The request's `rid` therefore lives only as long as the acceptance takes. That
+keeps the connection's one streamed turn free for a Test session, and lets
+several browser jobs run passes at once. It also means a page that reloads
+mid-pass cannot be sent a stale result under a `rid` its new connection has
+reused. The page's `rid` is not the audit log's: each child numbers its own
+passes, and that number is the one its log entries carry.
+
 Root acknowledges admitted channel input
 or queueing immediately and sends a no-reply notice only when a pass completes
 without an outward `output`; those transport messages are not model-authored
@@ -1262,6 +1312,17 @@ rather than for the whole response, which is the only form of the question that
 suits a stream: a turn running for ten minutes while tokens keep arriving is
 healthy, and one that has gone quiet for two is not.
 
+The gateway is held to the same bound. `SocketGatewayLink.http_stream` sends
+the chunk timeout as the gateway's upstream timeout, and waits
+`STREAM_TIMEOUT_GRACE_SECS` longer itself. So when a provider goes silent, the
+gateway gives up first and answers with an ordinary error frame. The stream
+ends in step at both ends, the link stays usable, and the gateway does not hold
+a request open behind a runtime that has stopped listening. urllib raises a
+timeout while it waits for the status line or reads the body as a bare
+`TimeoutError`, not a `URLError`. The worker catches it by name and turns it
+into a recoverable `ProviderError`. Otherwise it would reach the fatal boundary,
+and one silent request would be reported as a gateway failure.
+
 ## Egress
 
 There is one egress boundary: the configured proxy. The gateway controls
@@ -1802,7 +1863,7 @@ The settings, and what each one decides:
 | --- | --- |
 | `log_path` | A directory for root-owned per-conversation audit logs, default `logs/`, resolved from the install root unless absolute. |
 | `auto_save_interval_seconds` | How often an open editor saves the graph. |
-| `workflow_run_history_limit` | How many runs a client keeps in its history cache. |
+| `workflow_run_history_limit` | How many ended jobs root keeps in the job queue, and the page keeps in its cache. |
 | `history_policy` | What is done with a conversation that outgrows the context window. The editor writes it into every node's `context_management` as it saves, which is where it takes effect. |
 | `egress_proxy_url` | An organisation's proxy this install did not start. Setting it stops semagentic running one of its own. |
 
@@ -1831,8 +1892,8 @@ writing the install's settings by describing a graph. A save takes only the
 fields `known_field_names()` names, writes the file, and applies the result to
 the running supervisor, so a client is never told a setting took while the
 supervisor still runs on the old one. The settings ride along with the `attach`
-reply as well: a client without them would autosave and trim its job history on
-the wrong numbers until a second request answered.
+reply as well: a client without them would autosave on the wrong interval until
+a second request answered.
 
 **What is compiled in.** `constants.py` holds the values that are the same for
 every run of a version: the runtime and proxy images, the container CLI, the

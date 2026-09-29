@@ -21,7 +21,7 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 
 | | |
 | --- | --- |
-| Python | 3.9 or newer |
+| Python | 3.10 or newer |
 | Packages | `keyring`, plus `keyrings.cryptfile` on Linux. `pip install -e .` or `pip install -r requirements.txt` installs the right set for the platform. |
 | Container runtime | Docker. Required for the agent runtime and the managed egress proxy. On macOS and Windows, Docker Desktop is the tested path. |
 | Operating system | Linux or macOS. On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](#windows). |
@@ -217,10 +217,11 @@ to a node and exists because something started one — the editor's Test tab
 starts one by running a graph of a single node, which is what its chat is.
 
 **Running a multi-node graph** is a supervisor verb (`run_graph`) rather than a
-command you type: it schedules every node in the graph, streams what each one
-does, and returns what came out. **Run workflow** in the editor saves the
-authored graph and starts that run; its transcript labels each task as work
-transitions through the graph. A workflow whose input is **Prompt** starts from
+command you type: it schedules every node in the graph and runs the pass as one
+job. The request is answered as soon as the pass is accepted. What each task
+does, and the pass's end, reach the browser as updates to that job. **Run
+workflow** in the editor saves the authored graph and opens the **Job queue**;
+each chat's transcript labels each task as work transitions through the graph. A workflow whose input is **Prompt** starts from
 what you type in that transcript's prompt box, and that prompt goes to the one
 task nothing else feeds. Every other task has to be reachable from it: a second
 task with nothing wired into it has no input to run on, and the run is refused
@@ -269,6 +270,7 @@ defaults:
 settings:
   max_parallel: 4
   max_firings: 64
+  idle_timeout_minutes: 5
   egress_allowlist: []
 nodes:
 - name: operator
@@ -309,6 +311,7 @@ stays readable and multiline.
 | `max_parallel` | How many tasks may run at once. Default 4. |
 | `max_firings` | How many times one task may fire in a pass. Default 64. A pass normally ends because nothing can fire; this stops a feedback loop whose condition is never met. |
 | `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
+| `idle_timeout_minutes` | How many minutes a channel chat, such as a Telegram one, waits for its user's next message before it ends. A whole number, 1 or more; a fraction is refused. Default 5. A browser chat has no timeout. |
 | `egress_allowlist` | Host patterns this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. Empty narrows nothing. |
 
 The remaining node fields are:
@@ -407,6 +410,7 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
 | `max_firings` | How many times one node may fire in a pass. Default 64. |
+| `idle_timeout_minutes` | How many whole minutes a channel chat waits for its user before it ends. Default 5. |
 | `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
 ### nodes/&lt;name&gt;.json
@@ -818,9 +822,12 @@ renames the port, and dropping the last connection wearing a name takes the port
 with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, **Max turns per task**, the
+**Settings** has the workflow's name, input channel, **Idle timeout** when the
+input is a channel such as Telegram, **Max turns per task**, the
 permission mode every session starts with (`ask`, `auto` or `plan`, the same
-three as `--permissions`), and the egress allowlist. Max turns per task is
+three as `--permissions`), and the egress allowlist. Idle timeout takes whole
+minutes only: a fraction, or anything under one, puts back the value that was
+there. Max turns per task is
 `max_firings`: how many times one task may run in a single pass. A pass normally
 ends because nothing is left to do; this is the stop for a feedback loop whose
 condition is never met, so a reviewer that never approves costs a bounded number
@@ -848,19 +855,22 @@ running" means the transport started, not that Telegram has verified the bot
 token; missing credentials and connection failures are reported when the
 workflow runs.
 
-Each active Telegram chat appears in the browser's **Job queue**. Select it to
-watch the conversation and the task's live workflow events; this view is read-only
-and remains available across browser reconnects while the server-side chat is open.
-Telegram chats do not enter the browser-local **Job history**. The bot acknowledges an admitted
+Each Telegram chat appears in the browser's **Job queue**. Select it to
+watch the conversation and the task's live workflow events. This view is read-only
+and remains available across browser reconnects. The bot acknowledges an admitted
 message when work begins, and says when another message is queued behind an
 active pass. A pass can still take time to run. If it completes without an
-outward reply, the bot says so instead of remaining silent. The interactive
+outward reply, the bot says so instead of remaining silent. The bot shows the
+model's Markdown as Telegram formatting: bold, italics, inline code, code
+blocks, links and lists. A long reply is split into several messages. The interactive
 task must use `Emit` on its open `output` port to send a substantive answer.
-Telegram has no way to end a chat, so the server ends one after one minute with
-no new message once its last pass has finished. A chat is never ended while a
+Telegram has no way to end a chat, so the server ends one when no new message
+has arrived for the workflow's **Idle timeout** (five minutes unless you set
+another) after its last pass finished. A chat is never ended while a
 pass is running or a message is queued. The bot sends nothing when it ends a
 chat; the person's next message starts a new conversation with no memory of the
-last one.
+last one. The ended chat stays in the Job queue, marked *ended*, and a new
+message after that is a new job.
 **Stop workflow** ends all Telegram conversations,
 including any pass or queued
 messages still running. With **Audit mode** off, no per-conversation audit log
@@ -881,13 +891,31 @@ Leaving the Telegram page clears the displayed code;
 it cannot be retrieved later. A person who already has a known numeric Telegram user
 ID can also be listed directly in the install's channel configuration.
 
-**Job history** is there too. Selecting a past run shows its transcript, and the
-copy button in the corner puts the whole exchange on the clipboard — what was
-asked and what each task answered, without the tool calls in between. **Run
-workflow** shows the unified task transcript; the prompt box there can be
-dragged taller, and a task can still be tested on its own from its Test tab.
+The **Job queue** holds every job, whether it came from **Begin chat** or from
+a channel. Open jobs are listed first, marked *working* while a pass runs and
+*waiting* while the chat waits for its next message. Several jobs can run at
+once. When a job ends — **End this chat**, a channel's idle cutoff, or **Stop
+workflow** — it stays in the queue marked *ended*, below the open ones, as the
+record of what it did. Selecting it shows its transcript read-only, and the copy
+button in the corner puts the whole exchange on the clipboard: what was asked
+and what each task answered, without the tool calls in between.
 
-Both views have a **conversation** toggle in the corner. On, the screen shows
+The server keeps the queue in memory, so a reload catches up with it and a
+server restart empties it. The browser also keeps ended jobs in its own
+storage, and puts them back in the queue after a restart. That storage belongs
+to the address the page was opened from, so a server started on a different
+host or port starts with no history in the browser. Both keep the most
+recently ended jobs, up to **Ended jobs kept** in System settings. **Clear
+history** removes every ended job from the server and from this browser's
+storage. The browser's copy is kept whether **Audit mode** is on or off. Audit
+mode decides only what the server writes to disk: with it on, each job's audit
+log is written to the log directory.
+
+The queue can be opened at any time. **Begin chat** appears only while the
+workflow is running. The prompt box in a chat can be dragged taller, and a task
+can still be tested on its own from its Test tab.
+
+A job's chat has a **conversation** toggle in the corner. On, the screen shows
 only what was asked and what a task put on a communication port — the exchange a
 caller would see. Off, it shows everything the run did: every tool call, every
 `Emit` and how many bytes it wrote, and each task thinking aloud. It hides
@@ -898,7 +926,7 @@ The **System** section below it holds what is not this workflow's: **Channels**
 lists install-level input services, with each channel's configuration and
 participants on its own page. **Settings**
 has the history policy, the egress proxy URL, where the log goes, the autosave
-interval and the run-history limit — all of them written to
+interval and how many ended jobs to keep — all of them written to
 `~/.semagentic/system/settings.yaml` as you change them. Two rows in it stay
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
@@ -1163,7 +1191,7 @@ API keys are never read from these files.
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
-| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. |
+| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. |
 
 Example `~/.semagentic/defaults.json`:
 
@@ -1191,7 +1219,7 @@ default below.
 | --- | --- | --- | --- |
 | `log_path` | a path relative to the install root or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
-| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of recent runs kept in the browser's Job history. Existing entries are trimmed when a client attaches. Invalid or non-positive values use the default. |
+| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of ended jobs kept in the Job queue, by the server and by the browser's own copy. The ones that ended longest ago are dropped first. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
 | `audit_mode` | `true`, `false` | `false` | Write and retain a conversation's root-owned audit log and retain its execution directory. When false, no audit log is written. The browser transcript is retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |

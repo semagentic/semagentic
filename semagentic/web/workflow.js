@@ -42,6 +42,10 @@ const RECENT_SHOWN = 3;
 // own default, repeated here because a new workflow has to show a number.
 const DEFAULT_MAX_FIRINGS = 64;
 
+// How long a channel chat waits for its user's next message before it ends.
+// `WorkflowSettings.idle_timeout_minutes`'s own default, for the same reason.
+const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
 const DEFAULT_MODEL = "gpt-5.6-luna";
@@ -215,6 +219,9 @@ const workflow = {
   // never met, so that a reviewer who never approves costs a bounded number of
   // turns rather than an unbounded one.
   maxFirings: DEFAULT_MAX_FIRINGS,
+  // How many whole minutes a channel chat waits for its user's next message
+  // before it ends. A channel such as Telegram has no "end chat" of its own.
+  idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
   // Whether `load_graph` has answered. Saving writes the graph it is given, so
   // a page that never learned what was on disk must not offer to replace it:
   // this is what the Save button is held to.
@@ -235,7 +242,7 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "history" | "history-run"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "channels" | "telegram"
   taskId: null,      // which task, when panel is "task"
   jobId: null,       // which job's chat, when panel is "run"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
@@ -653,6 +660,7 @@ function workflowIntoGraph() {
     max_parallel: workflow.maxParallel,
     max_firings: workflow.maxFirings,
     input: workflow.input,
+    idle_timeout_minutes: workflow.idleTimeoutMinutes,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
 }
@@ -713,6 +721,7 @@ function graphIntoWorkflow(graph) {
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.maxFirings = graph.max_firings || workflow.maxFirings;
   workflow.input = graph.input || workflow.input;
+  workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
@@ -868,7 +877,6 @@ function openDropdown(anchor, choices, chosen, remove) {
 
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
-  { panel: "history", label: "Job history", icon: "history" },
 ];
 
 // What belongs to the install rather than to the workflow open in this tab.
@@ -907,7 +915,6 @@ function renderSidebar() {
   panels.innerHTML = "";
 
   const settingsEntry = WORKFLOW_PANELS.find((entry) => entry.panel === "settings");
-  const historyEntry = WORKFLOW_PANELS.find((entry) => entry.panel === "history");
 
   const settingsRow = document.createElement("div");
   settingsRow.className = "sb-settings" + (view.panel === "settings" ? " active" : "");
@@ -915,27 +922,15 @@ function renderSidebar() {
   settingsRow.onclick = () => selectPanel("settings");
   panels.append(settingsRow);
 
-  // Shown only once the workflow is active: before that there is no queue to
-  // open, and a workflow whose authoring is unsaved must not look ready for
-  // messages it has not actually been armed to take.
-  if (session.workflowActive) {
-    const jobsRow = document.createElement("div");
-    const jobsActive = view.panel === "jobs" || view.panel === "run";
-    jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
-    jobsRow.innerHTML = icon("subtask") + "Job queue";
-    jobsRow.onclick = () => {
-      view.panel = "jobs";
-      render();
-    };
-    panels.append(jobsRow);
-  }
-
-  const historyRow = document.createElement("div");
-  const historyActive = view.panel === "history" || view.panel === "history-run";
-  historyRow.className = "sb-settings" + (historyActive ? " active" : "");
-  historyRow.innerHTML = icon(historyEntry.icon) + esc(historyEntry.label);
-  historyRow.onclick = () => selectPanel("history");
-  panels.append(historyRow);
+  // Shown whether or not the workflow is active: ended jobs are there to be
+  // read either way. What the workflow being inactive takes away is Begin
+  // chat, which the queue panel itself withholds.
+  const jobsRow = document.createElement("div");
+  const jobsActive = view.panel === "jobs" || view.panel === "run";
+  jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
+  jobsRow.innerHTML = icon("subtask") + "Job queue";
+  jobsRow.onclick = () => selectPanel("jobs");
+  panels.append(jobsRow);
 
   const systemPanels = document.getElementById("sbSystem");
   systemPanels.innerHTML = "";
@@ -956,7 +951,7 @@ function renderSidebar() {
     // a conversation on the other end that has not finished or been
     // terminated, and stopping out from under it is not this button's call.
     runBtn.disabled = stopping
-      ? session.jobs.some((job) => !job.channel)
+      ? session.jobs.some((job) => !job.channel && !(job.run && job.run.status === "ended"))
       : Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"
@@ -1032,13 +1027,11 @@ function renderDetail() {
 function drawDetail() {
   const panel = document.getElementById("detailPanel");
   if (view.panel === "jobs") return renderJobQueue(panel);
-  if (view.panel === "run") return renderWorkflowRun(panel, false, view.jobId);
-  if (view.panel === "history-run") return renderWorkflowRun(panel, true);
+  if (view.panel === "run") return renderWorkflowRun(panel, view.jobId);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
   if (view.panel === "telegram") return renderTelegramPanel(panel);
-  if (view.panel === "history") return renderHistoryPanel(panel);
 
   const task = currentTask();
   if (!task) return renderNoTaskPanel(panel);
@@ -2088,6 +2081,12 @@ function renderSettingsPanel(panel) {
         'aria-label="Set up Telegram in System Channels">' + icon("telegram") + '</button></div>'
       : '<button type="button" data-workflow-input="telegram">Telegram</button>') +
     "</div></details></span></div>" +
+    // Only for a channel: a browser chat is ended by its user and never times out.
+    (workflow.input === "Prompt" ? "" :
+      '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Idle timeout</span>" +
+      '<span class="settings-val"><input class="settings-input" id="wfIdleTimeout" type="number" ' +
+      'min="1" step="1" style="max-width:120px" value="' + esc(workflow.idleTimeoutMinutes) + '">' +
+      ' <span class="panel-note" style="margin:0">minutes</span></span></div>') +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
     'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
@@ -2125,6 +2124,17 @@ function renderSettingsPanel(panel) {
     const asked = parseInt(firings.value, 10);
     workflow.maxFirings = Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_FIRINGS;
     firings.value = workflow.maxFirings;
+  };
+  const idleTimeout = document.getElementById("wfIdleTimeout");
+  if (idleTimeout) idleTimeout.onchange = () => {
+    // Whole minutes, one at the least, which is all the supervisor accepts. A
+    // fraction, a blank box or anything under a minute puts back the value
+    // that was there, rather than rounding to a number nobody typed.
+    const asked = Number(idleTimeout.value);
+    if (idleTimeout.value.trim() !== "" && Number.isInteger(asked) && asked > 0) {
+      workflow.idleTimeoutMinutes = asked;
+    }
+    idleTimeout.value = workflow.idleTimeoutMinutes;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
@@ -2350,10 +2360,10 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
     '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Job history limit</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Ended jobs kept</span>" +
     '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
-    '"> <span class="panel-note" style="margin:0">runs</span></span></div>' +
+    '"> <span class="panel-note" style="margin:0">jobs</span></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
     '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
     (settings.audit_mode ? " checked" : "") + "></span></div>" +
@@ -2420,55 +2430,6 @@ function renderSystemSettingsPanel(panel) {
   if (home) document.getElementById("sysResetHome").textContent = home;
   document.getElementById("sysResetBtn").onclick = resetWorkspace;   // in app.js
   document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js
-}
-
-/** What this page has run, including detailed workflow records. */
-/** What names a run in the list: the prompt it was given, on one line. */
-function runLabel(run) {
-  const named = run.kind === "workflow" ? run.prompt || run.node : run.node;
-  return String(named || "").replace(/\s+/g, " ").trim();
-}
-
-function renderHistoryPanel(panel) {
-  const runs = testRuns();
-  const removable = runs.length > 0;
-  const outcomeLabel = (run) => run.ok === false ? "failed" : "success";
-  const rows = runs.length
-    ? runs.map(
-        (run) =>
-          '<div class="run-row" data-run-id="' + esc(run.runId || "") + '">' +
-          // Whitespace flattened, because a prompt typed over several lines is
-          // still one prompt and the row shows it on one line. What does not
-          // fit is cut with an ellipsis by the stylesheet, which knows how wide
-          // the panel is; the whole of it is on the row's tooltip.
-          '<span class="run-id" title="' + esc(runLabel(run)) + '">' +
-          esc(runLabel(run)) + "</span>" +
-          '<span class="pill ' + (run.ok === false ? "bad" : "ok") + '">' +
-          outcomeLabel(run) + "</span>" +
-          '<span class="run-when">' + esc(run.model || "task session") + " · " + esc(run.when) + "</span></div>"
-      ).join("")
-    : '<div class="empty" style="padding:10px 0">Nothing has run yet.</div>';
-
-  panel.innerHTML =
-    '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
-    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("history") + '</span>' +
-    '<span class="dt-title">Job history</span>' +
-    '<button class="btn" id="clearRunHistoryBtn" type="button"' +
-    (removable ? "" : " disabled") + '>Clear job history</button></div>' +
-    '<div class="dt-body">' +
-    '<p class="panel-note">Select a past workflow job to inspect its transcript.</p>' +
-    '<div class="panel-card">' + rows + "</div></div>";
-
-  document.getElementById("clearRunHistoryBtn").onclick = clearRunHistory;
-
-  panel.querySelectorAll("[data-run-id]").forEach((row) => {
-    if (!row.dataset.runId || !workflowRunById(row.dataset.runId)) return;
-    row.onclick = () => {
-      session.historyWorkflowRunId = row.dataset.runId;
-      view.panel = "history-run";
-      render();
-    };
-  });
 }
 
 /* -- wiring -------------------------------------------------------------- */

@@ -235,7 +235,8 @@ def _new_served_session(
     workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[], bool]] = None,
     relay_unlocker: Optional[Callable[[str], None]] = None,
-    channel_jobs: Optional[Callable[[], dict]] = None,
+    jobs: Optional[Callable[[], dict]] = None,
+    jobs_clearer: Optional[Callable[[], dict]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -253,7 +254,8 @@ def _new_served_session(
         workspace_reset_guard=workspace_reset_guard,
         channel_running=channel_running,
         relay_unlocker=relay_unlocker,
-        channel_jobs=channel_jobs,
+        jobs=jobs,
+        jobs_clearer=jobs_clearer,
     )
     session.start()
     return session
@@ -296,7 +298,8 @@ class Root:
         workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[], bool]] = None,
         relay_unlocker: Optional[Callable[[str], None]] = None,
-        channel_jobs: Optional[Callable[[], dict]] = None,
+        jobs: Optional[Callable[[], dict]] = None,
+        jobs_clearer: Optional[Callable[[], dict]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -328,7 +331,9 @@ class Root:
         self.workspace_reset_guard = workspace_reset_guard
         self.channel_running = channel_running
         self.relay_unlocker = relay_unlocker
-        self.channel_jobs = channel_jobs
+        # Both answer the job queue as it stands: every job, open and ended.
+        self.jobs = jobs
+        self.jobs_clearer = jobs_clearer
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -367,8 +372,11 @@ class Root:
 
     def handle_request(self, request: dict) -> None:
         """Route one client request with access to supervisor-owned resources."""
-        if request.get("method") == "list_channel_jobs":
-            self.dispatcher.send_result(request.get("rid"), self.channel_jobs() if self.channel_jobs else {"active": False, "jobs": []})
+        if request.get("method") == "list_jobs":
+            self.dispatcher.send_result(request.get("rid"), self.jobs() if self.jobs else {"active": False, "jobs": []})
+            return
+        if request.get("method") == "clear_jobs":
+            self.dispatcher.send_result(request.get("rid"), self.jobs_clearer() if self.jobs_clearer else {"active": False, "jobs": []})
             return
         if request.get("method") == "unlock" and self.relay_unlocker is not None and self.channel_running():
             rid = request.get("rid")
@@ -807,12 +815,12 @@ def serve_clients(address: str) -> int:
     relay_tokens: dict[str, str] = {}
     channel_driver: Optional[ChannelDriver] = None
 
-    def on_channel_event(event: dict) -> None:
+    def on_job_event(event: dict) -> None:
         if session is not None:
-            session.dispatcher.send_channel_event(event)
+            session.dispatcher.send_job_event(event)
 
     root_services = RootServices(gateway, proxy)
-    conversations = ConversationSupervisors(service=root_services, relay=None, on_channel_event=on_channel_event)
+    conversations = ConversationSupervisors(service=root_services, relay=None, on_job_event=on_job_event)
     root_services.route_gateway_log()
     # Whether the operator has clicked Run workflow. Everything a message could
     # arrive through -- the relay, and admission through a configured channel --
@@ -848,7 +856,7 @@ def serve_clients(address: str) -> int:
                 return
             text = ""
             endpoint = open_inputs[0]
-        rid = int(request.get("rid") or 0)
+        rid = request.get("rid")
         message = InboundMessage(
             channel="browser",
             conversation=job_id,
@@ -857,18 +865,25 @@ def serve_clients(address: str) -> int:
             text=text,
             sender_label="operator",
         )
-        session.dispatcher.begin_external_workflow(
-            rid, job_id, {**params, "origin": {"channel": "browser", "sender": "operator", "conversation": job_id}}
-        )
-        conversations.submit(
-            message,
-            endpoint,
-            on_event=lambda event: session.dispatcher.receive_external_workflow_event(rid, job_id, dict(event)),
-            on_complete=lambda result: session.dispatcher.send_result(rid, {**result, "job_id": job_id}),
-        )
+        # Answered once the pass is accepted, not when it ends. What the pass
+        # does, its end included, reaches the page as updates to the job, the
+        # same way a channel job's do.
+        try:
+            conversations.submit(message, endpoint)
+        except EigenError as e:
+            session.dispatcher.send_error(rid, str(e))
+            return
+        session.dispatcher.send_result(rid, {"job_id": job_id})
 
     def end_browser_workflow(job_id: str) -> None:
         conversations.end("browser", job_id)
+
+    def job_snapshot() -> dict:
+        return {"active": workflow_active, "revision": conversations.revision, "jobs": conversations.jobs()}
+
+    def clear_ended_jobs() -> dict:
+        conversations.clear_ended()
+        return job_snapshot()
 
     def on_relay_event(event: dict) -> None:
         _remember_relay_event(event)
@@ -900,8 +915,8 @@ def serve_clients(address: str) -> int:
                     stop_workflow,
                     channel_running=lambda: workflow_active and relay.is_running(),
                     relay_unlocker=unlock_running_relay,
-                    channel_jobs=lambda: {"active": workflow_active, "revision": conversations.channel_revision,
-                                          "jobs": conversations.channel_jobs()},
+                    jobs=job_snapshot,
+                    jobs_clearer=clear_ended_jobs,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1003,8 +1018,8 @@ def serve_clients(address: str) -> int:
                         reset_workflow_guard,
                         lambda: workflow_active and relay.is_running(),
                         unlock_running_relay,
-                        lambda: {"active": workflow_active, "revision": conversations.channel_revision,
-                                 "jobs": conversations.channel_jobs()},
+                        job_snapshot,
+                        clear_ended_jobs,
                     )
                     signals.serving(session)
                 configure_channels()

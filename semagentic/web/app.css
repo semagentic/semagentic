@@ -419,6 +419,7 @@ body {
 }
 
 .job-status-success .job-status-dot { background: var(--text-success); }
+.job-status-ended .job-status-dot { background: var(--text-muted); }
 
 /* -- detail panel -------------------------------------------------------- */
 
@@ -1110,36 +1111,6 @@ option { background: var(--surface-2); color: var(--text-primary); }
   .settings-row { align-items: flex-start; flex-wrap: wrap; }
   .settings-key { width: 100%; }
 }
-
-.run-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 0;
-  border-bottom: 0.5px solid var(--border);
-  font-size: 14px;
-}
-
-.run-row[data-run-id] { cursor: pointer; }
-.run-row[data-run-id]:hover { background: var(--surface-2); }
-
-/* One line per run, however long the prompt was. The prompt takes its own width
-   and shrinks with an ellipsis when there is not enough of it, so the outcome
-   sits against the text it belongs to rather than out in a column of its own. */
-.run-id {
-  font-family: var(--font-mono);
-  color: var(--text-primary);
-  font-weight: 500;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The time is the one thing held to the far edge, so the rows end evenly. */
-.run-when { color: var(--text-muted); white-space: nowrap; flex: none; margin-left: auto; }
-.run-row .pill { flex: none; }
 
 .pill {
   font-size: 13px;

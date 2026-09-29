@@ -423,7 +423,7 @@ def test_stop_telegram_workflow_ends_running_chat(monkeypatch):
 
         tab.send_json({"rid": 2, "method": "stop_workflow", "params": {}})
         reply = tab.read_json()
-        while reply.get("type") == "channel_job":
+        while reply.get("type") == "job":
             reply = tab.read_json()
         assert reply["result"]["active"] is False
         assert relay.closed is True
@@ -456,7 +456,7 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
             InboundMessage("telegram", "chat", "123", "message-1", "hello", "@ada").to_wire()
         )
         prompt = tab.read_json()
-        assert prompt["type"] == "channel_job"
+        assert prompt["type"] == "job"
         assert prompt["event"]["type"] == "workflow_prompt"
         assert prompt["sender_label"] == "@ada"
         assert tab.read_json()["event"]["type"] == "channel_notice"
@@ -465,7 +465,7 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         }})
         assert tab.read_json()["event"]["type"] == "agent_started"
 
-        tab.send_json({"rid": 2, "method": "list_channel_jobs", "params": {}})
+        tab.send_json({"rid": 2, "method": "list_jobs", "params": {}})
         snapshot = tab.read_json()["result"]
         assert snapshot["active"] is True
         assert len(snapshot["jobs"]) == 1
@@ -474,13 +474,66 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         assert [event["type"] for event in job["events"]] == ["workflow_prompt", "channel_notice", "agent_started"]
 
         reattached = srv.tab()
-        reattached.send_json({"rid": 3, "method": "list_channel_jobs", "params": {}})
+        reattached.send_json({"rid": 3, "method": "list_jobs", "params": {}})
         assert reattached.read_json()["result"]["jobs"][0]["job_id"] == job["job_id"]
         reattached.send_json({"rid": 4, "method": "stop_workflow", "params": {}})
         frames = [reattached.read_json(), reattached.read_json()]
-        assert any(frame.get("type") == "channel_job" and frame.get("closed") for frame in frames)
+        assert any(frame.get("type") == "job" and frame.get("status") == "ended" for frame in frames)
         assert any(frame.get("type") == "result" and frame.get("result", {}).get("active") is False for frame in frames)
         _close(reattached)
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatch):
+    from support import declare_graph
+    from semagentic.root.conversations import ConversationSupervisors
+    from test_root_conversations import FakeProcess
+
+    declare_graph({"solo": {"can_interact": True}})
+    FakeProcess.instances = []
+    monkeypatch.setattr(
+        server, "ConversationSupervisors",
+        lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs),
+    )
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["ok"] is True
+        tab.send_json({"rid": 2, "method": "run_graph",
+                       "params": {"job_id": "job-a", "inputs": {"solo:input": "hello"}}})
+        prompt = tab.read_json()
+        assert prompt["type"] == "job"
+        assert prompt["job_id"] == "job-a"
+        assert prompt["channel"] == "browser"
+        assert prompt["event"]["type"] == "workflow_prompt"
+        accepted = tab.read_json()
+        assert accepted["rid"] == 2
+        assert accepted["result"] == {"job_id": "job-a"}
+
+        FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
+            "type": "event", "event": {"type": "pass_complete", "result": {"nodes": []}},
+        }})
+        done = tab.read_json()
+        assert done["event"]["type"] == "pass_complete"
+        assert done["status"] == "waiting_for_input"
+
+        tab.send_json({"rid": 3, "method": "end_workflow", "params": {"job_id": "job-a"}})
+        frames = [tab.read_json(), tab.read_json()]
+        assert any(frame.get("type") == "job" and frame.get("status") == "ended" for frame in frames)
+
+        tab.send_json({"rid": 4, "method": "run_graph",
+                       "params": {"job_id": "job-a", "inputs": {"solo:input": "again"}}})
+        refused = tab.read_json()
+        assert refused["rid"] == 4 and refused["ok"] is False
+
+        tab.send_json({"rid": 5, "method": "clear_jobs", "params": {}})
+        cleared = tab.read_json()
+        while cleared.get("type") == "job":
+            cleared = tab.read_json()
+        assert cleared["result"]["jobs"] == []
         _close(tab)
     finally:
         srv.stop()

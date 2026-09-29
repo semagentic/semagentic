@@ -64,7 +64,7 @@ class SystemSettings:
     # writes the same authored graph.
     auto_save_interval_seconds: float = DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
 
-    # How many recent runs a client keeps in its local history cache.
+    # How many ended jobs root keeps in the job queue, and a page in its cache.
     workflow_run_history_limit: int = DEFAULT_RUN_HISTORY_LIMIT
 
     # The largest channel message the supervisor will admit to a workflow.

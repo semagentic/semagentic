@@ -7,7 +7,7 @@ name = "semagentic"
 version = "0.1.0"
 description = "A core agent engine (CLI)."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
 # Runtime dependency for keychain-backed API-key storage.
@@ -15,11 +15,14 @@ keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
 # keyrings.cryptfile the encrypted keyring file used on Linux. Both are the
 # store `semagentic.secrets` pins on that platform, so neither is optional
 # there: without it the process cannot read an API key at all.
+# telegramify-markdown renders a model's Markdown as Telegram message entities,
+# for the Telegram relay plugin. It is why Python 3.10 is the floor.
 dependencies = [
 	"keyring>=25",
 	"pywin32-ctypes>=0.2.0; sys_platform == 'win32'",
 	"keyrings.cryptfile>=1.3.9; sys_platform == 'linux'",
 	"PyYAML>=6.0",
+	"telegramify-markdown>=1.4,<2",
 ]
 
 [project.scripts]

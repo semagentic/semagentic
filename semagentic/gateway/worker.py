@@ -141,6 +141,19 @@ def _handle_http_request(payload: dict) -> dict:
         raise ProviderError(f"HTTP {e.code} from {url}: {detail[:2000]}") from e
     except urllib.error.URLError as e:
         raise ProviderError(f"cannot reach {url}: {e.reason}") from e
+    except TimeoutError as e:
+        raise ProviderError(_silent(url, timeout)) from e
+
+
+def _silent(url: str, timeout: float) -> str:
+    """The error for an upstream that sent nothing for ``timeout`` seconds.
+
+    Caught by name because urllib does not wrap it: a timeout while waiting for
+    the status line or reading the body is raised as the bare ``TimeoutError``.
+    Left unnamed it would reach the fatal boundary, and a provider that went
+    quiet is an ordinary failure of one request, not of the gateway.
+    """
+    return f"no response from {url} in {timeout:g} s"
 
 
 def _open_upstream(payload: dict):
@@ -205,6 +218,8 @@ def _stream_http_request(payload: dict, rid, writer: IO[str]) -> None:
         error = f"HTTP {e.code} from {url}: {detail[:2000]}"
     except urllib.error.URLError as e:
         error = f"cannot reach {url}: {e.reason}"
+    except TimeoutError:
+        error = _silent(url, timeout)
     # Anything else is left to the fatal boundary in _serve_tool_frame. The
     # frame it emits carries no chunk, so a runtime part-way through this stream
     # reads it as the one that ends it, which is what the drain is looking for.
