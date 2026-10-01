@@ -11,6 +11,7 @@ node actually has. Both are facts about the run that a node cannot look up.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -62,19 +63,38 @@ def test_emit_rules_are_stable_system_instructions():
     )
     prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
 
-    assert "Use the Emit tool for every message that must leave this node" in prompt
-    assert "always call Emit on an external output port with a substantive reply" in prompt
-    assert "Input ports receive messages:" in prompt
+    assert "Messages that arrive on your input ports are given to you as a new user message" in prompt
+    assert "Text you write outside an Emit call is not sent anywhere" in prompt
+    assert "you receive nothing more until new messages arrive on your input ports" in prompt
     assert "- `input`: from outside this workflow" in prompt
     assert "- `research`: from another node" in prompt
-    assert "- `triage`: sends work to another node; a response returns on `research`" in prompt
-    assert "- `output`: sends a message outside this workflow" in prompt
-    assert "Call the Emit tool with `port` and `content`" in prompt
-    assert "Use other tools only when their documented action is needed for the objective" in prompt
-    assert "Never write a completed message as ordinary assistant text" in prompt
-    assert "Never invent or probe port names" in prompt
-    assert "Do not emit a waiting or status placeholder" in prompt
-    assert "Do not invent missing facts" in prompt
+    assert "- `triage`: to another node, whose reply arrives later on `research`" in prompt
+    assert "- `output`: to outside this workflow" in prompt
+    assert "Only `input` and `output` connect to outside this workflow" in prompt
+
+
+def test_a_node_with_no_outside_ports_is_told_so():
+    spec = NodeSpec(name="expert", inputs=(Port("ask"),), outputs=(Port("explain"),))
+    prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
+
+    assert "- `ask`: from another node" in prompt
+    assert "- `explain`: to another node" in prompt
+    assert "This node has no ports to or from outside this workflow" in prompt
+    assert "outside this workflow;" not in prompt
+
+
+def test_the_communication_section_is_mechanism_not_role():
+    """What a node should say, and to whom, is its author's prompt, not this section's."""
+    spec = NodeSpec(
+        name="operator",
+        can_interact=True,
+        inputs=(Port("input"), Port("research")),
+        outputs=(Port("triage", returns=("research",)), Port("output")),
+    )
+    prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
+
+    for policy in ("sender", "waiting", "status note", "focused question", "reply to the"):
+        assert policy not in prompt, policy
 
 
 def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
@@ -105,7 +125,37 @@ def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
 
     assert workflow_prompt == test_prompt
     assert "Listen to the customer and summarize the complaint for triage." in workflow_prompt
-    assert "Use the Emit tool for every message that must leave this node" in workflow_prompt
+    assert "To send a message, call the Emit tool" in workflow_prompt
+
+
+def test_nothing_the_model_reads_says_turn():
+    """"Turn" is never defined for the model, so nothing it reads relies on it.
+
+    The prompt and every tool description say what happens instead: what
+    arrives, what Emit does, and when the node is called again.
+    """
+    from semagentic.gateway.search import WebSearchTool
+    from semagentic.gateway.web import WebFetchTool
+    from semagentic.graph.mailbox import Mailbox
+    from semagentic.runtime.tools import ToolRegistry
+    from semagentic.runtime.tools.emit import EmitTool
+
+    spec = NodeSpec(
+        name="operator",
+        can_interact=True,
+        inputs=(Port("input"), Port("research")),
+        outputs=(Port("triage", returns=("research",)), Port("output")),
+    )
+    registry = ToolRegistry.default()
+    tools = [registry.get(name) for name in registry.names()]
+    tools += [EmitTool(spec, Mailbox(Path("."), "operator")), WebSearchTool(), WebFetchTool()]
+    texts = [build_system_prompt("anything", ["Emit"], node_spec=spec)]
+    for tool in tools:
+        texts.append(tool.description)
+        texts.append(json.dumps(tool.input_schema()))
+
+    for text in texts:
+        assert not re.search(r"\bturns?\b", text, re.IGNORECASE), text[:200]
 
 
 def test_nothing_is_added_to_a_node_that_asked_for_nothing():

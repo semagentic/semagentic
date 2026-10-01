@@ -130,16 +130,17 @@ service:
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
 | `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` models |
-| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
+| `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
+| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 
-WebSearch needs at least one of the three search keys. With none stored, every
+WebSearch needs at least one of the four search keys. With none stored, every
 search fails with:
 
 ```text
-no web search key is configured; set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY to use WebSearch
+no web search key is configured; set PARALLEL_API_KEY, BRAVE_SEARCH_API_KEY, TAVILY_API_KEY, SERPAPI_API_KEY to use WebSearch
 ```
 
 ## Where secrets are stored
@@ -549,6 +550,11 @@ Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
 
+`WebFetch` returns an HTML page as its readable text: the title, headings,
+paragraphs, list items and table rows, without scripts, styles, markup or link
+addresses. Other content types are returned as they arrive. The `max_bytes`
+limit applies to the text.
+
 `allowed_tools` and `disallowed_tools` in a node's config narrow that list for
 one node, and narrowing it matters: a node handed tools its job has no use for
 can wander into them. A node that only talks to other nodes wants
@@ -576,17 +582,18 @@ The editor does not put `Emit` in the tool picker, because answering is not one
 of the choices an author makes — but it does write `Emit` into the list it
 saves, so the file still says exactly what the node may call.
 
-`WebSearch` takes `engine=auto` by default and tries Tavily, then Brave, then
-SerpAPI, skipping any whose key is not in the keychain. A node can instead name
-one engine with `engine=tavily`, `brave` or `serpapi`; that engine is the only
-one tried, and a missing key for it is an error. The result names the engine
-that answered:
+`WebSearch` takes `engine=auto` by default and tries Parallel, then Brave, then
+Tavily, then SerpAPI, skipping any whose key is not in the keychain. A node can
+instead name one engine with `engine=parallel`, `brave`, `tavily` or `serpapi`;
+that engine is the only one tried, and a missing key for it is an error. The
+result names the engine that answered. Parallel results put the page's publish
+date, when it has one, in front of the snippet:
 
 ```text
-Source: Tavily (web search)
+Source: Parallel (web search)
 
 1. Title (https://example.com)
-  Snippet text...
+  [2026-09-28] Snippet text...
 
 2. Another Title (https://example.org)
   Snippet text...
@@ -1189,7 +1196,7 @@ API keys are never read from these files.
 | `max_iterations` | `200` | Tool-call rounds in a single turn before the loop stops. |
 | `context_management` | `compaction` | `compaction` summarises old history when it grows too large and retries a context overflow; `default` sends the history as it stands. The former spellings `auto` and `off` are still read as these two. |
 | `max_history_messages` | `80` | Messages kept before compaction. |
-| `max_history_chars` | `120000` | Characters kept before compaction. |
+| `max_history_chars` | unset | Characters of history kept before compaction. Unset sizes it from the model's context window: from the known models' table for a hosted model, from what the server reports for a local one, and `120000` when neither knows. A number set here is used as given. The task editor shows it under **More options** as **History budget**. |
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
@@ -1201,7 +1208,6 @@ Example `~/.semagentic/defaults.json`:
 {
   "context_management": "compaction",
   "max_history_messages": 80,
-  "max_history_chars": 120000,
   "context_overflow_retries": 2
 }
 ```

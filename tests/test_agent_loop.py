@@ -44,7 +44,7 @@ from semagentic.runtime.providers import (  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.tools.emit import EmitTool  # noqa: E402
-from semagentic.runtime.types import Message, Role, ToolResult, ToolResultContent  # noqa: E402
+from semagentic.runtime.types import Message, Role, ToolResult, ToolResultContent, ToolUse  # noqa: E402
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import NodeSpec, Port  # noqa: E402
 
@@ -193,35 +193,41 @@ def test_denied_mutation_is_reported_to_model():
         assert done[0].stop_reason == "end_turn"
 
 
-def test_external_emit_ends_the_turn_without_a_follow_up_completion():
-    with tempfile.TemporaryDirectory() as d:
-        WorkspacePath.set_root(d)
-        spec = NodeSpec(
-            name="operator",
-            can_interact=True,
-            outputs=(Port("triage"), Port("output")),
-        )
-        registry = ToolRegistry.default()
-        registry.register(EmitTool(spec, Mailbox(Path(d), "operator")))
-        turns = [[
-            MessageStart(model="fake"),
-            ToolUseStart(id="emit-1", name="Emit"),
-            ToolUseDelta(partial_json='{"port": "output", "content": "Hello"}'),
-            ContentBlockStop(),
-            MessageStop(stop_reason="tool_use", usage=Usage()),
-        ]]
-        agent = Agent(
-            provider=ScriptedProvider(turns),
-            registry=registry,
-            system="test",
-            model="fake",
-            permissions="auto",
-        )
+def test_an_emit_on_any_port_ends_the_turn_without_a_follow_up_completion():
+    """Outward or to another task: either way the turn ends with the Emit.
 
-        _, tool_results, done = _collect(agent, "hey")
+    The provider is scripted for one completion, so a follow-up request would
+    fail the test by running out of turns.
+    """
+    for port in ("output", "triage"):
+        with tempfile.TemporaryDirectory() as d:
+            WorkspacePath.set_root(d)
+            spec = NodeSpec(
+                name="operator",
+                can_interact=True,
+                outputs=(Port("triage"), Port("output")),
+            )
+            registry = ToolRegistry.default()
+            registry.register(EmitTool(spec, Mailbox(Path(d), "operator")))
+            turns = [[
+                MessageStart(model="fake"),
+                ToolUseStart(id="emit-1", name="Emit"),
+                ToolUseDelta(partial_json='{"port": "%s", "content": "Hello"}' % port),
+                ContentBlockStop(),
+                MessageStop(stop_reason="tool_use", usage=Usage()),
+            ]]
+            agent = Agent(
+                provider=ScriptedProvider(turns),
+                registry=registry,
+                system="test",
+                model="fake",
+                permissions="auto",
+            )
 
-        assert [result.name for result in tool_results] == ["Emit"]
-        assert done[0].stop_reason == "end_turn"
+            _, tool_results, done = _collect(agent, "hey")
+
+            assert [result.name for result in tool_results] == ["Emit"], port
+            assert done[0].stop_reason == "end_turn", port
 
 
 def test_a_local_address_is_not_forced_on_a_hosted_provider():
@@ -283,21 +289,63 @@ def test_compaction_preserves_latest_user_text_turn():
     )
 
 
-def test_context_budget_adapts_from_model_metadata():
-    agent = Agent(
-        provider=ContextAwareProvider(),
-        registry=ToolRegistry.default(),
-        system="test",
-        model="fake",
-        permissions="auto",
-        approver=lambda _rid, _n, _i: True,
-        max_history_chars=120_000,
-    )
+def test_compaction_never_separates_a_tool_call_from_its_result():
+    """A provider rejects a tool result whose call is not in the request.
 
-    events = list(agent.run(1, "hello"))
-    notices = [e.text for e in events if isinstance(e, Notice)]
+    Every size here makes a different cut: the first split, the cut made room
+    for the preserved user turn, and the secondary pass that drops by size.
+    """
+    def history(pairs: int) -> list:
+        messages = [Message.user("# Inputs\n\nfacts on the game, please")]
+        for i in range(pairs):
+            messages.append(Message(role=Role.ASSISTANT, content=[
+                ToolUse(id=f"a{i}", name="WebFetch", input={"url": f"https://x/{i}"}),
+                ToolUse(id=f"b{i}", name="WebSearch", input={"query": f"q{i}"}),
+            ]))
+            messages.append(Message(role=Role.USER, content=[
+                ToolResult(tool_use_id=f"a{i}", content=ToolResultContent.text("page " * 40)),
+                ToolResult(tool_use_id=f"b{i}", content=ToolResultContent.text("hit " * 40)),
+            ]))
+        return messages
+
+    for pairs in range(2, 20):
+        for max_chars in (4_000, 8_000, 1_000_000):
+            for force in (False, True):
+                cm = ContextManager(mode="compaction", max_history_messages=8, max_history_chars=max_chars)
+                compacted, _ = cm.compact_history(history(pairs), force=force)
+                called, answered = set(), set()
+                for m in compacted:
+                    for b in m.content:
+                        if isinstance(b, ToolUse):
+                            called.add(b.id)
+                        elif isinstance(b, ToolResult):
+                            assert b.tool_use_id in called, (pairs, max_chars, force, b.tool_use_id)
+                            answered.add(b.tool_use_id)
+                assert called == answered, (pairs, max_chars, force)
+
+
+def test_context_budget_adapts_from_model_metadata_only_when_unset():
+    def agent(max_history_chars):
+        return Agent(
+            provider=ContextAwareProvider(),
+            registry=ToolRegistry.default(),
+            system="test",
+            model="fake",
+            permissions="auto",
+            approver=lambda _rid, _n, _i: True,
+            max_history_chars=max_history_chars,
+        )
+
+    unset = agent(None)
+    notices = [e.text for e in unset.run(1, "hello") if isinstance(e, Notice)]
     assert any("adapted history budget" in n for n in notices)
-    assert agent.context_manager.max_history_chars > 120_000
+    assert unset.context_manager.max_history_chars > 120_000
+
+    # A budget the user set is used as given, whatever the model reports.
+    chosen = agent(50_000)
+    notices = [e.text for e in chosen.run(1, "hello") if isinstance(e, Notice)]
+    assert not any("adapted history budget" in n for n in notices)
+    assert chosen.context_manager.max_history_chars == 50_000
 
 
 if __name__ == "__main__":

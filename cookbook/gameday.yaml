@@ -2,7 +2,7 @@ format: semagentic.workflow
 version: 0.1
 defaults: {}
 settings:
-  name: NFL GameDay Bot
+  name: NFL GameDay Telegram Bot
   max_parallel: 4
   max_firings: 64
   input: telegram

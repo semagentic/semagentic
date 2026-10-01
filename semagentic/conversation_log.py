@@ -73,6 +73,16 @@ def current_tag() -> str:
     return _current_tag.get()
 
 
+def audited(tag: str) -> bool:
+    """Whether entries for ``tag`` are kept anywhere.
+
+    False only for a live conversation running without an audit log. Anything
+    else is root's own work or a conversation that has ended, and those entries
+    are handled by :func:`write_conversation_entry`.
+    """
+    return tag not in _paths or _paths[tag] is not None
+
+
 def write_conversation_entry(entry: dict) -> None:
     """File one gateway entry under the conversation that caused it."""
     tag = str(entry.get("tag") or "")

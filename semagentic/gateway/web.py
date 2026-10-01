@@ -1,7 +1,8 @@
 """Web fetch tool.
 
 Fetches content from a specific HTTP/HTTPS URL and returns text, with a
-byte-budget cap to keep responses context-friendly.
+byte-budget cap to keep responses context-friendly. An HTML page is reduced to
+its readable text first (:mod:`.html_text`).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import urllib.request
 from ..runtime.errors import ToolError
 from ..runtime.tools import Tool, opt_int, req_str
 from .egress_opener import urlopen as egress_urlopen
+from .html_text import html_to_text, looks_like_html
 
 DEFAULT_MAX_BYTES = 100 * 1024
 MAX_BYTES_CAP = 2 * 1024 * 1024
@@ -23,6 +25,7 @@ class WebFetchTool(Tool):
     name = "WebFetch"
     description = (
         "Fetch a specific URL and return text content. Supports http/https. "
+        "An HTML page is returned as its readable text, without markup or links. "
         "Use for reading a known page directly (as opposed to search). "
         f"Response is truncated by `max_bytes` (default {DEFAULT_MAX_BYTES})."
     )
@@ -92,6 +95,11 @@ class WebFetchTool(Tool):
             raise ToolError(f"fetch {url}: {type(e).__name__}: {e}")
 
         text = raw.decode("utf-8", "replace")
+        # Converted before truncation, so the byte budget is spent on the page's
+        # text rather than on markup that would be thrown away.
+        if looks_like_html(ctype, text):
+            text = html_to_text(text)
+            ctype = f"{ctype or 'text/html'} (converted to text)"
         text = truncate_for_bytes(text, max_bytes)
         header = f"URL: {url}\nStatus: {status}\nContent-Type: {ctype}\n"
         return f"{header}\n{text}" if text.strip() else f"{header}\n(no output)"

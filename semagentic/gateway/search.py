@@ -2,9 +2,10 @@
 
 Dependency-free web search with backend fallback:
 
-  1. Tavily (TAVILY_API_KEY)
+  1. Parallel (PARALLEL_API_KEY)
   2. Brave (BRAVE_SEARCH_API_KEY)
-  3. SerpAPI (SERPAPI_API_KEY)
+  3. Tavily (TAVILY_API_KEY)
+  4. SerpAPI (SERPAPI_API_KEY)
 
 Every engine needs its key. With none stored, a search fails with an error that
 names the keys to set.
@@ -29,14 +30,22 @@ from .egress_opener import urlopen as egress_urlopen
 
 # The engines, in the order ``auto`` tries them, with the secret each one needs.
 _KEYED_ENGINES = (
-    ("tavily", "Tavily", "TAVILY_API_KEY"),
+    ("parallel", "Parallel", "PARALLEL_API_KEY"),
     ("brave", "Brave Search", "BRAVE_SEARCH_API_KEY"),
+    ("tavily", "Tavily", "TAVILY_API_KEY"),
     ("serpapi", "SerpAPI", "SERPAPI_API_KEY"),
 )
 
 DEFAULT_MAX_RESULTS = 5
 MAX_RESULTS_CAP = 10
 _UA = "semagentic/0.1"
+
+# Parallel's search mode. ``fast`` is its high-quality mode with a one-second
+# latency budget; the API's default, ``advanced``, trades latency for quality.
+_PARALLEL_MODE = "fast"
+# Characters of excerpt kept per result. Parallel returns whole passages, and
+# the result is read into the model's context, so each is bounded.
+_PARALLEL_CHARS_PER_RESULT = 1500
 
 
 @dataclass
@@ -50,8 +59,8 @@ class WebSearchTool(Tool):
     name = "WebSearch"
     description = (
         "Search the web and return concise result snippets with titles and URLs. "
-        "Supports engine='auto' (default) with fallback across Tavily, Brave, "
-        "then SerpAPI, whichever have a key configured. Use this for up-to-date external facts "
+        "Supports engine='auto' (default) with fallback across Parallel, Brave, "
+        "Tavily, then SerpAPI, whichever have a key configured. Use this for up-to-date external facts "
         "(news, sports, 'today', 'latest', etc.). The output starts with "
         "'Source: <engine>'."
     )
@@ -70,8 +79,8 @@ class WebSearchTool(Tool):
                 },
                 "engine": {
                     "type": "string",
-                    "description": "Search backend: auto|tavily|brave|serpapi",
-                    "enum": ["auto", "tavily", "brave", "serpapi"],
+                    "description": "Search backend: auto|parallel|brave|tavily|serpapi",
+                    "enum": ["auto", "parallel", "brave", "tavily", "serpapi"],
                 },
             },
             "required": ["query"],
@@ -110,7 +119,7 @@ class WebSearchTool(Tool):
         """The engines to try, in order, and only the keys they need.
 
         Which keys are read is decided by the engine asked for rather than by
-        reading all three and choosing afterwards. That is not tidiness: a key
+        reading every key and choosing afterwards. That is not tidiness: a key
         is read from the OS keychain, and on a passphrase-locked store with no
         terminal to ask on, the read *blocks* rather than fails — so reading a
         credential a call has no use for can hang the call.
@@ -133,6 +142,8 @@ class WebSearchTool(Tool):
         return out
 
     def _search_backend(self, backend: _Backend, query: str, max_results: int) -> str:
+        if backend.name == "parallel":
+            return self._search_parallel(query, max_results, backend.key or "")
         if backend.name == "tavily":
             return self._search_tavily(query, max_results, backend.key or "")
         if backend.name == "brave":
@@ -140,6 +151,41 @@ class WebSearchTool(Tool):
         if backend.name == "serpapi":
             return self._search_serpapi(query, max_results, backend.key or "")
         raise ToolError(f"unknown search engine: {backend.name}")
+
+    def _search_parallel(self, query: str, max_results: int, key: str) -> str:
+        # The tool takes one query, which serves as both the objective and the
+        # single keyword query Parallel requires.
+        body = {
+            "objective": query,
+            "search_queries": [query],
+            "mode": _PARALLEL_MODE,
+            "advanced_settings": {
+                "max_results": max_results,
+                "excerpt_settings": {"max_chars_per_result": _PARALLEL_CHARS_PER_RESULT},
+            },
+        }
+        req = urllib.request.Request(
+            "https://api.parallel.ai/v1/search",
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+        )
+        req.add_header("x-api-key", key)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Accept", "application/json")
+        req.add_header("User-Agent", _UA)
+        data = self._load_json(req, "parallel")
+        lines = []
+        for i, row in enumerate((data.get("results") or [])[:max_results]):
+            title = (row.get("title") or "").strip()
+            url = (row.get("url") or "").strip()
+            snippet = " … ".join(
+                text.strip() for text in (row.get("excerpts") or []) if isinstance(text, str) and text.strip()
+            )
+            published = (row.get("publish_date") or "").strip()
+            if published:
+                snippet = f"[{published}] {snippet}"
+            lines.append(f"{i + 1}. {title} ({url})\n   {snippet}")
+        return "No results found." if not lines else "\n\n".join(lines)
 
     def _search_tavily(self, query: str, max_results: int, key: str) -> str:
         body = {

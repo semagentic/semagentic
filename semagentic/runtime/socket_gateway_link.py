@@ -100,7 +100,11 @@ class GatewayEndpoint:
 
 
 class SocketGatewayLink(GatewayLink):
-    """One connection to the tool gateway, opened on first use."""
+    """A connection to the tool gateway, opened on first use.
+
+    Calls may be made from several threads at once. The first uses this
+    connection, and any made while it is busy each open one of their own.
+    """
 
     def __init__(
         self,
@@ -120,9 +124,10 @@ class SocketGatewayLink(GatewayLink):
         self._sock: Optional[socket.socket] = None
         self._reader = None
         self._writer = None
-        # One connection carries every call this runtime makes, and a reply is
-        # matched to its request by being the next line. Two callers
-        # interleaving would each read the other's answer.
+        # A reply is matched to its request by being the next line on the
+        # connection, so one caller at a time uses it. Two interleaving would
+        # each read the other's answer. A call that finds it busy opens a
+        # connection of its own instead (see ``_call``).
         self._lock = threading.Lock()
 
     # -- connection --------------------------------------------------------
@@ -413,10 +418,24 @@ class SocketGatewayLink(GatewayLink):
         return resp
 
     def _call(self, payload: dict) -> dict:
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            # The connection is carrying another call. This one gets a
+            # connection of its own for as long as it takes, rather than
+            # waiting its turn: the agent loop runs independent tool calls at
+            # once, and the gateway serves each connection on its own thread.
+            side = SocketGatewayLink(
+                self.host, self.port, self._session_id, self._token, self._timeout, self._proxy
+            )
+            try:
+                return side._call(payload)
+            finally:
+                side.close()
+        try:
             self._connect()
             self._send(payload)
             resp = self._receive()
+        finally:
+            self._lock.release()
 
         if resp.get("rid") != payload.get("rid"):
             raise GatewayClientError("gateway response id mismatch")

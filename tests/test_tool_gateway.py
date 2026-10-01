@@ -231,6 +231,73 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
         assert done[0].stop_reason == "end_turn"
 
 
+def test_overlap_safe_calls_in_one_response_run_together():
+    """Three searches asked for at once take about as long as one.
+
+    Their calls are reported first and their results after, in the order the
+    model asked. A call that is not overlap-safe waits for them.
+    """
+    import threading
+    import time
+
+    from semagentic.runtime.agent import ToolCallEvent
+
+    class SlowLink(StubGatewayLink):
+        def __init__(self):
+            super().__init__()
+            self.running = 0
+            self.peak = 0
+            self._count = threading.Lock()
+
+        def invoke(self, rid, tool_name, input_dict):
+            with self._count:
+                self.running += 1
+                self.peak = max(self.peak, self.running)
+            time.sleep(0.2)
+            with self._count:
+                self.running -= 1
+            return super().invoke(rid, tool_name, input_dict)
+
+    catalog = GatewayToolCatalog([
+        GatewayToolDescriptor(name="Search", description="d", input_schema={"type": "object"}, parallelizable=True),
+        GatewayToolDescriptor(name="Post", description="d", input_schema={"type": "object"}),
+    ])
+
+    def use(i, name):
+        return [ToolUseStart(id=f"t{i}", name=name), ToolUseDelta(partial_json='{"message": "%d"}' % i), ContentBlockStop()]
+
+    turns = [
+        [MessageStart(model="fake"), *use(1, "Search"), *use(2, "Search"), *use(3, "Search"), *use(4, "Post"),
+         MessageStop(stop_reason="tool_use", usage=Usage())],
+        [MessageStart(model="fake"), TextDelta(text="done"), MessageStop(stop_reason="end_turn", usage=Usage())],
+    ]
+    link = SlowLink()
+    agent = Agent(
+        provider=ScriptedProvider(turns),
+        registry=ToolRegistry.default(),
+        gateway_catalog=catalog,
+        gateway_link=link,
+        system="test",
+        model="fake",
+        permissions="auto",
+    )
+
+    started = time.monotonic()
+    events = list(agent.run(1, "go"))
+    elapsed = time.monotonic() - started
+
+    order = [(type(e).__name__, e.id) for e in events if isinstance(e, (ToolCallEvent, ToolResultEvent))]
+    assert order == [
+        ("ToolCallEvent", "t1"), ("ToolCallEvent", "t2"), ("ToolCallEvent", "t3"),
+        ("ToolResultEvent", "t1"), ("ToolResultEvent", "t2"), ("ToolResultEvent", "t3"),
+        ("ToolCallEvent", "t4"), ("ToolResultEvent", "t4"),
+    ]
+    assert link.peak == 3
+    assert sorted(input_dict["message"] for _rid, _name, input_dict in link.calls) == ["1", "2", "3", "4"]
+    # Three at once and one after: two sleeps' worth, where one at a time is four.
+    assert elapsed < 0.6
+
+
 def test_what_a_node_is_told_it_has_is_what_it_is_given():
     """The briefing and the API offer are one list, so they cannot disagree.
 
@@ -297,7 +364,7 @@ def test_a_tool_a_node_was_not_granted_does_not_run():
     content, is_error = agent._dispatch(1, ToolUse(id="t", name="Ls", input={"path": "."}))
     assert is_error
     text = str(content.to_wire())
-    assert "not one of this task's tools" in text
+    assert "not one of this node's tools" in text
     assert "\n" not in text, "a refusal must not be a directory listing"
 
     # Recoverable, so the turn carries on and the node can still do its job.

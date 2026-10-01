@@ -20,11 +20,12 @@ text, tool activity, and results as the turn unfolds.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
 from ..config import CONTEXT_COMPACTION, context_mode
-from .context_manager import ContextManager
+from .context_manager import DEFAULT_HISTORY_CHARS, ContextManager
 from .errors import EigenError, GatewayClientError, GatewayLinkError, ProviderError
 from .providers import (
     ContentBlockStop,
@@ -125,7 +126,9 @@ class Agent:
     approver: Optional[Approver] = None
     context_management: str = CONTEXT_COMPACTION
     max_history_messages: int = 80
-    max_history_chars: int = 120_000
+    # ``None`` until someone sets it: the budget then comes from the model's
+    # context window if the provider reports one, else the default.
+    max_history_chars: Optional[int] = None
     context_overflow_retries: int = 2
     history: List[Message] = field(default_factory=list)
     context_manager: ContextManager = field(init=False, repr=False)
@@ -135,7 +138,7 @@ class Agent:
         self.context_manager = ContextManager(
             mode=self.context_management,
             max_history_messages=self.max_history_messages,
-            max_history_chars=self.max_history_chars,
+            max_history_chars=self.max_history_chars or DEFAULT_HISTORY_CHARS,
         )
         if self.gateway_catalog is not None and self.gateway_link is None:
             # Advertising a tool the model can name but this process cannot
@@ -176,7 +179,7 @@ class Agent:
             approver=approver,
             context_management=context_mode(getattr(cfg, "context_management", None)),
             max_history_messages=getattr(cfg, "max_history_messages", 80),
-            max_history_chars=getattr(cfg, "max_history_chars", 120_000),
+            max_history_chars=getattr(cfg, "max_history_chars", None),
             context_overflow_retries=getattr(cfg, "context_overflow_retries", 2),
         )
 
@@ -264,21 +267,24 @@ class Agent:
                 yield TurnDone(stop_reason="degenerate_loop", usage=cumulative)
                 return
 
-            # Execute each tool call, collect tool_result blocks.
+            # Execute the tool calls, collect tool_result blocks. Calls that are
+            # safe to overlap run together; results are reported in the order
+            # the model asked for them.
             result_blocks: List[ToolResult] = []
             turn_ended = False
-            for tu in tool_uses:
-                yield ToolCallEvent(id=tu.id, name=tu.name, input=tu.input)
-                content, is_error = self._dispatch(rid, tu)
-                result_blocks.append(
-                    ToolResult(tool_use_id=tu.id, content=content, is_error=is_error)
-                )
-                yield ToolResultEvent(
-                    id=tu.id, name=tu.name, output=content.to_text(), is_error=is_error
-                )
-                tool = self.registry.get(tu.name)
-                if tool is not None and not is_error and tool.ends_turn(tu.input):
-                    turn_ended = True
+            for group in self._call_groups(tool_uses):
+                for tu in group:
+                    yield ToolCallEvent(id=tu.id, name=tu.name, input=tu.input)
+                for tu, (content, is_error) in zip(group, self._dispatch_group(rid, group)):
+                    result_blocks.append(
+                        ToolResult(tool_use_id=tu.id, content=content, is_error=is_error)
+                    )
+                    yield ToolResultEvent(
+                        id=tu.id, name=tu.name, output=content.to_text(), is_error=is_error
+                    )
+                    tool = self.registry.get(tu.name)
+                    if tool is not None and not is_error and tool.ends_turn(tu.input):
+                        turn_ended = True
 
             # Persist tool results whether the next model call happens now or
             # after a later incoming message.
@@ -295,6 +301,9 @@ class Agent:
             return None
         self._model_context_checked = True
         if self.context_management != CONTEXT_COMPACTION:
+            return None
+        # A budget someone set is theirs, and the model's size does not move it.
+        if self.max_history_chars is not None:
             return None
 
         max_ctx = self.provider.get_model_max_context(self.model, rid)
@@ -404,6 +413,49 @@ class Agent:
         # Preserve order while deduplicating.
         return list(dict.fromkeys(names))
 
+    def _runs_alongside(self, tu: ToolUse) -> bool:
+        """Whether this call may run at the same time as its neighbours.
+
+        Only a tool that declares itself safe to (read-only, no shared state),
+        and only when it will not stop to ask for approval: an approval is a
+        question put to a person, and they are asked one at a time.
+        """
+        if tu.name not in self.tool_names():
+            return False
+        input_dict = tu.input if isinstance(tu.input, dict) else {}
+        tool = self.registry.get(tu.name)
+        if tool is not None:
+            return tool.parallelizable() and not tool.requires_approval(input_dict)
+        descriptor = self.gateway_catalog.get(tu.name) if self.gateway_catalog is not None else None
+        if descriptor is not None:
+            return descriptor.parallelizable and not self.gateway_catalog.requires_approval(
+                tu.name, input_dict
+            )
+        return False
+
+    def _call_groups(self, tool_uses: List[ToolUse]) -> List[List[ToolUse]]:
+        """The calls in the order asked, with each run of overlap-safe calls as one group.
+
+        Any other call is a group of its own, so a call that changes something
+        still happens after everything asked before it and before everything
+        asked after it.
+        """
+        groups: List[List[ToolUse]] = []
+        for tu in tool_uses:
+            if self._runs_alongside(tu) and groups and self._runs_alongside(groups[-1][0]):
+                groups[-1].append(tu)
+            else:
+                groups.append([tu])
+        return groups
+
+    def _dispatch_group(self, rid: int, group: List[ToolUse]) -> list:
+        """Run a group's calls, together when there is more than one."""
+        if len(group) == 1:
+            return [self._dispatch(rid, group[0])]
+        with ThreadPoolExecutor(max_workers=len(group), thread_name_prefix="tool") as pool:
+            futures = [pool.submit(self._dispatch, rid, tu) for tu in group]
+            return [future.result() for future in futures]
+
     def _dispatch(self, rid: int, tu: ToolUse):
         input_dict = tu.input if isinstance(tu.input, dict) else {}
 
@@ -421,7 +473,7 @@ class Agent:
             if known:
                 return (
                     ToolResultContent.text(
-                        f"'{tu.name}' is not one of this task's tools. It has: "
+                        f"'{tu.name}' is not one of this node's tools. It has: "
                         + (", ".join(self.tool_names()) or "none")
                     ),
                     True,

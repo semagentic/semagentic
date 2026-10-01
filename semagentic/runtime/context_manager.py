@@ -13,6 +13,27 @@ from typing import List, Tuple
 from ..config import CONTEXT_COMPACTION, context_mode
 from .types import Message, Text, Thinking, ToolResult, ToolUse
 
+# The history budget of a node whose model's context window is not known.
+DEFAULT_HISTORY_CHARS = 120_000
+
+
+def history_chars_for(
+    context_tokens: int,
+    response_tokens: int,
+    *,
+    history_fraction: float = 0.7,
+    chars_per_token: float = 4.0,
+) -> int:
+    """The history budget, in characters, for a model with this context window.
+
+    What is left after the response is reserved, scaled by the share given to
+    history and by an estimate of characters per token.
+    """
+    reserve = max(256, int(response_tokens or 0))
+    usable_tokens = max(1024, context_tokens - reserve)
+    history_tokens = max(1024, int(usable_tokens * history_fraction))
+    return int(history_tokens * chars_per_token)
+
 
 @dataclass
 class ContextManager:
@@ -22,7 +43,7 @@ class ContextManager:
     # history alone, which is what makes this one comparison the whole policy.
     mode: str = CONTEXT_COMPACTION
     max_history_messages: int = 80
-    max_history_chars: int = 120_000
+    max_history_chars: int = DEFAULT_HISTORY_CHARS
 
     def __post_init__(self) -> None:
         # Normalised here rather than only where a config is resolved, because
@@ -48,10 +69,12 @@ class ContextManager:
         if model_max_context_tokens <= 0:
             return self.max_history_chars
 
-        reserve = max(256, int(response_tokens_reserve or 0))
-        usable_tokens = max(1024, model_max_context_tokens - reserve)
-        history_tokens = max(1024, int(usable_tokens * history_fraction))
-        derived_chars = int(history_tokens * chars_per_token)
+        derived_chars = history_chars_for(
+            model_max_context_tokens,
+            response_tokens_reserve,
+            history_fraction=history_fraction,
+            chars_per_token=chars_per_token,
+        )
 
         # Keep existing explicit budgets as a floor while allowing model-aware expansion.
         self.max_history_chars = max(self.max_history_chars, derived_chars)
@@ -78,14 +101,18 @@ class ContextManager:
 
         anchor_user = self._latest_user_text_message(history)
 
-        dropped = history[:-keep]
-        kept = history[-keep:]
+        # Providers reject a tool result whose call is not in the request, so
+        # no cut may separate the two. Every cut below moves forward past any
+        # tool results it would otherwise leave at the front.
+        split = self._past_tool_results(history, len(history) - keep)
+        dropped = history[:split]
+        kept = history[split:]
 
         # Preserve at least one real user text turn for providers that reject
         # chats containing only assistant/tool messages.
         if anchor_user is not None and all(m is not anchor_user for m in kept):
             if len(kept) >= keep:
-                kept = kept[1:]
+                kept = kept[self._past_tool_results(kept, 1):]
             kept = [anchor_user] + kept
 
         dropped_count = max(0, len(history) - len(kept))
@@ -162,12 +189,24 @@ class ContextManager:
         return None
 
     @staticmethod
-    def _drop_oldest_kept(compacted: List[Message], protect: Message | None) -> bool:
+    def _holds_tool_result(message: Message) -> bool:
+        return any(isinstance(block, ToolResult) for block in message.content)
+
+    @classmethod
+    def _past_tool_results(cls, messages: List[Message], start: int) -> int:
+        """The first index at or after ``start`` that is not a tool result."""
+        while start < len(messages) and cls._holds_tool_result(messages[start]):
+            start += 1
+        return start
+
+    @classmethod
+    def _drop_oldest_kept(cls, compacted: List[Message], protect: Message | None) -> bool:
         # compacted[0] is the synthetic summary; drop from kept section only.
         for i in range(1, len(compacted)):
             if protect is not None and compacted[i] is protect:
                 continue
-            del compacted[i]
+            # The results answering a dropped call go with it.
+            del compacted[i:cls._past_tool_results(compacted, i + 1)]
             return True
         return False
 

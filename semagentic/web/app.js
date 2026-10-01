@@ -583,7 +583,9 @@ function updateJob(frame) {
   if (statusChanged && frame.status === "ended") persistJobHistory();
   const ev = frame.event;
   if (ev) {
-    if (ev.type === "workflow_prompt") job.run.prompt = ev.text;
+    // A job is labelled by the message that started it; later messages are
+    // turns within it, not a new subject.
+    if (ev.type === "workflow_prompt" && !job.run.prompt) job.run.prompt = ev.text;
     job.run.events.push({ type: "event", event: ev });
     if (ev.type === "pass_complete" && !job.channel) {
       refreshRecentModels(session.conn);
@@ -1094,6 +1096,21 @@ function shortOutput(text, limit) {
   return t.length <= limit ? t : t.slice(0, limit) + ` … (+${t.length - limit} chars)`;
 }
 
+/** What the screen shows of a tool's result.
+ *
+ * A fetched page is shown by its header -- URL, status and content type -- and
+ * not its body. The body is the page's markup, which is there for the model to
+ * read, and its first few hundred characters tell a person nothing.
+ */
+function resultText(ev) {
+  const text = String(ev.output || "").trim();
+  if (ev.name === "WebFetch" && !ev.is_error) {
+    const blank = text.indexOf("\n\n");
+    if (blank >= 0) return text.slice(0, blank) + ` … (+${text.length - blank} chars)`;
+  }
+  return shortOutput(text);
+}
+
 /* -- one turn ------------------------------------------------------------ */
 
 /** Renders the event stream of a single turn.
@@ -1112,9 +1129,10 @@ class TurnView {
     this.answerNode = null;
     this.answerRaw = "";
     this.renderQueued = false;
-    // The tool call still waiting for its result, so the result can be shown
-    // under the call it belongs to rather than on its own.
-    this.lastTool = null;
+    // The tool calls still waiting for their results, by call id, so each
+    // result is shown under the call it belongs to. Calls made together arrive
+    // before any of their results.
+    this.openTools = new Map();
   }
 
   handle(ev) {
@@ -1169,7 +1187,6 @@ class TurnView {
     if (this.thinkingNode) this.thinkingNode.classList.remove("pending");
     if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
     this.thinkingNode = null;
-    this.lastTool = null;
   }
 
   /** The model's answer, which is markdown often enough to be read as it.
@@ -1189,7 +1206,6 @@ class TurnView {
     if (this.thinkingNode) this.thinkingNode.classList.remove("pending");
     if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
     this.thinkingNode = null;
-    this.lastTool = null;
     if (this.answerNode === null) {
       // An aside, not a reply. What a task writes outside a tool call is
       // addressed to nobody — it is the model narrating its own working, in the
@@ -1237,7 +1253,6 @@ class TurnView {
 
   _chunk(slot, kind, text) {
     if (!text) return;
-    this.lastTool = null;
     const stick = atBottom();
     if (!this[slot]) this[slot] = say("", kind + " pending", this._label("thinking"));
     const body = messageBody(this[slot]);
@@ -1271,19 +1286,20 @@ class TurnView {
     args.textContent = " " + compactArgs(ev.input);
     div.append(name, args);
     append(div);
-    this.lastTool = div;
+    this.openTools.set(ev.id, div);
   }
 
   _toolResult(ev) {
     const out = document.createElement("div");
     out.className = "out" + (ev.is_error ? " bad" : "");
-    out.textContent = (ev.is_error ? "✗ " : "✓ ") + shortOutput(ev.output || "");
-    // One result per call. A result that arrives with no call in front of it —
-    // anything the runtime reports out of band — gets a block of its own
+    out.textContent = (ev.is_error ? "✗ " : "✓ ") + resultText(ev);
+    // One result per call, matched by id. A result with no call waiting for it
+    // — anything the runtime reports out of band — gets a block of its own
     // rather than being filed under whichever call happened to come before.
-    if (this.lastTool) {
-      this.lastTool.append(out);
-      this.lastTool = null;
+    const call = this.openTools.get(ev.id);
+    if (call) {
+      call.append(out);
+      this.openTools.delete(ev.id);
     } else {
       const div = document.createElement("div");
       div.className = "tool";
@@ -2463,7 +2479,7 @@ function transcriptOf(run, clean) {
     } else if (ev.type === "tool_result") {
       const mark = ev.is_error ? "  ✗ " : "  ✓ ";
       const at = pending[ev.id];
-      const text = mark + shortOutput(ev.output || "");
+      const text = mark + resultText(ev);
       if (at !== undefined) {
         lines[at] += "\n" + text;
         delete pending[ev.id];

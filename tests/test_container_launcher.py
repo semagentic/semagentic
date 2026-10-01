@@ -34,6 +34,8 @@ from support import RunningGateway, declare_workspace  # noqa: E402
 from dataclasses import replace  # noqa: E402
 
 from semagentic.config import AgentConfig  # noqa: E402
+from semagentic.logger import NO_LOG_FLAG  # noqa: E402
+import semagentic.supervisor.launcher as launcher_mod  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.launcher import (  # noqa: E402
@@ -119,6 +121,14 @@ def test_only_the_chosen_folder_is_mounted(session):
 
     mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
     assert mounts == [f"{workspace}:/workspace"]
+
+
+def test_the_runtime_logs_only_when_its_supervisor_keeps_the_entries(session, monkeypatch):
+    cfg, endpoint, _, _ = session
+    monkeypatch.setattr(launcher_mod, "discarding", lambda: True)
+    assert ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)[-1] == NO_LOG_FLAG
+    monkeypatch.setattr(launcher_mod, "discarding", lambda: False)
+    assert NO_LOG_FLAG not in ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
 
 
 def test_the_container_is_confined(session):

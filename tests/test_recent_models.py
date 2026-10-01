@@ -225,3 +225,26 @@ def test_a_client_drops_an_id_over_the_seam():
 
     assert sent[0]["result"] == {"models": ["qwen3.5"]}
     assert sent[1]["result"] == {"models": ["qwen3.5"]}
+
+
+def test_a_node_on_a_known_model_is_given_a_history_budget_to_match():
+    """Hosted providers do not report a context window, so the table sizes it.
+
+    A budget the node sets is kept, and a model the table does not know is left
+    unset for the runtime to size from what its provider reports.
+    """
+    from semagentic.graph.spec import NodeSpec
+    from semagentic.runtime.context_manager import history_chars_for
+    from semagentic.supervisor.session import Session
+
+    session = Session(FakeBackend(), gateway=FakeGateway())
+
+    def budget(config: dict):
+        return session._cfg_for(NodeSpec.from_dict("n", {"config": config}), {}).max_history_chars
+
+    assert budget({"model": "gpt-5.6-sol"}) == history_chars_for(1_050_000, 8192)
+    assert budget({"model": "gpt-5.6-sol", "max_history_chars": 50_000}) == 50_000
+    assert budget({"model": "vllm/some-local-model"}) is None
+
+    offered = {entry["model"]: entry["history_chars"] for entry in known_models()["models"]}
+    assert offered["gpt-5.6-sol"] == {"value": history_chars_for(1_050_000, 8192), "editable": True}

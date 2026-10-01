@@ -22,6 +22,7 @@ from typing import Iterable, List
 KNOWN_EGRESS_HOSTS = (
     "api.anthropic.com",
     "api.openai.com",
+    "api.parallel.ai",
     "api.tavily.com",
     "api.search.brave.com",
     "serpapi.com",

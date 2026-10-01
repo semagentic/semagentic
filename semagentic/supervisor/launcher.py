@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple
 
 from ..config import AgentConfig
 from ..constants import AGENT_RUNTIME_IMAGE, CONTAINER_CLI
+from ..logger import NO_LOG_FLAG, discarding
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
@@ -278,6 +279,8 @@ class ContainerLauncher(Launcher):
 
         argv.append(self.image)
         argv += ["python", "-m", "semagentic.runtime", "--stdio"]
+        if discarding():
+            argv.append(NO_LOG_FLAG)
         return argv
 
     def _require_image(self) -> None:

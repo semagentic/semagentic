@@ -8,7 +8,7 @@ import sys
 import threading
 from typing import Callable, Optional
 
-from ..logger import log_message
+from ..logger import NO_LOG_FLAG, discarding, log_message
 from ..relay.message import OutboundMessage
 from ..relay.protocol import encode_frame
 from ..relay.spec import ChannelSpec
@@ -26,7 +26,9 @@ class RelayProcess:
     """A relay worker running as a separate OS process."""
 
     def __init__(self, command: Optional[list[str]] = None, on_event: Optional[Callable[[dict], None]] = None):
-        self.command = command or [sys.executable, "-m", "semagentic.relay"]
+        self.command = command or [sys.executable, "-m", "semagentic.relay"] + (
+            [NO_LOG_FLAG] if discarding() else []
+        )
         self.on_event = on_event or (lambda _event: None)
         self._proc: Optional[subprocess.Popen] = None
         self._log_drain: Optional[LogDrain] = None

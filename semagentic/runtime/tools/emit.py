@@ -46,26 +46,28 @@ class EmitTool(Tool):
 
         def says(port) -> str:
             if port.name in outward:
-                return " — leaves this workflow, and goes to whoever asked it to run"
+                return " — to outside this workflow"
             if port.returns:
                 # What makes dispatching work different from answering. A node
                 # told only that a port goes somewhere has to treat every send
                 # as final; told that the answer comes back to it, it can hand
                 # work over and pick it up again.
                 return (
-                    " — goes to another task, whose answer comes back to you on "
+                    " — to another node, whose reply arrives later on "
                     + ", ".join("'" + name + "'" for name in port.returns)
                 )
-            return " — goes to another task"
+            return " — to another node"
 
-        ports = ", ".join(
+        ports = "; ".join(
             p.name + says(p) + (f" ({p.description})" if p.description else "")
             for p in self.spec.outputs
         )
         return (
-            "Produce one of this node's outputs. What you emit is delivered to whatever "
-            "the graph connects this port to; it is the only thing that leaves this node. "
-            f"Ports: {ports}. Emit more than once to produce several results on a port."
+            f"Send a message on one of this node's output ports. Ports: {ports}. Calling "
+            "Emit finishes your work on the messages you were given: what you emitted is "
+            "sent after this response, and you receive nothing more until new messages "
+            "arrive on your input ports. To send several messages, call Emit once for each, "
+            "all in the same response."
         )
 
     def input_schema(self) -> dict:
@@ -90,17 +92,23 @@ class EmitTool(Tool):
         }
 
     def ends_turn(self, input: dict) -> bool:
-        """An external message completes this turn; internal work does not."""
-        return input.get("port") in {port.name for port in self.spec.open_outputs()}
+        """A message on any port completes this turn.
+
+        What a node emits is delivered only when its turn ends, so a turn that
+        goes on after emitting holds the next task back while it asks the model
+        for more, and anything the model says then that is not another Emit is
+        never delivered. Every Emit in the same response is still made.
+        """
+        return True
 
     def call(self, input: dict) -> str:
         port = req_str(input, "port")
         if not self.spec.has_output(port):
             raise ToolError(
                 f"'{port}' is not one of this node's output ports "
-                f"({', '.join(self.spec.output_names()) or 'none'}). Emit is for "
-                "producing a message on a port; ending your turn is not something "
-                "you emit"
+                f"({', '.join(self.spec.output_names()) or 'none'}). Emit only sends a "
+                "message on one of those ports. To send nothing, respond without "
+                "calling a tool"
             )
 
         content = input.get("content")

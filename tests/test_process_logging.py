@@ -258,6 +258,38 @@ def test_none_produces_no_output_but_stops_nothing(monkeypatch, tmp_path, capsys
     assert [e["message"] for e in seen] == [{"id": 2}]
 
 
+def test_a_process_that_keeps_nothing_makes_nothing(monkeypatch, tmp_path):
+    """On ``none`` with no sink, no entry is built, so none is redacted either."""
+    logger = _reload_logger()
+    log_into(monkeypatch, str(tmp_path), output_type="none")
+    redacted = []
+    monkeypatch.setattr(logger, "_redact", lambda value: redacted.append(value) or value)
+
+    logger.log_message("cli", "super", {"id": 1}, "send")
+    logger.write_entry(
+        {"time": "2020-01-01T00:00:00.000000", "status": "send", "from": "gate", "to": "super", "message": {}}
+    )
+    logger.log_fatal("super", "boom")
+
+    assert logger.discarding()
+    assert redacted == []
+
+
+def test_a_child_told_to_keep_nothing_streams_nothing():
+    """The runtime streams entries to its parent unless the parent said not to."""
+    request = json.dumps({"rid": 1, "method": "status"}) + "\n"
+    root = str(Path(__file__).resolve().parent.parent)
+
+    def stderr_of(*flags: str) -> str:
+        return subprocess.run(
+            [sys.executable, "-m", "semagentic.runtime", "--stdio", *flags],
+            input=request, capture_output=True, text=True, cwd=root, timeout=60,
+        ).stderr
+
+    assert any(json.loads(line).get("to") == "agent" for line in stderr_of().splitlines())
+    assert stderr_of(logger_mod.NO_LOG_FLAG) == ""
+
+
 def test_a_coordination_frame_without_a_request_id_is_left_as_is(monkeypatch, tmp_path):
     logger = _reload_logger()
     log_path = tmp_path / "log.jsonl"

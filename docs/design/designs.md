@@ -267,7 +267,8 @@ unchanged.
 
 **The job queue is root's, for every channel, the browser included.**
 `ConversationSupervisors` keeps one record per job — a conversation from its
-first message to its end — with its transcript, status and times. Browser jobs
+first message to its end — with its transcript, status and times. A job is
+listed by the message that started it; later messages are turns within it. Browser jobs
 and channel jobs follow one path. Every change is sent as a `job` frame through
 `Dispatcher.send_job_event`, with a per-job `seq` the client uses to drop
 anything older than what it has, and a queue-wide `revision` it compares against
@@ -567,6 +568,19 @@ different curated model updates the response budget only when the current value
 still matches the previous model's curated default. It is here rather than in
 the page because it is knowledge about the providers the runtime routes to,
 and every client that connects should offer the same list.
+
+**The history budget follows the model unless someone sets it.**
+`max_history_chars` is unset by default, and unset means "size it from the
+model's context window" with `history_chars_for()` in `context_manager.py`.
+A hosted provider's `/models` does not report a context window, so
+`Session._cfg_for` fills an unset budget from `KNOWN_MODELS`, which the runtime
+image does not contain. A model the table does not know stays unset, and the
+runtime sizes it from what the provider reports (vLLM's `max_model_len`),
+falling back to `DEFAULT_HISTORY_CHARS`. A budget that is set is used as given:
+the runtime does not raise it from metadata, so a user can dial it down.
+`list_known_models` carries the table's figure as an editable `history_chars`
+descriptor, which the task editor shows. The page writes `max_history_chars`
+only when the author changes it, so a saved task keeps following its model.
 
 **Local models are curated nowhere, so what is offered is the engines.** What a
 machine serves is whatever was pulled or loaded on it, which is thousands of
@@ -1023,7 +1037,7 @@ implementation, which is how tests substitute an in-memory store and how an
 embedder could substitute its own.
 
 Secrets are stored under the service name `semagentic`, keyed by the names in
-`SECRET_NAMES` — `anthropic_api_key`, `openai_api_key`, `tavily_api_key`,
+`SECRET_NAMES` — `anthropic_api_key`, `openai_api_key`, `parallel_api_key`, `tavily_api_key`,
 `brave_search_api_key`, `serpapi_api_key`. `secret_name_from_env` and
 `env_name_from_secret` map between those and the environment-style names used in
 `.secrets.local`, which exists only as input to the import script.
@@ -1218,6 +1232,17 @@ Every tool declares its schema, whether it mutates (`requires_approval`), and
 whether it is safe to fan out (`parallelizable`). The registry dispatches by name;
 unknown names raise `ToolError`, which the loop turns into an `is_error` tool
 result the model can recover from.
+
+**Calls that are safe to overlap run together.** `Agent._call_groups` splits one
+response's calls into groups in the order asked: each run of consecutive calls
+to `parallelizable` tools that need no approval is one group, and every other
+call is a group of its own, so a call that changes something stays ordered
+against everything around it. A group's calls are all reported, then run on a
+thread pool, then their results are reported in the order asked; clients pair a
+result with its call by id. The runtime's `SocketGatewayLink` matches a reply to
+its request by being the next line on the connection, so one call at a time
+uses it; a call that finds it busy opens a connection of its own for as long as
+the call takes. The gateway serves each connection on its own thread.
 
 **A node's grants are `allowed_tools` and `disallowed_tools`**, applied by
 `defs()` in both the registry and the catalog. `names()` is derived from `defs()`
@@ -1579,16 +1604,17 @@ Task Test sessions are keyed by node name. Their status and transcript are
 retrieved by that name, so changing Test tabs cannot display one task's events
 as another task's test.
 
-The system prompt gives every node the same communication reminder: tools are
-used only for their documented work, never to compose or deliver a reply, and a
-completed message leaves only through `Emit`. This is guidance to the model,
-not a Test-mode rewrite or an automatic conversion of assistant text into an
-output.
-The node communication instructions tell an agent addressed by a user (also in
-Test) to call `Emit` on an external output port before ending its turn. Internal
-handoffs can wait without a status placeholder. The runtime does not retry,
-convert assistant text into an output, or guarantee the model follows the
-instruction: only a successful `Emit` call delivers a message. A successful
+The system prompt's node communication section (`_node_communication`) is the
+same mechanism for every node, stated from the node's side: messages on its
+input ports arrive as a new user message; Emit on an output port is the only way
+to send one; calling Emit finishes its work on what it was given, and it
+receives nothing more until new messages arrive. It lists the node's ports,
+says which lead outside the workflow, and tells a node with none that it only
+talks to other nodes. It says nothing about the node's role — whom to answer,
+when to hand off, what to tell whom. That is the author's prompt, which comes
+first. The runtime does not retry, convert assistant text into an output, or
+guarantee the model follows the section: only a successful `Emit` call
+delivers a message. A successful
 pass that produces nothing on any port gets a no-reply notice in the full
 transcript.
 
@@ -1623,23 +1649,27 @@ available for the next message. `completed` is reserved for a successful
 workflow that has no open input port.
 
 **A task receives stable rules once and new work per turn.** The system prompt
-states the delivery invariant: the Emit tool is the only way to communicate
-beyond the node, ordinary assistant text is not delivered, and missing
-information calls for a focused question rather than invention. It lists each
-input and output port, identifies external communication ports, and gives the
-exact Emit parameters: `port` and `content`. It also forbids probing invented
-port names and emitting waiting placeholders. The structured Emit definition is
-the authoritative port list. Each turn adds only newly arrived work. A single
+carries the node communication section above, once. The structured Emit
+definition is the authoritative port list. Each turn adds only newly arrived
+work. A single
 short message on an interactive node's external `input` port is passed through
 verbatim; internal, multiple, or shortened deliveries include only the metadata
 needed to distinguish them and a Read path when a preview is shortened.
 Topology and lifecycle rules are not repeated in user-role context.
 
-**An external Emit completes the turn.** Once a successful Emit call targets an
-external output port, the agent loop records its tool result and stops without
-asking the model for another completion. This prevents a response from being
-followed by duplicate messages or a waiting placeholder. Emits to internal
-ports remain ordinary tool calls, so a node can continue working in that turn.
+**An Emit completes the turn, on any port.** A *turn* is one firing of a node:
+the agent loop run once over the messages delivered to it, from the first model
+call to the last. The word is for developers only. Nothing the model reads uses
+it, because the model is never told what it means; the prompt and the Emit
+description describe the same mechanism in what the model observes, and
+`test_nothing_the_model_reads_says_turn` keeps it that way. Once a successful Emit call is
+made, the agent loop records the results of that response's tool calls and
+stops without asking the model for another completion. What a node emits is
+delivered only when its firing ends, so a completion after an Emit to another
+task holds that task back while producing nothing it can deliver: text is not
+sent, and any other message the node means to send belongs in the same
+response. The Emit tool's description and the node communication section tell
+the model this.
 
 **What the node emits is the answer.** A tool call is a step; the Emit is the
 reply. `Dispatcher` sends what the node put on a communication port after the
@@ -1960,11 +1990,31 @@ When `audit_mode: true`, one root-owned JSONL audit file per conversation, at
 `~/.semagentic/logs/<instance-id>_log.jsonl`. The `log_path` system setting is
 a directory relative to the install root unless it is absolute. The root routes
 its child-supervisor and gateway frames for an execution into that execution's
-audit file. With audit mode off (the default), no audit file is created:
-`ConversationSupervisors` gives its child no audit path, so transport and child
-entries are drained without writing, and tagged gateway entries for that
-conversation are discarded. Ending the conversation removes its execution
-root; with audit mode on, the root and audit log are retained.
+audit file. With audit mode off (the default), no audit file is created, and
+no process makes entries for that conversation. Building, redacting and
+encoding an entry costs the same whether or not it is kept, and a streamed
+reply produces one per chunk in two processes. Ending the conversation removes
+its execution root; with audit mode on, the root and audit log are retained.
+
+**How "make none" reaches each process.** The logger treats a process whose
+output is `none` and which has no sink as discarding (`logger.discarding()`):
+`log_message`, `log_fatal` and `write_entry` return before building anything.
+Root runs on `none`, so root is always discarding for its own entries. A child
+learns the same thing from `--no-log` on its command line, which its `__main__`
+guard reads through `child_output()`:
+
+* **Child supervisor.** `SupervisorProcess` passes `--no-log` when it has no
+  audit path.
+* **Runtime.** `ContainerLauncher._argv` passes `--no-log` when the supervisor
+  that starts it is discarding. The flag is part of the runtime image's
+  interface, so the image must be rebuilt with the code that passes it.
+* **Relay.** `RelayProcess` passes it when root is discarding. Relay entries
+  go to root's own log, which root does not write.
+* **Gateway.** One gateway serves every conversation, so there is no single
+  answer for it at launch. Root marks a control frame `"log": false` when its
+  conversation has no audit log (`conversation_log.audited()`), and a session
+  registered by such a frame keeps that mark. The worker makes no entry for a
+  frame or session marked this way. Its unmarked entries go to root as before.
 
 **How an entry finds its conversation.** Most entries route by identity.
 `SupervisorProcess` writes its own transport entries, and drains its child's
@@ -1999,9 +2049,10 @@ and two conversations running at once legitimately use the same one. An entry
 that arrives with no live conversation to place it goes to root's own log rather
 than being dropped.
 
-The root is the only process that appends audit files. The gateway and the runtime call
-`force_stream_output()` in their `__main__` guards and emit entries as JSON lines
-on stderr, which the supervisor drains; the client queues its entries and forwards
+The root is the only process that appends audit files. The gateway calls
+`force_stream_output()` in its `__main__` guard, and the runtime, child
+supervisor and relay call `child_output()`, which streams unless given
+`--no-log`. Streamed entries are JSON lines on stderr, which the parent drains; the client queues its entries and forwards
 them over the control channel at moments the supervisor is reading — forwarding
 during a streaming turn would fill the pipe while the supervisor blocked writing
 the next event to a client that had stopped reading, wedging both.

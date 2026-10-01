@@ -67,9 +67,8 @@ OLLAMA_BASE_URL = "http://localhost:11434"
 
 # -- logging -----------------------------------------------------------------
 
-# Whether the supervisor writes the log file at all. ``none`` does not stop
-# entries being made or carried; children still stream theirs to the supervisor.
-# It only stops anything being written down.
+# Whether the supervisor writes the log file at all. A process on ``none`` with
+# no sink makes no entries, and tells the children it starts to make none.
 # :func:`semagentic.logger.set_output_type` changes it for one process.
 LOG_OUTPUT_FILE = "file"
 LOG_OUTPUT_NONE = "none"

@@ -166,13 +166,41 @@ def force_stream_output() -> None:
     _FORCED_OUTPUT = _OUTPUT_STREAM
 
 
+# Passed on a child's command line by a parent that keeps none of its entries.
+NO_LOG_FLAG = "--no-log"
+
+
+def child_output(argv: list[str]) -> None:
+    """Choose a child's output from its command line.
+
+    A child streams its entries to its parent unless the parent passed
+    :data:`NO_LOG_FLAG`, in which case it makes none. The parent would drop
+    them unread, so building, redacting and encoding each one is wasted work.
+    Called from a ``__main__`` guard, like :func:`force_stream_output`.
+    """
+    if NO_LOG_FLAG in argv:
+        set_output_type(_OUTPUT_NONE)
+    else:
+        force_stream_output()
+
+
+def discarding() -> bool:
+    """Whether this process's entries go nowhere.
+
+    True when there is no sink and the output is ``none``. Every entry point
+    checks it first, so such a process makes no entries at all, and it passes
+    :data:`NO_LOG_FLAG` to the children it starts.
+    """
+    return _SINK is None and _output_type() == _OUTPUT_NONE
+
+
 def _output_type() -> str:
     """Where this process's entries go.
 
-    ``file`` writes ``logs/log.jsonl``; ``none`` writes nothing. ``none`` does
-    not stop entries being made or carried — children still stream to the
-    supervisor and the client still sends — it only stops the supervisor
-    producing anything the user can read.
+    ``file`` writes ``logs/log.jsonl``; ``none`` writes nothing. With no sink,
+    ``none`` also means no entries are made (:func:`discarding`). A sink still
+    receives them, so a client can send its entries to a supervisor that
+    writes none of its own.
     """
     if _FORCED_OUTPUT is not None:
         return _FORCED_OUTPUT
@@ -337,6 +365,8 @@ def log_message(
     status: str,
     tag: str = "",
 ) -> None:
+    if discarding():
+        return
     entry = message_entry(sender_process, receiver_process, message_body, status, tag)
     if entry is not None:
         _write_entry(entry)
@@ -378,6 +408,8 @@ def write_entry_to(path: Path, entry: dict) -> None:
 
 
 def _write_entry(entry: dict) -> None:
+    if discarding():
+        return
     try:
         # Inside the try, with everything else that could fail: redaction is
         # part of writing the entry, and a logger that threw while scrubbing a
