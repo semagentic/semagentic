@@ -307,6 +307,9 @@ function addTask() {
       // Empty until the model is one served here. See `syncBaseUrl`.
       baseUrl: "",
       maxTokens: DEFAULT_MAX_TOKENS,
+      // Characters of history kept before compaction. `null` follows the
+      // model: see `historyChars`.
+      historyChars: null,
       thinking: true,
       thinkingBudget: undefined,
       context: DEFAULT_CONTEXT,
@@ -607,6 +610,9 @@ function nodeSpec(task) {
   // left out rather than sent empty — unset is what leaves the provider on its
   // own default, and `""` would be an address the node claims to have.
   if (task.agent.baseUrl) config.base_url = task.agent.baseUrl;
+  // Only a budget the author chose. Left out, the supervisor sizes it from the
+  // model's context window, so the default keeps following the model.
+  if (task.agent.historyChars > 0) config.max_history_chars = task.agent.historyChars;
   // Thinking is one field, not two: `thinking_budget` unset leaves it to the
   // model's own default, `0` asks for none, and a positive number is a budget
   // to think within. Off has to be *said* as zero — saying nothing leaves the
@@ -684,6 +690,7 @@ function taskFromNode(node) {
       // opened in a tab that usually runs a different one.
       baseUrl: config.base_url || "",
       maxTokens: config.max_tokens || DEFAULT_MAX_TOKENS,
+      historyChars: config.max_history_chars > 0 ? config.max_history_chars : null,
       // Off is only ever an explicit zero. Absent means the model's own
       // default, which is thinking — so a node written before anyone thought
       // about this thinks, as it did then.
@@ -1190,6 +1197,18 @@ function modelCapabilityEditable(model, field) {
   return capability && typeof capability === "object" ? capability.editable === true : false;
 }
 
+/** The history budget a task runs with, in characters, or `null` if unknown.
+ *
+ * The task's own when its author set one; otherwise what the known models'
+ * table gives its model, which is also what the supervisor fills in. A model
+ * the table does not know is sized by the runtime from what its provider
+ * reports, so there is no number to show for it here.
+ */
+function historyChars(task) {
+  if (task.agent.historyChars > 0) return task.agent.historyChars;
+  return modelCapabilityValue(task.agent.model, "history_chars") || null;
+}
+
 function formatTokenLimit(value) {
   return Number.isInteger(value) && value > 0 ? value.toLocaleString() + " tokens" : "Unknown";
 }
@@ -1321,6 +1340,9 @@ function renderAgentTab(task) {
     '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "context_window") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "context_window") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " History budget (characters)</div>" +
+    '<input class="prop-input" id="historyCharsInput" type="number" min="4000" step="1000" ' +
+    'placeholder="automatic" value="' + esc(historyChars(task) ?? "") + '"></div>' +
     "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
@@ -1476,6 +1498,9 @@ function renderAgentTab(task) {
         // answer to where it is served, and must not take an address away.
         if (id !== task.agent.model) {
           const previousDefault = modelCapabilityValue(task.agent.model, "default_output_tokens") || DEFAULT_MAX_TOKENS;
+          // A budget chosen for one model's window is not an answer for
+          // another's, so a new model starts from its own.
+          task.agent.historyChars = null;
           task.agent.model = id;
           syncBaseUrl(task);
           const capabilities = modelCapabilities(id);
@@ -1500,6 +1525,17 @@ function renderAgentTab(task) {
       ? Math.min(asked, modelLimit || asked)
       : DEFAULT_MAX_TOKENS;
     maxTokens.value = task.agent.maxTokens;
+  };
+  const historyInput = document.getElementById("historyCharsInput");
+  historyInput.onchange = () => {
+    // Blank, or the model's own figure, follows the model. Anything else is the
+    // author's, held to the floor compaction works with.
+    const asked = parseInt(historyInput.value, 10);
+    const known = modelCapabilityValue(task.agent.model, "history_chars");
+    task.agent.historyChars = Number.isFinite(asked) && asked > 0 && asked !== known
+      ? Math.max(asked, 4000)
+      : null;
+    historyInput.value = historyChars(task) ?? "";
   };
   document.getElementById("thinkingSelect").onchange = (e) => {
     task.agent.thinking = e.target.value === "on";

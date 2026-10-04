@@ -91,7 +91,11 @@ class AgentConfig:
     max_iterations: int = 200
     context_management: str = CONTEXT_COMPACTION  # compaction|default
     max_history_messages: int = 80
-    max_history_chars: int = 120_000
+    # Characters of history kept before compaction. Unset means the budget is
+    # worked out from the model's context window: from the known models' table
+    # when the supervisor resolves the config, else from what the provider
+    # reports, else a fixed default. A number set here is used as given.
+    max_history_chars: Optional[int] = None
     context_overflow_retries: int = 2
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None

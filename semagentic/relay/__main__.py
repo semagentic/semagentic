@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from ..logger import force_stream_output, log_fatal, log_message
+from ..logger import child_output, log_fatal, log_message
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, TransportError
 from .message import OutboundMessage
 from .protocol import decode_frame, encode_frame
@@ -23,8 +23,18 @@ def _emit(frame: dict) -> None:
     sys.stdout.flush()
 
 
+def _emit_keychain(relay: Relay) -> None:
+    # Whether this process's copy of the keychain still waits for a
+    # passphrase. Root cannot read that itself without opening the store, and
+    # asks the browser for one only when the gateway or the relay says so.
+    _emit({"type": "keychain", "locked": relay.locked()})
+
+
 def main() -> int:
     relay = Relay(default_registry(), _emit, lambda line: print(line, file=sys.stderr, flush=True))
+    # The first frame, before any command is read. ``RelayProcess.start``
+    # waits for it, so root knows the lock state of a relay it just started.
+    _emit_keychain(relay)
     for raw in sys.stdin:
         if not raw.strip():
             continue
@@ -37,8 +47,10 @@ def main() -> int:
         kind = frame.get("type")
         try:
             if kind == "unlock":
-                relay.unlock(str(frame.get("passphrase") or ""))
-                _emit({"type": "unlocked"})
+                try:
+                    relay.unlock(str(frame.get("passphrase") or ""))
+                finally:
+                    _emit_keychain(relay)
             elif kind == "configure":
                 specs = [ChannelSpec.from_dict(item) for item in frame.get("channels") or []]
                 relay.configure(specs, cursors=frame.get("cursors") or {}, proxies=frame.get("proxy") or {})
@@ -59,7 +71,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    force_stream_output()
+    child_output(sys.argv[1:])
     try:
         raise SystemExit(main())
     except SystemExit:

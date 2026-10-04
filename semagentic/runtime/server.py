@@ -169,51 +169,65 @@ def build_system_prompt(
 
 
 def _node_communication(spec: NodeSpec) -> str:
-    """The stable port contract a node needs before its first turn."""
+    """How this node exchanges messages, as the node sees it: its ports and Emit.
+
+    Only the mechanism. What the node should say, to whom and when is its
+    role, and that is the author's prompt above this section. Every term used
+    here is one the node can observe: a message arriving as a user message, a
+    port it can name, a tool call it makes.
+    """
     open_inputs = {port.name for port in spec.open_inputs()}
     open_outputs = {port.name for port in spec.open_outputs()}
     lines = [
         "# Node communication",
         "",
-        "Use the Emit tool for every message that must leave this node; ordinary assistant text "
-        "is not delivered.",
-        "When a user addresses this node, whether from outside the workflow or in a Test "
-        "session, always call Emit on an external output port with a substantive reply "
-        "before ending the turn. If you need information, ask a focused question; if you "
-        "delegate work, tell the user what happens next.",
+        "This node is one of the nodes in a workflow. It exchanges messages only through "
+        "its ports, and each port either connects to another node or leads outside the "
+        "workflow.",
         "",
-        "Input ports receive messages:",
+        "Messages that arrive on your input ports are given to you as a new user message. "
+        "To send a message, call the Emit tool with one of your output ports as `port` and "
+        "the complete message as `content`. Text you write outside an Emit call is not sent "
+        "anywhere.",
+        "",
+        "Calling Emit finishes your work on the messages you were given. What you emitted "
+        "is sent after this response, and you receive nothing more until new messages "
+        "arrive on your input ports. So put every Emit you need into one response. If you "
+        "have nothing to send, respond without calling a tool.",
+        "",
     ]
-    for port in spec.inputs:
-        where = "from outside this workflow" if port.name in open_inputs else "from another node"
-        lines.append(f"- `{port.name}`: {where}")
+    if spec.inputs:
+        lines.append("Input ports:")
+        for port in spec.inputs:
+            where = "from outside this workflow" if port.name in open_inputs else "from another node"
+            lines.append(f"- `{port.name}`: {where}")
+    else:
+        lines.append("This node has no input ports.")
 
-    lines.extend(["", "Output ports are the only valid `port` values for the Emit tool:"])
+    lines.extend(["", "Output ports, the only valid values of `port`:"])
     for port in spec.outputs:
         if port.name in open_outputs:
-            where = "sends a message outside this workflow"
+            where = "to outside this workflow"
         elif port.returns:
-            where = "sends work to another node; a response returns on " + ", ".join(
+            where = "to another node, whose reply arrives later on " + ", ".join(
                 f"`{name}`" for name in port.returns
             )
         else:
-            where = "sends work to another node"
+            where = "to another node"
         lines.append(f"- `{port.name}`: {where}")
 
-    lines.extend(
-        [
-            "",
-            "Call the Emit tool with `port` and `content`; `content` is the complete message. "
-            "Use other tools only when their documented action is needed for the objective, "
-            "never to compose or deliver a reply. Never write a completed message as ordinary "
-            "assistant text: it is not delivered. Never invent or probe port names. Do not emit "
-            "a waiting or status placeholder when no external input needs a reply; "
-            "when waiting for an internal message, end the turn without another tool call.",
-            "When the objective is ambiguous or information needed to proceed is missing, ask "
-            "one focused question on an external output port when one is available. Do not invent "
-            "missing facts or silently change this node's role.",
-        ]
-    )
+    lines.append("")
+    if open_inputs or open_outputs:
+        outside = " and ".join(f"`{name}`" for name in [*sorted(open_inputs), *sorted(open_outputs)])
+        lines.append(
+            f"Only {outside} connect to outside this workflow; every other port connects to "
+            "another node."
+        )
+    else:
+        lines.append(
+            "This node has no ports to or from outside this workflow: everything it receives "
+            "comes from other nodes, and everything it sends goes to other nodes."
+        )
     return "\n".join(lines)
 
 

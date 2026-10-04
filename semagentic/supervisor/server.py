@@ -7,7 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
-from ..logger import force_stream_output, log_fatal, log_message
+from ..logger import child_output, log_fatal, log_message
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from ..system_settings import SystemSettings, set_system_settings
 from .backends import build_backend
@@ -107,7 +107,7 @@ class _RootProxy:
 
 
 if __name__ == "__main__":
-    force_stream_output()
+    child_output(sys.argv[1:])
     try:
         raise SystemExit(main())
     except SystemExit:

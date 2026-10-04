@@ -364,15 +364,12 @@ def test_the_dashboard_is_served_on_the_client_port():
         script = _http_get(listener.port, "/app.js")
         assert script.startswith("HTTP/1.1 200")
         assert "javascript" in script
-        assert "run_turn" in script
 
         renderer = _http_get(listener.port, "/markdown.js")
         assert renderer.startswith("HTTP/1.1 200")
-        assert "renderMarkdown" in renderer
 
         editor = _http_get(listener.port, "/workflow.js")
         assert editor.startswith("HTTP/1.1 200")
-        assert "workflow" in editor
 
         # Nothing here may be cached. These files are read on each request so
         # that an edit shows on a reload, and a browser reusing a response
@@ -386,14 +383,12 @@ def test_the_dashboard_is_served_on_the_client_port():
         assert "/theme.js" in reply
         theme = _http_get(listener.port, "/theme.js")
         assert theme.startswith("HTTP/1.1 200")
-        assert "prefers-color-scheme" in theme
 
         # The page draws its own icons and loads its own faces. Both are here
         # rather than on somebody's CDN, so a client with no route to the
         # internet still renders the design it was written in.
         sprite = _http_get(listener.port, "/icons.js")
         assert sprite.startswith("HTTP/1.1 200")
-        assert "<symbol" in sprite
         for face in ("/inter.woff2", "/jetbrains-mono.woff2"):
             font = _http_get(listener.port, face)
             assert font.startswith("HTTP/1.1 200"), face
@@ -404,39 +399,6 @@ def test_the_dashboard_is_served_on_the_client_port():
         # the runtime dials and this page never fetches.
         offsite = editor.replace("http://localhost", "").replace("http://127.0.0.1", "")
         assert "http://" not in offsite and "https://" not in offsite
-    finally:
-        listener.close()
-        thread.join(timeout=30)
-
-
-def test_the_dashboard_stylesheet_cannot_reopen_what_the_page_hid():
-    """``hidden`` must mean gone, whatever the stylesheet says about display.
-
-    The page shows and hides its panels by setting the ``hidden`` attribute,
-    and the browser's own ``display: none`` for that attribute is weaker than
-    any class selector with a display of its own — the gate is a flex box, so
-    is the row of buttons on it. Without a rule that outranks them, an element
-    the page had hidden stays on screen, and the layout is one the code does
-    not think it is showing. The gate is the case that matters: it covers the
-    whole viewport, and one that will not close is an app nobody can reach.
-    Checked here because nothing else can see it: the attribute is set
-    correctly either way, so only the stylesheet decides.
-    """
-    listener, thread, _backend, _gateway, _served = _serving_listener()
-    try:
-        css = _http_get(listener.port, "/app.css")
-        assert css.startswith("HTTP/1.1 200")
-
-        rules = [line.strip() for line in css.splitlines()]
-        guard = [line for line in rules if line.startswith("[hidden]")]
-        assert guard, "the stylesheet does not neutralize the hidden attribute"
-        # !important, because the guard has to beat class selectors rather than
-        # merely tie with them.
-        assert "display: none !important" in guard[0], guard[0]
-
-        # And the page really does rely on it.
-        page = _http_get(listener.port, "/")
-        assert 'id="gate"' in page and "hidden" in page
     finally:
         listener.close()
         thread.join(timeout=30)

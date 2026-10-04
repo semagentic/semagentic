@@ -26,7 +26,7 @@ import sys
 from typing import IO, Optional
 
 from ..config import AgentConfig
-from ..logger import force_stream_output, log_fatal, log_message
+from ..logger import NO_LOG_FLAG, child_output, log_fatal, log_message
 from .errors import EXIT_FATAL, EXIT_OK, EigenError
 from .server import RuntimeServer
 from .socket_gateway_link import GatewayEndpoint
@@ -132,6 +132,7 @@ class _Session:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="semagentic-runtime")
     parser.add_argument("--stdio", action="store_true", help="serve the runtime over stdio")
+    parser.add_argument(NO_LOG_FLAG, action="store_true", help="make no log entries")
     args = parser.parse_args(argv)
 
     if not args.stdio:
@@ -205,5 +206,5 @@ def main(argv=None) -> int:
 if __name__ == "__main__":
     # Here rather than in ``main``, so a test driving ``main`` in-process keeps
     # its own output mode instead of inheriting a child's.
-    force_stream_output()
+    child_output(sys.argv[1:])
     sys.exit(main())

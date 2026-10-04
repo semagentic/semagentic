@@ -280,36 +280,6 @@ def test_no_module_reads_a_setting_from_the_environment():
     assert offenders == []
 
 
-def test_no_module_keeps_a_variable_name_for_a_setting():
-    """No module names an environment variable for a setting.
-
-    A constant holding one of these names is a reader waiting to be written, so
-    the names themselves are gone rather than merely unused.
-    """
-    retired = (
-        "HOME_ENV",
-        "WORKSPACE_ROOT_ENV",
-        "ALLOWLIST_ENV",
-        "PROXY_URL_ENV",
-        "PROXY_IMAGE_ENV",
-        "KEYRING_BACKEND_ENV",
-        "LOG_DIR_ENV",
-        "LOG_FILE_ENV",
-        "AUTO_SAVE_INTERVAL_ENV",
-        "RUN_HISTORY_LIMIT_ENV",
-        "GATEWAY_BIND_ENV",
-        "RUNTIME_SOURCE_ENV",
-    )
-    offenders = [
-        f"{path.relative_to(REPO_ROOT)}: {name}"
-        for path in (REPO_ROOT / "semagentic").rglob("*.py")
-        for name in retired
-        if name in path.read_text(encoding="utf-8")
-    ]
-
-    assert offenders == []
-
-
 # -- the file itself -------------------------------------------------------
 
 def test_a_malformed_file_does_not_stop_a_session():

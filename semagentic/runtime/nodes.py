@@ -45,7 +45,8 @@ from .workspace_path import WorkspacePath
 
 # How much of one input to put in front of an agent before it has read the file
 # itself. Enough to know what arrived and decide what to do with it; the whole of
-# it is in the workspace, which is what Read is for.
+# it is in the workspace, which is what Read is for. A node without Read is given
+# every input whole instead, since it has no way to open the file.
 _PREVIEW = 2000
 
 
@@ -135,23 +136,24 @@ class AgentNode(Node):
         outward_in = {p.name for p in self.spec.open_inputs()}
         waiting = self.inputs()
         received = [(port, envelope) for port, envelopes in waiting.items() for envelope in envelopes]
+        can_read = "Read" in self.tool_names()
         if len(received) == 1:
             port, envelope = received[0]
             text = self.mailbox.text_of(envelope, port)
-            if port in outward_in and len(text) <= _PREVIEW:
+            if port in outward_in and (len(text) <= _PREVIEW or not can_read):
                 return text
 
         lines = ["# Inputs"]
         for port, envelope in received:
             text = self.mailbox.text_of(envelope, port)
-            preview = text[:_PREVIEW]
+            cut = can_read and len(text) > _PREVIEW
             lines.extend(
                 [
                     f"\n## {port} — from {envelope.node}:{envelope.port}",
-                    preview,
+                    text[:_PREVIEW] if cut else text,
                 ]
             )
-            if len(text) > _PREVIEW:
+            if cut:
                 lines.append(
                     f"\nThe complete message is available through the Read tool at "
                     f"inbox/{port}/{envelope.basename()}.json."

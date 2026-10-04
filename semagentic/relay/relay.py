@@ -69,6 +69,9 @@ class Relay:
         self._plugins: dict[str, ChannelPlugin] = {}
         self._stopping: dict[str, threading.Event] = {}
 
+    def locked(self) -> bool:
+        return secret_store_needs_passphrase()
+
     def unlock(self, passphrase: str) -> None:
         unlock_secret_store(passphrase)
 

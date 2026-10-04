@@ -38,7 +38,7 @@ from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
-from .models import remember_model
+from .models import known_history_chars, remember_model
 from .proxy_process import apply_workflow_allowlist
 from .runner import GraphRunner, mint_session_id, mint_session_token
 from .workspace import (
@@ -328,6 +328,13 @@ class Session:
                 setattr(cfg, key, value)
         cfg.apply_overrides(spec.config)
         cfg.apply_overrides(self._overrides)
+        # Unset is filled from the known models' table here, where the table is.
+        # The runtime cannot see it, and a hosted provider does not report its
+        # context window, so without this the runtime would fall back to its
+        # fixed default. A model not in the table stays unset for the runtime to
+        # size from what the provider reports.
+        if cfg.max_history_chars is None:
+            cfg.max_history_chars = known_history_chars(cfg.model, cfg.max_tokens)
         return cfg
 
     def _start_session(

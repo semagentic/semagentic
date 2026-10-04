@@ -55,6 +55,7 @@ SERVICE_NAME = "semagentic"
 SECRET_NAMES = {
     "ANTHROPIC_API_KEY": "anthropic_api_key",
     "OPENAI_API_KEY": "openai_api_key",
+    "PARALLEL_API_KEY": "parallel_api_key",
     "TAVILY_API_KEY": "tavily_api_key",
     "BRAVE_SEARCH_API_KEY": "brave_search_api_key",
     "SERPAPI_API_KEY": "serpapi_api_key",

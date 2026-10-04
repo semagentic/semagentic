@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic import conversation_log  # noqa: E402
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
+from semagentic.logger import NO_LOG_FLAG  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.graph.workflow_config import write_workflow  # noqa: E402
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
@@ -283,6 +284,24 @@ def test_a_channel_conversation_that_resumes_after_the_cutoff_is_a_new_job(monke
     root.close()
 
 
+def test_a_job_is_listed_by_the_message_that_started_it():
+    """A later message is a turn within the job, not a new subject for it."""
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+    root.submit(_message("one", "what do you think about Drew Lock?"), "operator:input")
+    _pass_complete(FakeProcess.instances[0])
+    root.submit(_message("one", "I think so too."), "operator:input")
+
+    (job,) = root.jobs()
+    assert job["prompt"] == "what do you think about Drew Lock?"
+    assert [e["text"] for e in job["events"] if e["type"] == "workflow_prompt"] == [
+        "what do you think about Drew Lock?", "I think so too.",
+    ]
+    root.close()
+
+
 def test_the_cutoff_is_the_idle_timeout_of_the_workflow_the_job_runs(monkeypatch):
     root = _idle_root(monkeypatch, minutes=3)
     root.submit(_message("one"), "operator:input")
@@ -509,6 +528,34 @@ def test_gateway_entries_for_unaudited_conversations_are_not_written(monkeypatch
 
     assert fallback == []
     assert list(tmp_path.iterdir()) == []
+
+
+def test_only_a_conversation_without_an_audit_log_is_unaudited(tmp_path):
+    conversation_log.register("kept", tmp_path / "kept_log.jsonl")
+    conversation_log.register("dropped", None)
+    try:
+        assert conversation_log.audited("kept")
+        assert not conversation_log.audited("dropped")
+        # Root's own work, and a conversation already ended.
+        assert conversation_log.audited("")
+        assert conversation_log.audited("gone")
+    finally:
+        conversation_log.forget("kept")
+        conversation_log.forget("dropped")
+
+
+def test_a_child_supervisor_without_an_audit_log_is_told_to_log_nothing(tmp_path):
+    def command(audit_log_path):
+        return SupervisorProcess(
+            str(tmp_path / "run"),
+            audit_log_path=audit_log_path,
+            log_path="logs",
+            service=lambda _method, _params: {},
+            on_event=lambda _frame: None,
+        ).command
+
+    assert command(None)[-1] == NO_LOG_FLAG
+    assert NO_LOG_FLAG not in command(str(tmp_path / "run_log.jsonl"))
 
 
 def test_child_supervisor_writes_audit_entries_only_when_enabled(tmp_path):

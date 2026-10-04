@@ -28,8 +28,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
+from ..runtime.context_manager import history_chars_for
 from ..runtime.providers import LOCAL_ENGINES
 from .memory import system_dir
 
@@ -56,6 +57,14 @@ KNOWN_MODELS = (
 LIMIT = 20
 
 
+def known_history_chars(model: str, response_tokens: int) -> Optional[int]:
+    """The history budget for a model this build knows, or ``None`` for any other."""
+    for _provider, known, context_window, _max_out, _default_out in KNOWN_MODELS:
+        if known == model:
+            return history_chars_for(context_window, response_tokens)
+    return None
+
+
 def models_path() -> Path:
     return system_dir() / MODELS_FILE
 
@@ -78,6 +87,13 @@ def known_models() -> dict:
                 "context_window": {"value": context_window, "editable": False},
                 "max_output_tokens": {"value": max_output_tokens, "editable": False},
                 "default_output_tokens": {"value": default_output_tokens, "editable": True},
+                # Characters of history kept before compaction, worked out from
+                # the context window. What a task is set to when this model is
+                # picked, and the user's to change.
+                "history_chars": {
+                    "value": history_chars_for(context_window, default_output_tokens),
+                    "editable": True,
+                },
             }
             for provider, model, context_window, max_output_tokens, default_output_tokens in KNOWN_MODELS
         ],

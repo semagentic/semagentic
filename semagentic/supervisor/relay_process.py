@@ -8,9 +8,9 @@ import sys
 import threading
 from typing import Callable, Optional
 
-from ..logger import log_message
+from ..logger import NO_LOG_FLAG, discarding, log_message
 from ..relay.message import OutboundMessage
-from ..relay.protocol import encode_frame
+from ..relay.protocol import decode_frame, encode_frame
 from ..relay.spec import ChannelSpec
 from ..runtime.errors import EigenError
 from .log_drain import LogDrain
@@ -26,9 +26,15 @@ class RelayProcess:
     """A relay worker running as a separate OS process."""
 
     def __init__(self, command: Optional[list[str]] = None, on_event: Optional[Callable[[dict], None]] = None):
-        self.command = command or [sys.executable, "-m", "semagentic.relay"]
+        self.command = command or [sys.executable, "-m", "semagentic.relay"] + (
+            [NO_LOG_FLAG] if discarding() else []
+        )
         self.on_event = on_event or (lambda _event: None)
         self._proc: Optional[subprocess.Popen] = None
+        # What the running relay last said about its copy of the keychain. Set
+        # from the first frame of every process this starts, because a new
+        # process has none of the previous one's unlock.
+        self._locked = False
         self._log_drain: Optional[LogDrain] = None
         self._event_drain: Optional[RelayEvents] = None
         self._queue: "queue.Queue[dict | object]" = queue.Queue(maxsize=QUEUE_LIMIT)
@@ -51,13 +57,55 @@ class RelayProcess:
             raise EigenError(f"failed to start relay worker: {e}")
         self._log_drain = LogDrain(self._proc.stderr, name=_RELAY)
         self._log_drain.start()
-        self._event_drain = RelayEvents(self._proc.stdout, self.on_event)
+        self._locked = self._read_keychain_frame()
+        self._event_drain = RelayEvents(self._proc.stdout, self._on_event)
         self._event_drain.start()
         self._writer = threading.Thread(target=self._write_loop, name="relay-writer", daemon=True)
         self._writer.start()
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    def locked(self) -> bool:
+        """Whether the running relay's keychain still waits for a passphrase."""
+        return self.is_running() and self._locked
+
+    def _read_keychain_frame(self) -> bool:
+        """Read the relay's first frame, which reports its keychain state.
+
+        Read here rather than by the event drain, so a caller that asks
+        :meth:`locked` straight after :meth:`start` gets the relay's answer
+        and not the one left from the previous process.
+        """
+        proc = self._proc
+        raw = proc.stdout.readline() if proc is not None and proc.stdout is not None else ""
+        try:
+            frame = decode_frame(raw) if raw.strip() else {}
+        except EigenError:
+            frame = {}
+        if frame.get("type") != "keychain":
+            # Not ``close``: no writer is running yet to drain the ``stop``
+            # it queues, and the next relay would read it as its first command.
+            self._proc = None
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if self._log_drain is not None:
+                drain, self._log_drain = self._log_drain, None
+                drain.join()
+            detail = frame.get("error") or "it exited before reporting its keychain"
+            raise EigenError(f"failed to start relay worker: {detail}")
+        log_message(_RELAY, _SUPERVISOR, frame, "receive")
+        return bool(frame.get("locked"))
+
+    def _on_event(self, event: dict) -> None:
+        if event.get("type") == "keychain":
+            self._locked = bool(event.get("locked"))
+            return
+        self.on_event(event)
 
     def configure(self, specs: list[ChannelSpec], *, cursors: dict[str, str], proxies: dict[str, str]) -> bool:
         return self._enqueue({
@@ -71,7 +119,14 @@ class RelayProcess:
         return self._enqueue(message.to_wire())
 
     def unlock(self, passphrase: str) -> bool:
-        return self._enqueue({"type": "unlock", "passphrase": passphrase})
+        # Counted as unlocked once queued, so the next ``locked`` does not
+        # race the relay's reply. The gateway has already opened the same
+        # file with this passphrase; a relay that still fails says so in its
+        # next ``keychain`` frame.
+        queued = self._enqueue({"type": "unlock", "passphrase": passphrase})
+        if queued:
+            self._locked = False
+        return queued
 
     def close(self) -> None:
         proc = self._proc

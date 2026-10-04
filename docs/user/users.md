@@ -130,16 +130,17 @@ service:
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
 | `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` models |
-| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
+| `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
+| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 
-WebSearch needs at least one of the three search keys. With none stored, every
+WebSearch needs at least one of the four search keys. With none stored, every
 search fails with:
 
 ```text
-no web search key is configured; set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY to use WebSearch
+no web search key is configured; set PARALLEL_API_KEY, BRAVE_SEARCH_API_KEY, TAVILY_API_KEY, SERPAPI_API_KEY to use WebSearch
 ```
 
 ## Where secrets are stored
@@ -181,9 +182,10 @@ workflow that reaches no credentialed model, no keyed search fallback and no
 message channel needs none.
 
 You get three attempts. The client does the asking because it is the only part
-of the system with a user in front of it — the gateway, which is the process
-that actually reads the keychain, has no terminal and no page. It forwards the
-answer and keeps no copy.
+of the system with a user in front of it. The two processes that actually read
+the keychain have no terminal and no page: the gateway, for model and tool keys,
+and the relay, for channel tokens such as the Telegram bot token. The answer is
+forwarded to both, and nothing keeps a copy.
 
 With nothing able to ask — a supervisor under a service manager, with no client
 attached — the prompt is skipped rather than failing the run, because a session
@@ -549,6 +551,11 @@ Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
 
+`WebFetch` returns an HTML page as its readable text: the title, headings,
+paragraphs, list items and table rows, without scripts, styles, markup or link
+addresses. Other content types are returned as they arrive. The `max_bytes`
+limit applies to the text.
+
 `allowed_tools` and `disallowed_tools` in a node's config narrow that list for
 one node, and narrowing it matters: a node handed tools its job has no use for
 can wander into them. A node that only talks to other nodes wants
@@ -576,17 +583,18 @@ The editor does not put `Emit` in the tool picker, because answering is not one
 of the choices an author makes — but it does write `Emit` into the list it
 saves, so the file still says exactly what the node may call.
 
-`WebSearch` takes `engine=auto` by default and tries Tavily, then Brave, then
-SerpAPI, skipping any whose key is not in the keychain. A node can instead name
-one engine with `engine=tavily`, `brave` or `serpapi`; that engine is the only
-one tried, and a missing key for it is an error. The result names the engine
-that answered:
+`WebSearch` takes `engine=auto` by default and tries Parallel, then Brave, then
+Tavily, then SerpAPI, skipping any whose key is not in the keychain. A node can
+instead name one engine with `engine=parallel`, `brave`, `tavily` or `serpapi`;
+that engine is the only one tried, and a missing key for it is an error. The
+result names the engine that answered. Parallel results put the page's publish
+date, when it has one, in front of the snippet:
 
 ```text
-Source: Tavily (web search)
+Source: Parallel (web search)
 
 1. Title (https://example.com)
-  Snippet text...
+  [2026-09-28] Snippet text...
 
 2. Another Title (https://example.org)
   Snippet text...
@@ -673,16 +681,20 @@ connection without it is refused.
 
 **The first thing the page does is connect**, and the editor behind it is
 covered until that has worked. If this host's keychain is locked, the cover is
-where the passphrase is asked for: the gateway is the process that opens the
-store, and it has no terminal to ask on. It is forwarded and kept nowhere, and
+where the passphrase is asked for: the gateway and the relay are the processes
+that open the store, and neither has a terminal to ask on. It is forwarded to
+both and kept nowhere, and
 a mistyped one is asked again — three tries, on the connection already open, so
 a locked keychain never costs you the session. A supervisor that has stopped,
 or a page with no token, says so in the same place.
 
-**Once per server, not once per session.** The gateway holds the unlocked store
-and is started with the server rather than with each client, so a second session
-against a running supervisor is not asked again. Restarting the supervisor locks
-it again, because that is a new gateway with a store it has not opened.
+**Once per server, not once per session.** The gateway and the relay hold the
+unlocked store and are started with the server rather than with each client, so
+a second session against a running supervisor is not asked again, and neither is
+**Run workflow**. Restarting the supervisor locks it again, because that is a
+new gateway and a new relay with a store neither has opened. If the relay alone
+stopped and was restarted, the next page to connect, or the next **Run
+workflow**, asks once more.
 
 Workflow conversations write audit logs only when `audit_mode: true`. The setting
 defaults to false, so no conversation audit file is created otherwise.
@@ -848,9 +860,10 @@ already set to Telegram keeps that selection visible if the token is removed.
 The workflow saves only `input: telegram`.
 The install creates Telegram's channel configuration on the first invite or
 when a Telegram-bound workflow starts; opening the Channels page does not
-create it. On Linux, starting a Telegram workflow prompts for the encrypted
-keychain passphrase again so the separate relay process can unlock its own
-keychain. Prompt workflows do not start or unlock the relay. The channel connects only while that workflow runs. A missing or
+create it. The passphrase you gave when the page connected also unlocked the
+relay, so starting a Telegram workflow does not ask for it again. The relay runs
+for as long as the server does, but the channel connects only while a
+Telegram-bound workflow runs; a Prompt workflow gives the relay no channel. A missing or
 invalid token prevents the relay from connecting; the channel status reports
 relay activity, not a separate operator-controlled enable switch. "Plugin
 running" means the transport started, not that Telegram has verified the bot
@@ -1189,7 +1202,7 @@ API keys are never read from these files.
 | `max_iterations` | `200` | Tool-call rounds in a single turn before the loop stops. |
 | `context_management` | `compaction` | `compaction` summarises old history when it grows too large and retries a context overflow; `default` sends the history as it stands. The former spellings `auto` and `off` are still read as these two. |
 | `max_history_messages` | `80` | Messages kept before compaction. |
-| `max_history_chars` | `120000` | Characters kept before compaction. |
+| `max_history_chars` | unset | Characters of history kept before compaction. Unset sizes it from the model's context window: from the known models' table for a hosted model, from what the server reports for a local one, and `120000` when neither knows. A number set here is used as given. The task editor shows it under **More options** as **History budget**. |
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
@@ -1201,7 +1214,6 @@ Example `~/.semagentic/defaults.json`:
 {
   "context_management": "compaction",
   "max_history_messages": 80,
-  "max_history_chars": 120000,
   "context_overflow_retries": 2
 }
 ```

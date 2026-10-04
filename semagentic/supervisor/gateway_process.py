@@ -23,7 +23,7 @@ from typing import Callable, List, Optional, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
 
-from ..conversation_log import current_tag
+from ..conversation_log import audited, current_tag
 from ..logger import log_message, message_entry, write_entry
 from ..runtime.errors import FatalError, GatewayClientError
 from .log_drain import LogDrain
@@ -340,6 +340,10 @@ class GatewayProcess:
         tag = current_tag()
         if tag:
             frame["log_tag"] = tag
+            # Nothing keeps this conversation's entries, so the worker makes
+            # none, for this frame or for a session it registers.
+            if not audited(tag):
+                frame["log"] = False
 
         # Held across both halves, not just the write: the reply is identified
         # by arriving next, so a second thread reading between them would take

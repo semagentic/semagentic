@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ..conversation_log import forget, register, serving
-from ..logger import message_entry, write_entry_to
+from ..logger import NO_LOG_FLAG, message_entry, write_entry_to
 from ..runtime.errors import EigenError
 from ..supervisor.log_drain import LogDrain
 
@@ -32,7 +32,11 @@ class SupervisorProcess:
         self.log_path = log_path
         self.service = service
         self.on_event = on_event
-        self.command = command or [sys.executable, "-m", "semagentic.supervisor.server"]
+        # Without an audit log nothing keeps this conversation's entries, so
+        # the child is told to make none.
+        self.command = command or [sys.executable, "-m", "semagentic.supervisor.server"] + (
+            [] if self.audit_log_path is not None else [NO_LOG_FLAG]
+        )
         self._proc: Optional[subprocess.Popen] = None
         self._queue: "queue.Queue[dict | object]" = queue.Queue(maxsize=128)
         self._writer: Optional[threading.Thread] = None

@@ -180,10 +180,12 @@ def test_the_stream_is_asked_for_by_its_own_method(gateway):
 
 
 def test_two_callers_do_not_interleave_on_one_link(gateway):
-    """A stream holds the link for the whole of its iteration.
+    """A call made while a stream holds the link does not read the stream's frames.
 
-    Without that, a second thread's request would be written into the middle of
-    the first's stream and each would read the other's frames.
+    A stream holds its connection for the whole of its iteration, so a second
+    thread's request written into it would have each reading the other's
+    frames. The second call opens a connection of its own instead, and is
+    answered while the stream is still open.
     """
     link = gateway.link()
     seen: list = []
@@ -195,12 +197,9 @@ def test_two_callers_do_not_interleave_on_one_link(gateway):
     assert next(stream) == "data: one\n"
     other = threading.Thread(target=read_describe)
     other.start()
-    other.join(timeout=0.3)
-    # Still blocked: the stream has not finished, so the link is not free.
-    assert seen == []
-    list(stream)
     other.join(timeout=5)
     assert seen == [[{"name": "WebSearch"}]]
+    assert list(stream) == ["data: two\n", "data: three\n"]
 
 
 # -- a provider that goes silent ----------------------------------------------
@@ -293,3 +292,54 @@ def test_a_silent_upstream_on_the_buffered_path_is_an_ordinary_error(monkeypatch
     worker = _silent_gateway(monkeypatch)
     with pytest.raises(ProviderError, match="no response from"):
         worker._handle_http_request({})
+
+
+def test_calls_made_at_once_each_get_a_connection():
+    """A call that finds the link busy opens its own connection instead of waiting.
+
+    The server answers each request after a delay and serves each connection
+    on its own thread, as the gateway does. Three calls made at once finish in
+    about one delay, and each gets its own answer.
+    """
+    server = socket.create_server(("127.0.0.1", 0))
+    accepted = []
+
+    def serve(conn):
+        stream = conn.makefile("rw", encoding="utf-8")
+        for line in stream:
+            request = json.loads(line)
+            time.sleep(0.3)
+            stream.write(json.dumps({"rid": request["rid"], "ok": True, "content": request["input"]["n"]}) + "\n")
+            stream.flush()
+
+    def accept():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            accepted.append(conn)
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    link = SocketGatewayLink("127.0.0.1", server.getsockname()[1], "session", "token")
+    answers = {}
+
+    def call(n):
+        answers[n] = link.invoke(1, "Search", {"n": str(n)}).to_text()
+
+    try:
+        started = time.monotonic()
+        threads = [threading.Thread(target=call, args=(n,)) for n in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        elapsed = time.monotonic() - started
+    finally:
+        link.close()
+        server.close()
+
+    assert answers == {0: "0", 1: "1", 2: "2"}
+    assert len(accepted) == 3
+    assert elapsed < 0.8

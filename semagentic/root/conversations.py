@@ -118,7 +118,10 @@ class ConversationSupervisors:
             if job is None:
                 return
             if event.get("type") == "workflow_prompt":
-                job["prompt"] = str(event.get("text") or "")
+                # The message that started the job is what it is listed as.
+                # Later messages are turns within it, not a new subject.
+                if not job["prompt"]:
+                    job["prompt"] = str(event.get("text") or "")
                 job["sender_label"] = message.sender_label
                 job["status"] = "running"
             elif event.get("type") == "pass_complete":

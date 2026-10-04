@@ -181,6 +181,24 @@ def test_a_keychain_passphrase_never_reaches_the_log(monkeypatch, tmp_path):
     assert gateway_hop["message"]["method"] == "unlock"
 
 
+def test_the_fatal_entry_writes_its_null_rather_than_omitting_it(monkeypatch, tmp_path):
+    """A fatal entry belongs to no turn, and its null ``rid`` says so.
+
+    A missing key leaves a reader to guess whether the entry belongs to no turn
+    or nobody set its turn, and the two mean opposite things about whether
+    something went wrong.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "log.jsonl"
+    log_into(monkeypatch, str(tmp_path))
+
+    logger.log_fatal("gate", "keychain access failed: MAC check failed")
+
+    message = json.loads(log_path.read_text(encoding="utf-8").strip())["message"]
+    assert "rid" in message, "the fatal entry omitted its rid instead of nulling it"
+    assert message["rid"] is None
+
+
 def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
     # The caller is logging a live frame on its way to another process. A
     # scrub that mutated it in place would send "<redacted>" over the wire.
@@ -256,6 +274,38 @@ def test_none_produces_no_output_but_stops_nothing(monkeypatch, tmp_path, capsys
     logger.log_message("cli", "super", {"id": 2}, "send")
     logger.set_sink(None)
     assert [e["message"] for e in seen] == [{"id": 2}]
+
+
+def test_a_process_that_keeps_nothing_makes_nothing(monkeypatch, tmp_path):
+    """On ``none`` with no sink, no entry is built, so none is redacted either."""
+    logger = _reload_logger()
+    log_into(monkeypatch, str(tmp_path), output_type="none")
+    redacted = []
+    monkeypatch.setattr(logger, "_redact", lambda value: redacted.append(value) or value)
+
+    logger.log_message("cli", "super", {"id": 1}, "send")
+    logger.write_entry(
+        {"time": "2020-01-01T00:00:00.000000", "status": "send", "from": "gate", "to": "super", "message": {}}
+    )
+    logger.log_fatal("super", "boom")
+
+    assert logger.discarding()
+    assert redacted == []
+
+
+def test_a_child_told_to_keep_nothing_streams_nothing():
+    """The runtime streams entries to its parent unless the parent said not to."""
+    request = json.dumps({"rid": 1, "method": "status"}) + "\n"
+    root = str(Path(__file__).resolve().parent.parent)
+
+    def stderr_of(*flags: str) -> str:
+        return subprocess.run(
+            [sys.executable, "-m", "semagentic.runtime", "--stdio", *flags],
+            input=request, capture_output=True, text=True, cwd=root, timeout=60,
+        ).stderr
+
+    assert any(json.loads(line).get("to") == "agent" for line in stderr_of().splitlines())
+    assert stderr_of(logger_mod.NO_LOG_FLAG) == ""
 
 
 def test_a_coordination_frame_without_a_request_id_is_left_as_is(monkeypatch, tmp_path):

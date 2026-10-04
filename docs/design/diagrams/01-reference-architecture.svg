@@ -1,77 +1,106 @@
-<svg viewBox="0 0 720 600" width="720" height="600" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
-<rect x="0" y="0" width="720" height="600" fill="#ffffff"/>
-<g fill="none" stroke="#c9c5bd" stroke-width="1">
-<rect x="16" y="16" width="688" height="84" rx="8"/>
-<rect x="36" y="46" width="210" height="42" rx="6"/>
-<rect x="262" y="46" width="210" height="42" rx="6"/>
-<rect x="16" y="130" width="688" height="104" rx="8"/>
-<rect x="36" y="160" width="158" height="58" rx="6"/>
-<rect x="204" y="160" width="158" height="58" rx="6"/>
-<rect x="372" y="160" width="158" height="58" rx="6"/>
-<rect x="540" y="160" width="158" height="58" rx="6"/>
-<rect x="16" y="264" width="688" height="200" rx="8"/>
-<rect x="400" y="296" width="250" height="64" rx="6"/>
-<rect x="400" y="384" width="250" height="64" rx="6"/>
-<rect x="16" y="500" width="688" height="50" rx="8"/>
+<svg viewBox="0 0 720 530" width="720" height="530" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="720" height="530" fill="#ffffff"/>
+
+<!-- processes -->
+<g fill="#ffffff" stroke="#9a958c">
+<rect x="24" y="30" width="176" height="52" rx="6"/>
+<rect x="24" y="122" width="376" height="52" rx="6"/>
+<rect x="24" y="214" width="376" height="52" rx="6"/>
+<rect x="44" y="338" width="336" height="56" rx="6"/>
+<rect x="450" y="214" width="254" height="52" rx="6"/>
+<rect x="450" y="306" width="254" height="52" rx="6"/>
 </g>
-<g fill="none" stroke="#9a958c" stroke-width="1" stroke-dasharray="5 4">
-<rect x="56" y="332" width="146" height="98" rx="6"/>
-<rect x="214" y="332" width="142" height="98" rx="6"/>
+<rect x="24" y="306" width="376" height="118" rx="6" fill="none" stroke="#b4532a" stroke-width="2"/>
+<rect x="24" y="470" width="680" height="44" rx="8" fill="none" stroke="#c9c5bd"/>
+
+<g font-size="12" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="112" y="52">relay</text>
+<text x="212" y="144">root</text>
+<text x="212" y="236">supervisor — one per conversation</text>
+<text x="212" y="360">agent runtime</text>
+<text x="577" y="236">tool gateway</text>
+<text x="577" y="328">egress proxy</text>
 </g>
-<rect x="28" y="288" width="340" height="152" rx="6" fill="none" stroke="#e3bfae" stroke-width="1.5"/>
-<rect x="36" y="296" width="340" height="152" rx="6" fill="none" stroke="#b4532a" stroke-width="2"/>
-<g font-size="12" font-weight="bold" fill="#4a4a4a">
-<text x="32" y="36">USER MACHINE — Windows / macOS / Linux</text>
-<text x="32" y="150">SUPERVISOR — the user’s own install</text>
-<text x="32" y="284">DATA PLANE — one sandbox per running agent</text>
-<text x="32" y="492">OUTSIDE WORLD</text>
+<g font-size="10.5" fill="#767676" text-anchor="middle">
+<text x="112" y="70">channel plugins · polls out</text>
+<text x="212" y="162">admission: allow_from, invites · conversation registry</text>
+<text x="212" y="254">its own workflow snapshot · fires nodes · carries edges</text>
+<text x="212" y="378">reads its inbox · calls the model · Emits the reply</text>
+<text x="577" y="254">keys · attaches one by destination</text>
+<text x="577" y="346">allowlist · logs every hop by node</text>
 </g>
-<g font-size="12.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
-<text x="141" y="65">Harness client</text>
-<text x="367" y="65">agent.yaml</text>
-<text x="115" y="184">Launcher</text>
-<text x="283" y="184">Orchestrator</text>
-<text x="451" y="184">Cred broker</text>
-<text x="619" y="184">Config</text>
-<text x="129" y="372">Agent runtime</text>
-<text x="285" y="372">Workspace</text>
-<text x="525" y="322">Tool gateway</text>
-<text x="525" y="410">Egress proxy</text>
-</g>
-<g font-size="11" fill="#767676" text-anchor="middle">
-<text x="141" y="80">thin UI — holds no state</text>
-<text x="367" y="80">one file per agent</text>
-<text x="115" y="202">session lifecycle</text>
-<text x="283" y="202">boots sandboxes</text>
-<text x="451" y="202">short-lived tokens</text>
-<text x="619" y="202">egress + tool grants</text>
-<text x="129" y="390">loop + workspace tools</text>
-<text x="285" y="390">this agent’s folders only</text>
-<text x="525" y="340">credentialed tools only</text>
-<text x="525" y="428">default-deny allowlist</text>
-</g>
-<text x="52" y="318" font-size="12.5" font-weight="bold" fill="#b4532a">Sandbox</text>
-<text x="112" y="318" font-size="11" fill="#4a4a4a">— one per agent · container</text>
-<text x="360" y="530" font-size="12.5" fill="#1a1a1a" text-anchor="middle">LLM API   ·   SaaS APIs   ·   the web</text>
+<text x="40" y="326" font-size="11.5" font-weight="bold" fill="#b4532a">SANDBOX · the interactive node</text>
+<text x="212" y="414" font-size="10.5" fill="#b4532a" text-anchor="middle">no key · no route but the proxy</text>
+<text x="364" y="497" font-size="11.5" fill="#1a1a1a" text-anchor="middle">OUTSIDE WORLD — Telegram · LLM APIs · search · the web</text>
+
+<!-- flows -->
 <g stroke="#767676" stroke-width="1.4" fill="none">
-<path d="M 141 100 V 147"/><path d="M 283 234 V 283"/><path d="M 451 234 V 283"/>
-<path d="M 664 234 V 416 H 659"/><path d="M 376 328 H 387"/><path d="M 376 416 H 387"/>
-<path d="M 525 448 V 487"/><path d="M 650 320 H 686 V 487"/>
+<path d="M 200 56 H 430 V 324 H 443"/>
+<path d="M 112 82 V 115"/>
+<path d="M 212 174 V 207"/>
+<path d="M 300 266 V 331"/>
+<path d="M 380 348 H 443"/>
+<path d="M 520 306 V 273"/>
+<path d="M 640 266 V 299"/>
+<path d="M 577 358 V 463"/>
 </g>
 <g fill="#767676">
-<path d="M 137 147 L 145 147 L 141 154 Z"/><path d="M 279 283 L 287 283 L 283 290 Z"/>
-<path d="M 447 283 L 455 283 L 451 290 Z"/><path d="M 659 412 L 659 420 L 652 416 Z"/>
-<path d="M 387 324 L 387 332 L 394 328 Z"/><path d="M 387 412 L 387 420 L 394 416 Z"/>
-<path d="M 521 487 L 529 487 L 525 494 Z"/><path d="M 682 487 L 690 487 L 686 494 Z"/>
+<path d="M 443 320 L 443 328 L 450 324 Z"/>
+<path d="M 108 115 L 116 115 L 112 122 Z"/>
+<path d="M 208 207 L 216 207 L 212 214 Z"/>
+<path d="M 296 331 L 304 331 L 300 338 Z"/>
+<path d="M 443 344 L 443 352 L 450 348 Z"/>
+<path d="M 516 273 L 524 273 L 520 266 Z"/>
+<path d="M 636 299 L 644 299 L 640 306 Z"/>
+<path d="M 573 463 L 581 463 L 577 470 Z"/>
 </g>
-<path d="M 26 88 V 378 H 43" stroke="#b4532a" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/>
-<path d="M 43 374 L 43 382 L 50 378 Z" fill="#b4532a"/>
-<text x="-232" y="20" font-size="10.5" fill="#b4532a" transform="rotate(-90)" text-anchor="middle">streaming session</text>
-<g font-size="10.5" fill="#767676">
-<text x="150" y="122">run agent</text><text x="292" y="256">boot</text><text x="460" y="256">token</text><text x="672" y="256">rules</text>
+<path d="M 44 380 H 12 V 56 H 17" stroke="#b4532a" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/>
+<path d="M 17 52 L 17 60 L 24 56 Z" fill="#b4532a"/>
+
+<!-- step markers on the flows -->
+<g fill="#b4532a">
+<circle cx="315" cy="56" r="8"/>
+<circle cx="128" cy="99" r="8"/>
+<circle cx="228" cy="191" r="8"/>
+<circle cx="316" cy="288" r="8"/>
+<circle cx="415" cy="334" r="8"/>
+<circle cx="506" cy="288" r="8"/>
+<circle cx="656" cy="284" r="8"/>
+<circle cx="593" cy="414" r="8"/>
+<circle cx="12" cy="220" r="8"/>
 </g>
-<line x1="36" y1="576" x2="62" y2="576" stroke="#b4532a" stroke-width="2"/>
-<text x="70" y="580" font-size="11" fill="#4a4a4a">isolation boundary</text>
-<line x1="250" y1="576" x2="276" y2="576" stroke="#9a958c" stroke-dasharray="5 4"/>
-<text x="284" y="580" font-size="11" fill="#4a4a4a">inside the sandbox — shared kernel</text>
+<g font-size="10" font-weight="bold" fill="#ffffff" text-anchor="middle">
+<text x="315" y="59.5">1</text>
+<text x="128" y="102.5">2</text>
+<text x="228" y="194.5">3</text>
+<text x="316" y="291.5">4</text>
+<text x="415" y="337.5">5</text>
+<text x="506" y="291.5">5</text>
+<text x="656" y="287.5">6</text>
+<text x="593" y="417.5">7</text>
+<text x="12" y="223.5">8</text>
+</g>
+
+<!-- key -->
+<text x="450" y="40" font-size="11" font-weight="bold" fill="#4a4a4a">ONE MESSAGE, END TO END</text>
+<g fill="#b4532a">
+<circle cx="458" cy="58" r="7"/><circle cx="458" cy="76" r="7"/><circle cx="458" cy="94" r="7"/>
+<circle cx="458" cy="112" r="7"/><circle cx="458" cy="130" r="7"/><circle cx="458" cy="148" r="7"/>
+<circle cx="458" cy="166" r="7"/><circle cx="458" cy="184" r="7"/>
+</g>
+<g font-size="9.5" font-weight="bold" fill="#ffffff" text-anchor="middle">
+<text x="458" y="61.5">1</text><text x="458" y="79.5">2</text><text x="458" y="97.5">3</text>
+<text x="458" y="115.5">4</text><text x="458" y="133.5">5</text><text x="458" y="151.5">6</text>
+<text x="458" y="169.5">7</text><text x="458" y="187.5">8</text>
+</g>
+<g font-size="10" fill="#4a4a4a">
+<text x="472" y="62">relay polls Telegram, out through the proxy</text>
+<text x="472" y="80">relay announces the message to root</text>
+<text x="472" y="98">root admits it, routes it to the conversation</text>
+<text x="472" y="116">supervisor seeds the input port, fires the node</text>
+<text x="472" y="134">runtime reaches the gateway via the proxy</text>
+<text x="472" y="152">gateway attaches the key, sends as the node</text>
+<text x="472" y="170">the model's answer streams back</text>
+<text x="472" y="188">Emit on output → root → relay → Telegram</text>
+</g>
 </svg>

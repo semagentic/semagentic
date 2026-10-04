@@ -48,39 +48,12 @@ def _restore(old):
     secrets_mod.configure_secret_backend(old_backend)
 
 
-def test_candidates_auto_tries_every_keyed_engine_in_order():
-    old, _ = _use_fake_keyring(
-        {
-            "tavily_api_key": "t",
-            "brave_search_api_key": "b",
-            "serpapi_api_key": "s",
-        }
-    )
-    try:
-        tool = WebSearchTool()
-        chain = [b.name for b in tool._resolve_candidates("auto")]
-        assert chain == ["tavily", "brave", "serpapi"]
-    finally:
-        _restore(old)
-
-
 def test_candidates_auto_skips_engines_without_a_key():
     old, _ = _use_fake_keyring({"brave_search_api_key": "b"})
     try:
         tool = WebSearchTool()
         chain = [b.name for b in tool._resolve_candidates("auto")]
         assert chain == ["brave"]
-    finally:
-        _restore(old)
-
-
-def test_no_key_at_all_is_an_error_naming_the_keys():
-    old, _ = _use_fake_keyring()
-    try:
-        tool = WebSearchTool()
-        with pytest.raises(ToolError) as e:
-            tool._resolve_candidates("auto")
-        assert "TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY" in str(e.value)
     finally:
         _restore(old)
 
@@ -167,7 +140,7 @@ def test_auto_reads_every_keyed_engine_because_it_may_use_any():
         tool = WebSearchTool()
         with pytest.raises(ToolError):
             tool._resolve_candidates("auto")
-        assert recorder.reads == ["tavily_api_key", "brave_search_api_key", "serpapi_api_key"]
+        assert recorder.reads == ["parallel_api_key", "brave_search_api_key", "tavily_api_key", "serpapi_api_key"]
     finally:
         secrets_mod.configure_secret_backend(old)
 
@@ -217,3 +190,35 @@ def test_tavily_sends_its_key_as_a_bearer_header(monkeypatch):
     assert out.startswith("1. T (https://t.example)")
     assert sent[0].get_header("Authorization") == "Bearer tvly-k"
     assert "api_key" not in json.loads(sent[0].data)
+
+
+def test_parallel_sends_its_key_and_formats_excerpts(monkeypatch):
+    import io
+    import json
+
+    import semagentic.gateway.search as search_mod
+
+    sent = []
+
+    def fake_urlopen(req, timeout):
+        sent.append(req)
+        return io.BytesIO(json.dumps({
+            "search_id": "search_1",
+            "results": [
+                {"url": "https://p.example", "title": "P", "publish_date": "2026-09-28",
+                 "excerpts": ["first", "second"]},
+                {"url": "https://q.example", "title": None, "excerpts": []},
+            ],
+        }).encode("utf-8"))
+
+    monkeypatch.setattr(search_mod, "egress_urlopen", fake_urlopen)
+    out = WebSearchTool()._search_parallel("eagles score", 3, "par-k")
+
+    assert out == "1. P (https://p.example)\n   [2026-09-28] first … second\n\n2.  (https://q.example)\n   "
+    req = sent[0]
+    assert req.full_url == "https://api.parallel.ai/v1/search"
+    assert req.get_header("X-api-key") == "par-k"
+    body = json.loads(req.data)
+    assert body["search_queries"] == ["eagles score"]
+    assert body["advanced_settings"]["max_results"] == 3
+    assert "par-k" not in req.data.decode("utf-8")

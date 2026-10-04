@@ -107,7 +107,7 @@ Each node works in a folder of its own, `~/.semagentic/mount/<name>`, and file t
 | --- | --- |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
-| [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, target topology, and the staged plan. |
+| [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, boundaries, and what is designed but not yet built. |
 
 ## Tests
 

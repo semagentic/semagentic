@@ -33,6 +33,7 @@ from semagentic.supervisor.memory import (  # noqa: E402
     system_settings,
 )
 from semagentic.relay.spec import ChannelSpec  # noqa: E402
+from semagentic.supervisor.relay_process import RelayProcess  # noqa: E402
 from semagentic.supervisor.channel_store import read_channel_config, read_channel_state, write_channel_config, write_channel_state  # noqa: E402
 
 from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
@@ -59,6 +60,10 @@ class _Server:
         monkeypatch.setattr(server, "build_backend", build_backend)
         monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
         monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+        # The server starts a relay beside the gateway. Faked unless the test
+        # already put its own in place, so no test reads the real keychain.
+        if server.RelayProcess is RelayProcess:
+            monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
 
         self.thread = threading.Thread(target=self._run, name="serve_clients", daemon=True)
         self.thread.start()
@@ -97,6 +102,9 @@ class FakeRelayProcess:
         self.configured = []
         self.sent = []
         self.unlocks = []
+        # What the relay's first frame would report. Set before the server
+        # starts it, to stand in for a passphrase-locked store.
+        self.locked_store = False
         FakeRelayProcess.instances.append(self)
 
     def start(self) -> None:
@@ -105,12 +113,17 @@ class FakeRelayProcess:
     def is_running(self) -> bool:
         return self.started and not self.closed
 
+    def locked(self) -> bool:
+        return self.is_running() and self.locked_store
+
     def configure(self, specs, *, cursors, proxies) -> bool:
         self.configured.append((specs, cursors, proxies))
         return True
 
     def unlock(self, passphrase: str) -> bool:
         self.unlocks.append(passphrase)
+        if self.is_running():
+            self.locked_store = False
         return self.is_running()
 
     def send(self, message) -> bool:
@@ -267,23 +280,17 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
 
     srv = _Server(monkeypatch)
     try:
-        # A configured channel is not enough on its own: the relay exists only
-        # once the operator has started the workflow.
+        # The relay runs from server startup, but a configured channel is not
+        # enough on its own: it is given no channel until the operator has
+        # started the workflow.
         tab = srv.tab()
+        relay = FakeRelayProcess.instances[0]
+        assert relay.started is True
+        assert all(specs == [] for specs, _cursors, _proxies in relay.configured)
         tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
 
-        for _ in range(400):
-            if FakeRelayProcess.instances:
-                break
-            time.sleep(0.01)
-        relay = FakeRelayProcess.instances[0]
-        for _ in range(400):
-            if relay.configured:
-                break
-            time.sleep(0.01)
-        assert relay.started is True
-        specs, cursors, proxies = relay.configured[0]
+        specs, cursors, proxies = relay.configured[-1]
         assert [spec.channel for spec in specs] == ["telegram"]
         assert [spec.provider_hosts for spec in specs] == [("api.telegram.org",)]
         assert cursors == {"telegram": "48211"}
@@ -304,32 +311,61 @@ def test_prompt_workflow_does_not_start_configured_telegram_channel(monkeypatch)
         tab = srv.tab()
         tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
-        assert FakeRelayProcess.instances[0].started is False
+        assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
+        tab.send_json({"rid": 2, "method": "get_telegram_channel", "params": {}})
+        assert tab.read_json()["result"]["running"] is False
         _close(tab)
     finally:
         srv.stop()
 
 
-def test_browser_unlocks_running_telegram_relay(monkeypatch):
+class LockedRelayProcess(FakeRelayProcess):
+    """A relay whose store is passphrase-locked when it starts."""
+
+    def start(self) -> None:
+        if not self.is_running():
+            self.locked_store = True
+        super().start()
+
+
+def test_one_unlock_at_attach_opens_gateway_and_relay(monkeypatch):
     from support import declare_graph
 
     declare_graph({"solo": {"can_interact": True}}, input="telegram")
     FakeRelayProcess.instances = []
-    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
-    monkeypatch.setattr(FakeGateway, "secrets_status", lambda self, rid: {"takes_passphrase": True})
-    monkeypatch.setattr(FakeGateway, "telegram_token_present", lambda self, rid: True)
-    monkeypatch.setattr(FakeGateway, "unlock", lambda self, passphrase, rid: None, raising=False)
+    monkeypatch.setattr(server, "RelayProcess", LockedRelayProcess)
+    gateway_unlocks = []
+    monkeypatch.setattr(
+        FakeGateway, "unlock", lambda self, passphrase, rid: gateway_unlocks.append(passphrase), raising=False,
+    )
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
-        assert tab.read_json()["result"]["relay_unlock_required"] is True
         relay = FakeRelayProcess.instances[0]
-        assert relay.is_running()
+        # The gateway's store needs nothing here, so it is the relay's that
+        # makes the client prompt.
+        tab.send_json({"rid": 1, "method": "needs_unlock", "params": {}})
+        assert tab.read_json()["result"] == {"needed": True}
         tab.send_json({"rid": 2, "method": "unlock", "params": {"passphrase": "test-passphrase"}})
         assert tab.read_json()["result"] == {"unlocked": True}
+        assert gateway_unlocks == ["test-passphrase"]
         assert relay.unlocks == ["test-passphrase"]
-        assert len(relay.configured) == 2
+        tab.send_json({"rid": 3, "method": "needs_unlock", "params": {}})
+        assert tab.read_json()["result"] == {"needed": False}
+
+        # Starting, stopping and starting again reconfigures the same relay
+        # and asks for nothing more.
+        tab.send_json({"rid": 4, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["result"] == {"active": True}
+        assert relay.configured[-1][0][0].channel == "telegram"
+        tab.send_json({"rid": 5, "method": "stop_workflow", "params": {}})
+        assert tab.read_json()["result"]["active"] is False
+        assert relay.configured[-1][0] == []
+        tab.send_json({"rid": 6, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["result"] == {"active": True}
+        assert relay.closed is False
+        assert relay.unlocks == ["test-passphrase"]
+        assert len(FakeRelayProcess.instances) == 1
         _close(tab)
     finally:
         srv.stop()
@@ -341,20 +377,53 @@ def test_rejected_passphrase_is_not_forwarded_to_relay(monkeypatch):
 
     declare_graph({"solo": {"can_interact": True}}, input="telegram")
     FakeRelayProcess.instances = []
-    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
-    monkeypatch.setattr(FakeGateway, "secrets_status", lambda self, rid: {"takes_passphrase": True})
-    monkeypatch.setattr(FakeGateway, "telegram_token_present", lambda self, rid: True)
+    monkeypatch.setattr(server, "RelayProcess", LockedRelayProcess)
     def reject_unlock(self, passphrase, rid):
         raise GatewayClientError("incorrect keychain passphrase")
     monkeypatch.setattr(FakeGateway, "unlock", reject_unlock, raising=False)
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
-        assert tab.read_json()["result"]["relay_unlock_required"] is True
-        tab.send_json({"rid": 2, "method": "unlock", "params": {"passphrase": "wrong"}})
+        tab.send_json({"rid": 1, "method": "unlock", "params": {"passphrase": "wrong"}})
         assert tab.read_json()["ok"] is False
         assert FakeRelayProcess.instances[0].unlocks == []
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_workflow_does_not_start_on_a_locked_keychain(monkeypatch):
+    from support import declare_graph
+
+    declare_graph({"solo": {"can_interact": True}}, input="telegram")
+    FakeRelayProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", LockedRelayProcess)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        reply = tab.read_json()
+        assert reply["ok"] is False
+        assert "unlock the keychain" in reply["error"]
+        assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_new_secrets_passphrase_is_given_to_the_relay(monkeypatch):
+    FakeRelayProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    monkeypatch.setattr(FakeGateway, "set_secrets", lambda self, values, passphrase, rid: True, raising=False)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({
+            "rid": 1, "method": "set_secrets",
+            "params": {"values": {"TELEGRAM_BOT_TOKEN": "t"}, "passphrase": "rotated"},
+        })
+        assert tab.read_json()["ok"] is True
+        assert FakeRelayProcess.instances[0].unlocks == ["rotated"]
         _close(tab)
     finally:
         srv.stop()
@@ -389,7 +458,7 @@ def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypat
 
         tab.send_json({"rid": 5, "method": "stop_workflow", "params": {}})
         assert tab.read_json()["result"]["active"] is False
-        assert FakeRelayProcess.instances[0].closed is True
+        assert FakeRelayProcess.instances[0].configured[-1][0] == []
         tab.send_json({"rid": 6, "method": "get_telegram_channel", "params": {}})
         assert tab.read_json()["result"]["running"] is False
         _close(tab)
@@ -426,7 +495,7 @@ def test_stop_telegram_workflow_ends_running_chat(monkeypatch):
         while reply.get("type") == "job":
             reply = tab.read_json()
         assert reply["result"]["active"] is False
-        assert relay.closed is True
+        assert relay.configured[-1][0] == []
         _close(tab)
     finally:
         srv.stop()

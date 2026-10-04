@@ -33,7 +33,7 @@ import os
 import queue
 import threading
 import uuid
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
@@ -89,6 +89,7 @@ class Dispatcher:
         gateway: Optional[GatewayProcess] = None,
         transport: Optional[Transport] = None,
         graph_path: Optional[str] = None,
+        relay_keychain: Optional[Any] = None,
     ):
         self.session = session
         # Task test sessions are keyed by node name so different tasks may keep
@@ -101,6 +102,11 @@ class Dispatcher:
         # the keychain is not a session's: `unlock` is answered before one
         # exists, and the same gateway serves every session after it.
         self.gateway = gateway or session.gateway
+        # The relay's copy of the same keychain, on a server that runs one:
+        # anything with ``locked()`` and ``unlock(passphrase)``. It decrypts
+        # the store in its own process, so the passphrase that opens the
+        # gateway's store is forwarded to it too, and one prompt opens both.
+        self.relay_keychain = relay_keychain
         # Which graph this supervisor reads, for the verbs that are about the
         # authored files rather than about a running node. The session is given
         # the same value for its own reason — it has to find the node it runs.
@@ -316,6 +322,16 @@ class Dispatcher:
                 transport.send(self._dated(payload))
             except EigenError:
                 self._attachment = None
+
+    def keychain_locked(self, rid) -> bool:
+        """Whether any process that reads the keychain still needs the passphrase.
+
+        The relay's store is asked about as well as the gateway's: a relay
+        started after the gateway was unlocked has its own copy still locked.
+        """
+        if self.gateway.needs_unlock(rid):
+            return True
+        return self.relay_keychain is not None and self.relay_keychain.locked()
 
     def send_result(self, rid, result) -> None:
         """Send a successful command result to the attached client."""
@@ -701,15 +717,19 @@ class Dispatcher:
                 # The gateway owns the keychain state. Asking it on every
                 # fresh attachment avoids relying on a stale install setting;
                 # it also knows whether an empty store needs no passphrase.
-                needed = self.gateway.needs_unlock(rid)
+                needed = self.keychain_locked(rid)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"needed": needed}})
             elif method == "unlock":
                 # Sent before the first session, once the gateway has
                 # reported a locked keychain. Forwarded, not held: this
                 # process has no use for the passphrase, and keeping one
                 # would put a key to every secret in a process that
-                # reads none.
-                self.gateway.unlock(str(params.get("passphrase") or ""), rid)
+                # reads none. The gateway checks it before the relay is given
+                # it, so a mistyped one never reaches the relay.
+                passphrase = str(params.get("passphrase") or "")
+                self.gateway.unlock(passphrase, rid)
+                if self.relay_keychain is not None:
+                    self.relay_keychain.unlock(passphrase)
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"unlocked": True}})
             elif method == "secrets_status":
                 # What the "Manage secrets" dialog needs before it draws
@@ -733,11 +753,18 @@ class Dispatcher:
                 # actually did — a passphrase that failed to unlock the store
                 # leaves every secret untouched, and the flag with it.
                 incoming = params.get("values")
+                passphrase = str(params.get("passphrase") or "")
                 stored = self.gateway.set_secrets(
                     incoming if isinstance(incoming, dict) else {},
-                    str(params.get("passphrase") or ""),
+                    passphrase,
                     rid,
                 )
+                # The gateway has just rewritten the store under this
+                # passphrase, which may not be the one the relay holds. The
+                # relay reads the file afresh on every lookup, so it is given
+                # the new one rather than left decrypting with the old.
+                if passphrase and self.relay_keychain is not None:
+                    self.relay_keychain.unlock(passphrase)
                 current = system_settings().to_dict()
                 current["secrets_stored"] = stored
                 apply_system_settings(SystemSettings.from_dict(current))

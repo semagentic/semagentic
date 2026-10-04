@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple
 
 from ..config import AgentConfig
 from ..constants import AGENT_RUNTIME_IMAGE, CONTAINER_CLI
+from ..logger import NO_LOG_FLAG, discarding
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
@@ -26,8 +27,8 @@ _SOURCE = "/src"
 
 # The hostname the container uses to reach this machine. The --add-host flag in
 # _argv points it at the Docker bridge address, which is where the tool gateway
-# is listening. §3.4 wants a Compose DNS name here once the gateway is itself a
-# container; until then this is the local equivalent.
+# is listening. It is used only when there is no session network; with one,
+# the runtime reaches the gateway through the proxy instead (§1.3).
 _HOST_ALIAS = "host.docker.internal"
 
 _DEFAULT_IMAGE = AGENT_RUNTIME_IMAGE
@@ -278,6 +279,8 @@ class ContainerLauncher(Launcher):
 
         argv.append(self.image)
         argv += ["python", "-m", "semagentic.runtime", "--stdio"]
+        if discarding():
+            argv.append(NO_LOG_FLAG)
         return argv
 
     def _require_image(self) -> None:

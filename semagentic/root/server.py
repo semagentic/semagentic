@@ -204,16 +204,16 @@ def _remember_relay_event(event: dict) -> None:
 
 
 def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool) -> list:
-    # The relay is not install-lifetime: it exists only while the workflow is
-    # active, same as the per-channel proxy grants it needs to reach a
-    # provider. Inactive tears both down rather than leaving them idle.
+    # The relay process is the server's, like the gateway, so the keychain it
+    # unlocked at attach stays open across workflow runs. Its channels and the
+    # per-channel proxy grants they reach a provider through are the
+    # workflow's: inactive drops both rather than leaving them idle.
     channel = read_graph().settings.input if active else ""
     if channel == "telegram":
         ensure_telegram_channel()
     specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
     if not specs:
-        if relay.is_running():
-            relay.close()
+        relay.configure([], cursors={}, proxies={})
         _end_relay_proxies(proxy, tokens)
         return []
     relay.start()
@@ -225,6 +225,32 @@ def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: 
     return specs
 
 
+class _RelayKeychain:
+    """The relay's copy of the keychain, as the dispatcher's keychain verbs reach it.
+
+    Both methods start the relay first. ``start`` leaves a running relay alone,
+    and one that died since the last client attached comes back with its store
+    locked, which is then what ``locked`` reports and what the client is
+    prompted for.
+    """
+
+    def __init__(self, relay: RelayProcess, reconfigure: Callable[[], None]):
+        self.relay = relay
+        self.reconfigure = reconfigure
+
+    def locked(self) -> bool:
+        self.relay.start()
+        return self.relay.locked()
+
+    def unlock(self, passphrase: str) -> None:
+        self.relay.start()
+        if self.relay.unlock(passphrase):
+            # A channel configured while the store was locked could not read
+            # its credential, and one configured before a passphrase change
+            # holds the old one. Configuring again after the unlock fixes both.
+            self.reconfigure()
+
+
 def _new_served_session(
     gateway: GatewayProcess,
     proxy: Optional[EgressProxy],
@@ -234,7 +260,7 @@ def _new_served_session(
     workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
     workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[], bool]] = None,
-    relay_unlocker: Optional[Callable[[str], None]] = None,
+    relay_keychain: Optional["_RelayKeychain"] = None,
     jobs: Optional[Callable[[], dict]] = None,
     jobs_clearer: Optional[Callable[[], dict]] = None,
 ) -> Root:
@@ -253,7 +279,7 @@ def _new_served_session(
         workflow_stopper=workflow_stopper,
         workspace_reset_guard=workspace_reset_guard,
         channel_running=channel_running,
-        relay_unlocker=relay_unlocker,
+        relay_keychain=relay_keychain,
         jobs=jobs,
         jobs_clearer=jobs_clearer,
     )
@@ -297,7 +323,7 @@ class Root:
         workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
         workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[], bool]] = None,
-        relay_unlocker: Optional[Callable[[str], None]] = None,
+        relay_keychain: Optional["_RelayKeychain"] = None,
         jobs: Optional[Callable[[], dict]] = None,
         jobs_clearer: Optional[Callable[[], dict]] = None,
     ):
@@ -330,7 +356,6 @@ class Root:
         self.workflow_stopper = workflow_stopper
         self.workspace_reset_guard = workspace_reset_guard
         self.channel_running = channel_running
-        self.relay_unlocker = relay_unlocker
         # Both answer the job queue as it stands: every job, open and ended.
         self.jobs = jobs
         self.jobs_clearer = jobs_clearer
@@ -352,6 +377,7 @@ class Root:
             gateway=self.gateway,
             transport=transport,
             graph_path=graph_path,
+            relay_keychain=relay_keychain,
         )
 
     # -- what a client asks of this supervisor ------------------------------
@@ -377,16 +403,6 @@ class Root:
             return
         if request.get("method") == "clear_jobs":
             self.dispatcher.send_result(request.get("rid"), self.jobs_clearer() if self.jobs_clearer else {"active": False, "jobs": []})
-            return
-        if request.get("method") == "unlock" and self.relay_unlocker is not None and self.channel_running():
-            rid = request.get("rid")
-            passphrase = str((request.get("params") or {}).get("passphrase") or "")
-            try:
-                self.gateway.unlock(passphrase, rid)
-                self.relay_unlocker(passphrase)
-                self.dispatcher.send_result(rid, {"unlocked": True})
-            except EigenError as error:
-                self.dispatcher.send_error(rid, str(error))
             return
         if request.get("method") in {"get_telegram_channel", "create_telegram_invite"}:
             self._handle_telegram(request)
@@ -464,17 +480,23 @@ class Root:
         self.dispatcher.send_result(request.get("rid"), {"closed": True})
 
     def _handle_start_workflow(self, request: dict) -> None:
+        rid = request.get("rid")
+        # The page asks ``needs_unlock`` and unlocks before it sends this.
+        # Checked here too because the server is what enforces it: on a locked
+        # store neither the nodes' model calls nor the relay's channels run.
+        try:
+            locked = self.dispatcher.keychain_locked(rid)
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error))
+            return
+        if locked:
+            self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow")
+            return
         error = self.workflow_starter() if self.workflow_starter is not None else None
         if error:
-            self.dispatcher.send_error(request.get("rid"), error)
+            self.dispatcher.send_error(rid, error)
             return
-        rid = request.get("rid")
-        needs_relay_unlock = bool(
-            self.relay_unlocker is not None and self.channel_running()
-            and self.gateway.secrets_status(rid)["takes_passphrase"]
-            and self.gateway.telegram_token_present(rid)
-        )
-        self.dispatcher.send_result(rid, {"active": True, "relay_unlock_required": needs_relay_unlock})
+        self.dispatcher.send_result(rid, {"active": True})
 
     def _handle_stop_workflow(self, request: dict) -> None:
         error = self.workflow_stopper() if self.workflow_stopper is not None else None
@@ -786,6 +808,9 @@ def serve_clients(address: str) -> int:
     * **The keychain is unlocked once per server run.** The passphrase opens
       the store inside the gateway process, so a gateway that outlives the
       client outlives the unlock, and the second client is not asked again.
+      The relay is started alongside it for the same reason: it decrypts its
+      channel tokens from its own copy of the store, and the one passphrase
+      is forwarded to both.
     * **Starting it is a startup failure.** A broken install says so before it
       says it is listening, rather than once per client at their first tool
       call.
@@ -813,6 +838,9 @@ def serve_clients(address: str) -> int:
     # client attaches to that rather than starting a second one.
     session: Optional[Root] = None
     relay_tokens: dict[str, str] = {}
+    # The channels the relay was last configured with. Empty whenever the
+    # workflow is inactive or its input is not a channel.
+    relay_channels: list = []
     channel_driver: Optional[ChannelDriver] = None
 
     def on_job_event(event: dict) -> None:
@@ -892,14 +920,13 @@ def serve_clients(address: str) -> int:
 
     relay = RelayProcess(on_event=on_relay_event)
     conversations.relay = relay
+    relay_keychain = _RelayKeychain(relay, lambda: configure_channels())
 
-    def unlock_running_relay(passphrase: str) -> None:
-        if not relay.is_running() or not relay.unlock(passphrase):
-            raise EigenError("relay is not running to unlock")
-        configure_channels()
+    def channel_running() -> bool:
+        return bool(relay_channels) and relay.is_running()
 
     def configure_channels() -> None:
-        nonlocal session, channel_driver
+        nonlocal session, channel_driver, relay_channels
         channel = read_graph().settings.input if workflow_active else ""
         if channel == "telegram":
             ensure_telegram_channel()
@@ -913,8 +940,8 @@ def serve_clients(address: str) -> int:
                     end_browser_workflow,
                     start_workflow,
                     stop_workflow,
-                    channel_running=lambda: workflow_active and relay.is_running(),
-                    relay_unlocker=unlock_running_relay,
+                    channel_running=channel_running,
+                    relay_keychain=relay_keychain,
                     jobs=job_snapshot,
                     jobs_clearer=clear_ended_jobs,
                 )
@@ -933,7 +960,7 @@ def serve_clients(address: str) -> int:
             # message rather than judge them against a channel binding that is
             # no longer armed.
             channel_driver.specs = {}
-        _configure_relay(relay, proxy, relay_tokens, active=workflow_active)
+        relay_channels = _configure_relay(relay, proxy, relay_tokens, active=workflow_active)
 
     def start_workflow() -> Optional[str]:
         nonlocal workflow_active
@@ -971,6 +998,10 @@ def serve_clients(address: str) -> int:
         # After it, because the proxy is configured against the port the gateway
         # was just given.
         start_proxy(proxy, gateway)
+        # Server-lifetime like the gateway, so the passphrase a client gives at
+        # attach opens both stores once, and a relay that cannot start is a
+        # startup failure here rather than a failed Run workflow later.
+        relay.start()
         with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
             configure_channels()
             if session is not None:
@@ -998,6 +1029,10 @@ def serve_clients(address: str) -> int:
                 # proxy's tunnel ACL is re-rendered against the new one rather
                 # than left pointing at a socket that has gone.
                 start_proxy(proxy, gateway)
+                # Idempotent for the same reason as the gateway. A relay that
+                # died comes back with its store locked, and this client is
+                # asked for the passphrase.
+                relay.start()
                 if session is not None and session.ended:
                     # Collected here rather than on the thread that ended it:
                     # that thread is one attachment among several, and the
@@ -1016,8 +1051,8 @@ def serve_clients(address: str) -> int:
                         start_workflow,
                         stop_workflow,
                         reset_workflow_guard,
-                        lambda: workflow_active and relay.is_running(),
-                        unlock_running_relay,
+                        channel_running,
+                        relay_keychain,
                         job_snapshot,
                         clear_ended_jobs,
                     )

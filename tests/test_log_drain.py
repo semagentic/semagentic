@@ -175,3 +175,20 @@ def test_the_gateway_child_never_writes_the_log_itself(monkeypatch, tmp_path):
     assert not log_path.exists()
     # It logged — to stderr, as JSON, for its parent.
     assert any(json.loads(line).get("from") == "gate" for line in proc.stderr.splitlines() if line.strip())
+
+
+def test_the_gateway_makes_no_entries_for_an_unaudited_conversation():
+    """Root marks a frame ``log: false`` when nothing keeps that conversation's entries."""
+    def stderr_of(frame: dict) -> str:
+        return subprocess.run(
+            [sys.executable, "-m", "semagentic.gateway.worker"],
+            input=json.dumps(frame) + "\n",
+            capture_output=True,
+            text=True,
+            cwd=str(Path(__file__).resolve().parent.parent),
+            timeout=60,
+        ).stderr
+
+    ping = {"rid": 1, "method": "ping", "log_tag": "abc"}
+    assert any(json.loads(line).get("tag") == "abc" for line in stderr_of(ping).splitlines())
+    assert stderr_of({**ping, "log": False}) == ""

@@ -217,9 +217,8 @@ at all, and the only way to be reachable from such a network while also having
 a way out is to be a container attached to both. Nothing needs to reach the
 relay, so that argument is absent.
 
-Containerize it when the fixed group becomes a Compose project (§3.4, §6.1), or
-sooner if channel plugins ever become installable by anyone but us — at that
-point the container stops being an increment and becomes the boundary that
+Containerize it if channel plugins ever become installable by anyone but us
+(§6.1) — at that point the container stops being an increment and becomes the boundary that
 makes third-party plugins safe to run at all.
 
 ## Pull and push
@@ -861,6 +860,14 @@ After the proxy, because `configure` carries both the gateway endpoint and the
 proxy URL. `start` is idempotent and called on every accept, exactly as
 `gateway.start` already is — which is how a relay that died between clients
 comes back with no new recovery machinery.
+
+The relay's first frame is `{"type": "keychain", "locked": ...}`, and `start`
+reads it before returning. A relay restarted after the gateway was unlocked has
+its own copy of the store locked, and this is how root learns that without
+opening the store itself: `needs_unlock` answers yes, and the next client's
+passphrase is forwarded to both processes. Stopping a workflow sends `configure`
+with no channels rather than closing the process, so the store stays unlocked
+across runs.
 
 Two failure classes, deliberately not treated alike:
 

@@ -99,6 +99,37 @@ class FakeGateway:
         self.closed = True
 
 
+class FakeRelay:
+    """Stands in for the relay process the server starts beside the gateway.
+
+    Its keychain is open, so these tests see only the gateway's lock state.
+    """
+
+    def __init__(self, command=None, on_event=None):
+        self.running = False
+
+    def start(self) -> None:
+        self.running = True
+
+    def is_running(self) -> bool:
+        return self.running
+
+    def locked(self) -> bool:
+        return False
+
+    def configure(self, specs, *, cursors, proxies) -> bool:
+        return self.running
+
+    def unlock(self, passphrase: str) -> bool:
+        return self.running
+
+    def send(self, message) -> bool:
+        return self.running
+
+    def close(self) -> None:
+        self.running = False
+
+
 class ScriptedTransport(Transport):
     def __init__(self, responses):
         self.responses = list(responses)
@@ -507,6 +538,7 @@ def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
 
     monkeypatch.setattr(server, "build_backend", build_backend)
     monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
+    monkeypatch.setattr(server, "RelayProcess", FakeRelay)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
 
     served = {}
@@ -569,6 +601,7 @@ def _serving_loop(monkeypatch, gateway_factory):
 
     monkeypatch.setattr(server, "build_backend", lambda name: FakeBackend())
     monkeypatch.setattr(server, "GatewayProcess", build_gateway)
+    monkeypatch.setattr(server, "RelayProcess", FakeRelay)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
     monkeypatch.setattr(server, "egress_proxy_for", lambda: None)
     monkeypatch.setattr(server, "gateway_bind_host_for_name", lambda name, proxy: "127.0.0.1")
@@ -855,6 +888,7 @@ def test_a_client_that_dies_mid_turn_leaves_its_session_running(monkeypatch):
 
     monkeypatch.setattr(server, "build_backend", build_backend)
     monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
+    monkeypatch.setattr(server, "RelayProcess", FakeRelay)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
 
     served = {}

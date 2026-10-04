@@ -142,6 +142,9 @@ class OpenAIProvider(Provider):
         url = f"{self.base_url}/responses"
         usage = Usage()
         stop_reason = None
+        # Set by ``response.completed`` or ``response.incomplete``. A stream
+        # that ends without either did not finish, whatever it sent before.
+        finished = False
         emitted_structured_tool = False
         call_state: dict[str, dict] = {}
         emitted_tool_call_keys: set[str] = set()
@@ -162,6 +165,16 @@ class OpenAIProvider(Provider):
                 continue
 
             et = ev.get("type")
+
+            # A failed response arrives as a stream like any other: HTTP 200,
+            # then ``error`` and ``response.failed`` in place of a completion.
+            # Exhausted credits and server faults both come this way, so these
+            # are the provider's refusal of the call, not an empty answer.
+            if et == "error":
+                raise ProviderError(f"openai stream error: {_responses_error_text(ev.get('error') or ev)}")
+            if et == "response.failed":
+                response = ev.get("response") or {}
+                raise ProviderError(f"openai response failed: {_responses_error_text(response.get('error') or {})}")
 
             if et == "response.output_text.delta":
                 delta = str(ev.get("delta") or "")
@@ -260,10 +273,11 @@ class OpenAIProvider(Provider):
                                 emitted_structured_tool = True
 
                 stop_reason = _map_responses_stop_reason(response, emitted_structured_tool)
+                finished = True
                 continue
 
-        if stop_reason is None:
-            stop_reason = "tool_use" if emitted_structured_tool else "end_turn"
+        if not finished:
+            raise ProviderError("openai stream ended before the response finished")
 
         yield MessageStop(stop_reason=stop_reason, usage=usage)
 
@@ -298,6 +312,13 @@ class OpenAIProvider(Provider):
                     return val
             return None
         return None
+
+
+def _responses_error_text(error: dict) -> str:
+    """The provider's own words for a failed response, with its code when it gave one."""
+    message = str(error.get("message") or "no detail given")
+    code = error.get("code") or error.get("type")
+    return f"{message} ({code})" if code else message
 
 
 def _map_responses_stop_reason(response: dict, emitted_structured_tool: bool) -> str:
