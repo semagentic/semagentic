@@ -151,9 +151,9 @@ def test_the_container_is_confined(session):
 def test_the_session_token_never_reaches_the_command_line(session):
     """The token travels in the start_session frame, not the environment.
 
-    §4.3 describes it as a container environment variable. Passing it in the
-    protocol instead is strictly stronger: it stays out of `docker inspect` and
-    out of anything `Bash` could read from `env`. This test is what stops a
+    §4.3 keeps it out of the container's environment. Passing it in the
+    protocol keeps it out of `docker inspect` and out of anything `Bash` could
+    read from `env`. This test is what stops a
     later change quietly moving it onto the command line for convenience.
     """
     cfg, endpoint, _, _ = session

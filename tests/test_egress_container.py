@@ -2,8 +2,8 @@
 
 Everything here is a claim that only means something if a sandbox really cannot
 do it, so none of it is faked: a real squid, real session networks, and a real
-container standing in for a runtime. These are the Stage 4 security tests the
-architecture asks to keep in CI forever after (§8, Stage 4).
+container standing in for a runtime. These are the security-suite tests the
+architecture asks to keep in CI forever after (§8.2).
 
 They are slow and they need a container runtime, so they are skipped without
 one. Skipping is not the same as passing: if this file does not run, the

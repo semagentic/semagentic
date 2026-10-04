@@ -8,10 +8,9 @@ the other side of the boundary.
 
 It is built from an address and a session token, both of which the supervisor
 provides — as constructor arguments when the runtime is in its own process, and
-in the ``start_session`` frame when it is elsewhere. §4.3 puts them in the
-container's environment instead; sending them in the protocol is stronger,
-since the token then stays out of ``docker inspect`` and out of anything
-``Bash`` could read from ``env``. Nothing else is needed, which is what lets the
+in the ``start_session`` frame when it is elsewhere. §4.3 keeps them out of
+the container's environment: sent in the protocol, the token stays out of
+``docker inspect`` and out of anything ``Bash`` could read from ``env``. Nothing else is needed, which is what lets the
 same class serve both.
 
 The token is the whole of the runtime's claim to be a session. The gateway

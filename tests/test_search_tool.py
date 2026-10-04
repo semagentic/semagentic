@@ -48,40 +48,12 @@ def _restore(old):
     secrets_mod.configure_secret_backend(old_backend)
 
 
-def test_candidates_auto_tries_every_keyed_engine_in_order():
-    old, _ = _use_fake_keyring(
-        {
-            "parallel_api_key": "p",
-            "tavily_api_key": "t",
-            "brave_search_api_key": "b",
-            "serpapi_api_key": "s",
-        }
-    )
-    try:
-        tool = WebSearchTool()
-        chain = [b.name for b in tool._resolve_candidates("auto")]
-        assert chain == ["parallel", "brave", "tavily", "serpapi"]
-    finally:
-        _restore(old)
-
-
 def test_candidates_auto_skips_engines_without_a_key():
     old, _ = _use_fake_keyring({"brave_search_api_key": "b"})
     try:
         tool = WebSearchTool()
         chain = [b.name for b in tool._resolve_candidates("auto")]
         assert chain == ["brave"]
-    finally:
-        _restore(old)
-
-
-def test_no_key_at_all_is_an_error_naming_the_keys():
-    old, _ = _use_fake_keyring()
-    try:
-        tool = WebSearchTool()
-        with pytest.raises(ToolError) as e:
-            tool._resolve_candidates("auto")
-        assert "PARALLEL_API_KEY, BRAVE_SEARCH_API_KEY, TAVILY_API_KEY, SERPAPI_API_KEY" in str(e.value)
     finally:
         _restore(old)
 

@@ -236,3 +236,53 @@ def test_the_cap_on_a_response_is_the_one_the_node_asked_for(monkeypatch):
     req.max_tokens = 2048
 
     assert _capture_body(provider, req, monkeypatch)["max_output_tokens"] == 2048
+
+
+def _failing_stream(monkeypatch, lines):
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
+        yield from lines
+
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    return lambda: list(provider.stream(_mk_req("gpt-5.6-sol", with_tools=True), rid=1))
+
+
+def _provider_error(run) -> ProviderError:
+    try:
+        run()
+    except ProviderError as error:
+        return error
+    raise AssertionError("the stream ended as an answer")
+
+
+def test_a_failed_response_is_a_provider_error_not_an_empty_answer(monkeypatch):
+    """Exhausted credits arrive as HTTP 200 with ``error`` then ``response.failed``."""
+    run = _failing_stream(monkeypatch, [
+        'data: {"type":"response.created","response":{"status":"in_progress"}}',
+        'data: {"type":"error","error":{"type":"insufficient_quota","code":"credit_balance_exhausted",'
+        '"message":"You have no credits remaining."}}',
+        'data: {"type":"response.failed","response":{"status":"failed",'
+        '"error":{"code":"credit_balance_exhausted","message":"You have no credits remaining."}}}',
+    ])
+
+    error = _provider_error(run)
+    assert "You have no credits remaining." in str(error)
+    assert "credit_balance_exhausted" in str(error)
+
+
+def test_response_failed_alone_is_a_provider_error(monkeypatch):
+    run = _failing_stream(monkeypatch, [
+        'data: {"type":"response.failed","response":{"status":"failed",'
+        '"error":{"code":"server_error","message":"The server had an error."}}}',
+    ])
+
+    assert "The server had an error." in str(_provider_error(run))
+
+
+def test_a_stream_that_never_finishes_is_a_provider_error(monkeypatch):
+    run = _failing_stream(monkeypatch, [
+        'data: {"type":"response.created","response":{"status":"in_progress"}}',
+        'data: {"type":"response.output_text.delta","delta":"partial"}',
+    ])
+
+    _provider_error(run)

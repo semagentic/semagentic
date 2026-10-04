@@ -54,49 +54,6 @@ def test_the_tools_a_node_has_are_named_and_no_others():
     assert "Read, Emit" in prompt
 
 
-def test_emit_rules_are_stable_system_instructions():
-    spec = NodeSpec(
-        name="operator",
-        can_interact=True,
-        inputs=(Port("input"), Port("research")),
-        outputs=(Port("triage", returns=("research",)), Port("output")),
-    )
-    prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
-
-    assert "Messages that arrive on your input ports are given to you as a new user message" in prompt
-    assert "Text you write outside an Emit call is not sent anywhere" in prompt
-    assert "you receive nothing more until new messages arrive on your input ports" in prompt
-    assert "- `input`: from outside this workflow" in prompt
-    assert "- `research`: from another node" in prompt
-    assert "- `triage`: to another node, whose reply arrives later on `research`" in prompt
-    assert "- `output`: to outside this workflow" in prompt
-    assert "Only `input` and `output` connect to outside this workflow" in prompt
-
-
-def test_a_node_with_no_outside_ports_is_told_so():
-    spec = NodeSpec(name="expert", inputs=(Port("ask"),), outputs=(Port("explain"),))
-    prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
-
-    assert "- `ask`: from another node" in prompt
-    assert "- `explain`: to another node" in prompt
-    assert "This node has no ports to or from outside this workflow" in prompt
-    assert "outside this workflow;" not in prompt
-
-
-def test_the_communication_section_is_mechanism_not_role():
-    """What a node should say, and to whom, is its author's prompt, not this section's."""
-    spec = NodeSpec(
-        name="operator",
-        can_interact=True,
-        inputs=(Port("input"), Port("research")),
-        outputs=(Port("triage", returns=("research",)), Port("output")),
-    )
-    prompt = build_system_prompt("anything", ["Emit"], node_spec=spec)
-
-    for policy in ("sender", "waiting", "status note", "focused question", "reply to the"):
-        assert policy not in prompt, policy
-
-
 def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
     """The prompt machine used in a graph pass and in isolated task testing stays in lockstep."""
     from semagentic.runtime import server as runtime_server

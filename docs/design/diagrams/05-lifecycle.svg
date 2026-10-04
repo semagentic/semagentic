@@ -1,85 +1,118 @@
-<svg viewBox="0 0 720 470" width="720" height="470" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
-<rect x="0" y="0" width="720" height="470" fill="#ffffff"/>
+<svg viewBox="0 0 720 490" width="720" height="490" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="720" height="490" fill="#ffffff"/>
+<text x="16" y="24" font-size="12" font-weight="bold" fill="#4a4a4a">STARTUP — what must be ready before what</text>
 
-<text x="45" y="30" font-size="11.5" font-weight="bold" fill="#4a4a4a">STARTUP — what must be ready before what</text>
-<text x="400" y="30" font-size="11.5" font-weight="bold" fill="#4a4a4a">TEARDOWN — strict reverse</text>
-
-<!-- STARTUP -->
-<g fill="none" stroke="#9a958c">
-  <rect x="45" y="42" width="280" height="38" rx="5"/>
-  <rect x="45" y="110" width="133" height="46" rx="5"/>
-  <rect x="192" y="110" width="133" height="46" rx="5"/>
-  <rect x="45" y="186" width="280" height="76" rx="5"/>
+<!-- install -->
+<text x="16" y="50" font-size="11" font-weight="bold" fill="#767676">INSTALL — root, once per server run</text>
+<g fill="#ffffff" stroke="#9a958c">
+<rect x="16" y="58" width="160" height="50" rx="6"/>
+<rect x="192" y="58" width="160" height="50" rx="6"/>
+<rect x="368" y="58" width="160" height="50" rx="6"/>
+<rect x="544" y="58" width="160" height="50" rx="6"/>
 </g>
-<rect x="45" y="292" width="280" height="44" rx="5" fill="none" stroke="#b4532a" stroke-width="2"/>
-
-<g text-anchor="middle" fill="#1a1a1a">
-  <text x="185" y="60" font-size="11.5" font-weight="bold">Secrets unlocked</text>
-  <text x="185" y="74" font-size="9.5" fill="#767676">OS keychain — nothing starts without it</text>
-  <text x="111" y="132" font-size="11.5" font-weight="bold">Egress proxy</text>
-  <text x="111" y="146" font-size="9.5" fill="#767676">holds the LLM key</text>
-  <text x="258" y="132" font-size="11.5" font-weight="bold">Tool gateway</text>
-  <text x="258" y="146" font-size="9.5" fill="#767676">holds tool credentials</text>
-  <text x="185" y="206" font-size="11.5" font-weight="bold">Session prepared</text>
+<g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="96" y="78">Tool gateway</text>
+<text x="272" y="78">Egress proxy</text>
+<text x="448" y="78">Relay</text>
+<text x="624" y="78">Client attaches</text>
 </g>
-<g font-size="9.5" fill="#4a4a4a">
-  <text x="60" y="222">· per-agent network created, proxy ACL in place</text>
-  <text x="60" y="236">· policy compiled, session token minted</text>
-  <text x="60" y="250">· session registered at gateway · workspace snapshot</text>
-</g>
-<g text-anchor="middle">
-  <text x="185" y="312" font-size="11.5" font-weight="bold" fill="#b4532a">Sandbox — agent runtime</text>
-  <text x="185" y="327" font-size="9.5" fill="#767676">starts last, exits first</text>
+<g font-size="10" fill="#767676" text-anchor="middle">
+<text x="96" y="95">reads the keychain</text>
+<text x="272" y="95">ACL names the gateway port</text>
+<text x="448" y="95">given the proxy's address</text>
+<text x="624" y="95">unlocks: gateway, then relay</text>
 </g>
 
+<!-- conversation -->
+<text x="16" y="138" font-size="11" font-weight="bold" fill="#767676">CONVERSATION — root, on its first message</text>
+<g fill="#ffffff" stroke="#9a958c">
+<rect x="16" y="146" width="250" height="50" rx="6"/>
+<rect x="282" y="146" width="250" height="50" rx="6"/>
+</g>
+<g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="141" y="166">Snapshot the workflow</text>
+<text x="407" y="166">Start the supervisor</text>
+</g>
+<g font-size="10" fill="#767676" text-anchor="middle">
+<text x="141" y="183">into its own jobs/&lt;id&gt;/</text>
+<text x="407" y="183">one child process, on its own pipes</text>
+</g>
+
+<!-- node run -->
+<text x="16" y="226" font-size="11" font-weight="bold" fill="#767676">NODE RUN — the supervisor, on the node's first firing</text>
+<g fill="#ffffff" stroke="#9a958c">
+<rect x="16" y="234" width="124" height="62" rx="6"/>
+<rect x="157" y="234" width="124" height="62" rx="6"/>
+<rect x="298" y="234" width="124" height="62" rx="6"/>
+<rect x="439" y="234" width="124" height="62" rx="6"/>
+</g>
+<rect x="580" y="234" width="124" height="62" rx="6" fill="#ffffff" stroke="#b4532a" stroke-width="2"/>
+<g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="78" y="254">Workspace</text>
+<text x="219" y="254">Identities</text>
+<text x="360" y="254">Gateway</text>
+<text x="501" y="254">Proxy</text>
+</g>
+<text x="642" y="254" font-size="11.5" font-weight="bold" fill="#b4532a" text-anchor="middle">Container</text>
+<g font-size="10" fill="#767676" text-anchor="middle">
+<text x="78" y="270">fresh spec copy</text>
+<text x="78" y="284">mailboxes cleared</text>
+<text x="219" y="270">session id, gateway</text>
+<text x="219" y="284">and proxy tokens</text>
+<text x="360" y="270">session registered</text>
+<text x="501" y="270">grant written,</text>
+<text x="501" y="284">--internal network</text>
+<text x="642" y="270">token in on stdin</text>
+<text x="642" y="284">starts last</text>
+</g>
+<text x="360" y="284" font-size="10" fill="#b4532a" text-anchor="middle">before the container</text>
+
+<!-- startup arrows -->
 <g stroke="#767676" stroke-width="1.4" fill="none">
-  <path d="M 185 80 V 92 H 111 V 103"/>
-  <path d="M 185 92 H 258 V 103"/>
-  <path d="M 111 156 V 172 H 185 V 179"/>
-  <path d="M 258 156 V 172 H 185"/>
-  <path d="M 185 262 V 285"/>
+<path d="M 176 83 H 185"/><path d="M 352 83 H 361"/><path d="M 528 83 H 537"/>
+<path d="M 266 171 H 275"/>
+<path d="M 140 265 H 150"/><path d="M 281 265 H 291"/><path d="M 422 265 H 432"/><path d="M 563 265 H 573"/>
 </g>
 <g fill="#767676">
-  <path d="M 107 103 L 115 103 L 111 110 Z"/>
-  <path d="M 254 103 L 262 103 L 258 110 Z"/>
-  <path d="M 181 179 L 189 179 L 185 186 Z"/>
-  <path d="M 181 285 L 189 285 L 185 292 Z"/>
+<path d="M 185 79 L 185 87 L 192 83 Z"/><path d="M 361 79 L 361 87 L 368 83 Z"/><path d="M 537 79 L 537 87 L 544 83 Z"/>
+<path d="M 275 167 L 275 175 L 282 171 Z"/>
+<path d="M 150 261 L 150 269 L 157 265 Z"/><path d="M 291 261 L 291 269 L 298 265 Z"/>
+<path d="M 432 261 L 432 269 L 439 265 Z"/><path d="M 573 261 L 573 269 L 580 265 Z"/>
 </g>
 
-<!-- TEARDOWN -->
-<g fill="none" stroke="#9a958c">
-  <rect x="400" y="42" width="280" height="36" rx="5"/>
-  <rect x="400" y="164" width="280" height="36" rx="5"/>
-  <rect x="400" y="225" width="280" height="36" rx="5"/>
-  <rect x="400" y="286" width="280" height="36" rx="5"/>
+<!-- teardown -->
+<text x="16" y="336" font-size="12" font-weight="bold" fill="#4a4a4a">TEARDOWN — the reverse</text>
+<g fill="#ffffff" stroke="#9a958c">
+<rect x="16" y="346" width="160" height="62" rx="6"/>
+<rect x="192" y="346" width="160" height="62" rx="6"/>
+<rect x="368" y="346" width="160" height="62" rx="6"/>
+<rect x="544" y="346" width="160" height="62" rx="6"/>
 </g>
-<rect x="400" y="103" width="280" height="36" rx="5" fill="none" stroke="#b4532a" stroke-width="2"/>
-
-<g font-size="11" fill="#1a1a1a">
-  <text x="416" y="65">1 · drain the in-flight tool call</text>
-  <text x="416" y="186">3 · SIGTERM, grace, then SIGKILL</text>
-  <text x="416" y="247">4 · finalize snapshot, drop proxy ACL</text>
-  <text x="416" y="308">5 · close the audit record</text>
+<g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="96" y="366">1 · Stop the container</text>
+<text x="272" y="366">2 · Revoke</text>
+<text x="448" y="366">3 · Conversation ends</text>
+<text x="624" y="366">4 · Server stops</text>
 </g>
-<text x="416" y="126" font-size="11" font-weight="bold" fill="#b4532a">2 · revoke the session token</text>
-
+<g font-size="10" fill="#767676" text-anchor="middle">
+<text x="96" y="382">docker stop, by name</text>
+<text x="272" y="382">gateway session,</text>
+<text x="272" y="396">proxy grant, network</text>
+<text x="448" y="382">supervisor stopped,</text>
+<text x="448" y="396">jobs/&lt;id&gt;/ removed</text>
+<text x="624" y="382">relay, gateway, proxy,</text>
+<text x="624" y="396">then the listener</text>
+</g>
 <g stroke="#767676" stroke-width="1.4" fill="none">
-  <path d="M 540 78 V 96"/><path d="M 540 139 V 157"/>
-  <path d="M 540 200 V 218"/><path d="M 540 261 V 279"/>
+<path d="M 176 377 H 185"/><path d="M 352 377 H 361"/><path d="M 528 377 H 537"/>
 </g>
 <g fill="#767676">
-  <path d="M 536 96 L 544 96 L 540 103 Z"/><path d="M 536 157 L 544 157 L 540 164 Z"/>
-  <path d="M 536 218 L 544 218 L 540 225 Z"/><path d="M 536 279 L 544 279 L 540 286 Z"/>
+<path d="M 185 373 L 185 381 L 192 377 Z"/><path d="M 361 373 L 361 381 L 368 377 Z"/><path d="M 537 373 L 537 381 L 544 377 Z"/>
 </g>
 
-<!-- callouts -->
-<line x1="45" y1="366" x2="680" y2="366" stroke="#e2ded6"/>
-<g>
-  <rect x="47" y="382" width="9" height="9" fill="none" stroke="#b4532a" stroke-width="2"/>
-  <text x="66" y="391" font-size="10.5" fill="#1a1a1a">Register the session at the gateway <tspan font-weight="bold">before</tspan> starting the container — or the agent's first tool call is rejected.</text>
-  <rect x="47" y="406" width="9" height="9" fill="none" stroke="#b4532a" stroke-width="2"/>
-  <text x="66" y="415" font-size="10.5" fill="#1a1a1a">Revoke the token <tspan font-weight="bold">before</tspan> the kill — a container that outlives the stop must not still hold a valid one.</text>
-  <rect x="47" y="430" width="9" height="9" fill="none" stroke="#9a958c" stroke-width="2"/>
-  <text x="66" y="439" font-size="10.5" fill="#1a1a1a">Everything missed by an orderly stop is reaped by lease expiry: the runtime heartbeats, or the session dies.</text>
+<g font-size="11" fill="#4a4a4a">
+<text x="16" y="440">Revocation never depends on the stop succeeding: a container that will not die must not keep a working credential.</text>
+<text x="16" y="460">If any startup step fails, everything already granted is revoked before the error is reported.</text>
+<text x="16" y="480">With audit mode on, jobs/&lt;id&gt;/ and its audit log are kept for review instead of removed.</text>
 </g>
 </svg>

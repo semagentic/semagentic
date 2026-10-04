@@ -7,9 +7,9 @@ architecture calls for (§1.3) — the gateway decides *may I use this capabilit
 and this decides *may this leave?* — and neither can answer the other's
 question.
 
-**Why a container and not a Compose project.** §3.4 makes the install-lifetime
-group a manifest. The supervisor starts this imperatively instead, because
-bringing the gateway into that group would take the OS keychain away from the
+**Why a container and not a Compose project.** The install-lifetime group is
+started imperatively (§3.4), because bringing the gateway into a manifest
+would take the OS keychain away from the
 one process that is supposed to read it, and a manifest holding only the proxy
 would be a second thing to install for no boundary it does not already hold.
 

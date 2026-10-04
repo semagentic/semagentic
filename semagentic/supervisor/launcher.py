@@ -27,8 +27,8 @@ _SOURCE = "/src"
 
 # The hostname the container uses to reach this machine. The --add-host flag in
 # _argv points it at the Docker bridge address, which is where the tool gateway
-# is listening. §3.4 wants a Compose DNS name here once the gateway is itself a
-# container; until then this is the local equivalent.
+# is listening. It is used only when there is no session network; with one,
+# the runtime reaches the gateway through the proxy instead (§1.3).
 _HOST_ALIAS = "host.docker.internal"
 
 _DEFAULT_IMAGE = AGENT_RUNTIME_IMAGE

@@ -1,81 +1,106 @@
-<svg viewBox="0 0 720 770" width="720" height="770" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
-<rect x="0" y="0" width="720" height="770" fill="#ffffff"/>
-<text x="16" y="24" font-size="12" font-weight="bold" fill="#4a4a4a">TODAY — one process, one trust domain</text>
-<rect x="16" y="34" width="688" height="124" rx="8" fill="none" stroke="#c9c5bd" stroke-width="1.5" stroke-dasharray="8 5"/>
-<text x="32" y="54" font-size="11" font-weight="bold" fill="#767676">MACHINE — your laptop</text>
-<rect x="36" y="62" width="428" height="86" rx="6" fill="none" stroke="#9a958c"/>
-<text x="50" y="80" font-size="11.5" font-weight="bold" fill="#1a1a1a">Process: python -m semagentic</text>
-<g fill="none" stroke="#c9c5bd">
-<rect x="44" y="88" width="76" height="26" rx="4"/><rect x="128" y="88" width="76" height="26" rx="4"/>
-<rect x="212" y="88" width="76" height="26" rx="4"/><rect x="296" y="88" width="76" height="26" rx="4"/>
-<rect x="380" y="88" width="76" height="26" rx="4"/>
-</g>
-<g font-size="10.5" text-anchor="middle" fill="#1a1a1a">
-<text x="82" y="105">cli.py</text><text x="166" y="105">agent.py</text><text x="250" y="105">providers/</text>
-<text x="334" y="105">tools/</text><text x="418" y="105">sandbox.py</text>
-</g>
-<text x="50" y="134" font-size="10.5" fill="#767676">API keys in os.environ · no boundary between any of these · Bash = your shell</text>
-<rect x="504" y="82" width="186" height="46" rx="6" fill="none" stroke="#c9c5bd"/>
-<text x="597" y="100" font-size="11" text-anchor="middle" fill="#1a1a1a">the internet</text>
-<text x="597" y="116" font-size="10.5" text-anchor="middle" fill="#767676">your files · your shell</text>
-<path d="M 464 105 H 491" stroke="#767676" stroke-width="1.4" fill="none"/>
-<path d="M 491 101 L 491 109 L 498 105 Z" fill="#767676"/>
+<svg viewBox="0 0 720 580" width="720" height="580" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="720" height="580" fill="#ffffff"/>
 
-<text x="16" y="196" font-size="12" font-weight="bold" fill="#4a4a4a">TARGET — boundaries you can enforce</text>
+<!-- machines -->
 <g fill="none" stroke="#c9c5bd" stroke-width="1.5" stroke-dasharray="8 5">
-<rect x="16" y="210" width="200" height="112" rx="8"/>
-<rect x="240" y="210" width="464" height="430" rx="8"/>
+<rect x="16" y="16" width="200" height="104" rx="8"/>
+<rect x="240" y="16" width="464" height="446" rx="8"/>
 </g>
-<text x="32" y="230" font-size="11" font-weight="bold" fill="#767676">MACHINE A — user's laptop</text>
-<text x="256" y="230" font-size="11" font-weight="bold" fill="#767676">MACHINE B — the same laptop, or a host the user owns</text>
-<g fill="none" stroke="#9a958c">
-<rect x="36" y="240" width="160" height="66" rx="6"/>
-<rect x="260" y="240" width="424" height="56" rx="6"/>
-<rect x="260" y="312" width="204" height="76" rx="6"/>
-<rect x="480" y="312" width="204" height="76" rx="6"/>
-<rect x="284" y="456" width="376" height="112" rx="6"/>
+<text x="32" y="36" font-size="11" font-weight="bold" fill="#767676">MACHINE A — the user's laptop</text>
+<text x="256" y="36" font-size="11" font-weight="bold" fill="#767676">MACHINE B — the same laptop, or a host the user owns</text>
+
+<!-- OS processes -->
+<g fill="#ffffff" stroke="#9a958c">
+<rect x="32" y="46" width="168" height="60" rx="6"/>
+<rect x="260" y="46" width="424" height="44" rx="6"/>
+<rect x="268" y="116" width="132" height="68" rx="6"/>
+<rect x="264" y="112" width="132" height="68" rx="6"/>
+<rect x="260" y="108" width="132" height="68" rx="6"/>
+<rect x="406" y="108" width="132" height="68" rx="6"/>
+<rect x="552" y="108" width="132" height="68" rx="6"/>
+<rect x="260" y="196" width="424" height="52" rx="6"/>
+<rect x="276" y="304" width="172" height="60" rx="6"/>
+<rect x="496" y="304" width="172" height="60" rx="6"/>
 </g>
-<rect x="252" y="396" width="424" height="212" rx="6" fill="none" stroke="#e3bfae" stroke-width="1.5"/>
-<rect x="260" y="404" width="424" height="212" rx="6" fill="none" stroke="#b4532a" stroke-width="2"/>
-<g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
-<text x="116" y="262">Process: client</text>
-<text x="472" y="262">Process: supervisor</text>
-<text x="362" y="334">Process: tool gateway</text>
-<text x="582" y="334">Process: squid</text>
-<text x="472" y="480">Process: agent runtime</text>
+
+<!-- sandboxes -->
+<g fill="none" stroke="#b4532a" stroke-width="2">
+<rect x="260" y="272" width="204" height="172" rx="6"/>
+<rect x="480" y="272" width="204" height="172" rx="6"/>
+</g>
+
+<g font-size="12" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
+<text x="116" y="66">browser</text>
+<text x="472" y="64">root</text>
+<text x="326" y="128">supervisor</text>
+<text x="472" y="128">tool gateway</text>
+<text x="618" y="128">relay</text>
+<text x="472" y="216">egress proxy — squid, in a container</text>
+<text x="362" y="326">agent runtime</text>
+<text x="582" y="326">agent runtime</text>
 </g>
 <g font-size="10.5" fill="#767676" text-anchor="middle">
-<text x="116" y="278">thin cli.py</text><text x="116" y="294">no keys, no tools</text>
-<text x="472" y="280">starts and reaps sandboxes · never in the client</text>
-<text x="362" y="352">credentialed tools only</text><text x="362" y="370">holds the user’s credentials</text>
-<text x="582" y="352">egress allowlist</text><text x="582" y="370">off the shelf · holds LLM key</text>
-<text x="472" y="498">agent.py + providers/ + workspace tools</text>
-<text x="472" y="536">credentialed calls leave as RPC</text>
+<text x="116" y="82">the workflow editor</text>
+<text x="116" y="97">no keys · no tools · no Docker</text>
+<text x="472" y="80">accepts clients · owns the workflow and the install · holds no secret</text>
+<text x="326" y="146">one per conversation</text>
+<text x="326" y="162">holds no secret</text>
+<text x="472" y="146">model + tool keys</text>
+<text x="472" y="162">credentialed tools</text>
+<text x="618" y="146">channel tokens</text>
+<text x="618" y="162">channel plugins</text>
+<text x="472" y="234">allowlist · access log · holds no key · never terminates TLS</text>
+<text x="362" y="342">loop · providers</text>
+<text x="362" y="356">workspace tools</text>
+<text x="582" y="342">loop · providers</text>
+<text x="582" y="356">workspace tools</text>
+<text x="362" y="430">mounts: /workspace, /src</text>
+<text x="582" y="430">mounts: /workspace, /src</text>
 </g>
-<text x="472" y="518" font-size="10.5" fill="#b4532a" text-anchor="middle">NO credentials · NO direct network</text>
-<text x="276" y="426" font-size="11.5" font-weight="bold" fill="#b4532a">SANDBOX — container (microVM optional)</text>
-<text x="276" y="442" font-size="10.5" fill="#4a4a4a">ONE PER AGENT · own mounts, own network, own grants</text>
-<text x="276" y="596" font-size="10.5" fill="#767676">mounts ONLY this agent’s folders — not the user’s whole disk</text>
-<rect x="240" y="666" width="464" height="46" rx="8" fill="none" stroke="#c9c5bd"/>
-<text x="472" y="694" font-size="11.5" text-anchor="middle" fill="#1a1a1a">LLM API · SaaS · the web</text>
+<g font-size="11.5" font-weight="bold" fill="#b4532a">
+<text x="272" y="292">SANDBOX · node A</text>
+<text x="492" y="292">SANDBOX · node B</text>
+</g>
+<g font-size="10.5" fill="#b4532a" text-anchor="middle">
+<text x="362" y="388">NO credentials</text>
+<text x="362" y="404">NO route but the proxy</text>
+<text x="582" y="388">NO credentials</text>
+<text x="582" y="404">NO route but the proxy</text>
+</g>
+<text x="472" y="352" font-size="18" fill="#b4532a" text-anchor="middle">×</text>
+
+<rect x="240" y="480" width="464" height="40" rx="8" fill="none" stroke="#c9c5bd"/>
+<text x="472" y="505" font-size="11.5" fill="#1a1a1a" text-anchor="middle">LLM APIs · search APIs · chat services · the web</text>
+
+<!-- flows -->
 <g stroke="#767676" stroke-width="1.4" fill="none">
-<path d="M 216 268 H 247"/><path d="M 472 296 V 391"/><path d="M 340 456 V 401"/>
-<path d="M 600 456 V 401"/><path d="M 260 350 H 250 V 653"/><path d="M 684 350 H 694 V 653"/>
+<path d="M 200 68 H 253"/>
+<path d="M 326 90 V 101"/><path d="M 472 90 V 101"/><path d="M 618 90 V 101"/>
+<path d="M 260 150 H 248 V 334 H 269"/>
+<path d="M 425 304 V 255"/><path d="M 645 304 V 255"/>
+<path d="M 472 176 V 189"/><path d="M 618 176 V 189"/>
+<path d="M 684 222 H 696 V 473"/>
 </g>
 <g fill="#767676">
-<path d="M 247 264 L 247 272 L 254 268 Z"/><path d="M 468 391 L 476 391 L 472 398 Z"/>
-<path d="M 336 401 L 344 401 L 340 394 Z"/><path d="M 596 401 L 604 401 L 600 394 Z"/>
-<path d="M 246 653 L 254 653 L 250 660 Z"/><path d="M 690 653 L 698 653 L 694 660 Z"/>
+<path d="M 253 64 L 253 72 L 260 68 Z"/>
+<path d="M 322 101 L 330 101 L 326 108 Z"/><path d="M 468 101 L 476 101 L 472 108 Z"/><path d="M 614 101 L 622 101 L 618 108 Z"/>
+<path d="M 269 330 L 269 338 L 276 334 Z"/>
+<path d="M 421 255 L 429 255 L 425 248 Z"/><path d="M 641 255 L 649 255 L 645 248 Z"/>
+<path d="M 468 189 L 476 189 L 472 196 Z"/><path d="M 614 189 L 622 189 L 618 196 Z"/>
+<path d="M 692 473 L 700 473 L 696 480 Z"/>
 </g>
-<path d="M 116 322 V 512 H 271" stroke="#b4532a" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/>
-<path d="M 271 508 L 271 516 L 278 512 Z" fill="#b4532a"/>
-<text x="124" y="420" font-size="10" fill="#b4532a">streaming session</text>
-<text x="222" y="262" font-size="10" fill="#767676">start</text>
-<text x="478" y="380" font-size="10" fill="#767676">boot</text>
-<line x1="36" y1="742" x2="62" y2="742" stroke="#c9c5bd" stroke-width="1.5" stroke-dasharray="8 5"/>
-<text x="70" y="746" font-size="11" fill="#4a4a4a">machine — network apart</text>
-<line x1="250" y1="742" x2="276" y2="742" stroke="#9a958c"/>
-<text x="284" y="746" font-size="11" fill="#4a4a4a">OS process — memory apart</text>
-<line x1="490" y1="742" x2="516" y2="742" stroke="#b4532a" stroke-width="2"/>
-<text x="524" y="746" font-size="11" fill="#4a4a4a">sandbox — kernel apart</text>
+<g font-size="10" fill="#767676">
+<text x="32" y="140">WebSocket over loopback,</text>
+<text x="32" y="154">or an SSH tunnel to it</text>
+<text x="535" y="265" text-anchor="middle">only route: the web and the gateway</text>
+</g>
+<text x="-225" y="258" font-size="10" fill="#767676" transform="rotate(-90)" text-anchor="middle">stdin / stdout</text>
+
+<!-- legend -->
+<line x1="36" y1="552" x2="62" y2="552" stroke="#c9c5bd" stroke-width="1.5" stroke-dasharray="8 5"/>
+<text x="70" y="556" font-size="11" fill="#4a4a4a">machine — network apart</text>
+<line x1="250" y1="552" x2="276" y2="552" stroke="#9a958c"/>
+<text x="284" y="556" font-size="11" fill="#4a4a4a">OS process — memory apart</text>
+<line x1="490" y1="552" x2="516" y2="552" stroke="#b4532a" stroke-width="2"/>
+<text x="524" y="556" font-size="11" fill="#4a4a4a">sandbox — kernel apart</text>
 </svg>

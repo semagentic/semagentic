@@ -4,8 +4,8 @@ How the harness is put together as built: the processes, the boundaries between
 them, and the mechanisms that keep those boundaries from eroding.
 
 [semagentic-architecture.md](semagentic-architecture.md) is the design itself —
-the reasoning, the target topology, and the staged plan, with section numbers this
-document refers to. This one is the shorter map of what exists in the tree today.
+the reasoning, the boundaries, and what is designed but not yet built, with
+section numbers this document refers to. This one is the shorter map of what exists in the tree today.
 Anything a user configures belongs in [the user guide](../user/users.md) instead.
 
 - [Four processes](#four-processes)
@@ -120,7 +120,8 @@ This is what the gateway was always documented to be (§3.4, and
 `GatewayProcess`'s own docstring), and it buys three things a per-client gateway
 cannot. **The keychain is unlocked once per server run**, because the passphrase
 opens the store inside the gateway process and that process now outlives the
-client who supplied it. **A broken install reports itself at startup**, before
+client who supplied it. The relay is started alongside it and kept for the same
+reason: the one passphrase opens its copy of the store too. **A broken install reports itself at startup**, before
 the server says it is listening, rather than once per client at their first tool
 call. And **ending a session costs only the session**, not the egress proxy and
 the secret store with it. A gateway that dies under a client is restarted by the
@@ -235,13 +236,18 @@ the graph. Root asks the gateway for a presence-only Telegram token status to
 inform the workflow input picker. The option is unavailable without a stored
 token, but an existing Telegram binding remains visible. The browser receives
 only a boolean, never the token value; this does not verify Telegram connectivity.
-The relay starts only for a running channel-bound workflow. On a passphrase
-keychain, the browser prompts again after relay startup: gateway validates the
-passphrase, then root forwards it to the already-running relay over its control
-pipe. An unlock frame precedes reconfiguration on that pipe; both hops redact
-the passphrase from logs. The relay refuses to read a locked encrypted keyring
-instead of invoking an interactive prompt on its protocol stdin. Prompt
-workflows neither start the relay nor forward an unlock to it.
+The relay process is server-lifetime, like the gateway: root starts it right
+after the gateway and the proxy, and on every accept, where `start` is
+idempotent. Its channels are workflow-lifetime. Run workflow configures the
+channel the workflow is bound to; Stop workflow, and any workflow whose input
+is not a channel, sends `configure` with no channels and ends the per-channel
+proxy grants. The process and its unlocked store stay up across runs, which is
+what keeps one passphrase prompt per server run. The relay's first frame is
+`{"type": "keychain", "locked": ...}`, and `RelayProcess.start` reads it before
+returning, so root knows the lock state of a relay it just started without
+opening the store itself. The relay refuses to read a locked encrypted keyring
+instead of invoking an interactive prompt on its protocol stdin, and
+`start_workflow` refuses while either store is locked.
 Stopping a Telegram-bound workflow ends its channel conversations before
 stopping the relay, even if a pass is still in flight. Browser conversations
 keep their own end-of-chat guard. A channel has no end-of-chat of its own, so
@@ -974,8 +980,8 @@ transport for a process handle that a socket does not have.
 A session belongs to the supervisor, not to the socket it is being watched
 over. Closing a tab detaches a view and does nothing else: the runtime keeps
 its history, a turn in flight runs to its end, and the next page attaches to
-the same session and carries on. This is §5.2's "disconnect-tolerance becomes a
-feature, not a failure", built here rather than retrofitted in Stage 7.
+the same session and carries on. This is §5.2's "a conversation outlives the
+clients watching it".
 
 The alternative — a session that is the connection — cannot be made to work.
 Whether a client is still there is not reliably knowable: a closed tab, a
@@ -1091,17 +1097,27 @@ Checking first turns an opaque Win32 error into a message naming the secret.
 
 ### Unlocking a passphrase-locked store
 
-The encrypted file is locked with a passphrase, and the process that reads the
-keychain — the gateway — runs on a pipe with no terminal to ask on. So the ask
-happens at the only end that has one:
+The encrypted file is locked with a passphrase, and the two processes that read
+the keychain — the gateway, for model and tool keys, and the relay, for channel
+tokens — run on pipes with no terminal to ask on. Each decrypts its own copy of
+the store, so no secret value crosses a process boundary; only the passphrase
+does, and only over their stdin pipes. So the ask happens at the only end that
+has a user:
 
-1. The client asks the supervisor `needs_unlock` before the first session.
-2. The supervisor forwards it to the gateway, which calls
-   `secret_store_needs_passphrase()`.
-3. If the answer is yes, the client prompts with `getpass`, up to three attempts,
-   and sends `unlock`.
-4. The gateway calls `unlock_secret_store(passphrase)`. Neither the client nor the
-   supervisor keeps a copy.
+1. The client asks the supervisor `needs_unlock` when it connects, and again
+   before Run workflow.
+2. The supervisor answers yes if the gateway's `secret_store_needs_passphrase()`
+   says so, or if the relay last reported its store locked
+   (`Dispatcher.keychain_locked`). The relay's half covers a relay restarted
+   after the gateway was unlocked.
+3. If the answer is yes, the client prompts, up to three attempts, and sends
+   `unlock`.
+4. The supervisor sends the passphrase to the gateway, which calls
+   `unlock_secret_store(passphrase)` and so checks it. Only then is it written
+   to the relay as an `unlock` frame, so a mistyped one never reaches the
+   relay. Root then reconfigures the relay's channels, since a channel
+   configured while the store was locked could not read its token. Neither the
+   client nor the supervisor keeps a copy.
 
 Two details in `secrets.py` carry the weight here:
 
@@ -1183,6 +1199,11 @@ way nothing about what the file was keyed with *before* this write has to be
 given again, which is what makes choosing a new passphrase on every commit
 something a user may do rather than something that fails against the one that
 opened the dialog.
+
+After a successful `set_secrets`, the supervisor sends the same passphrase to
+the relay as an `unlock` frame. The relay decrypts the file on every lookup with
+the key it cached at unlock, so a rotated passphrase would otherwise leave it
+reading a store it can no longer open.
 
 The dialog requires the current passphrase before showing stored values, even
 if the gateway was unlocked earlier in this server run. OK's passphrase then
@@ -1292,6 +1313,15 @@ into one canonical event set — `MessageStart`, `TextDelta`, `ThinkingDelta`,
 
 The agent loop never sees a backend-specific shape. `types.py` holds the canonical
 message types; a provider's job is to adapt to and from them and nothing else.
+
+**`MessageStop` means the response finished.** A provider that refuses a call
+partway through a stream raises `ProviderError` instead, and the node fails with
+the provider's own message. The OpenAI Responses API sends such a refusal with
+HTTP 200: exhausted credits and server faults arrive as an `error` event
+followed by `response.failed`. A stream that ends without `response.completed`
+or `response.incomplete` is also an error. Ending any of these as `end_turn`
+would record the node as finished with nothing to say, and the node waiting on
+its reply would never be called again.
 
 `build_provider()` is the one place base-URL precedence lives, and it is short
 because most of it is the providers' own: the node's `AgentConfig.base_url`,
@@ -1654,7 +1684,10 @@ definition is the authoritative port list. Each turn adds only newly arrived
 work. A single
 short message on an interactive node's external `input` port is passed through
 verbatim; internal, multiple, or shortened deliveries include only the metadata
-needed to distinguish them and a Read path when a preview is shortened.
+needed to distinguish them and a Read path when a preview is shortened. A
+message is shortened only for a node granted `Read`. A node without it is given
+every message whole, because a Read path is useless to a node that cannot call
+Read.
 Topology and lifecycle rules are not repeated in user-role context.
 
 **An Emit completes the turn, on any port.** A *turn* is one firing of a node:
@@ -2101,7 +2134,7 @@ asserted in prose:
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
-| `tests/test_gateway_request_preparer.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
+| `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
 | `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, and that a second caller cannot interleave on one link. |

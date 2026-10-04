@@ -181,6 +181,24 @@ def test_a_keychain_passphrase_never_reaches_the_log(monkeypatch, tmp_path):
     assert gateway_hop["message"]["method"] == "unlock"
 
 
+def test_the_fatal_entry_writes_its_null_rather_than_omitting_it(monkeypatch, tmp_path):
+    """A fatal entry belongs to no turn, and its null ``rid`` says so.
+
+    A missing key leaves a reader to guess whether the entry belongs to no turn
+    or nobody set its turn, and the two mean opposite things about whether
+    something went wrong.
+    """
+    logger = _reload_logger()
+    log_path = tmp_path / "log.jsonl"
+    log_into(monkeypatch, str(tmp_path))
+
+    logger.log_fatal("gate", "keychain access failed: MAC check failed")
+
+    message = json.loads(log_path.read_text(encoding="utf-8").strip())["message"]
+    assert "rid" in message, "the fatal entry omitted its rid instead of nulling it"
+    assert message["rid"] is None
+
+
 def test_redaction_leaves_the_caller_payload_untouched(monkeypatch, tmp_path):
     # The caller is logging a live frame on its way to another process. A
     # scrub that mutated it in place would send "<redacted>" over the wire.

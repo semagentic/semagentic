@@ -13,7 +13,7 @@ the one that outlives every session. Entries reach it two ways:
 * **Children stream upward.** A driven child process calls
   :func:`force_stream_output` and emits each entry as one JSON line on stderr;
   its parent drains that pipe. This needs no environment variable and no log
-  mount, which is what keeps the sandbox environment at the four entries the
+  mount, which is what keeps the sandbox environment to the short list the
   architecture allows (§4.3).
 * **The client sends downward.** It is the one process above the supervisor,
   and the one absent from the host in remote mode, so it hands entries to the

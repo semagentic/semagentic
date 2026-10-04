@@ -6,11 +6,10 @@ go through it: it sets `cwd` and hands the string to a shell (architecture
 §2.2). Absolute paths, `..`, and every other way out are therefore open, and
 the process runs with the user's own privileges.
 
-**These tests assert the insecure behaviour on purpose** (§8, Stage 0). They
-are a marker, not an endorsement — the point is that the day the sandbox
-starts confining `Bash`, this file fails loudly and gets flipped to asserting
-the opposite, rather than the improvement landing unnoticed. Stage 4's security
-suite is where that flip happens.
+**These tests assert the insecure behaviour on purpose** (§8.2). They run
+`Bash` uncontained, and they are a marker, not an endorsement: the path check
+is not what confines `Bash`, the container is. The security suite asserts that
+against a real container.
 
 So: if one of these fails, do not fix the test. Find out what confined `Bash`,
 and if that was deliberate, invert the assertions and move them into the

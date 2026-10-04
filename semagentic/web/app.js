@@ -491,6 +491,19 @@ function isEndedJob(job) {
   return Boolean(job.run && job.run.status === "ended");
 }
 
+/** Say whether the active workflow has work in hand.
+ *
+ * "workflow running" while any job is working on a message, "workflow active"
+ * while every open job is waiting for its user's next one. Read from the job
+ * statuses root reports, because a channel's jobs run without this page
+ * sending anything.
+ */
+function showWorkflowState() {
+  if (!session.workflowActive) return;
+  const running = session.jobs.some((job) => job.run && job.run.status === "running");
+  setState(running ? "working" : "idle", running ? "workflow running" : "workflow active");
+}
+
 /* -- the job history cache ----------------------------------------------- */
 
 const JOB_HISTORY_KEY = "semagentic.workflowJobs";
@@ -571,8 +584,11 @@ function updateJob(frame) {
     job = { jobId: frame.job_id, run: null };
     session.jobs.push(job);
   }
-  if (!job.run) job.run = newRun("");
-  const statusChanged = job.run.status !== frame.status;
+  // A run is created already "running", so a job's first frame saying the same
+  // is still the news that it started, and counts as a change.
+  const started = !job.run;
+  if (started) job.run = newRun("");
+  const statusChanged = started || job.run.status !== frame.status;
   job.channel = jobChannel(frame.channel);
   job.seq = frame.seq;
   job.revision = frame.revision;
@@ -581,16 +597,14 @@ function updateJob(frame) {
   job.ended = frame.ended;
   job.run.status = frame.status;
   if (statusChanged && frame.status === "ended") persistJobHistory();
+  if (statusChanged) showWorkflowState();
   const ev = frame.event;
   if (ev) {
     // A job is labelled by the message that started it; later messages are
     // turns within it, not a new subject.
     if (ev.type === "workflow_prompt" && !job.run.prompt) job.run.prompt = ev.text;
     job.run.events.push({ type: "event", event: ev });
-    if (ev.type === "pass_complete" && !job.channel) {
-      refreshRecentModels(session.conn);
-      if (watching) setState("idle", "workflow ready");
-    }
+    if (ev.type === "pass_complete" && !job.channel) refreshRecentModels(session.conn);
   }
   if (watching && ev && session.workflowView) {
     session.workflowView.handle(ev);
@@ -940,6 +954,7 @@ async function enterApp() {
       setState("live", "session live");
     } else {
       setState("idle", "connected");
+      showWorkflowState();
     }
     closeGate();
     render();
@@ -2761,7 +2776,7 @@ function renderWorkflowRun(panel, jobId) {
 /** Arm the workflow for input, from Run workflow.
  *
  * What "input" means depends on `workflow.input`: for a channel it is the
- * relay root starts behind this; for Prompt it is just the job queue opening
+ * channel root configures on the relay behind this; for Prompt it is just the job queue opening
  * for **Begin chat** to use. Either way nothing may reach the graph before
  * this, which is what keeps a workflow still being authored from taking a
  * message meant for whatever was saved last.
@@ -2772,27 +2787,20 @@ async function startWorkflow() {
   try {
     setState("working", "saving workflow");
     await saveWorkflow(session.conn);
-    setState("working", "starting workflow");
-    const result = await session.conn.request("start_workflow", {});
-    started = true;
-    if (result.relay_unlock_required) {
-      const passphrase = await askSecretsPassphrase({
-        title: "Unlock the Telegram channel",
-        body: "Enter the keychain passphrase to start the Telegram relay.",
-        action: "Unlock",
-      });
-      if (passphrase === null) {
-        await session.conn.request("stop_workflow", {});
-        setState("idle", "workflow not started");
-        render();
-        return;
-      }
-      await session.conn.request("unlock", { passphrase });
+    // Already unlocked at attach in the ordinary case. Asked again because a
+    // relay that restarted since then has its own copy of the store locked.
+    if ((await session.conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
+      setState("idle", "workflow not started");
+      render();
+      return;
     }
+    setState("working", "starting workflow");
+    await session.conn.request("start_workflow", {});
+    started = true;
     session.workflowActive = true;
     if (workflow.input === "telegram") await loadTelegramSettings();
     view.panel = "jobs";
-    setState("idle", "workflow active");
+    showWorkflowState();
   } catch (e) {
     if (started) {
       try { await session.conn.request("stop_workflow", {}); } catch (_error) { /* Preserve the startup error. */ }
@@ -2847,7 +2855,7 @@ async function runWorkflow(jobId) {
     render();
     if (chat.input) chat.input.value = "";
 
-    setState("working", "running workflow");
+    showWorkflowState();
     // Accepted is all this answers. The pass's events, and its end, arrive as
     // updates to the job (`updateJob`).
     await session.conn.runGraph(

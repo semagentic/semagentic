@@ -182,9 +182,10 @@ workflow that reaches no credentialed model, no keyed search fallback and no
 message channel needs none.
 
 You get three attempts. The client does the asking because it is the only part
-of the system with a user in front of it — the gateway, which is the process
-that actually reads the keychain, has no terminal and no page. It forwards the
-answer and keeps no copy.
+of the system with a user in front of it. The two processes that actually read
+the keychain have no terminal and no page: the gateway, for model and tool keys,
+and the relay, for channel tokens such as the Telegram bot token. The answer is
+forwarded to both, and nothing keeps a copy.
 
 With nothing able to ask — a supervisor under a service manager, with no client
 attached — the prompt is skipped rather than failing the run, because a session
@@ -680,16 +681,20 @@ connection without it is refused.
 
 **The first thing the page does is connect**, and the editor behind it is
 covered until that has worked. If this host's keychain is locked, the cover is
-where the passphrase is asked for: the gateway is the process that opens the
-store, and it has no terminal to ask on. It is forwarded and kept nowhere, and
+where the passphrase is asked for: the gateway and the relay are the processes
+that open the store, and neither has a terminal to ask on. It is forwarded to
+both and kept nowhere, and
 a mistyped one is asked again — three tries, on the connection already open, so
 a locked keychain never costs you the session. A supervisor that has stopped,
 or a page with no token, says so in the same place.
 
-**Once per server, not once per session.** The gateway holds the unlocked store
-and is started with the server rather than with each client, so a second session
-against a running supervisor is not asked again. Restarting the supervisor locks
-it again, because that is a new gateway with a store it has not opened.
+**Once per server, not once per session.** The gateway and the relay hold the
+unlocked store and are started with the server rather than with each client, so
+a second session against a running supervisor is not asked again, and neither is
+**Run workflow**. Restarting the supervisor locks it again, because that is a
+new gateway and a new relay with a store neither has opened. If the relay alone
+stopped and was restarted, the next page to connect, or the next **Run
+workflow**, asks once more.
 
 Workflow conversations write audit logs only when `audit_mode: true`. The setting
 defaults to false, so no conversation audit file is created otherwise.
@@ -855,9 +860,10 @@ already set to Telegram keeps that selection visible if the token is removed.
 The workflow saves only `input: telegram`.
 The install creates Telegram's channel configuration on the first invite or
 when a Telegram-bound workflow starts; opening the Channels page does not
-create it. On Linux, starting a Telegram workflow prompts for the encrypted
-keychain passphrase again so the separate relay process can unlock its own
-keychain. Prompt workflows do not start or unlock the relay. The channel connects only while that workflow runs. A missing or
+create it. The passphrase you gave when the page connected also unlocked the
+relay, so starting a Telegram workflow does not ask for it again. The relay runs
+for as long as the server does, but the channel connects only while a
+Telegram-bound workflow runs; a Prompt workflow gives the relay no channel. A missing or
 invalid token prevents the relay from connecting; the channel status reports
 relay activity, not a separate operator-controlled enable switch. "Plugin
 running" means the transport started, not that Telegram has verified the bot

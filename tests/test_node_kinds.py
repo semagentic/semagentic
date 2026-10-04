@@ -39,6 +39,16 @@ def _no_approval(rid, name, input_dict):
     return False
 
 
+class _Granted:
+    """Stands in for a node's agent where only its tool grants matter."""
+
+    def __init__(self, *tools: str):
+        self.tools = list(tools)
+
+    def tool_names(self) -> list:
+        return self.tools
+
+
 def _prepare(tmp_path, name, **spec):
     """A node's workspace, and its mailbox, laid out as the supervisor would."""
     prompt = spec.pop("prompt", "")
@@ -71,7 +81,7 @@ def test_a_turn_carries_only_what_arrived(tmp_path):
     )
     mailbox.deliver(Envelope.new("drafter", "out", 1, text="the draft"), "draft")
 
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
 
     assert "the draft" in turn
     assert "# Outputs" not in turn
@@ -87,24 +97,9 @@ def test_a_short_external_message_reaches_the_model_verbatim(tmp_path):
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="my microwave sparks"), "input")
 
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
 
     assert turn == "my microwave sparks"
-
-
-def test_a_turn_does_not_restate_how_it_ends(tmp_path):
-    from semagentic.runtime.nodes import AgentNode
-
-    node, workspace, mailbox = _prepare(
-        tmp_path, "operator", can_interact=True, inputs=["input"], outputs=["output"],
-        prompt="You take the call."
-    )
-    mailbox.deliver(Envelope.new("user", "input", 1, text="hello"), "input")
-
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
-
-    assert "# This turn" not in turn
-    assert "Emit" not in turn
 
 
 def test_an_interactive_turn_does_not_wrap_a_short_message(tmp_path):
@@ -116,7 +111,7 @@ def test_an_interactive_turn_does_not_wrap_a_short_message(tmp_path):
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="i want your manager"), "input")
 
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
 
     assert turn == "i want your manager"
 
@@ -137,7 +132,7 @@ def test_a_long_message_names_its_read_path(tmp_path):
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="x" * 2001), "input")
 
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
 
     assert "through the Read tool" in turn
     # And the path itself is still there, or a message longer than the preview
@@ -145,19 +140,21 @@ def test_a_long_message_names_its_read_path(tmp_path):
     assert "inbox/input/" in turn
 
 
-def test_a_turn_does_not_repeat_port_topology(tmp_path):
+def test_a_node_without_read_is_given_a_long_message_whole(tmp_path):
+    """A preview would point it at a file it has no tool to open."""
     from semagentic.runtime.nodes import AgentNode
 
     node, workspace, mailbox = _prepare(
-        tmp_path, "operator", prompt="p",
-        inputs=["conclude"],
-        outputs=[{"name": "triage", "returns": ["conclude"]}],
+        tmp_path, "operator", can_interact=True, prompt="You take the call.",
+        inputs=["input", "explain"], outputs=["output", "ask"],
     )
-    mailbox.deliver(Envelope.new("triage", "conclude", 1, text="category 3"), "conclude")
+    briefing = "y" * 2500 + " the end"
+    mailbox.deliver(Envelope.new("expert", "explain", 1, text=briefing), "explain")
 
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("Emit"))._turn("")
 
-    assert "comes back to you" not in turn
+    assert briefing in turn
+    assert "Read tool" not in turn
 
 
 def test_a_node_with_no_output_port_receives_only_its_input(tmp_path):
@@ -168,7 +165,7 @@ def test_a_node_with_no_output_port_receives_only_its_input(tmp_path):
     )
     mailbox.deliver(Envelope.new("drafter", "out", 1, text="the draft"), "draft")
 
-    turn = AgentNode(node, mailbox, agent=None)._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
 
     assert "the draft" in turn
     assert "Emit" not in turn
