@@ -51,7 +51,14 @@ def _run(monkeypatch, tmp_path, frames):
 
 
 def _configure(tmp_path):
-    return {"type": "configure", "execution_root": str(tmp_path), "log_path": str(tmp_path)}
+    from semagentic.home import project_root
+
+    return {
+        "type": "configure",
+        "project": str(project_root()),
+        "execution_root": str(tmp_path),
+        "log_path": str(tmp_path),
+    }
 
 
 def _pass(text):

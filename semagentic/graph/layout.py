@@ -5,15 +5,18 @@ documents one of these paths should agree with it, and a change to the shape of
 the tree belongs here first.
 
 ```
-~/.semagentic/                  The root's install. Moved by the root's --home
-                                flag. Root is not sandboxed and owns all paths
-                                here; no node sandbox is given this level.
+<project>/                      A folder the user chose, made a project by
+                                `semagentic init` and served by
+                                `semagentic serve`. Root is not sandboxed and
+                                owns all paths here; no node sandbox is given
+                                this level.
 
-    workflow/workflow.yaml      ROOT-AUTHORED. A versioned, complete workflow
+    workflow.yaml               USER-AUTHORED. A versioned, complete workflow
                                 document containing defaults, graph settings,
                                 edges, and every node's structure and prompt.
+                                The editor saves here.
 
-    workflow/<name>/            AUTHOR-FILLED sources for node <name>: code it
+    sources/<name>/             AUTHOR-FILLED sources for node <name>: code it
                                 runs, data it reads, anything prepared before
                                 the run. Created empty when the graph is saved
                                 and filled by hand. Never copied anywhere: this
@@ -23,6 +26,29 @@ the tree belongs here first.
                                 where it appears as /src, and only when it has
                                 something in it — an empty one is not mounted,
                                 so a node with no sources has no /src at all.
+
+    system/settings.yaml        The project's server settings: history
+                                policy, egress proxy URL, log destination,
+                                autosave interval, and run-history limit. Not a
+                                node's config: these describe how the project is
+                                served, not any agent in it. Configuration, not
+                                runtime state, so a reset leaves it.
+
+    system/last_models.json     NOTICED, not authored. The model ids this
+                                project has been asked to run, most recent
+                                first, so a client can offer the ids it could
+                                not have been built knowing. Nothing reads it to
+                                decide anything.
+
+<project>/.semagentic/          What running the project produces. Ignored by
+                                git through its own .gitignore. A reset empties
+                                it apart from the three files below.
+
+    instance.json               The project's instance id, which scopes its
+                                Docker names and labels and names its keychain
+                                store, and the port it last served on.
+    serve.lock                  Held by the one server running the project.
+    .gitignore                  Ignores this folder.
 
     channels/<channel>/         ROOT-MANAGED channel configuration and state.
 
@@ -46,9 +72,9 @@ the tree belongs here first.
                                 its run tree, is bind-mounted into node <name>'s
                                 sandbox, where it appears as /workspace. The
                                 only other host path a sandbox can reach is its
-                                own workflow/<name>/ at /src, read-only. A node
-                                cannot see root's install paths, cannot read
-                                root's authored workflow, and cannot reach
+                                own sources/<name>/ at /src, read-only. A node
+                                cannot see the project's other paths, cannot
+                                read the authored workflow, and cannot reach
                                 another node's mount point or another node's
                                 sources.
 
@@ -81,7 +107,7 @@ the tree belongs here first.
                                 configuration and is never mounted into a node.
 
         squid.conf              Rendered proxy configuration, rebuilt from the
-                                install's proxy settings when the proxy starts.
+                                project's proxy settings when the proxy starts.
 
         state/                  The directory mounted into the proxy container
                                 so session grants can be revoked by replacing
@@ -90,18 +116,6 @@ the tree belongs here first.
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
 
-    system/settings.yaml        The root's own settings: history policy,
-                                egress proxy URL, log
-                                destination, autosave interval, and run-history
-                                limit. Not a node's config: these describe the
-                                machine, not any agent on it.
-
-    system/last_models.json     NOTICED, not authored. The model ids this
-                                install has been asked to run, most recent
-                                first, so a client can offer the ids it could
-                                not have been built knowing. Nothing reads it to
-                                decide anything.
-
     logs/<id>_log.jsonl         ROOT-WRITTEN execution audit log. The root
                                 routes the child supervisor's stream and its
                                 own workflow frames here, outside the ephemeral
@@ -109,10 +123,10 @@ the tree belongs here first.
 ```
 
 **Who owns which half.** This module owns everything below
-`jobs/<instance-id>/mount/<name>/` and is handed that path. `workflow/<name>/`
+`jobs/<id>/mount/<name>/` and is handed that path. `sources/<name>/`
 is the author's and is resolved by the supervisor, which is what decides whether
 it is mounted at all. Root turns the
-install into authored and execution roots; a child supervisor receives exactly
+project into authored and execution roots; a child supervisor receives exactly
 one execution root. Nothing importable from a sandbox can work out where any
 other host path is.
 
@@ -139,7 +153,7 @@ rather than a hole:
     the next one. The same is true of its inbox: what arrives next is whatever
     the supervisor delivers after clearing it.
 
-**``workflow/<name>/`` gets a read-only mount of its own, at ``/src``.** The
+**``sources/<name>/`` gets a read-only mount of its own, at ``/src``.** The
 files there are the author's originals. Nothing rewrites them before a run, and
 every run of the node gets that same folder — two conversations can be running
 the node at once. A node that edited a script there would change what it runs

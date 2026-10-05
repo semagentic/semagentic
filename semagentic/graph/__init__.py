@@ -12,9 +12,9 @@ store or the client — see ``tests/test_process_boundaries.py``. It holds data
 shapes, the rules for validating them, and the file layout they live in, and
 nothing that starts a process or reads a credential.
 
-It also does not know where the install keeps its files. Every loader here is
-handed a path. ``semagentic.supervisor.workspace`` is what turns
-``~/.semagentic`` into those paths, because deciding what an agent can reach is
+It also does not know where the project keeps its files. Every loader here is
+handed a path. ``semagentic.supervisor.workspace`` is what turns the project
+folder into those paths, because deciding what an agent can reach is
 the supervisor's job and never the sandbox's.
 """
 

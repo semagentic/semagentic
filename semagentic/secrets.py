@@ -261,14 +261,21 @@ CRYPTFILE_BACKEND_HINT = (
 )
 
 
-def _load_crypt_file_keyring() -> Any:
-    """Return a CryptFileKeyring instance, or raise SecretStoreError."""
+def _load_crypt_file_keyring(file_name: Optional[str] = None) -> Any:
+    """Return a CryptFileKeyring instance, or raise SecretStoreError.
+
+    ``file_name`` names a store of its own in the same folder as the library's
+    default file. ``None`` keeps the default file.
+    """
     _get_keyring()  # surface "keyring is not installed" first
     try:
         from keyrings.cryptfile.cryptfile import CryptFileKeyring
     except ImportError as e:
         raise SecretStoreError(f"{CRYPTFILE_BACKEND_HINT}\n({e})") from e
-    return CryptFileKeyring()
+    backend = CryptFileKeyring()
+    if file_name:
+        backend.file_path = os.path.join(os.path.dirname(backend.file_path), file_name)
+    return backend
 
 
 class CryptFileKeyringSecret(KeyringSecret):
@@ -287,11 +294,22 @@ class CryptFileKeyringSecret(KeyringSecret):
     No ``error_hint``, unlike the Windows backend: once the file is in use, a
     failed read is a passphrase that did not decrypt it, not a backend that is
     missing. The missing-backend case raises with the hint at resolution.
+
+    ``file_name`` gives one project a file of its own (:func:`instance_secret_backend`).
     """
+
+    def __init__(
+        self,
+        service_name: str = SERVICE_NAME,
+        keyring_backend: Any = None,
+        file_name: Optional[str] = None,
+    ):
+        super().__init__(service_name, keyring_backend)
+        self.file_name = file_name
 
     def _resolve_keyring(self) -> Any:
         if self._keyring_backend is None:
-            self._keyring_backend = _load_crypt_file_keyring()
+            self._keyring_backend = _load_crypt_file_keyring(self.file_name)
         return self._keyring_backend
 
 
@@ -401,6 +419,24 @@ def default_secret_backend() -> Secret:
     if sys.platform.startswith("linux"):
         return CryptFileKeyringSecret()
     return KeyringSecret()
+
+
+def instance_secret_backend(instance: str) -> Secret:
+    """The store of the project whose instance id is ``instance``.
+
+    Each project keeps its keys apart from every other's, so rotating a
+    passphrase or clearing the keys in one leaves the others as they were.
+    On Linux that is a file of its own, beside the library's default one and
+    outside the project folder: the folder is the user's to copy, zip and push,
+    and the keys should not travel with it. Elsewhere the platform has one
+    store per user, so the project gets a service name of its own in it.
+    """
+    service = f"{SERVICE_NAME}:{instance}"
+    if sys.platform == "win32":
+        return WindowsKeyringSecret(service)
+    if sys.platform.startswith("linux"):
+        return CryptFileKeyringSecret(service, file_name=f"{SERVICE_NAME}-{instance}.cfg")
+    return KeyringSecret(service)
 
 
 _secret_backend: Secret = default_secret_backend()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -27,26 +28,35 @@ def quiet_log_by_default(monkeypatch):
     monkeypatch.setattr(logger, "_OUTPUT_TYPE", logger._OUTPUT_NONE)
 
 
+# Fixed, like the names the proxy had before projects scoped them: whatever a
+# test leaves behind is reused by the next run rather than added to.
+_RUN_INSTANCE = "pytest"
+
+
 @pytest.fixture(autouse=True)
 def semagentic_home_under_tmp(monkeypatch, tmp_path_factory):
-    """Keep tests out of the developer's own install.
+    """Give every test a project of its own, made the way ``semagentic init`` makes one.
 
-    ``~/.semagentic`` holds the install's settings and every agent's workspace.
-    Starting a session reads those settings, mints an agent into the install if
-    it is empty, and creates a folder the runtime may write in — so without this
-    the suite would rewrite the developer's system settings and work in the
-    folder their own agent works in. ``reset_workspace`` deletes everything
-    under it, which is the reason this is not optional.
+    A process has no project until one is set, and starting a session reads the
+    project's settings, writes its workflow and creates folders the runtime may
+    write in. ``reset_workspace`` deletes everything under the state folder.
+    A fresh temporary project keeps all of that away from anything real.
 
-    The home is set through the same seam a supervisor's ``--home`` uses. There
-    is no environment variable for it, because the home locates the settings
-    file and anything settable from outside would be choosing which install
-    every other setting is read from.
+    The project is set through the same seam ``semagentic serve`` uses. There
+    is no environment variable for it, because the project locates the
+    settings file and anything settable from outside would be choosing which
+    project every other setting is read from.
     """
     from semagentic import home, system_settings
+    from semagentic.root.project import init_project
 
-    home_dir = tmp_path_factory.mktemp("semagentic")
-    monkeypatch.setattr(home, "_home", home_dir)
+    project = init_project(tmp_path_factory.mktemp("project"))
+    # One instance id for every test. Docker names are scoped by it, so a
+    # fresh id per test would give every test that touches the proxy a network
+    # of its own, and Docker's subnet pool runs out long before the suite does.
+    instance = project / ".semagentic" / "instance.json"
+    instance.write_text(json.dumps({"id": _RUN_INSTANCE, "port": None}), encoding="utf-8")
+    monkeypatch.setattr(home, "_project", project)
     # Loaded here rather than left to the first reader, so this suite runs on
     # the temporary install's settings from the start. A test wanting its own
     # calls ``set_system_settings``, and monkeypatch puts these back after.

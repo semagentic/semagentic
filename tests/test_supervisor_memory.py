@@ -1,6 +1,6 @@
 """The install's own file: what this install runs with.
 
-``~/.semagentic/system/settings.yaml`` outlives every session and every node.
+``<project>/system/settings.yaml`` outlives every session and every node.
 A reader takes the field it wants from it; nothing is copied into the
 environment on the way, so no value in this system can arrive from a shell.
 Several tests below hold that down one setting at a time.
@@ -42,34 +42,39 @@ def _write(data: dict) -> None:
 
 # -- where it lives --------------------------------------------------------
 
-def test_everything_this_install_keeps_is_under_one_folder(monkeypatch):
-    monkeypatch.setattr(home_mod, "_home", None)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/someone")))
+def test_everything_running_a_project_produces_is_under_its_state_folder(monkeypatch):
+    monkeypatch.setattr(home_mod, "_project", Path("/work/gameday"))
 
-    home = Path("/home/someone/.semagentic")
+    home = Path("/work/gameday/.semagentic")
     assert semagentic_home() == home
-    assert system_dir() == home / "system"
-    assert config_path() == home / "system" / "settings.yaml"
     assert workspace_root() == home / "mount"
 
 
-def test_the_home_is_not_read_from_the_environment(monkeypatch):
+def test_settings_are_configuration_beside_the_workflow_not_state(monkeypatch):
+    """A reset empties the state folder, and settings are not state."""
+    monkeypatch.setattr(home_mod, "_project", Path("/work/gameday"))
+
+    assert system_dir() == Path("/work/gameday/system")
+    assert config_path() == Path("/work/gameday/system/settings.yaml")
+
+
+def test_the_project_is_not_read_from_the_environment(monkeypatch):
     """It locates the settings file, so a shell that could set it would choose
-    which install every other setting is read from."""
-    monkeypatch.setattr(home_mod, "_home", None)
+    which project every other setting is read from."""
+    monkeypatch.setattr(home_mod, "_project", None)
     monkeypatch.setenv("SEMAGENTIC_HOME", "/somewhere/else")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/someone")))
 
-    assert semagentic_home() == Path("/home/someone/.semagentic")
+    with pytest.raises(RuntimeError, match="not given a semagentic project"):
+        semagentic_home()
 
 
-def test_set_home_moves_the_whole_install(monkeypatch, tmp_path):
-    """The one seam, and what ``--home`` uses."""
-    monkeypatch.setattr(home_mod, "_home", None)
-    home_mod.set_home(tmp_path / "install")
+def test_set_project_moves_everything(monkeypatch, tmp_path):
+    """The one seam, and what ``semagentic serve`` uses."""
+    monkeypatch.setattr(home_mod, "_project", None)
+    home_mod.set_project(tmp_path / "gameday")
 
-    assert semagentic_home() == tmp_path / "install"
-    assert config_path() == tmp_path / "install" / "system" / "settings.yaml"
+    assert home_mod.project_root() == tmp_path / "gameday"
+    assert config_path() == tmp_path / "gameday" / "system" / "settings.yaml"
 
 
 # -- configuration ---------------------------------------------------------

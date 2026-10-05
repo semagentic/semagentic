@@ -13,7 +13,6 @@ boundary it describes is undefended.
 from __future__ import annotations
 
 import json
-import os
 import socket
 import subprocess
 import sys
@@ -26,6 +25,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import pytest  # noqa: E402
 
 from semagentic.supervisor.proxy_process import (  # noqa: E402
+    DEFAULT_IMAGE,
     EgressProxy,
     PROXY_ALIAS,
     log_dir,
@@ -44,7 +44,7 @@ def _has(image: str) -> bool:
 
 
 needs_containers = pytest.mark.skipif(
-    not (_has(EgressProxy().image) and _has(PROBE_IMAGE)),
+    not (_has(DEFAULT_IMAGE) and _has(PROBE_IMAGE)),
     reason=(
         "needs the egress proxy image and a probe image; build with: "
         "docker build -f Dockerfile.proxy -t semagentic/proxy:dev . "
@@ -88,8 +88,17 @@ class FakeGateway:
 
 @pytest.fixture(scope="module")
 def egress(tmp_path_factory):
-    """A running proxy, a gateway it can reach, and two session grants."""
-    os.environ["SEMAGENTIC_HOME"] = str(tmp_path_factory.mktemp("home"))
+    """A running proxy, a gateway it can reach, and two session grants.
+
+    Module-scoped, so it runs before the per-test project exists and needs a
+    project of its own. Its proxy, networks and access log are that project's
+    for the whole module.
+    """
+    from semagentic import home as home_mod
+    from semagentic.root.project import init_project
+
+    previous = home_mod._project
+    home_mod.set_project(init_project(tmp_path_factory.mktemp("egress")))
     proxy = EgressProxy()
     gateway = FakeGateway(proxy.gateway_address())
     proxy.start(gateway.host, gateway.port, allowlist=["example.com"])
@@ -104,8 +113,8 @@ def egress(tmp_path_factory):
         networks[session_id] = proxy.network_for(session_id)
 
     # Captured here rather than resolved in a test. A per-test fixture moves
-    # SEMAGENTIC_HOME, so ``log_dir()`` called later names a directory this
-    # proxy never wrote to.
+    # the project, so ``log_dir()`` called later names a directory this proxy
+    # never wrote to.
     access_log = log_dir() / "access.log"
 
     yield proxy, gateway, grants, networks, access_log
@@ -115,6 +124,7 @@ def egress(tmp_path_factory):
         proxy.release_network(session_id)
     proxy.close()
     gateway.close()
+    home_mod._project = previous
 
 
 def _in_sandbox(network: str, script: str, mounts=()) -> str:

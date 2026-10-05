@@ -480,10 +480,9 @@ def test_the_supervisor_owned_fields_are_named_once():
     assert not (settable & SUPERVISOR_OWNED)
 
 
-def test_the_workspace_root_is_under_the_users_home(monkeypatch):
+def test_the_workspace_root_is_under_the_projects_state_folder(monkeypatch):
     from semagentic import home as home_mod
 
-    monkeypatch.setattr(home_mod, "_home", None)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/someone")))
+    monkeypatch.setattr(home_mod, "_project", Path("/work/gameday"))
 
-    assert workspace_root() == Path("/home/someone/.semagentic/mount")
+    assert workspace_root() == Path("/work/gameday/.semagentic/mount")

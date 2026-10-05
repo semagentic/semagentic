@@ -40,22 +40,21 @@ from urllib.parse import quote, urlsplit
 
 from ..constants import EGRESS_PROXY_IMAGE
 from ..egress import effective_allowlist
-from ..home import semagentic_home
+from ..home import instance_id, semagentic_home
 from ..runtime.errors import EigenError
 from ..system_settings import system_settings
-from .launcher import SESSION_LABEL, container_cli, no_docker
+from .launcher import INSTANCE_LABEL, SESSION_LABEL, container_cli, no_docker
 
 DEFAULT_IMAGE = EGRESS_PROXY_IMAGE
 
-# The proxy's own names. Fixed rather than per-run: one proxy serves every
-# session, and a name the next supervisor can find is what lets it adopt or
-# replace the one a crash left behind.
-CONTAINER_NAME = "semagentic-proxy"
-UPLINK_NETWORK = "semagentic-uplink"
-
 # The alias a sandbox reaches it by. The same on every session network, so the
-# address in HTTPS_PROXY does not change from one node to the next.
+# address in HTTPS_PROXY does not change from one node to the next. Each session
+# network is the sandbox's own, so the alias never names another project's proxy.
 PROXY_ALIAS = "semagentic-proxy"
+
+# The port squid listens on inside its container. The host side of it is chosen
+# per project (:attr:`EgressProxy.host_port`), because several projects on one
+# machine each run a proxy of their own.
 PROXY_PORT = 3128
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -126,6 +125,15 @@ class EgressProxy:
         self.url = (
             url if url is not None else system_settings().resolved_egress_proxy_url()
         ).strip()
+        # The proxy's own names, scoped by the project's instance id. One proxy
+        # serves every session of a project, and a name the next server for
+        # the same project can find is what lets it replace the one a crash
+        # left behind — while another project's proxy, with another id, is
+        # never touched.
+        self.instance = instance_id() if self.managed else ""
+        self.container_name = f"semagentic-proxy-{self.instance}"
+        self.uplink_network = f"semagentic-uplink-{self.instance}"
+        self._host_port: Optional[int] = None
         # What the running squid was configured against. A gateway that has
         # restarted is listening on another port, and a proxy still holding an
         # ACL for the old one refuses every tunnel — which presents as every
@@ -137,6 +145,19 @@ class EgressProxy:
     def managed(self) -> bool:
         """Whether this install runs the proxy it points sandboxes at."""
         return not self.url
+
+    @property
+    def host_port(self) -> int:
+        """The loopback port this project's proxy is published on, for host processes.
+
+        Chosen free the first time it is needed and kept for the life of this
+        object, so a proxy restarted mid-run comes back where the sessions
+        already registered at the gateway expect it.
+        """
+        if self._host_port is None:
+            with socket.create_server(("127.0.0.1", 0)) as probe:
+                self._host_port = probe.getsockname()[1]
+        return self._host_port
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -163,32 +184,38 @@ class EgressProxy:
             # Only on the first start: a reconcile mid-run would remove the
             # networks the sandboxes running right now are sitting on.
             self.reconcile()
-        self._network(UPLINK_NETWORK, internal=False)
+        self._network(self.uplink_network, internal=False)
         self._render(gateway_host, gateway_port)
         self._run_container()
         self._await_ready()
         self._endpoint = (gateway_host, gateway_port)
 
     def close(self) -> None:
-        """Stop the proxy and drop every network it was left holding."""
+        """Stop the proxy and drop every network it was left holding.
+
+        The uplink network goes too. It is this project's own, and Docker gives
+        each network a subnet from a finite pool, so one left behind by every
+        project ever served would eventually leave no subnet for the next.
+        """
         if not self.managed:
             return
         for session_id in list(self._networks):
             self.release_network(session_id)
-        self._docker(["rm", "-f", CONTAINER_NAME], check=False)
+        self._docker(["rm", "-f", self.container_name], check=False)
+        self._docker(["network", "rm", self.uplink_network], check=False)
         self._endpoint = None
 
     def _alive(self) -> bool:
         found = self._docker(
-            ["ps", "--filter", f"name=^{CONTAINER_NAME}$", "--format", "{{.Names}}"],
+            ["ps", "--filter", f"name=^{self.container_name}$", "--format", "{{.Names}}"],
             check=False,
         )
-        return CONTAINER_NAME in (found.stdout or "").split()
+        return self.container_name in (found.stdout or "").split()
 
     def _state_file_visible(self) -> bool:
         """Whether the live proxy can see the session file it authenticates."""
         probe = self._docker(
-            ["exec", CONTAINER_NAME, "test", "-r", "/etc/squid/state/sessions.json"],
+            ["exec", self.container_name, "test", "-r", "/etc/squid/state/sessions.json"],
             check=False,
         )
         return probe.returncode == 0
@@ -270,7 +297,7 @@ class EgressProxy:
         """What the host-side gateway uses for this session's egress."""
         if not self.managed:
             return self.url
-        return f"http://{quote(session_id, safe='')}:{quote(token, safe='')}@127.0.0.1:{PROXY_PORT}"
+        return f"http://{quote(session_id, safe='')}:{quote(token, safe='')}@127.0.0.1:{self.host_port}"
 
     # -- one session's network --------------------------------------------
 
@@ -284,9 +311,9 @@ class EgressProxy:
         if not self.managed:
             return None
         name = session_network(session_id)
-        self._network(name, internal=True, label=f"{SESSION_LABEL}={session_id}")
+        self._network(name, internal=True, labels=[f"{SESSION_LABEL}={session_id}"])
         self._docker(
-            ["network", "connect", "--alias", PROXY_ALIAS, name, CONTAINER_NAME],
+            ["network", "connect", "--alias", PROXY_ALIAS, name, self.container_name],
             check=False,  # already attached is not a failure
         )
         self._networks[session_id] = name
@@ -296,25 +323,25 @@ class EgressProxy:
         name = self._networks.pop(session_id, None)
         if name is None:
             return
-        self._docker(["network", "disconnect", "-f", name, CONTAINER_NAME], check=False)
+        self._docker(["network", "disconnect", "-f", name, self.container_name], check=False)
         self._docker(["network", "rm", name], check=False)
 
     def gateway_address(self) -> str:
         """The address the tool gateway should bind for the proxy to reach it.
 
         The uplink network's gateway, which is this machine as seen from the
-        container squid runs in. One address for the install, because only squid
+        container squid runs in. One address for the project, because only squid
         ever connects to it — the sandboxes reach it through squid.
         """
-        self._network(UPLINK_NETWORK, internal=False)
+        self._network(self.uplink_network, internal=False)
         out = self._docker(
-            ["network", "inspect", UPLINK_NETWORK,
+            ["network", "inspect", self.uplink_network,
              "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}"],
         )
         address = (out.stdout or "").strip()
         if not address:
             raise EigenError(
-                f"{self.docker} reported no gateway address for the {UPLINK_NETWORK} "
+                f"{self.docker} reported no gateway address for the {self.uplink_network} "
                 "network, so the egress proxy has no address it could reach the tool "
                 "gateway on."
             )
@@ -329,15 +356,22 @@ class EgressProxy:
         each one a subnet from a finite pool, so leaked networks do not merely
         accumulate — past a few dozen they exhaust the pool and every later run
         fails to create one, a long way from the crash that caused it.
+
+        This project's networks only, found by its instance label. Another
+        project on this machine may be running, and its sandboxes are sitting
+        on networks that look the same apart from that label.
         """
         if not self.managed:
             return
         found = self._docker(
-            ["network", "ls", "--filter", f"label={SESSION_LABEL}", "--format", "{{.Name}}"],
+            ["network", "ls", "--filter", f"label={INSTANCE_LABEL}={self.instance}",
+             "--format", "{{.Name}}"],
             check=False,
         )
         for name in (found.stdout or "").split():
-            self._docker(["network", "disconnect", "-f", name, CONTAINER_NAME], check=False)
+            if name == self.uplink_network:
+                continue
+            self._docker(["network", "disconnect", "-f", name, self.container_name], check=False)
             self._docker(["network", "rm", name], check=False)
 
     # -- the container itself ---------------------------------------------
@@ -371,16 +405,17 @@ class EgressProxy:
 
     def _run_container(self) -> None:
         self._require_image()
-        self._docker(["rm", "-f", CONTAINER_NAME], check=False)
+        self._docker(["rm", "-f", self.container_name], check=False)
         argv = [
             self.docker, "run", "-d", "--rm",
-            "--name", CONTAINER_NAME,
-            "--network", UPLINK_NETWORK,
+            "--name", self.container_name,
+            "--label", f"{INSTANCE_LABEL}={self.instance}",
+            "--network", self.uplink_network,
             "--network-alias", PROXY_ALIAS,
-            # Loopback only, and only so a runtime running as a plain process on
-            # this machine can reach it. Sandboxes in containers never use this;
+            # Loopback only, for the host processes that egress through it: the
+            # gateway and the relay. Sandboxes in containers never use this;
             # they have the alias above on their own network.
-            "-p", f"127.0.0.1:{PROXY_PORT}:{PROXY_PORT}",
+            "-p", f"127.0.0.1:{self.host_port}:{PROXY_PORT}",
             "--read-only",
             "--tmpfs", "/var/spool/squid",
             "--tmpfs", "/tmp",
@@ -413,7 +448,7 @@ class EgressProxy:
         last = ""
         while time.monotonic() < deadline:
             probe = self._docker(
-                ["exec", CONTAINER_NAME, "python3", "-c",
+                ["exec", self.container_name, "python3", "-c",
                  "import socket;socket.create_connection(('127.0.0.1',%d),2).close()" % PROXY_PORT],
                 check=False,
             )
@@ -434,7 +469,7 @@ class EgressProxy:
                 f"Build it with: {self.docker} build -f Dockerfile.proxy -t {self.image} ."
             )
 
-    def _network(self, name: str, *, internal: bool, label: str = "") -> None:
+    def _network(self, name: str, *, internal: bool, labels=()) -> None:
         """Create a network unless it is already there."""
         found = self._docker(
             ["network", "ls", "--filter", f"name=^{name}$", "--format", "{{.Name}}"],
@@ -445,7 +480,7 @@ class EgressProxy:
         argv = ["network", "create", name]
         if internal:
             argv.insert(2, "--internal")
-        if label:
+        for label in [f"{INSTANCE_LABEL}={self.instance}", *labels]:
             argv[2:2] = ["--label", label]
         self._docker(argv, check=False)
 

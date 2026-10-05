@@ -36,10 +36,13 @@ from typing import IO, Dict, Optional
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
 from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderError
+from ..keychain_flag import keychain_from_argv
 from ..secrets import (
+    configure_secret_backend,
     get_secret,
     get_secrets,
     has_secret,
+    instance_secret_backend,
     known_secret_env_names,
     secret_name_from_env,
     secret_store_needs_passphrase,
@@ -698,6 +701,10 @@ def main() -> int:
 if __name__ == "__main__":
     # Here rather than in ``main``: reached only when this module is a real
     # child process, so the tests that drive ``main`` in-process keep their own
-    # output mode instead of inheriting a child's.
+    # output mode instead of inheriting a child's. The keychain is chosen here
+    # for the same reason: a test driving ``main`` keeps the store it set up.
     force_stream_output()
+    _instance = keychain_from_argv()
+    if _instance:
+        configure_secret_backend(instance_secret_backend(_instance))
     main()

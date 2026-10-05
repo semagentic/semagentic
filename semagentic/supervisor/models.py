@@ -8,7 +8,7 @@ runtime routes to, and every client that connects should offer the same one —
 a browser tab, and whatever speaks these verbs next.
 
 The **noticed** list is what this install has actually been asked to run, kept
-in ``~/.semagentic/system/last_models.json`` beside the supervisor's settings and
+in ``<project>/system/last_models.json`` beside the supervisor's settings and
 deliberately not in them: a setting is something the user chose and the install
 obeys, while this is something the install noticed. Nobody edits it, nothing
 reads it to decide anything, and losing it costs a user one retyped id. It

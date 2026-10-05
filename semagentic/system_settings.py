@@ -1,9 +1,11 @@
-"""The settings this install runs with, and the file they live in.
+"""The settings this project is served with, and the file they live in.
 
-One file, ``~/.semagentic/system/settings.yaml``. It survives every session
-and every node, because what it records is the install rather than a run of it:
-where the log goes, how often an editor saves, and the egress proxy this
-install did not start.
+One file, ``<project>/system/settings.yaml``. It survives every session and
+every node, because what it records is how the project is served rather than a
+run of it: where the log goes, how often an editor saves, and the egress proxy
+this project did not start. It is configuration, not runtime state, so it sits
+in the project folder beside ``workflow.yaml`` rather than in ``.semagentic/``,
+and a reset of the state leaves it alone.
 
 Three levels of configuration, and this is the middle one. A node's own config
 (:class:`~semagentic.config.AgentConfig`) is per-session and goes to the
@@ -32,7 +34,7 @@ from typing import Optional
 import yaml
 
 from .config import CONTEXT_COMPACTION, CONTEXT_DEFAULT, context_mode
-from .home import semagentic_home
+from .home import project_root, semagentic_home
 
 _SYSTEM_DIR = "system"
 _CONFIG_FILE = "settings.yaml"
@@ -44,7 +46,8 @@ DEFAULT_LOG_PATH = "logs"
 
 
 def system_dir() -> Path:
-    return semagentic_home() / _SYSTEM_DIR
+    """``<project>/system``: the project's settings and what it has noticed, not its runtime state."""
+    return project_root() / _SYSTEM_DIR
 
 
 def config_path() -> Path:

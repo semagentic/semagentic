@@ -14,7 +14,7 @@ per run, so the file holds settings and only settings.
 
 from __future__ import annotations
 
-from ..home import semagentic_home, set_home  # noqa: F401  (re-exported)
+from ..home import project_root, semagentic_home, set_project  # noqa: F401  (re-exported)
 from ..system_settings import (  # noqa: F401  (re-exported)
     SystemSettings,
     config_path,

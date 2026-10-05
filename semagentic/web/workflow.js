@@ -14,7 +14,7 @@
  * whether the graph has three nodes or thirty.
  *
  * The workflow lives in this page for now. Reading and writing
- * `~/.semagentic/workflow.yaml` is the supervisor's authored workflow document, and the one piece of it that
+ * the project's `workflow.yaml` is the supervisor's authored workflow document, and the one piece of it that
  * is wired is in `app.js`: testing a task saves the graph — the unit the
  * supervisor takes — before starting a session on that task, because a test of
  * an agent that is not the authored one is not a test.
@@ -2379,7 +2379,7 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input mono" id="sysLocalUrl" spellcheck="false" ' +
     'style="max-width:280px" placeholder="' + esc(DEFAULT_LOCAL_BASE_URL) + '" value="' +
     esc(localBaseUrl()) + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Workspace</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Project</span>" +
     '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
     '<span class="settings-val"><select class="settings-input" id="sysHistoryPolicy" style="max-width:400px">' +
@@ -2423,8 +2423,9 @@ function renderSystemSettingsPanel(panel) {
     '<div class="danger-row"><div class="danger-what">' +
     '<div class="danger-title">Reset workspace</div>' +
     '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
-    "the install folder</span> — the workflow, every task's spec and prompt, what each task " +
-    "wrote in its workspace, the log, and this install's settings. There is no going back." +
+    "the project's state folder</span> — what each task wrote in its workspace, the logs " +
+    "and channel state. workflow.yaml, sources/ and system/ are kept. " +
+    "There is no going back." +
     "</div></div>" +
     '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
     "</div></div></div>";
@@ -2460,11 +2461,11 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
   saveOnChange("sysRetainRuns", "audit_mode", (f) => f.checked);
 
-  // The one fact only the supervisor holds: where this install keeps its files
-  // — the graph, every node's spec and prompt, and the per-node workspaces
-  // under it. Reported when this page attached, so it is here whether or not a
-  // session has ever started.
-  document.getElementById("sysWorkspace").textContent = installHome() || "not connected";
+  // The one fact only the supervisor holds: which project folder it serves —
+  // the workflow, the sources, and the state folder with every node's
+  // workspace. Reported when this page attached, so it is here whether or not
+  // a session has ever started.
+  document.getElementById("sysWorkspace").textContent = projectFolder() || "not connected";
   // Named in the warning as well as in the row above it: the folder a button
   // empties is the one thing the user has to recognise before pressing it.
   const home = installHome();

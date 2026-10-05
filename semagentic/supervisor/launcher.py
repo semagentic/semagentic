@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple
 
 from ..config import AgentConfig
 from ..constants import AGENT_RUNTIME_IMAGE, CONTAINER_CLI
+from ..home import current_instance_id
 from ..logger import NO_LOG_FLAG, discarding
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
@@ -37,6 +38,11 @@ _DEFAULT_IMAGE = AGENT_RUNTIME_IMAGE
 # crashed can find what it orphaned and remove it on the next start (§3.6).
 # Shared with the egress proxy, which labels a session's network with it.
 SESSION_LABEL = "semagentic.session"
+
+# What marks a container or a network as this project's. Several projects can
+# run on one machine, and one Docker daemon can serve several users, so cleanup
+# after a crash selects on this label and never on the session label alone.
+INSTANCE_LABEL = "semagentic.instance"
 
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -236,6 +242,7 @@ class ContainerLauncher(Launcher):
             # The label lets a supervisor that crashed find the containers it
             # orphaned and remove them the next time it starts (§3.6).
             "--label", f"{SESSION_LABEL}={endpoint.session_id}",
+            "--label", f"{INSTANCE_LABEL}={current_instance_id() or ''}",
             "--read-only",
             "--tmpfs", "/tmp",
             "--cap-drop", "ALL",

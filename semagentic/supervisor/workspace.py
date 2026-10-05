@@ -1,13 +1,13 @@
 """Where root keeps the authored workflow and a supervisor keeps one execution.
 
-This module is what turns ``~/.semagentic`` into paths. It is deliberately the
+This module is what turns a project folder into paths. It is deliberately the
 only place that does: :mod:`semagentic.graph` holds the shapes and the rules but
 is handed every path, because deciding what a node can reach is the supervisor's
 job and never the sandbox's.
 
 The whole tree, and what is in each folder, is written out once in
 :mod:`semagentic.graph.layout` — that docstring is the canonical layout, and
-this module is the half of it that resolves ``~/.semagentic`` into paths. What
+this module is the half of it that resolves the project into paths. What
 follows is only what is particular to this end of it.
 
 **A workflow is one portable document**, ``workflow.yaml``. It contains the
@@ -22,7 +22,7 @@ file stays where the node cannot reach it, and
 runtime to read. The copy is rewritten from the authored file before every run,
 so editing the copy achieves nothing.
 
-**Sources are not copied at all.** ``workflow/<name>/`` is what an author
+**Sources are not copied at all.** ``sources/<name>/`` is what an author
 prepared for one node to read and run, and it is mounted into that node's
 sandbox read-only rather than duplicated per run: one folder serves every run of
 the node, so a run that could write it would be changing what every later run
@@ -50,10 +50,15 @@ from ..graph.spec import (
 from ..graph.workflow_config import load_workflow, write_workflow
 from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
+from ..home import INSTANCE_FILE, project_root
 from .memory import semagentic_home
 
-WORKFLOW_DIR = "workflow"
+# The running server's lock in the state folder. Named here rather than in
+# :mod:`semagentic.root.project`, which imports this module.
+LOCK_FILE = "serve.lock"
+
 WORKFLOW_FILE = "workflow.yaml"
+SOURCES_DIR = "sources"
 JOBS_DIR = "jobs"
 _execution_root: Optional[Path] = None
 
@@ -95,10 +100,9 @@ def node_source_dir(name: str) -> Path:
 
     Beside the authored workflow rather than inside a run root, because nothing
     here is copied: one folder serves every run of the node, including runs of
-    two conversations at once. It is under the install like
-    :func:`node_workspace`, whichever document the graph was read from.
+    two conversations at once.
     """
-    return semagentic_home() / WORKFLOW_DIR / name
+    return project_root() / SOURCES_DIR / name
 
 
 def source_mount(name: str) -> Optional[Path]:
@@ -148,24 +152,13 @@ def graph_file() -> Path:
 
 def authored_graph_file() -> Path:
     """The workflow root owns and the editor is allowed to replace."""
-    return semagentic_home() / WORKFLOW_DIR / WORKFLOW_FILE
-
-
-def nodes_dir() -> Path:
-    """The retired node-spec directory, kept for callers diagnosing old installs."""
-    return semagentic_home() / "nodes"
-
-
-def prompts_dir() -> Path:
-    """The retired prompt directory, kept for callers diagnosing old installs."""
-    return semagentic_home() / "prompts"
+    return project_root() / WORKFLOW_FILE
 
 
 def graph_paths(graph_path: Optional[str] = None) -> Path:
     """Resolve the canonical workflow document.
 
-    A named workflow can live with the project it is for rather than only in
-    the install.
+    A caller may name a document elsewhere; otherwise it is the project's.
     """
     if graph_path:
         path = Path(graph_path).expanduser()
@@ -174,10 +167,10 @@ def graph_paths(graph_path: Optional[str] = None) -> Path:
 
 
 def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
-    """Load the install's graph, or one named explicitly.
+    """Load the project's graph, or one named explicitly.
 
     Workspaces are unaffected by which of the two it is: they are the
-    supervisor's to hand out and stay under the install, whoever wrote the
+    supervisor's to hand out and stay under the project, whoever wrote the
     graph.
     """
     workflow = graph_paths(graph_path)
@@ -192,7 +185,7 @@ def check_graph(graph_path: Optional[str] = None) -> dict:
     """Read the graph and report what is wrong with it, without running it.
 
     Answered on this side rather than in the client because the client is not
-    the process that knows where the install keeps its files — and because a
+    the process that knows where the project keeps its files — and because a
     graph checked by one process and run by another is two readings of it. The
     report itself is :meth:`~semagentic.graph.spec.GraphSpec.describe`'s; what
     is decided here is only which files the graph is read from.
@@ -227,7 +220,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     node-level verb to keep in step with this one.
 
     What arrives is read by the graph package, which knows what a graph is and
-    what makes one writable; what is added here is where ``~/.semagentic`` keeps
+    what makes one writable; what is added here is where the project keeps
     one, resolved by the same ``graph_paths`` every reader uses so a save and a
     read cannot disagree about the folders.
     """
@@ -272,7 +265,7 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     A node's name is its identity, and three things on disk are keyed by it —
     the entry in ``workflow.yaml`` that both ends of every edge name,
     ``mount/<name>/``, which holds whatever the node kept between runs, and
-    ``workflow/<name>/``, which holds what an author prepared for it to run.
+    ``sources/<name>/``, which holds what an author prepared for it to run.
     Moving one without the others leaves an edge pointing at a node that is not
     there, or a node running against an empty workspace beside its own, so all
     three move here or none does.
@@ -361,7 +354,7 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
 
 
 def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
-    """Delete one node from the graph the install keeps, and say what went.
+    """Delete one node from the project's graph, and say what went.
 
     The other half of :func:`save_graph`, and the half a save cannot be: saving
     writes the graph it was given and leaves a spec it does not name on disk,
@@ -403,22 +396,29 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     return result
 
 
-def reset_workspace() -> dict:
-    """Empty the install: delete everything under ``~/.semagentic``.
+# What a reset leaves in the state folder: the project's identity, the lock the
+# running server holds, and the file that keeps the folder out of git. The
+# instance id names the project's keychain store, so a reset that dropped it
+# would orphan every key the user stored.
+_KEPT_BY_RESET = frozenset({INSTANCE_FILE, LOCK_FILE, ".gitignore"})
 
-    Everything, not the authored files alone — the graph and every node's spec
-    and prompt, each node's mount point and what it wrote there, the log, and the
-    install's own settings and the ids it noticed. What is left is the folder
-    itself, empty, which is the state a machine that has never run this is in.
+
+def reset_workspace() -> dict:
+    """Empty the project's state: everything under ``<project>/.semagentic``.
+
+    Each node's mount point and what it wrote there, the job directories, the
+    logs, channel state and the proxy's files. What is not runtime state is not
+    here and is not touched: ``workflow.yaml``, ``sources/`` and ``system/`` sit
+    in the project folder itself. Nor is the project's identity, which is what
+    its keychain store is named by.
     A caller that only wants one node gone has :func:`remove_node`.
 
     The folder is kept rather than removed with its contents because it is
-    where every other path in this module is resolved against, and it may be a
-    mount point on the host: deleting it would be a different act from emptying
-    it. For the same reason this empties the install folder and not wherever a
-    setting points away from it.
+    where every other path in this module is resolved against. For the same
+    reason this empties the state folder and not wherever a setting points away
+    from it.
 
-    Names go back, not paths. What the caller reports is that the install was
+    Names go back, not paths. What the caller reports is that the state was
     emptied, and the full paths are the ones it was already told at the door.
     """
     if execution_root() is not None:
@@ -429,6 +429,8 @@ def reset_workspace() -> dict:
     log_dir = process_log_path().parent
     removed = []
     for entry in sorted(home.iterdir()):
+        if entry.name in _KEPT_BY_RESET:
+            continue
         try:
             # The log directory is removed under the lock its own writers use
             # (:func:`~semagentic.logger.remove_log_dir`): a drain thread may

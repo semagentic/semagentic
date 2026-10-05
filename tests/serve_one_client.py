@@ -27,24 +27,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.root import Root  # noqa: E402
 from semagentic.supervisor.backends import build_backend  # noqa: E402
-from semagentic.supervisor.memory import load_system_settings, set_home  # noqa: E402
+from semagentic.supervisor.memory import load_system_settings, set_project  # noqa: E402
 from semagentic.supervisor.transport import ServerSideRemoteTransport  # noqa: E402
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="serve_one_client")
-    # The install to run against. Passed on the command line because that is
-    # the only way in: the home locates the settings file, so nothing a shell
-    # sets can choose it, and a child of the suite runs against the suite's
-    # temporary install rather than the developer's own.
-    parser.add_argument("--home", metavar="DIR", default=None)
+    # The project to run against. Passed on the command line because that is
+    # the only way in: the project locates the settings file, so nothing a
+    # shell sets can choose it, and a child of the suite runs against the
+    # suite's temporary project rather than anything real.
+    parser.add_argument("--project", metavar="DIR", required=True)
     parser.add_argument("--log-output-type", metavar="TYPE", default=None)
     args = parser.parse_args()
 
-    # In the order a supervisor does it: the home says where the settings file
-    # is, and the settings say where the log goes.
-    if args.home:
-        set_home(args.home)
+    # In the order a supervisor does it: the project says where the settings
+    # file is, and the settings say where the log goes.
+    set_project(args.project)
     load_system_settings()
     if args.log_output_type:
         from semagentic.logger import set_output_type

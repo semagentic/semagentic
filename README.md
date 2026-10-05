@@ -7,7 +7,7 @@ Each user runs many agents (a researcher, a code reviewer, a bookkeeper…), eac
 The adversary is not another customer — it is the agent itself, behaving badly on its owner's machine with its owner's credentials, through prompt injection in a page it fetched or a repo it cloned. The design bounds that damage, makes every write reviewable and revertible, and stops data leaving the workspace without approval.
 
 <p align="center">
-  <img src="images/arch_drawing_exc.jpg" alt="Semagentic architecture" width="80%" />
+  <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic architecture" width="80%"/>
 </p>
 
 ## Requirements
@@ -55,8 +55,11 @@ for source keychain setup and platform details.
 
 ## Usage
 
+A workflow lives in a project folder. Make one, then serve it:
+
 ```bash
-python -m semagentic
+semagentic init ~/bots/gameday       # or: --from some-workflow.yaml
+semagentic serve ~/bots/gameday
 ```
 
 ```
@@ -70,7 +73,7 @@ model, and test it — a task marked interactive is a graph of one agent node, r
 the same way any other is. See [The workflow editor](docs/user/users.md#the-workflow-editor).
 
 A node has its own prompt, its own workspace and its own sandbox. The authored
-workflow is stored at `~/.semagentic/workflow/workflow.yaml`:
+workflow is the project's `workflow.yaml`:
 
 ```json
 {
@@ -97,9 +100,9 @@ Models route to a provider by name prefix:
 - `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` → OpenAI-compatible API
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
-The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
+The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. Several projects can be served on one machine at once, each with its own proxy, port and keychain store. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
 
-Each node works in a folder of its own, `~/.semagentic/mount/<name>`, and file tools are confined to it. Files you prepare for a node in advance go in `~/.semagentic/workflow/<name>/`, which it reads at `/src` and cannot write — see [Giving a node code and data to run](docs/user/users.md#giving-a-node-code-and-data-to-run). Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `auto` approves automatically, and `plan` refuses mutations entirely.
+Each node works in a folder of its own under the project's `.semagentic/`, and file tools are confined to it. Files you prepare for a node in advance go in the project's `sources/<name>/`, which it reads at `/src` and cannot write — see [Giving a node code and data to run](docs/user/users.md#giving-a-node-code-and-data-to-run). Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `auto` approves automatically, and `plan` refuses mutations entirely.
 
 ## Documentation
 

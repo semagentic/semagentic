@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Import API keys from a .secrets.local file into the OS keychain.
+"""Import API keys from a .secrets.local file into a project's keychain store.
 
 This script reads known Semagentic API key env vars and stores them using
-the keychain service/name mapping defined in semagentic.secrets.
+the keychain service/name mapping defined in semagentic.secrets. Each project
+has a store of its own, named by its instance id, so the project is named on
+the command line.
 """
 
 from __future__ import annotations
@@ -15,24 +17,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from semagentic.home import instance_id, set_project
 from semagentic.startup_env import parse_env_file
-from semagentic.supervisor.memory import load_system_settings
-
-# Before importing anything that reads a secret: the settings say which install
-# this runs against, and the keychain is found under it.
-load_system_settings()
-
 from semagentic.secrets import (
     SECRET_NAMES,
-    SERVICE_NAME,
     SecretStoreError,
     active_secret_backend,
+    configure_secret_backend,
+    instance_secret_backend,
     secret_name_from_env,
     set_secret,
 )
 
 
-def format_secret_store_error(error: SecretStoreError) -> str:
+def format_secret_store_error(error: SecretStoreError, service: str) -> str:
     message = str(error)
     if "Prompt dismissed" in message:
         return (
@@ -48,7 +46,7 @@ def format_secret_store_error(error: SecretStoreError) -> str:
         return (
             f"{message}\n"
             "On Windows, secrets are stored in Credential Manager under the "
-            f"'{SERVICE_NAME}' service. Check Control Panel > Credential Manager > "
+            f"'{service}' service. Check Control Panel > Credential Manager > "
             "Windows Credentials if the import does not appear."
         )
     return message
@@ -56,7 +54,13 @@ def format_secret_store_error(error: SecretStoreError) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Import Semagentic API keys from .secrets.local into OS keychain."
+        description="Import Semagentic API keys from .secrets.local into a project's keychain store."
+    )
+    parser.add_argument(
+        "--project",
+        required=True,
+        metavar="DIR",
+        help="the project folder whose keychain store receives the keys",
     )
     parser.add_argument(
         "--file",
@@ -69,6 +73,15 @@ def main() -> int:
         help="Show what would be imported without writing to keychain.",
     )
     args = parser.parse_args()
+
+    set_project(args.project)
+    try:
+        instance = instance_id()
+    except RuntimeError as e:
+        print(f"{e}\nCreate the project first with: semagentic init {args.project}")
+        return 1
+    backend = instance_secret_backend(instance)
+    configure_secret_backend(backend)
 
     env_path = Path(args.file).expanduser()
     if not env_path.is_absolute():
@@ -93,7 +106,7 @@ def main() -> int:
             else:
                 missing.append(env_name)
     except SecretStoreError as e:
-        print(format_secret_store_error(e))
+        print(format_secret_store_error(e, backend.service_name))
         return 2
 
     if imported:

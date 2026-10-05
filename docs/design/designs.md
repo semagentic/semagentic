@@ -380,7 +380,7 @@ knows a prompt is not a key of a spec is a second place to keep in step — so t
 package that owns `load_graph` owns `write_graph`, and the refusals a client
 meets are the ones every other reader of these files meets.
 `supervisor.workspace` adds only what the graph package cannot know — where
-`~/.semagentic` is — resolved for reading and writing by the same `graph_paths`,
+the project is — resolved for reading and writing by the same `graph_paths`,
 so a save and a read cannot disagree about the folders.
 
 **Removing a node is the one edit a save cannot express, so it is its own
@@ -416,13 +416,20 @@ case rather than a defensive one — `delete_node` leaves a workspace behind —
 name free in the graph is not on its own proof the folder is free too, and
 renaming into it would hand the node another node's state.
 
-**Emptying the install is the opposite act, and is not an edit to a graph.**
-`reset_workspace` deletes everything under `~/.semagentic` — the graph and every
-node's files, each node's workspace and what it wrote there, the log, and the
-install's own settings and the ids it noticed — leaving the folder itself, which
-is where every other path is resolved against and may be a mount point on the
-host. It is the user saying the install should be as it was before they ran
-anything, which is why it takes the workspaces `delete_node` deliberately keeps.
+**Emptying the project's state is the opposite act, and is not an edit to a
+graph.** `reset_workspace` deletes everything under `<project>/.semagentic` —
+each node's workspace and what it wrote there, the job directories, the logs
+and channel state — leaving the folder itself, which is where every other path is resolved against. It is
+the user saying the project should run as it did before they ran anything,
+which is why it takes the workspaces `delete_node` deliberately keeps.
+
+Three things in the state folder survive it: `instance.json`, `serve.lock` and
+the `.gitignore`. The instance id names the project's keychain store, so a reset
+that dropped it would orphan every key the user stored, and the lock is held by
+the server doing the reset. What is not runtime state is not in the state
+folder at all: `workflow.yaml`, `sources/` and `system/` — the project's
+settings and the model ids it noticed — sit in the project folder, outside what
+a reset can reach.
 
 It is **refused while a session is running**: that node's workspace is
 bind-mounted into a live sandbox, and taking the files out from under it leaves
@@ -1042,11 +1049,24 @@ specific lives behind it. `configure_secret_backend(...)` swaps the active
 implementation, which is how tests substitute an in-memory store and how an
 embedder could substitute its own.
 
-Secrets are stored under the service name `semagentic`, keyed by the names in
+Secrets are stored per project, keyed by the names in
 `SECRET_NAMES` — `anthropic_api_key`, `openai_api_key`, `parallel_api_key`, `tavily_api_key`,
 `brave_search_api_key`, `serpapi_api_key`. `secret_name_from_env` and
 `env_name_from_secret` map between those and the environment-style names used in
 `.secrets.local`, which exists only as input to the import script.
+
+**One store per project.** `instance_secret_backend(instance)` is the store of
+the project with that instance id: a file of its own on Linux,
+`semagentic-<instance>.cfg` beside `keyrings.cryptfile`'s default file, and the
+service name `semagentic:<instance>` where the platform has one store per user.
+Root does not import this module, so it passes the instance id to the gateway
+and relay as `--keychain <instance>` (`semagentic/keychain_flag.py`), and each
+selects the store in its `__main__` guard. A flag rather than a variable, for the
+reason the bind address is one: nothing outside the project may choose which
+store its keys are read from. The guard rather than `main` because a test that
+drives `main` in-process keeps the store it set up. The file sits outside the
+project folder on purpose: a project is the user's to copy, zip and push, and its
+keys should not travel with it.
 
 ### How the store is recognized
 
@@ -1151,8 +1171,8 @@ not have one.
 
 ### Writing secrets from the client
 
-`tools/import_secrets_to_os_keychain.py` is how a fresh install gets its first
-keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
+`tools/import_secrets_to_os_keychain.py --project DIR` is how a fresh project
+gets its first keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
 running one reads and changes them, without a shell on the install's own host.
 Five verbs carry the whole of it — `secrets_status`, `needs_unlock`, `unlock`,
 `get_secrets`, `set_secrets` — and none of them leaves a value or a passphrase behind in the
@@ -1180,6 +1200,16 @@ answered before it drew anything.
 
 **An install with nothing stored yet** opens blank fields without an upfront
 prompt, provided there is no encrypted store file still requiring an unlock.
+
+**A new project's first client opens the dialog itself.** A new project's store
+is empty, so nothing asks for a passphrase at the door, and a page that waited
+for the user to find the dialog would run a workflow whose model calls fail for
+want of a key. Root records the first attach in the project's `instance.json`
+(`claim_first_attach`) and reports it once, as `first_attach` in the `attach`
+reply. The page then asks `secrets_status` and opens **Manage secrets** only if
+nothing is stored. The mark is the project's rather than the browser's, because
+a second browser, or the same one on another port, is not attaching to a new
+project. A reset keeps `instance.json`, so it does not offer again.
 
 `set_secrets(values, passphrase)` is what OK sends: a whole set of values, keyed
 by env name, in one call. A blank value clears that secret rather than leaving
@@ -1398,7 +1428,7 @@ and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
 scripts. Squid enforces; the helpers decide. It is configured to ask one *who is
 this?* on the credentials of a request and one *may this live session reach that
 host under the install policy?* on each request. Both answer out of
-`~/.semagentic/proxy/state/sessions.json`, which the supervisor writes.
+`<project>/.semagentic/proxy/state/sessions.json`, which the supervisor writes.
 
 It does **not** terminate TLS. For an HTTPS destination it sees the host named in
 the `CONNECT` and nothing else, which is all an allowlist is written against.
@@ -1423,9 +1453,27 @@ token** — one credential per boundary, so a sandbox reading its own `HTTPS_PRO
 out of the environment learns nothing it can spend on the gateway. It reaches the
 proxy as `http://<session_id>:<proxy_token>@semagentic-proxy:3128`.
 
-The gateway uses the same credential at `127.0.0.1:3128`, the proxy's
-host-published listener. `semagentic-proxy` is an alias on a sandbox's session
-network and cannot be resolved by the host process that runs the gateway.
+The gateway uses the same credential at the proxy's host-published listener on
+loopback. `semagentic-proxy` is an alias on a sandbox's session network and
+cannot be resolved by the host process that runs the gateway.
+
+### One proxy per project
+
+Several projects can be served on one machine, and one Docker daemon can serve
+several users, so every name the proxy makes is scoped by the project's instance
+id: the container `semagentic-proxy-<instance>`, the uplink network
+`semagentic-uplink-<instance>`, and a `semagentic.instance=<instance>` label on
+every network and container. The host-side port is chosen free once per
+`EgressProxy` and kept for its life, so a proxy restarted mid-run comes back
+where the sessions already registered at the gateway expect it. Inside the
+container squid still listens on 3128, which is what `HTTPS_PROXY` names.
+
+Reconcile on start selects on the instance label and never on the session label
+alone. Another project's sandboxes sit on networks that look the same apart from
+that label, and removing them would cut a running project off the network.
+Closing the proxy removes its uplink network too: Docker gives each network a
+subnet from a finite pool, and one left behind by every project ever served
+would eventually leave none for the next.
 
 Proxy authentication rather than source address, because the credential names
 the session independently of Docker's network addressing.
@@ -1455,7 +1503,7 @@ an internal network has no route to it either. Rather than opening a second rout
 the runtime reaches the gateway *through* the proxy, with `CONNECT` to the
 gateway's address and port, allowed by an ACL naming exactly that. So the
 sandbox's only reachable address is the proxy, and the access log at
-`~/.semagentic/logs/proxy/access.log` is a complete record of what a node did on
+`<project>/.semagentic/logs/proxy/access.log` is a complete record of what a node did on
 the network — the tool channel included, attributed to the node.
 
 Because that ACL names the gateway's port, and the gateway takes a fresh
@@ -1804,15 +1852,24 @@ What a node is working on *this run* is a different question with a different
 answer every time, so the inbox is described in the turn instead — which keeps
 the system prompt exactly the text the user authored.
 
-## The install's files, and a node's workspace
+## The project's files, and a node's workspace
 
-One folder holds everything this install keeps: `~/.semagentic`, moved by
-`home.set_home()` and so by `semagentic-supervisor --home`. All of it belongs to
-the supervisor, which is not sandboxed
-and reads and writes it directly. Two subtrees of it are ever handed to a
-sandbox: `mount/<name>/`, bind-mounted into that node's container at
-`/workspace`, and `workflow/<name>/` at `/src`, read-only and only when it has
-something in it. One node at a time, and never another node's.
+One folder holds everything a project keeps: the folder `semagentic init` made a
+project and `semagentic serve` was pointed at. Its top holds what configures
+the project — `workflow.yaml`, `sources/`, and `system/` with the project's
+settings and the model ids it noticed; `.semagentic/` inside it holds what
+running it produces. `home.project_root()` answers the first and
+`home.semagentic_home()` the second. All of it belongs to the supervisor, which
+is not sandboxed and reads and writes it directly. Two subtrees of it are ever
+handed to a sandbox: `.semagentic/jobs/<id>/mount/<name>/`, bind-mounted into
+that node's container at `/workspace`, and `sources/<name>/` at `/src`,
+read-only and only when it has something in it. One node at a time, and never
+another node's.
+
+**A child supervisor is told the project, not only its execution root.** A
+node's sources are the project's, mounted from beside the authored workflow
+rather than copied into the run, and the instance id that labels the containers
+the child starts is read from the project. Both arrive in the `configure` frame.
 
 **The tree itself is not repeated here.** It is written out once, with what
 lives in each folder, in the docstring of `semagentic/graph/layout.py`; that is
@@ -1838,8 +1895,8 @@ only path an edge has (see [The graph](#the-graph)), and it exists precisely
 because neither sandbox can reach the other.
 
 `supervisor/workspace.py` is the only module that turns any of this into paths.
-`semagentic.graph` is handed them, never `~/.semagentic` itself, so nothing in
-the sandboxed half can work out where anything else is.
+`semagentic.graph` is handed them, never the project folder itself, so nothing
+in the sandboxed half can work out where anything else is.
 
 **The workspace.** A node works in its own folder, and that folder is the only
 host path its sandbox is given. The supervisor owns the choice: `working_dir` is
@@ -1870,7 +1927,7 @@ before every run, and what arrives in the inbox next is whatever the supervisor
 delivers after clearing it. Holding either read-only against `Bash` would take a
 second mount for each, which is not worth the split.
 
-**Sources are the exception, and are a boundary.** `workflow/<name>/` is where an
+**Sources are the exception, and are a boundary.** `sources/<name>/` is where an
 author puts code a node runs and data it reads, and it is mounted at `/src`
 read-only. Read-only because it is not a copy: one folder serves every run of the
 node, including two conversations running it at once, so a run that could write
@@ -1899,7 +1956,7 @@ like any other spec, and absent, it runs with no prompt, because inventing one
 would be the global prompt this design removed under another name.
 
 **Whose config, resolved where.** The chain is CLI flags → the node's own
-`config` → `~/.semagentic/defaults.json` → compiled defaults, all resolved in the
+`config` → the workflow's `defaults` → compiled defaults, all resolved in the
 supervisor, in `_cfg_for`. That is not tidiness: the middle layer is keyed on the
 node, and the supervisor is the process that reads the graph. Which is why the
 client sends only what a run named explicitly rather than a resolved
@@ -1940,13 +1997,32 @@ A bad value is answered for where it is read, not where it is written. The
 a positive number, or a history limit that is not a positive whole one, so
 saving a nonsense value cannot be what stops an editor saving.
 
-**The install's location is a flag, not a variable.** `home.semagentic_home()`
-answers `~/.semagentic` unless `home.set_home()` has been called. It has to work
-that way: the home locates the settings file, so it is resolved before any
-setting exists, and anything settable from outside the process would be choosing
-which install every other setting is read from. `semagentic-supervisor --home`
-is the one caller in the product; the test suite is the other, which is what
-keeps `reset_workspace` from deleting a developer's real install.
+**The project is a command-line argument, not a variable.** `home.project_root()`
+raises until `home.set_project()` has been called; there is no default folder to
+fall back on. It has to work that way: the project locates the settings file, so
+it is resolved before any setting exists, and anything settable from outside the
+process would be choosing which project every other setting is read from.
+`semagentic serve` and a child supervisor's `configure` frame are the callers in
+the product; the test suite is the other, giving every test a temporary project
+of its own.
+
+**One server per project.** `semagentic serve` holds an exclusive `flock` on
+`.semagentic/serve.lock` for the life of the process. Two servers on one project
+would share its instance id and with it every Docker name, so the second would
+remove the first one's proxy and networks. The lock is released when the
+process exits, however it exits.
+
+**The instance id names the project outside its folder.** It is written into
+`.semagentic/instance.json` once, by `init`: a slug of the folder name plus six
+random hex digits, because a folder name alone is not unique — two projects
+called `work`, or two users on one Docker daemon who both called theirs
+`gameday`. Moving the folder keeps it.
+
+**The listening port is remembered.** `instance.json` also records the port the
+project last served on, and `serve` uses it again while it is free, choosing and
+recording a free one otherwise. A stable port matters because the browser keeps
+its job history per origin, and an origin includes the port. `--listen` names an
+address outright and is not recorded.
 
 **A client edits these over the wire.** `get_system_settings` and
 `save_system_settings` are separate dispatcher verbs from the graph's, because
@@ -2015,13 +2091,15 @@ inspects first and reports the `build` command as a plain startup failure.
 **Stopping means stopping the container.** `docker run` is only a client; killing
 it leaves the container running with nothing reading its output, so `stop()` stops
 it by name first. Each container carries a `semagentic.session=<id>` label so a
-supervisor that crashed can find and remove what it orphaned (§3.6).
+supervisor that crashed can find and remove what it orphaned (§3.6), and a
+`semagentic.instance=<instance>` label so that cleanup never reaches another
+project's containers.
 
 ## Logging
 
 When `audit_mode: true`, one root-owned JSONL audit file per conversation, at
-`~/.semagentic/logs/<instance-id>_log.jsonl`. The `log_path` system setting is
-a directory relative to the install root unless it is absolute. The root routes
+`<project>/.semagentic/logs/<id>_log.jsonl`. The `log_path` system setting is
+a directory relative to the state folder unless it is absolute. The root routes
 its child-supervisor and gateway frames for an execution into that execution's
 audit file. With audit mode off (the default), no audit file is created, and
 no process makes entries for that conversation. Building, redacting and
@@ -2151,6 +2229,9 @@ it widens a secret's blast radius by one process.
 
 ```
 semagentic/
+  root/             the server a user runs: the project, its clients and conversations
+    project.py      semagentic init and serve: the project folder, its instance id,
+                    the one-server lock, and the remembered port
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
@@ -2193,7 +2274,9 @@ semagentic/
     providers/      anthropic, openai, ollama adapters over a common event set
     tools/          read, write, edit, ls, glob, grep, bash, todo, emit
   egress.py         the host matcher used by the managed egress proxy
-  secrets.py        the Secret contract and the per-platform stores
+  home.py           the project folder and its .semagentic state folder, standard library only
+  keychain_flag.py  the --keychain flag naming which project's store a worker opens
+  secrets.py        the Secret contract, the per-platform stores, one per project
   config.py         AgentConfig and layered settings resolution
   logger.py         JSONL entries, redaction, per-process output mode
   constants.py      what this build is fixed at, standard library only

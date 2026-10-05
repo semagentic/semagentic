@@ -692,7 +692,12 @@ const session = {
 // a panel that has been replaced.
 const chat = { msgs: null, input: null, send: null, generation: 0 };
 
-/** Where this supervisor keeps its files. Read by the Settings panel. */
+/** The project folder this supervisor serves. Read by the Settings panel. */
+function projectFolder() {
+  return session.project || "";
+}
+
+/** The project's state folder, the one a reset empties. Read by the Settings panel. */
 function installHome() {
   return session.home || "";
 }
@@ -933,6 +938,7 @@ async function enterApp() {
     // rather than to start a second.
     setState("working", "attaching");
     const caughtUp = await conn.request("attach", { after: 0 });
+    session.project = caughtUp.project || "";
     session.home = caughtUp.home || "";
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
@@ -958,6 +964,8 @@ async function enterApp() {
     }
     closeGate();
     render();
+    // After the page is drawn, so the dialog opens over the editor it belongs to.
+    if (caughtUp.first_attach) await offerSecretsToNewProject();
   } catch (e) {
     conn.close();
     session.conn = null;
@@ -1835,12 +1843,12 @@ async function resetWorkspace() {
     saveState("bad", "not connected to a supervisor");
     return;
   }
-  const home = installHome() || "the install folder";
+  const home = installHome() || "the project's state folder";
   const sure = await confirmByTyping({
     title: "Reset workspace",
     body: "Everything under <span class=\"danger-path\">" + esc(home) + "</span> is deleted: " +
-          "the workflow, every task's spec and prompt, what each task wrote in its workspace, " +
-          "the log, and this install's settings. There is no going back.",
+          "what each task wrote in its workspace, the logs and channel state. workflow.yaml, " +
+          "sources/ and system/ are kept. There is no going back.",
     word: "yes",
     action: "Reset workspace",
   });
@@ -1849,19 +1857,9 @@ async function resetWorkspace() {
   saveState("", "resetting…");
   try {
     const gone = await session.conn.request("reset_workspace", {});
-    // The install is empty, so this is now a page that has read the graph on
-    // disk and found none — not one that never read it. `loaded` stays true,
-    // and saving from here writes the workflow out fresh.
-    graphIntoWorkflow({});
-    workflow.recentModels = [];
-    // The settings file went with the rest of the install. Asked for again
-    // rather than assumed back to the defaults, because the supervisor is what
-    // knows the values it is now running with.
-    try {
-      applySystemSettings(await session.conn.request("get_system_settings", {}));
-    } catch (e) {
-      // A reset that succeeded is not undone by a settings read that did not.
-    }
+    // The workflow, the settings and the remembered models are the project's
+    // own files and the reset leaves them, so what is on screen is still what
+    // is on disk.
     render();
     // The folder is named on the panel the button is on, so the line that
     // reports the click says what happened rather than repeating the path.
@@ -1880,6 +1878,25 @@ async function resetWorkspace() {
  * commit with, which the gateway accepts whatever it is — see
  * `openSecretsDialog`.
  */
+/** Open **Manage secrets** for the first page ever to attach to a new project.
+ *
+ * Each project has a keychain store of its own, and a new one holds nothing.
+ * Nothing prompts for a passphrase then — there is no store to unlock — so a
+ * page that waited for the user to find the dialog would run a workflow whose
+ * model calls fail for want of a key. Only when the store is empty: a project
+ * whose keys were imported before the first attach has nothing to ask for.
+ * The server reports the first attach once, so a user who closes the dialog is
+ * not asked again; the Danger Zone button is still there.
+ */
+async function offerSecretsToNewProject() {
+  try {
+    if ((await session.conn.request("secrets_status", {})).has_stored) return;
+  } catch (e) {
+    return; // the button still works; a failed offer is not a failed connect
+  }
+  await manageSecrets();
+}
+
 async function manageSecrets() {
   if (!session.conn) {
     saveState("bad", "not connected to a supervisor");

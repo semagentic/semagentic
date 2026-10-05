@@ -2,12 +2,36 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Root (remote server)",
+      "name": "Root: serve project",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
       "module": "semagentic",
+      "args": [
+        "serve",
+        "${input:projectDir}"
+      ],
       "subProcess": true,
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Root: init project from current workflow file",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic",
+      "args": [
+        "init",
+        "${input:projectDir}",
+        "--from",
+        "${file}"
+      ],
       "cwd": "${workspaceFolder}",
       "env": {
         "PYTHONUNBUFFERED": "1"
@@ -96,6 +120,14 @@
       "request": "launch",
       "url": "http://127.0.0.1:8080/?token=bc363c9fbec50a8a2a00b2201c5c4789de290c26b68535a593173c85b7189939",
       "webRoot": "${workspaceFolder}/semagentic/web"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "projectDir",
+      "type": "promptString",
+      "description": "Semagentic project folder",
+      "default": "~/semagentic-projects/gameday"
     }
   ]
 }

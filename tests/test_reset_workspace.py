@@ -1,15 +1,15 @@
-"""Emptying the install, which is what a client's Danger Zone asks for.
+"""Emptying a project's state, which is what a client's Danger Zone asks for.
 
-Everything under ``~/.semagentic`` goes at once: the authored graph and every
-node's spec and prompt, each node's mount point and what it wrote there, the log,
-and the install's own settings and the ids it noticed. That is a different act
-from :func:`~semagentic.supervisor.workspace.remove_node`, which takes one node
-out of a graph and deliberately leaves its mount point — this is the user saying
-the install should be as it was before they ran anything.
+Everything under ``<project>/.semagentic`` goes at once: each node's mount point
+and what it wrote there, the logs and channel state. That is a different act from
+:func:`~semagentic.supervisor.workspace.remove_node`, which takes one node out
+of a graph and deliberately leaves its mount point — this is the user saying the
+project should run as it did before they ran anything.
 
-The folder itself stays. Every other path in the supervisor is resolved against
-it, and on a host where it is a mount point deleting it is not the same as
-emptying it.
+What is not runtime state stays: ``workflow.yaml``, ``sources/`` and ``system/``
+sit in the project folder itself. So does the project's identity,
+which names its keychain store. The state folder itself stays too, because
+every other path in the supervisor is resolved against it.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import pytest  # noqa: E402
 
-from semagentic.home import semagentic_home  # noqa: E402
+from semagentic.home import INSTANCE_FILE, semagentic_home  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 from semagentic.supervisor.models import recent_models, remember_model  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
@@ -53,8 +53,17 @@ def _through_supervisor(*requests) -> list:
     return transport.sent
 
 
-def test_everything_under_the_install_goes_and_the_folder_stays():
-    """The graph, a node's work, and what the install noticed — all of it."""
+# What a reset leaves in the state folder: who the project is, and the file that
+# keeps the folder out of git.
+_KEPT = {INSTANCE_FILE, ".gitignore"}
+
+
+def _left() -> set:
+    return {entry.name for entry in semagentic_home().iterdir()}
+
+
+def test_the_state_goes_and_the_workflow_and_identity_stay():
+    """A node's work and what the project noticed go; what the user wrote stays."""
     name = declare_one_node()
     work = node_workspace(name)
     work.mkdir(parents=True, exist_ok=True)
@@ -65,15 +74,16 @@ def test_everything_under_the_install_goes_and_the_folder_stays():
 
     home = semagentic_home()
     assert home.is_dir()
-    assert list(home.iterdir()) == []
+    assert _left() == _KEPT
     assert result["home"] == str(home)
-    assert "workflow" in result["removed"] and "mount" in result["removed"]
-    assert not graph_file().exists()
-    assert recent_models() == {"models": []}
+    assert "mount" in result["removed"]
+    assert graph_file().is_file()
+    # Settings and what the project noticed are not state either.
+    assert recent_models()["models"] == ["qwen3.5"]
 
 
-def test_an_install_that_is_not_there_is_already_reset():
-    """Asked for a state, not for a deletion: a home with nothing in it is it."""
+def test_state_that_is_not_there_is_already_reset():
+    """Asked for a state, not for a deletion: a folder with nothing in it is it."""
     import shutil
 
     shutil.rmtree(semagentic_home())
@@ -81,8 +91,8 @@ def test_an_install_that_is_not_there_is_already_reset():
     assert reset_workspace() == {"home": str(semagentic_home()), "removed": []}
 
 
-def test_a_symlink_out_of_the_install_is_unlinked_rather_than_followed():
-    """What is under the folder goes; what it points at is not the install's."""
+def test_a_symlink_out_of_the_state_folder_is_unlinked_rather_than_followed():
+    """What is under the folder goes; what it points at is not the project's."""
     outside = semagentic_home().parent / "not-the-install"
     outside.mkdir()
     (outside / "keep.txt").write_text("someone else's", encoding="utf-8")
@@ -90,17 +100,17 @@ def test_a_symlink_out_of_the_install_is_unlinked_rather_than_followed():
 
     reset_workspace()
 
-    assert list(semagentic_home().iterdir()) == []
+    assert _left() == _KEPT
     assert (outside / "keep.txt").is_file()
 
 
-def test_a_client_can_empty_the_install():
+def test_a_client_can_empty_the_state():
     declare_one_node()
 
     sent = _through_supervisor({"rid": 1, "method": "reset_workspace", "params": {}})
 
     assert sent[0]["ok"] is True, sent[0]
-    assert not graph_file().exists()
+    assert graph_file().is_file()
     assert (semagentic_home() / "proxy" / "state" / "sessions.json").is_file()
 
 
@@ -129,7 +139,7 @@ def test_it_is_refused_while_a_session_is_running():
     reason="root is not refused by the permissions this makes",
 )
 def test_a_file_that_will_not_go_is_reported_rather_than_fatal():
-    """The install is the user's files, so a refusal is theirs to fix."""
+    """The project is the user's files, so a refusal is theirs to fix."""
     stuck = semagentic_home() / "stuck"
     stuck.mkdir()
     (stuck / "file.txt").write_text("held", encoding="utf-8")
