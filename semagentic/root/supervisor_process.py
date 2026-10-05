@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ..conversation_log import forget, register, serving
+from ..home import project_root
 from ..logger import NO_LOG_FLAG, message_entry, write_entry_to
 from ..runtime.errors import EigenError
 from ..supervisor.log_drain import LogDrain
@@ -61,7 +62,16 @@ class SupervisorProcess:
         self._reader = threading.Thread(target=self._read_loop, name="child-supervisor-reader", daemon=True)
         self._writer.start()
         self._reader.start()
-        self._enqueue({"type": "configure", "execution_root": self.execution_root, "log_path": self.log_path})
+        # The project as well as the execution root: a node's sources are the
+        # project's, mounted from beside the authored workflow rather than
+        # copied into the run, and the instance id that scopes the containers
+        # this child starts is read from it.
+        self._enqueue({
+            "type": "configure",
+            "project": str(project_root()),
+            "execution_root": self.execution_root,
+            "log_path": self.log_path,
+        })
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None

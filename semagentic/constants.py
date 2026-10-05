@@ -15,10 +15,10 @@ from __future__ import annotations
 
 # -- where the install lives -------------------------------------------------
 
-# The folder under the user's home that holds everything this install keeps:
-# the workflow document, each node's workspace, the log, the settings file.
-# :func:`semagentic.home.set_home` is the only way to point a process elsewhere,
-# and the supervisor's ``--home`` flag is the only thing that calls it.
+# The folder inside a project that holds what running it produces: each node's
+# workspace, the logs, channel state, the proxy's session file and the
+# project's settings. The authored ``workflow.yaml`` and ``sources/`` sit beside
+# it, in the project folder itself (:mod:`semagentic.home`).
 HOME_DIR_NAME = ".semagentic"
 
 # The subfolder of the install that per-node mount points are created under. Each

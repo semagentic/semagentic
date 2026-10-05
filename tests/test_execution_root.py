@@ -27,8 +27,10 @@ def test_execution_root_moves_only_execution_paths(tmp_path):
 
 
 def test_root_execution_paths_remain_at_install_root():
+    from semagentic.home import project_root, semagentic_home
+
     workspace.set_execution_root(None)
 
     assert workspace.graph_file() == workspace.authored_graph_file()
-    assert workspace.authored_graph_file().parts[-2:] == ("workflow", "workflow.yaml")
-    assert workspace.workspace_root().parent == workspace.authored_graph_file().parent.parent
+    assert workspace.authored_graph_file() == project_root() / "workflow.yaml"
+    assert workspace.workspace_root().parent == semagentic_home()

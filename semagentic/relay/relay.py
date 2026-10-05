@@ -8,7 +8,14 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
 from ..runtime.errors import EigenError, ReportedError
-from ..secrets import get_secret, secret_name_from_env, secret_store_needs_passphrase, unlock_secret_store
+from ..secrets import (
+    configure_secret_backend,
+    get_secret,
+    instance_secret_backend,
+    secret_name_from_env,
+    secret_store_needs_passphrase,
+    unlock_secret_store,
+)
 from .channel_http import ChannelHttp, HttpResponse
 from .message import InboundMessage, OutboundMessage
 from .spec import ChannelSpec, channel_key
@@ -53,6 +60,15 @@ class ChannelPlugin(ABC):
     @abstractmethod
     def probe(self) -> ChannelStatus:
         pass
+
+
+def use_project_keychain(instance: str) -> None:
+    """Read channel tokens from the store of the project with instance id ``instance``.
+
+    Here rather than in the entry point, so the secret store stays imported by
+    this module alone within the relay package.
+    """
+    configure_secret_backend(instance_secret_backend(instance))
 
 
 def context_http(proxy_url: str) -> Callable[..., HttpResponse]:

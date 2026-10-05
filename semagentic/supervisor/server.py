@@ -7,6 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
+from ..home import set_project
 from ..logger import child_output, log_fatal, log_message
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
 from ..system_settings import SystemSettings, set_system_settings
@@ -57,6 +58,11 @@ def main() -> int:
             if not execution_root:
                 emit({"type": "fatal", "error": "child supervisor needs an execution root"})
                 return EXIT_FATAL
+            project = str(frame.get("project") or "")
+            if not project:
+                emit({"type": "fatal", "error": "child supervisor needs a project"})
+                return EXIT_FATAL
+            set_project(project)
             set_execution_root(execution_root)
             set_system_settings(SystemSettings.from_dict({
                 "log_path": str(frame.get("log_path") or "logs"),

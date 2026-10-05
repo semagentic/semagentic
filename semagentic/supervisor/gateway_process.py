@@ -22,6 +22,8 @@ import threading
 from typing import Callable, List, Optional, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
+from ..home import current_instance_id
+from ..keychain_flag import keychain_argv
 
 from ..conversation_log import audited, current_tag
 from ..logger import log_message, message_entry, write_entry
@@ -79,7 +81,12 @@ class GatewayProcess:
     """
 
     def __init__(self, command: Optional[List[str]] = None):
-        self.command = command or [sys.executable, "-m", "semagentic.gateway.worker"]
+        # The project's own keychain store, named by its instance id
+        # (:mod:`semagentic.keychain_flag`).
+        self.command = command or (
+            [sys.executable, "-m", "semagentic.gateway.worker"]
+            + keychain_argv(current_instance_id())
+        )
         self._proc: Optional[subprocess.Popen] = None
         # Every session registered here and not yet ended. Several at a time,
         # because a graph run schedules independent nodes at the same time and

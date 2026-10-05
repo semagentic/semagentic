@@ -384,9 +384,9 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     Fakes cannot hold this down: it is about which processes a signal reaches,
     so it is the real three, one real group signal, and the log as evidence.
     """
-    from semagentic.home import semagentic_home
+    from semagentic.home import project_root
 
-    home = semagentic_home()
+    home = project_root()
     log = tmp_path / "root_log.jsonl"
     (home / "system").mkdir(parents=True, exist_ok=True)
     (home / "system" / "settings.yaml").write_text(
@@ -398,12 +398,12 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
     declare_one_node()
 
     supervisor = subprocess.Popen(
-        # Told which install to run against on the command line, because that
-        # is the only way in: the home locates the settings file, so nothing
+        # Told which project to serve on the command line, because that is
+        # the only way in: the project locates the settings file, so nothing
         # this process's environment holds can point the child at it.
         [
             sys.executable, "-m", "semagentic",
-            "--home", str(home),
+            "serve", str(project_root()),
             "--listen", "127.0.0.1:0",
         ],
         stderr=subprocess.PIPE,

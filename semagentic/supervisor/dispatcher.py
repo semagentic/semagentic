@@ -42,6 +42,7 @@ from .memory import (
     SystemSettings,
     apply_system_settings,
     known_field_names,
+    project_root,
     semagentic_home,
     system_settings,
 )
@@ -90,6 +91,7 @@ class Dispatcher:
         transport: Optional[Transport] = None,
         graph_path: Optional[str] = None,
         relay_keychain: Optional[Any] = None,
+        first_attach: Optional[Callable[[], bool]] = None,
     ):
         self.session = session
         # Task test sessions are keyed by node name so different tasks may keep
@@ -107,6 +109,9 @@ class Dispatcher:
         # the store in its own process, so the passphrase that opens the
         # gateway's store is forwarded to it too, and one prompt opens both.
         self.relay_keychain = relay_keychain
+        # Answers, once per project, whether this is the first client ever to
+        # attach to it. ``None`` where no project is served, which is never.
+        self.first_attach = first_attach
         # Which graph this supervisor reads, for the verbs that are about the
         # authored files rather than about a running node. The session is given
         # the same value for its own reason — it has to find the node it runs.
@@ -696,12 +701,17 @@ class Dispatcher:
                             "workflow_run_id": self._workflow_run_id,
                             "workflow_status": self._workflow_status,
                             "workflow_events": self._workflow_transcript[after:],
-                            # Where this supervisor keeps its files. A client
-                            # that has just attached is entitled to know which
-                            # install it is looking at, and it is the same
-                            # answer for every session, so it is said once here
-                            # rather than repeated in each session's status.
+                            # Which project this is, and the state folder in
+                            # it that a reset empties. A client that has just
+                            # attached is entitled to know which project it is
+                            # looking at, and it is the same answer for every
+                            # session, so it is said once here rather than
+                            # repeated in each session's status.
+                            "project": str(project_root()),
                             "home": str(semagentic_home()),
+                            # True for the first client ever to attach to this
+                            # project, which offers to fill its empty keychain.
+                            "first_attach": bool(self.first_attach()) if self.first_attach else False,
                             # Sent with the catch-up rather than left to a
                             # second request, because a client without them
                             # would autosave on the wrong interval until the

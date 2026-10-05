@@ -340,25 +340,25 @@ def test_the_log_defaults_into_the_install_and_not_the_current_directory(monkeyp
     twice, so the default is the install's own folder.
     """
     logger = _reload_logger()
-    home_mod.set_home(tmp_path / "install")
+    home_mod.set_project(tmp_path / "install")
     monkeypatch.chdir(tmp_path / "elsewhere" if (tmp_path / "elsewhere").mkdir() is None else tmp_path)
     log_into(monkeypatch)
 
     logger.log_message("cli", "super", {"id": 1}, "send")
 
-    assert (tmp_path / "install" / "logs" / "root_log.jsonl").exists()
+    assert (tmp_path / "install" / ".semagentic" / "logs" / "root_log.jsonl").exists()
     assert not (tmp_path / "elsewhere" / "logs").exists()
 
 
 def test_process_log_path_creates_the_directory_it_will_write_in(monkeypatch, tmp_path):
     logger = _reload_logger()
-    home_mod.set_home(tmp_path)
+    home_mod.set_project(tmp_path)
     log_into(monkeypatch)
 
     path = logger.process_log_path()
 
-    assert path == tmp_path / "logs" / "root_log.jsonl"
-    assert (tmp_path / "logs").exists()
+    assert path == tmp_path / ".semagentic" / "logs" / "root_log.jsonl"
+    assert (tmp_path / ".semagentic" / "logs").exists()
 
 
 def test_a_relative_log_path_uses_the_execution_root_and_instance_filename(monkeypatch, tmp_path):
@@ -376,12 +376,12 @@ def test_a_relative_log_path_uses_the_execution_root_and_instance_filename(monke
 
 def test_a_relative_log_path_is_relative_to_the_install(monkeypatch, tmp_path):
     logger = _reload_logger()
-    home_mod.set_home(tmp_path / "install")
+    home_mod.set_project(tmp_path / "install")
     log_into(monkeypatch)
     from semagentic import system_settings as settings_mod
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": "root-logs"}))
 
-    assert logger.process_log_path() == tmp_path / "install" / "root-logs" / "root_log.jsonl"
+    assert logger.process_log_path() == tmp_path / "install" / ".semagentic" / "root-logs" / "root_log.jsonl"
 
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": str(tmp_path / "elsewhere")}))
     assert logger.process_log_path() == tmp_path / "elsewhere" / "root_log.jsonl"
@@ -585,7 +585,7 @@ def _one_client_supervisor():
             # Its own process, so it inherits nothing of what this one is
             # running with. It is told which install to read and whether to
             # write a log the way a supervisor is told: on the command line.
-            "--home", str(home_mod.semagentic_home()),
+            "--project", str(home_mod.project_root()),
             "--log-output-type", "file",
         ],
         stdout=subprocess.PIPE,

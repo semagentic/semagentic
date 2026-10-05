@@ -9,8 +9,8 @@ lives in the supervisor's settings (:mod:`semagentic.supervisor.memory`).
 Resolved in a layered precedence order (higher wins):
 
   1. what this run asked for — a flag on the command line
-    2. ``config`` in the node's entry in ``~/.semagentic/workflow.yaml``
-    3. ``defaults`` in ``~/.semagentic/workflow.yaml`` — what every node starts from
+    2. ``config`` in the node's entry in the project's ``workflow.yaml``
+    3. ``defaults`` in the project's ``workflow.yaml`` — what every node starts from
   4. Compiled-in defaults
 
 The chain is resolved by the supervisor, which is the process that knows which

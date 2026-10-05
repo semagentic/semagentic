@@ -5,9 +5,9 @@ workspace, access, and granted capabilities. Deployable locally or on a host the
 user controls.*
 {: .subtitle }
 
-**Scope:** one installation per user, running with that user's own credentials, on
+**Scope:** one user's own installation, running with that user's own credentials, on
 their laptop or on a host they control. Each user runs **many agents**, arranged into
-workflows. Each agent has its own role and its own scoped access to the user's data.
+workflows, and each workflow is served as a project of its own (§1.8). Each agent has its own role and its own scoped access to the user's data.
 Work reaches a workflow from the browser editor or from a chat service such as
 Telegram. A hosted multi-customer service is out of scope (§9.2).
 
@@ -29,6 +29,7 @@ says *not built*, and §9.1 lists every such piece in one place.
     - [1.5 The agent is the unit of capability](#15-the-agent-is-the-unit-of-capability)
     - [1.6 Collaboration without shared trust](#16-collaboration-without-shared-trust)
     - [1.7 Channels: the outside world as an input](#17-channels-the-outside-world-as-an-input)
+    - [1.8 The project is the unit of deployment](#18-the-project-is-the-unit-of-deployment)
 - [2. Components](#2-components)
     - [2.1 What each process holds](#21-what-each-process-holds)
     - [2.2 `WorkspacePath` is a guardrail, not a sandbox](#22-workspacepath-is-a-guardrail-not-a-sandbox)
@@ -115,7 +116,7 @@ file access. It is to bound it, make it reversible, and stop the contents leavin
 | **Scope creep** | agent reads `~/.ssh`, `~/Documents`, or a project it was never pointed at | the sandbox mounts **only** that node's own folders (§1.5, §7.3) |
 | **Exfiltration** | agent reads files it *is* allowed to read, then POSTs them somewhere | the sandbox's only route out is the egress proxy and its allowlist (§1.3, §7.6) |
 | **Destructive writes** | agent overwrites or deletes work while doing what it was asked | approval on mutations **plus** a reversible workspace (§9.1) |
-| **Lateral reach** | the research agent pivots into the bookkeeper's folder, credentials or session | one sandbox, one network and one session per node (§1.5) |
+| **Lateral reach** | the research agent pivots into the bookkeeper's folder, credentials or session | one sandbox, one network and one session per node (§1.5); separate projects for workflows that should share nothing (§1.8) |
 | **Hostile input** | a stranger messages the workflow's chat bot and tries to drive it | admission in root, and channel bytes decoded only in the relay (§1.7) |
 
 Lateral reach exists because one user runs several agents (§1.5). They all belong to
@@ -412,6 +413,54 @@ A chat and a browser are **one path, reached two ways.** Both become a message
 submitted to root's conversation registry. From there the supervisor, the graph runner,
 the sandbox and the gateway are the same code. The relay adds a door, not a path.
 
+### 1.8 The project is the unit of deployment
+
+A workflow lives in a **project**: a folder the user chose. It holds the workflow, the
+files its nodes run, the project's settings, and the state that running it produces.
+`semagentic init` makes a folder a project, and `semagentic serve` runs one. One user
+can serve any number of projects on one machine at the same time.
+
+Each served project runs its own root, gateway, relay and egress proxy. None of them
+is shared with another project:
+
+| | Scoped by | What it buys |
+|---|---|---|
+| Keychain store | the project's instance id | a key stored for one project cannot be spent by another; rotating or clearing keys in one leaves the others alone |
+| Gateway and relay | one of each per served project | a project's nodes and channels reach only the keys in that project's store |
+| Egress proxy and allowlist | a container, networks and a host port named by the instance id | one project's allowlist never widens or narrows another's |
+| Docker objects | the `semagentic.instance` label | cleanup after a crash removes only this project's containers and networks |
+
+So **the project is the boundary between workflows that should not share trust.**
+Inside one workflow, nodes are kept apart by sandboxes, and grants are per node (§1.5).
+Between workflows the separation is coarser and simpler. A public Telegram bot and a
+private bookkeeping workflow go in two projects, and then share only the code, the
+container images and the OS user. This is the cheapest way to keep a stranger's
+message away from a key it has no business near: the bot's project never held that
+key.
+
+**Identity.** `init` writes an instance id into the project: a slug of the folder name
+plus random hex. A folder name alone is not unique, since two users on one Docker daemon
+can both call a folder `gameday`. Every name outside the folder is scoped by the id. A
+reset keeps it, and so does moving the folder, because the project's keychain store is
+named by it.
+
+**One server per project.** Two servers of one project would share its id, and with it
+every Docker name. The second would remove the first one's proxy and networks. A lock
+in the project's state folder refuses the second.
+
+**Configuration and state are kept apart.** The top of the project holds what
+configures it: `workflow.yaml`, `sources/` and `system/`. These can be versioned with
+the project. `.semagentic/` holds what running it produces, and git ignores it. A reset
+empties `.semagentic/` and never touches the configuration. The keychain store is
+outside the folder entirely: a project is the user's to copy, zip and push, and its keys
+should not travel with it.
+
+**The limit.** Projects belong to the same OS user. A keychain file is protected by its
+passphrase, not by file permissions, so one project's processes could open another's
+store if they knew that passphrase. Every project also uses the same Docker daemon,
+which is root-equivalent (§3.4). Projects separate the workflows of one user. They are
+not a boundary between users. For that, run each project as its own OS user.
+
 ---
 
 ## 2. Components
@@ -421,17 +470,17 @@ the sandbox and the gateway are the same code. The relay adds a door, not a path
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
 | Browser client | `semagentic.web` | one per open tab | the workflow being edited; approval and passphrase prompts | a long-lived credential; Docker access |
-| Root | `semagentic.root` | one per install | the authored workflow, settings, channel configuration and admission, the conversation registry | a secret value |
+| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry | a secret value |
 | Supervisor | `semagentic.supervisor` | one per conversation | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
-| Tool gateway | `semagentic.gateway` | one per install | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
-| Relay | `semagentic.relay` | one per install | channel tokens; the channel plugins | model and tool keys; workflow state |
-| Egress proxy | `semagentic.proxy`, in a squid container | one per install | the allowlist and the live session credentials | an API key |
+| Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
+| Relay | `semagentic.relay` | one per served project | channel tokens; the channel plugins | model and tool keys; workflow state |
+| Egress proxy | `semagentic.proxy`, in a squid container | one per served project | the allowlist and the live session credentials | an API key |
 | Agent runtime | `semagentic.runtime`, in a container | one per node, per conversation | the agent loop, provider adapters and workspace tools | any credential except its own session's |
 
 `semagentic.graph` is the vocabulary both sides share: what a node, an edge and an
 envelope are, and how a workspace is laid out. It is the one package that both the
 runtime and the supervisor import. So it may import neither of them, nor the gateway,
-the secret store or the client. It is also never told where the install keeps its
+the secret store or the client. It is also never told where the project keeps its
 files. Every loader is handed a path, because deciding what a node can reach is the
 supervisor's job and never the sandbox's.
 
@@ -459,7 +508,7 @@ path check when it runs uncontained, so the difference between the two stays vis
 
 ```
 Process 1  browser client       the workflow editor; no keys, no tools, no Docker
-Process 2  root                 accepts clients, owns the install, starts 3–6
+Process 2  root                 accepts clients, owns the project, starts 3–6
 Process 3  supervisor           runs one conversation's workflow
                                 ← ONE PER CONVERSATION
 Process 4  tool gateway         model and tool keys, credentialed tools
@@ -488,7 +537,7 @@ Process 7 is the only one that runs code the model influences. There is one per 
 per conversation. It starts on the node's first firing and stays until the
 conversation ends. A conversation through three nodes has three sandboxes, each with
 its own mounts, network and session (§1.5). Processes 2, 4, 5 and 6 live as long as the
-install is running, and every conversation shares them. That is why the gateway must
+project is being served, and every conversation of that project shares them. That is why the gateway must
 tell callers apart by session rather than assume one caller.
 
 Two properties to read off Figures 1 and 2:
@@ -507,11 +556,12 @@ Everything runs on the user's machine.
 ```
 user's laptop (on Windows, inside a WSL2 distribution)
 ├── browser                    the editor, opened from the URL root prints
-├── root            :8080      loopback only; refuses to bind anything else
+├── root            :8080      loopback only; the project's remembered port, else a free one
 │   ├── supervisor             one per conversation, over pipes
 │   ├── tool gateway           on the Docker bridge address, ephemeral port
 │   └── relay                  outbound only, through the proxy
-├── egress proxy    :3128      container; also published on loopback for the gateway and relay
+├── egress proxy               container; published on a loopback port of the project's own,
+│                              for the gateway and relay
 └── agent runtime              container per node, driven over stdin/stdout
                                network: its own --internal network; the proxy is the only peer
                                mounts:  /workspace (rw) and /src (ro), nothing else
@@ -558,15 +608,15 @@ of scope, and cleanly additive if it is ever wanted (§9.2).
 
 Everything in this system has one of three lifetimes, and each has a different owner.
 
-| | **Install** | **Conversation** | **Node run** |
+| | **Project** | **Conversation** | **Node run** |
 |---|---|---|---|
 | What | root, gateway, relay, egress proxy | one supervisor | one sandbox |
-| How many | exactly one of each | one per active conversation | one per node that has fired in that conversation |
-| Started by | the user starts root; root starts the rest | root, on the conversation's first message | the supervisor, on the node's first firing |
+| How many | exactly one of each per served project | one per active conversation | one per node that has fired in that conversation |
+| Started by | `semagentic serve` starts root; root starts the rest | root, on the conversation's first message | the supervisor, on the node's first firing |
 | Ends when | the server stops | *End this chat*, or a channel conversation's idle timeout | its conversation ends |
 | Owns | the authored workflow, the keychain unlock, the allowlist | `jobs/<id>/`: a workflow snapshot, node workspaces, message queues | its session id, gateway token, proxy token and network |
 
-Root starts the install group in order. The gateway goes first. The proxy's
+Root starts the project's group in order. The gateway goes first. The proxy's
 configuration names the gateway's port, so the proxy is rendered and started after the
 gateway. The relay goes last, because its configuration carries the proxy's address.
 Each `start` is idempotent and is called again on every client connection. A child that
@@ -581,7 +631,7 @@ of services, and the proxy is a container. But the gateway reads the user's OS
 keychain, and putting it in a container would take the keychain away from the one
 process that is supposed to read it. A manifest holding only the proxy would be a
 second thing to install for no boundary the design does not already have. So root
-starts the install group itself, and passes each process the addresses of the ones
+starts the project's group itself, and passes each process the addresses of the ones
 started before it.
 
 #### The one real privilege
@@ -646,14 +696,16 @@ fails, everything already granted is revoked before the error is reported.
 
 Processes die badly, so the ordering above is the happy path and not the mechanism
 relied on. Two habits make failure cheap: **label everything created** with the session
-it belongs to, and **reconcile on start** rather than trusting that the last shutdown
-was clean.
+and the project it belongs to, and **reconcile on start** rather than trusting that the
+last shutdown was clean. Reconcile selects on the project's label only: another project
+on the same machine may be running, and its networks look the same apart from that
+label.
 
 | What fails | Consequence | Recovery |
 |---|---|---|
 | Browser tab closes, or the tunnel drops | nothing — a conversation belongs to root and its supervisor, not to a connection | the next tab attaches and is caught up (§5.2) |
 | A supervisor dies | its conversation is lost | its runtimes exit when their stdin closes; root starts a fresh supervisor on the next message |
-| Root dies | every child's pipe closes | supervisors, gateway, relay and runtimes exit on end-of-file; labelled networks are removed on root's next start |
+| Root dies | every child's pipe closes | supervisors, gateway, relay and runtimes exit on end-of-file; the project's labelled networks are removed on its next `serve` |
 | Gateway dies | in-flight tool and model calls fail | restarted on the next client connection, which is asked for the passphrase again, because the store really is locked again |
 | Relay dies | channels go quiet | restarted on the next client connection or workflow run; it comes back with its store locked, so the client is asked for the passphrase |
 | Proxy restarts | sandboxes lose egress briefly | requests fail as recoverable tool errors; the session file is on disk, so no grant is lost |
@@ -674,7 +726,7 @@ child, and nothing waits for it (§5.2).
 
 > Your infrastructure never sees a user credential.
 
-The first decides where secrets live inside the install. The second is a property worth
+The first decides where secrets live on the machine. The second is a property worth
 designing for and saying out loud. For on-prem and privacy-sensitive users it is a
 feature, and it is much easier to claim credibly when it was true from the start.
 
@@ -710,8 +762,14 @@ proves it by unlocking. Only then is it forwarded to the relay. Each decrypts it
 copy of the store, so no secret value ever crosses a process boundary. Only the
 passphrase does, once per server run.
 
-**Credentials are held per user but granted per node.** The keychain entry belongs to
-the install. A grant on the node decides which nodes may cause it to be spent, and with
+**Each project has its own store.** The store is named by the project's instance id
+(§1.8): an encrypted file of its own on Linux, beside the library's default one and
+outside the project folder, and a service name of its own where the platform keeps one
+store per user. Root never opens a store. It passes the instance id to the gateway and
+the relay on their command line, and each opens that project's store.
+
+**Credentials are held per project but granted per node.** The keychain entry belongs
+to the project. A grant on the node decides which nodes may cause it to be spent, and with
 what scope. One Drive account can back a read-only grant for the research node and a
 read-write grant for the assistant. The gateway resolves this from the calling session's
 node before it spends anything (§4.5). This is *not built*: today every registered
@@ -870,6 +928,14 @@ depending on the client at all.
   and held only in the gateway's and relay's memory. Starting a workflow is refused while
   either store is locked. Running without secrets would be worse, because a gateway with
   no LLM key silently breaks every agent.
+- **Unattended start** is *not built*: today someone unlocks the store once per server
+  run, from the browser. The design is `semagentic serve --start`, taking the passphrase
+  from a terminal prompt, from a file only the service can read (such as a systemd
+  encrypted credential), or from stdin. Never from the command line: `ps`, shell history
+  and service unit files would all show it, and the passphrase is the one secret that
+  crosses a process boundary (§4.2). A passphrase kept in a plain file reduces the
+  store's protection to that file's permissions, which is the price of starting with
+  nobody there.
 - **No nested virtualization requirement.** This is the payoff of dropping
   multi-tenancy: `runc` on an ordinary VM is sufficient, so any small cloud box or home
   server works. Firecracker and Kata would demand bare-metal instances. Keep them as an
@@ -1149,14 +1215,14 @@ The proxy runs with every Linux capability dropped, and it never terminates TLS 
 **The allowlist.** The managed policy starts from a curated baseline of hosted model
 providers and built-in search backends. A workflow's `egress_allowlist` extends that
 baseline. An entry is a glob on the host name, and a plain domain also covers its `www.`
-host. One proxy serves the whole install, so the policy is install-wide and set by the
-running workflow.
+host. Each served project has its own proxy, so a workflow's policy never applies to
+another project's nodes.
 
 **An empty allowlist allows everything, and that is the default.** Exfiltration control
 is therefore opt-in per workflow today. The access log still records every destination,
 attributed to the node that reached it. Default-deny is the design's intent (§9.1).
 
-**An organisation's proxy replaces this one.** When the install is pointed at a proxy it
+**An organisation's proxy replaces this one.** When a project is pointed at a proxy it
 did not start, no Semagentic proxy runs and no Semagentic allowlist applies. The
 organisation's policy decides what is reachable, and the user guide says so rather than
 implying a boundary Semagentic does not control.
@@ -1226,6 +1292,8 @@ refactor. It widens a secret's blast radius by one process.
 | TLS transport with a configured token | §3.3, §5.1 | remote access without an SSH tunnel |
 | Configurable isolation runtime | §1.4, §5.1 | gVisor for users who want a kernel boundary |
 | Approvals delivered into the chat | §5.2 | a channel-driven workflow can ask its user |
+| Unattended start | §5.3 | a channel bot comes up after a reboot with nobody at a browser |
+| Listing served projects | §1.8 | one command shows every project running on the machine |
 | Installers and multi-arch images | §6.1, §6.2 | other people can install it without Docker Desktop |
 | Version handshake | §6.4 | a mismatch refuses clearly instead of failing subtly |
 | `semagentic diagnose` | §6.5 | support without access to the user's machine |

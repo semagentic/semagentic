@@ -116,13 +116,52 @@ def test_gateway_and_sandbox_reach_a_managed_proxy_at_their_own_addresses():
     proxy = EgressProxy(url="")
 
     assert proxy.proxy_url("sid", "token") == "http://sid:token@semagentic-proxy:3128"
-    assert proxy.gateway_proxy_url("sid", "token") == "http://sid:token@127.0.0.1:3128"
+    assert proxy.gateway_proxy_url("sid", "token") == f"http://sid:token@127.0.0.1:{proxy.host_port}"
+
+
+def test_each_project_has_its_own_proxy_names_and_host_port(monkeypatch, tmp_path):
+    """Two projects on one machine each run a proxy, and neither may touch the other's."""
+    from semagentic import home as home_mod
+    from semagentic.root.project import init_project
+
+    first = EgressProxy(url="")
+    monkeypatch.setattr(home_mod, "_project", init_project(tmp_path / "other"))
+    second = EgressProxy(url="")
+
+    assert first.container_name != second.container_name
+    assert first.uplink_network != second.uplink_network
+    assert first.host_port != second.host_port
+    # Kept for the life of the object, so sessions registered earlier still
+    # name the port a restarted proxy comes back on.
+    assert first.host_port == first.host_port
+
+
+def test_reconcile_selects_this_projects_networks_only(monkeypatch):
+    proxy = EgressProxy(url="")
+    calls = []
+
+    def docker(args, check=True):
+        calls.append(args)
+
+        class Done:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Done()
+
+    monkeypatch.setattr(proxy, "_docker", docker)
+    proxy.reconcile()
+
+    assert calls[0][:4] == ["network", "ls", "--filter", f"label=semagentic.instance={proxy.instance}"]
 
 
 def test_proxy_urls_escape_session_ids_used_for_relay_channels():
     proxy = EgressProxy(url="")
 
-    assert proxy.gateway_proxy_url("relay/telegram", "tok") == "http://relay%2Ftelegram:tok@127.0.0.1:3128"
+    assert proxy.gateway_proxy_url("relay/telegram", "tok") == (
+        f"http://relay%2Ftelegram:tok@127.0.0.1:{proxy.host_port}"
+    )
 
 
 def test_the_managed_proxy_does_not_require_raw_socket_access():

@@ -41,7 +41,6 @@ import os
 import signal
 import sys
 import threading
-from pathlib import Path
 from typing import Callable, Optional
 
 try:
@@ -53,7 +52,6 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     termios = tty = None
 
 from ..logger import clear_log, set_output_type, write_entry
-from ..graph.workflow_config import load_workflow, write_workflow
 from ..runtime.errors import (
     EXIT_ERROR,
     EXIT_FATAL,
@@ -74,21 +72,21 @@ from ..supervisor.channel_store import (
     read_channel_state, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
-from ..supervisor.memory import load_system_settings, set_home
+from ..supervisor.memory import load_system_settings
 from ..supervisor.dispatcher import Dispatcher
 from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
-from ..supervisor.workspace import authored_graph_file, read_graph, reset_workspace as clear_workspace
+from ..supervisor.workspace import read_graph, reset_workspace as clear_workspace
 from .conversations import ConversationSupervisors
 from .services import RootServices
 from ..relay.message import InboundMessage
 from ..supervisor.transport import (
-    DEFAULT_SUPERVISOR_PORT,
     SupervisorListener,
     Transport,
 )
+from .project import claim_first_attach, init_project, listen_address, lock_project, open_project
 
 
 def gateway_bind_host(backend, proxy: Optional[EgressProxy]) -> str:
@@ -378,6 +376,7 @@ class Root:
             transport=transport,
             graph_path=graph_path,
             relay_keychain=relay_keychain,
+            first_attach=claim_first_attach,
         )
 
     # -- what a client asks of this supervisor ------------------------------
@@ -1102,58 +1101,71 @@ def _attach(session: "Root", transport: Transport) -> None:
         print(f"attachment ended: {e!r}", file=sys.stderr)
 
 
-# Where the supervisor listens when nothing says otherwise. Loopback, and only
-# loopback, for the reason ``SupervisorListener`` refuses anything else.
-DEFAULT_LISTEN_ADDRESS = f"127.0.0.1:{DEFAULT_SUPERVISOR_PORT}"
-
-
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="semagentic-supervisor")
+    parser = argparse.ArgumentParser(
+        prog="semagentic",
+        description="Author and serve a semagentic workflow project.",
+    )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.required = True
 
-    # Which install to run against. A flag rather than a variable, because this
-    # locates the settings file itself: anything that could set it from outside
-    # would be choosing which install every other setting is read from.
-    parser.add_argument(
-        "--home",
-        metavar="DIR",
+    init = commands.add_parser(
+        "init",
+        help="make a folder a semagentic project",
+        description=(
+            "Make DIR a project: a workflow.yaml the editor saves to, a sources/ "
+            "folder for what each node runs, and a .semagentic/ folder for what "
+            "running it produces."
+        ),
+    )
+    init.add_argument("directory", metavar="DIR", help="the project folder; created if it does not exist")
+    init.add_argument(
+        "--from",
+        dest="source",
+        metavar="FILE",
         default=None,
-        help="the install folder to run against (default: ~/.semagentic)",
+        help="start from the workflow document in FILE instead of an empty one",
     )
 
-    # Serving is the whole of what this process is for, so it serves whether
-    # or not an address was named — the flag says *where*, not *whether*.
-    parser.add_argument(
+    serve = commands.add_parser(
+        "serve",
+        help="serve a project's editor and run its workflow",
+        description="Serve the project in DIR (default: the current folder) and print the editor's URL.",
+    )
+    serve.add_argument(
+        "directory",
+        metavar="DIR",
+        nargs="?",
+        default=".",
+        help="the project folder (default: the current folder)",
+    )
+    # Optional because a project remembers the port it last served on, and
+    # picks a free one when that is taken.
+    serve.add_argument(
         "--listen",
         metavar="ADDRESS",
-        nargs="?",
-        const=DEFAULT_LISTEN_ADDRESS,
         default=None,
         help=(
-            f"serve clients on a socket (default: {DEFAULT_LISTEN_ADDRESS}). "
+            "serve clients on this address instead of the project's remembered port. "
             "Loopback only: clients elsewhere reach it through an SSH tunnel."
         ),
     )
-    parser.add_argument(
-        "-l",
-        "--load",
-        metavar="PATH",
-        default=None,
-        help="replace this install's authored workflow with the document at PATH before serving",
-    )
     args = parser.parse_args(argv)
 
-    # In this order, and before anything resolves a path or an interval. The
-    # home says where the settings file is; the settings say where the log goes
-    # and what every node is told.
-    if args.home:
-        set_home(args.home)
-    load_system_settings()
-
     try:
-        if args.load:
-            graph = load_workflow(Path(args.load).expanduser())
-            write_workflow(graph, authored_graph_file())
-        return serve_clients(args.listen or DEFAULT_LISTEN_ADDRESS)
+        if args.command == "init":
+            root = init_project(args.directory, args.source)
+            print(f"created a semagentic project in {root}", file=sys.stderr)
+            print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
+            return EXIT_OK
+
+        # In this order, and before anything resolves a path or an interval.
+        # The project says where the settings file is; the settings say where
+        # the log goes and what every node is told.
+        open_project(args.directory)
+        lock_project()
+        load_system_settings()
+        return serve_clients(listen_address(args.listen))
     except EigenError as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR

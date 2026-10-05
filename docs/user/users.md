@@ -57,8 +57,8 @@ with the `docker build` command to run — the supervisor checks for both before
 starting anything, so a missing image is a plain error message rather than pull
 progress written into the runtime's protocol stream.
 
-The proxy is started once per install, not per session, and is what decides
-whether an agent's outbound request leaves this machine — see
+The proxy is started once per served project, not per session, and is what
+decides whether an agent's outbound request leaves this machine — see
 [Gateway and egress](#gateway-and-egress).
 
 ### macOS
@@ -101,6 +101,14 @@ without writing anything; **OK** writes the whole set, and a field left blank is
 removed rather than left alone, so blanking every field and pressing OK is how
 all of them are removed from the keychain.
 
+**A new project opens the dialog for you.** Each project has a keychain store of
+its own, and a new one is empty. The first time a browser attaches to a project
+whose store holds nothing, the editor opens **Manage secrets** by itself, so a
+workflow is not started with no keys to call its models with. It does this once
+per project: close it without saving and it is not offered again, though the
+Danger Zone button still opens it. If you imported keys with the script below
+before the first attach, there is nothing to ask for and it does not open.
+
 **OK asks for a passphrase of its own before it writes**, separate from the one
 that opened the dialog (when it did). This is the passphrase your keychain is
 left protected by once the write is done — type the same one back to leave it
@@ -112,19 +120,20 @@ the only passphrase prompt you see, and it is what the keychain is created
 with.
 
 The import script does the same write from a file instead of a browser, which is
-convenient for a fresh install or a scripted one:
+convenient for a fresh project or a scripted one. Each project has a keychain
+store of its own, so the script is told which project to write into:
 
 ```bash
-python tools/import_secrets_to_os_keychain.py --dry-run   # preview
-python tools/import_secrets_to_os_keychain.py             # write
+python tools/import_secrets_to_os_keychain.py --project ~/bots/gameday --dry-run   # preview
+python tools/import_secrets_to_os_keychain.py --project ~/bots/gameday             # write
 ```
 
 Copy `.secrets.local.example` to `.secrets.local` and fill in the keys you have
 first. Delete the values from `.secrets.local` afterwards; nothing reads that
 file again. It is in `.gitignore`, but the keychain is the store, not the file.
 
-The recognized names, and the keychain entry each becomes under the `semagentic`
-service:
+The recognized names, and the keychain entry each becomes in the project's
+store:
 
 | Field name | Keychain entry | Used for |
 | --- | --- | --- |
@@ -147,10 +156,15 @@ no web search key is configured; set PARALLEL_API_KEY, BRAVE_SEARCH_API_KEY, TAV
 
 The store is chosen by platform, in code. There is nothing to configure.
 
+Each project has a store of its own, named by the project's instance id — the
+`id` in `<project>/.semagentic/instance.json`. Keys stored for one project are
+not visible to another, and changing or clearing them in one leaves the others
+as they were. Two projects can each hold a different `TELEGRAM_BOT_TOKEN`.
+
 | Platform | Store | Notes |
 | --- | --- | --- |
-| Linux, and Windows under WSL2 | encrypted keyring file | `keyrings.cryptfile`, a file encrypted with a passphrase you choose. Works over SSH and on a headless server. |
-| macOS | login Keychain | Whichever backend `keyring` selects, which on macOS is the Keychain. |
+| Linux, and Windows under WSL2 | encrypted keyring file per project | `keyrings.cryptfile`, at `~/.local/share/python_keyring/semagentic-<instance-id>.cfg`, encrypted with a passphrase you choose. Works over SSH and on a headless server. Kept outside the project folder, so copying or pushing the folder does not take the keys with it. |
+| macOS | login Keychain | Whichever backend `keyring` selects, which on macOS is the Keychain. Each project's keys are under the service `semagentic:<instance-id>`. |
 
 Linux uses the encrypted file everywhere, desktop included, because Secret Service
 needs a D-Bus session and a running keyring daemon that an SSH login or a
@@ -175,7 +189,7 @@ before it will show you anything:
 Keychain passphrase:
 ```
 
-The prompt is asked only when the install has something stored: an install
+The prompt is asked only when the project has something stored: a project
 where every field was cleared through **Manage secrets**, or where nothing was
 ever imported, opens straight to the workflow editor with no prompt at all — a
 workflow that reaches no credentialed model, no keyed search fallback and no
@@ -197,22 +211,39 @@ that needs no key (a local Ollama one) for runs nobody is watching.
 
 ## Running
 
-There is one thing to run: the supervisor. It serves the browser client on its
-own client port, and every session and graph run happens behind it.
+A workflow lives in a **project**: a folder you choose, holding the workflow,
+the files its nodes run, and the state that running it produces. Make a folder
+a project once, then serve it:
 
 ```bash
-python -m semagentic                          # 127.0.0.1:8080
-python -m semagentic --listen 127.0.0.1:9000  # somewhere else
+semagentic init ~/bots/gameday                       # an empty workflow
+semagentic init ~/bots/gameday --from gameday.yaml   # or start from a workflow file
+semagentic serve ~/bots/gameday                      # or: cd ~/bots/gameday && semagentic serve
 ```
 
-Installed as a package, `semagentic` is the same entry point. It prints a
-tokenized URL — open that, and the page is the client; see
+`python -m semagentic` is the same command. `serve` prints a tokenized URL —
+open that, and the page is the client; see
 [The workflow editor](#the-workflow-editor).
 
-| Flag | Meaning |
+| Command | Meaning |
 | --- | --- |
-| `--listen [ADDRESS]` | Serve clients on a socket. Default `127.0.0.1:8080`, and loopback only: a client elsewhere reaches it through an SSH tunnel. |
-| `-l PATH`, `--load PATH` | Validate the authored workflow document at `PATH` and replace this install's `workflow.yaml` with it before serving. Useful for restoring a backup. |
+| `semagentic init DIR` | Make `DIR` a project, creating it if needed. It may already hold other files, such as a git repository, but not a `workflow.yaml` or another project. |
+| `semagentic init DIR --from FILE` | The same, starting from the workflow document in `FILE`, which is checked first. A `sources/<name>/` folder is made for each of its nodes; copy any files the nodes need into them. |
+| `semagentic serve [DIR]` | Serve the project in `DIR`, or in the current folder. |
+| `semagentic serve [DIR] --listen ADDRESS` | Serve on `ADDRESS` instead of the project's remembered port. Loopback only: a client elsewhere reaches it through an SSH tunnel. |
+
+**The port is remembered.** The first `serve` uses `127.0.0.1:8080` if it is
+free, otherwise a free port, and the project keeps using that port while it
+stays free. The browser keeps its saved job history per address, so a stable
+port is what keeps that history across restarts.
+
+**One server per project, several projects per machine.** Each project runs its
+own gateway, relay and egress proxy, scoped by its instance id, so two projects
+served at once never share a proxy, a network or a keychain store. A second
+`serve` of a project that is already being served is refused.
+
+Projects are separate from each other. A Telegram bot token can serve only one
+project at a time: Telegram answers a second poller of the same bot with a 409.
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab
@@ -232,27 +263,30 @@ naming it.
 ## The graph
 
 A graph is authored by root while nothing is running, then each execution runs
-from its own snapshot. The authored document is stored under `~/.semagentic`:
+from its own snapshot. The authored document is the project's `workflow.yaml`:
 
 ```
-~/.semagentic/
-  workflow/workflow.yaml    the complete versioned workflow configuration
-  workflow/<name>/          files you give that node to read and run, mounted read-only
-  system/settings.yaml      this install's system settings
-  system/last_models.json   the model ids this install has run, offered in the picker
-  channels/<channel>/       channel configuration, state and participant invites
-  jobs/<instance-id>/       one isolated workflow execution
-    mount/<name>/           that node's host-side mount point — the one folder it can reach
-    queue/<name>/<port>/    supervisor-only pending graph messages
+<project>/
+  workflow.yaml             the complete versioned workflow configuration
+  sources/<name>/           files you give that node to read and run, mounted read-only
+  system/settings.yaml      this project's system settings
+  system/last_models.json   the model ids this project has run, offered in the picker
+  .semagentic/              what running the project produces; ignored by git
+    instance.json           the project's instance id and remembered port
+    channels/<channel>/     channel configuration, state and participant invites
+    jobs/<id>/              one isolated workflow execution
+      mount/<name>/         that node's host-side mount point — the one folder it can reach
+      queue/<name>/<port>/  supervisor-only pending graph messages
 ```
 
-The editor writes this file as well, so a workflow authored in the page and one
-authored by hand use the same format. Model history and each node's workspace
-remain supervisor-managed data outside the workflow document.
+The editor writes `workflow.yaml` as well, so a workflow authored in the page
+and one authored by hand use the same format, and the file can be kept under
+version control with the project. Model history and each node's workspace
+remain supervisor-managed data in `.semagentic/`, outside the workflow document.
 
-A node is given `jobs/<instance-id>/mount/<name>/`, and `workflow/<name>/`
-read-only when you have put something in it. Nothing else: it cannot read root's
-`workflow/workflow.yaml`, or reach another node's mount point or another node's
+A node is given `.semagentic/jobs/<id>/mount/<name>/`, and `sources/<name>/`
+read-only when you have put something in it. Nothing else: it cannot read the
+project's `workflow.yaml`, or reach another node's mount point or another node's
 files. A copy of its own node
 configuration and prompt is placed inside its workspace before each run, so
 editing that copy changes nothing. The supervisor is the only thing that sees
@@ -471,7 +505,7 @@ wrote, or had a coding agent write. It imports nothing from this project:
 ```
 
 ```python
-# ~/.semagentic/jobs/<instance-id>/mount/scorer/fn/score.py
+# <project>/.semagentic/jobs/<id>/mount/scorer/fn/score.py
 def score(inputs):
     """inputs maps each port to a list of {node, port, id, content_type, text}."""
     return {"score": str(len(inputs["draft"][0]["text"]))}
@@ -506,7 +540,7 @@ node be stateful.
 
 A node's workspace starts empty. When a node needs files prepared in advance —
 a script it runs, a dataset it reads, a template it fills in — put them in
-`~/.semagentic/workflow/<node name>/`. Saving a graph creates that folder for
+`<project>/sources/<node name>/`. Saving a graph creates that folder for
 every node in it, so it is already there waiting.
 
 The node sees the folder as `/src`, and it is read-only: the node can read and
@@ -851,7 +885,7 @@ actually running is on the chat itself, where it applies.
 To use Telegram, create a bot with BotFather and keep its token and bot username.
 In **System > Channels**, open **Telegram**. Use **Manage secrets** to set
 `TELEGRAM_BOT_TOKEN` to the token. In **Workflow > Settings**, select **Telegram**
-as Input and start the workflow. The token is stored in the install's secret
+as Input and start the workflow. The token is stored in the project's secret
 store, not in the workflow. Until the token is stored, the Telegram option is
 unavailable in the Input menu; hover over it for the reason, or use its setup
 button to open **System > Channels > Telegram**. Once Manage secrets closes,
@@ -904,7 +938,7 @@ different one to each person, and use **Refresh channel and allowed users**
 to see who has joined. Invite creation works before the workflow starts.
 Leaving the Telegram page clears the displayed code;
 it cannot be retrieved later. A person who already has a known numeric Telegram user
-ID can also be listed directly in the install's channel configuration.
+ID can also be listed directly in the project's channel configuration.
 
 The **Job queue** holds every job, whether it came from **Begin chat** or from
 a channel. Open jobs are listed first, marked *working* while a pass runs and
@@ -942,20 +976,20 @@ lists install-level input services, with each channel's configuration and
 participants on its own page. **Settings**
 has the history policy, the egress proxy URL, where the log goes, the autosave
 interval and how many ended jobs to keep — all of them written to
-`~/.semagentic/system/settings.yaml` as you change them. Two rows in it stay
+`<project>/system/settings.yaml` as you change them. Two rows in it stay
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
 outright — and the **Local model URL** that seeds the address box for the next
-task you give one to. It also shows the folder this supervisor keeps its files
-in — the graph, every task's spec and prompt, and the per-task workspaces under
-it — and holds **Manage secrets** and **Reset workspace**.
+task you give one to. It also shows the project folder this supervisor serves,
+and holds **Manage secrets** and **Reset workspace**.
 
 Under those rows is the **Danger Zone**. **Manage secrets** is the dialog
 described under [API keys](#api-keys) above. **Reset workspace** deletes
-everything under the folder named above it — the graph, every task's spec and
-prompt, what each task wrote in its workspace, the log, and this install's
-settings and the model ids it remembered. The folder itself
-stays, empty, which is the state a machine that has never run this is in. There
+everything under the project's `.semagentic/` folder — what each task wrote in
+its workspace, the logs and channel state. What is not runtime state stays:
+`workflow.yaml`, `sources/` and `system/` — the project's settings and the
+model ids it remembered — are in the project folder itself. So does the project's identity,
+which names its keychain store, so your stored keys stay reachable. There
 is no going back and nothing is backed up first, so it opens a dialog that
 wants you to type `yes` — the button in it does nothing until you have — and it
 is refused while a session is running: end
@@ -1000,9 +1034,8 @@ honestly want different ones.
 #### Testing a task
 
 **Chat** on the Test tab does two things in order. It saves the graph — the same
-write the background saver does, including this task's
-`~/.semagentic/nodes/<name>.json` and `~/.semagentic/prompts/<name>.md` — and
-then starts a session on that node. It is that way round because a node's prompt
+write the background saver does, including this task's entry and prompt in
+the project's `workflow.yaml` — and then starts a session on that node. It is that way round because a node's prompt
 is not a setting a client may send — it lives in a file the node's workspace is
 built from — so a test that skipped the write would be a test of a different
 agent.
@@ -1145,11 +1178,11 @@ reasoning parsers set.
 ## Permissions and the workspace
 
 Each node works in a folder of its own,
-`~/.semagentic/jobs/<instance-id>/mount/<name>`, created when that execution
+`<project>/.semagentic/jobs/<id>/mount/<name>`, created when that execution
 first runs. File tools are confined to it, and paths that resolve outside it are
 rejected. Under the `container` backend it is mounted into the sandbox at `/workspace`;
 the node is told nothing about where it sits on your disk. The only other host
-folder a node can reach is its own `workflow/<name>/`, at `/src` and read-only —
+folder a node can reach is its own `sources/<name>/`, at `/src` and read-only —
 see [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
 
 The directory you started the supervisor from is not a node's workspace, and
@@ -1174,10 +1207,10 @@ They are resolved in this order, highest first:
 
 1. What the client asked for, for that session or run — the editor's
    **Permissions** picker sends exactly this
-2. `config` in that node's own spec, `~/.semagentic/nodes/<name>.json` — where
-   the editor's **Model**, **Temperature** and **Tools** are written, because
-   those are the node's own rather than the run's
-3. `~/.semagentic/defaults.json` — what every node starts from
+2. `config` in that node's entry in the project's `workflow.yaml` — where the
+   editor's **Model**, **Temperature** and **Tools** are written, because those
+   are the node's own rather than the run's
+3. `defaults` in the project's `workflow.yaml` — what every node starts from
 4. Compiled-in defaults
 
 The directory you run the command in decides none of it. A node works in a
@@ -1185,8 +1218,8 @@ folder of its own and cannot see where you launched from, so a settings file
 sitting there would configure a node with no access to it.
 
 A node's **prompt** is not one of these. It is not a setting but the node's own
-objective, and it lives in `prompts/<name>.md` so that only that node ever sees
-it.
+objective. It is stored with the node in `workflow.yaml`, and only that node's
+sandbox is ever given it.
 
 API keys are never read from these files.
 
@@ -1208,20 +1241,19 @@ API keys are never read from these files.
 | `disallowed_tools` | unset | Tool names withheld from the model. |
 | `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. |
 
-Example `~/.semagentic/defaults.json`:
+Example `defaults` in `workflow.yaml`:
 
-```json
-{
-  "context_management": "compaction",
-  "max_history_messages": 80,
-  "context_overflow_retries": 2
-}
+```yaml
+defaults:
+  context_management: compaction
+  max_history_messages: 80
+  context_overflow_retries: 2
 ```
 
 ## System settings
 
-These are the install's settings. They live in one file,
-`~/.semagentic/system/settings.yaml`, and the easiest way to change them is the
+These are the project's server settings. They live in one file,
+`<project>/system/settings.yaml`, and the easiest way to change them is the
 **System → Settings** panel in the editor, which writes that file for you.
 
 Nothing here is read from an environment variable. A value in your shell is
@@ -1231,28 +1263,22 @@ default below.
 
 | Key | Allowed values | Default | Meaning |
 | --- | --- | --- | --- |
-| `log_path` | a path relative to the install root or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
+| `log_path` | a path relative to the project's `.semagentic/` folder or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
 | `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of ended jobs kept in the Job queue, by the server and by the browser's own copy. The ones that ended longest ago are dropped first. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
 | `audit_mode` | `true`, `false` | `false` | Write and retain a conversation's root-owned audit log and retain its execution directory. When false, no audit log is written. The browser transcript is retained independently. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
-| `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this install did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
+| `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this project did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 | `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
 
-### Where the install lives
+### Where the project lives
 
-`~/.semagentic` holds everything: the workflow document, each task's workspace,
-the log, and the settings file above. It is fixed, and deliberately not settable
-from the environment — it is what locates the settings file, so anything that
-could change it from outside would be choosing which install every other setting
-is read from.
-
-To run against a different one, pass it on the command line:
-
-```bash
-semagentic-supervisor --home /path/to/install --listen
-```
+The project folder is named on the command line — `semagentic serve DIR`, or the
+current folder — and nowhere else. It is deliberately not settable from the
+environment: it is what locates the settings file, so anything that could
+change it from outside would be choosing which project every other setting is
+read from.
 
 ### What you cannot configure
 
@@ -1296,10 +1322,10 @@ process reads them from the keychain.
 ## Logs
 
 With `audit_mode: true`, root writes one audit log per workflow conversation at
-`~/.semagentic/logs/<instance-id>_log.jsonl`. It routes the child supervisor's
+`<project>/.semagentic/logs/<id>_log.jsonl`. It routes the child supervisor's
 stream and the root-side gateway and child-supervisor frames for that workflow
 to the same file, so the complete execution trace is together. `log_path: logs/`
-is relative to the install directory. Set an absolute `log_path`, such
+is relative to the project's `.semagentic/` folder. Set an absolute `log_path`, such
 as `~/semagentic/logs/`, to place audit logs elsewhere. With audit mode off
 (the default), no conversation audit log is created and the execution directory
 is removed when the conversation ends. With audit mode on, both are retained.
@@ -1365,7 +1391,7 @@ first; it is what creates the store.
 **A node cannot reach a host it should be able to.** With the managed proxy,
 the running workflow's egress allowlist decides what its nodes may reach. Add
 the host under **Workflow → Settings → Egress allowlist**. The proxy writes every
-allowed and refused request to `~/.semagentic/logs/proxy/access.log`, one line
+allowed and refused request to `<project>/.semagentic/logs/proxy/access.log`, one line
 each, naming the node — a refusal appears there as `TCP_DENIED/403` against the
 host that was asked for.
 
@@ -1373,7 +1399,8 @@ host that was asked for.
 configured against the tool gateway's address, and the gateway takes a fresh port
 each time it starts. A proxy left over from an earlier run is re-pointed
 automatically when the supervisor restarts the gateway; if one is somehow
-stranded, `docker rm -f semagentic-proxy` and restart the supervisor.
+stranded, `docker rm -f semagentic-proxy-<instance-id>` (the `id` in the
+project's `.semagentic/instance.json`) and restart the supervisor.
 
 **`'docker' is not installed`** — install Docker or another container runtime
 that provides a `docker` command.

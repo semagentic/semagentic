@@ -8,6 +8,8 @@ import sys
 import threading
 from typing import Callable, Optional
 
+from ..home import current_instance_id
+from ..keychain_flag import keychain_argv
 from ..logger import NO_LOG_FLAG, discarding, log_message
 from ..relay.message import OutboundMessage
 from ..relay.protocol import decode_frame, encode_frame
@@ -26,9 +28,11 @@ class RelayProcess:
     """A relay worker running as a separate OS process."""
 
     def __init__(self, command: Optional[list[str]] = None, on_event: Optional[Callable[[dict], None]] = None):
+        # The project's own keychain store, named by its instance id
+        # (:mod:`semagentic.keychain_flag`).
         self.command = command or [sys.executable, "-m", "semagentic.relay"] + (
             [NO_LOG_FLAG] if discarding() else []
-        )
+        ) + keychain_argv(current_instance_id())
         self.on_event = on_event or (lambda _event: None)
         self._proc: Optional[subprocess.Popen] = None
         # What the running relay last said about its copy of the keychain. Set
