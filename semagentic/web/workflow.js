@@ -1197,6 +1197,55 @@ function modelCapabilityEditable(model, field) {
   return capability && typeof capability === "object" ? capability.editable === true : false;
 }
 
+function thinkingSettingsIssue(task) {
+  const capability = modelCapabilities(task.agent.model)?.thinking;
+  if (!capability) return "";
+  if (!task.agent.thinking && !capability.can_disable) {
+    return "This model requires adaptive thinking, always on. The saved off setting is incompatible.";
+  }
+  if (task.agent.thinking && task.agent.thinkingBudget > 0 && !capability.supports_budget) {
+    return "This model uses adaptive thinking. The saved numeric thinking budget is incompatible.";
+  }
+  return "";
+}
+
+function useThinkingDefaults(task) {
+  task.agent.thinking = true;
+  task.agent.thinkingBudget = undefined;
+}
+
+function thinkingControls(task) {
+  const capability = modelCapabilities(task.agent.model)?.thinking;
+  const alwaysOn = capability && !capability.can_disable;
+  const issue = thinkingSettingsIssue(task);
+  return '<select class="prop-input" id="thinkingSelect"' + (alwaysOn ? " disabled" : "") + ">" +
+    (alwaysOn
+      ? '<option value="on">Adaptive — always on</option>'
+      : '<option value="on"' + (task.agent.thinking ? " selected" : "") + ">" +
+        (capability?.mode === "adaptive" ? "Adaptive — on" : "on") + "</option>" +
+        '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">" +
+        (capability?.off_mode === "between_tools" ? "Between tools only" : "off") + "</option>") +
+    "</select>" +
+    (issue
+      ? '<p class="thinking-warning" role="alert">' + esc(issue) +
+        ' Choose model defaults before running.</p>' +
+        '<button class="prop-input" id="thinkingDefaultsBtn" type="button">Use model defaults</button>'
+      : "");
+}
+
+function refreshThinkingControls(task) {
+  document.getElementById("thinkingControls").innerHTML = thinkingControls(task);
+  document.getElementById("thinkingSelect").onchange = (e) => {
+    task.agent.thinking = e.target.value === "on";
+    refreshThinkingControls(task);
+  };
+  const defaults = document.getElementById("thinkingDefaultsBtn");
+  if (defaults) defaults.onclick = () => {
+    useThinkingDefaults(task);
+    refreshThinkingControls(task);
+  };
+}
+
 /** The history budget a task runs with, in characters, or `null` if unknown.
  *
  * The task's own when its author set one; otherwise what the known models'
@@ -1312,10 +1361,7 @@ function renderAgentTab(task) {
     'title="Where this model is served, if it is served on this machine">' +
     "</div></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking</div>" +
-    '<select class="prop-input" id="thinkingSelect">' +
-    '<option value="on"' + (task.agent.thinking ? " selected" : "") + ">on</option>" +
-    '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">off</option>" +
-    "</select></div>" +
+    '<div id="thinkingControls">' + thinkingControls(task) + "</div></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Interactive</div>" +
     '<select class="prop-input" id="acceptUserSelect">' +
     '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can interact with external messages</option>" +
@@ -1422,6 +1468,7 @@ function renderAgentTab(task) {
     // name it is served under.
     task.agent.baseUrl = engineUrl.value.trim();
     modelBtn.textContent = task.agent.model;
+    refreshThinkingControls(task);
   };
 
   engineBtn.onclick = function (e) {
@@ -1537,9 +1584,7 @@ function renderAgentTab(task) {
       : null;
     historyInput.value = historyChars(task) ?? "";
   };
-  document.getElementById("thinkingSelect").onchange = (e) => {
-    task.agent.thinking = e.target.value === "on";
-  };
+  refreshThinkingControls(task);
   document.getElementById("acceptUserSelect").onchange = (e) => {
     task.agent.canInteract = e.target.value === "yes";
     // Redrawn rather than patched: the flag opens two ports, and the ports this

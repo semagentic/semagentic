@@ -989,96 +989,117 @@ def serve_clients(address: str) -> int:
             return "there are still active jobs in the queue; stop the workflow before resetting the workspace"
         return None
 
-    try:
-        # Before the first client, so a gateway that cannot start is reported
-        # by the process that failed to start it rather than by whoever
-        # happened to connect first.
-        gateway.start(bind_host=bind_host)
-        # After it, because the proxy is configured against the port the gateway
-        # was just given.
-        start_proxy(proxy, gateway)
-        # Server-lifetime like the gateway, so the passphrase a client gives at
-        # attach opens both stores once, and a relay that cannot start is a
-        # startup failure here rather than a failed Run workflow later.
-        relay.start()
-        with _StopSignals(listener) as signals, _QuitKey(signals.request_stop) as quit_key:
-            configure_channels()
-            if session is not None:
-                signals.serving(session)
-            # Printed from inside the contexts, so what it says about stopping
-            # is what is actually armed rather than what was hoped for.
-            print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
-            # The token is in the URL because that is how it reaches a browser:
-            # the user opens this, and the page hands it back on the socket it
-            # opens. A client that was never given this address cannot have it.
-            print(f"  open {listener.url}", file=sys.stderr)
-            stop_key = "press q to stop, or Ctrl-C" if quit_key.armed else "press Ctrl-C to stop"
-            print(f"  {stop_key}", file=sys.stderr)
-            while True:
-                transport = listener.accept()
-                if transport is None:
-                    return EXIT_OK
-                # Idempotent while it is running, and a restart for one that
-                # died under the previous client — which is the only thing that
-                # makes a shared gateway safe to depend on. A restarted gateway
-                # has a locked store again, and the next client is asked for
-                # the passphrase, which is the truthful answer.
-                gateway.start(bind_host=bind_host)
-                # A gateway that was restarted is on a different port, so the
-                # proxy's tunnel ACL is re-rendered against the new one rather
-                # than left pointing at a socket that has gone.
-                start_proxy(proxy, gateway)
-                # Idempotent for the same reason as the gateway. A relay that
-                # died comes back with its store locked, and this client is
-                # asked for the passphrase.
-                relay.start()
-                if session is not None and session.ended:
-                    # Collected here rather than on the thread that ended it:
-                    # that thread is one attachment among several, and the
-                    # session is not its to bury.
-                    code = session.finish()
-                    session = None
-                    channel_driver = None
-                    if code == EXIT_FATAL:
-                        return code
-                if session is None:
-                    session = _new_served_session(
-                        gateway,
-                        proxy,
-                        route_browser_workflow,
-                        end_browser_workflow,
-                        start_workflow,
-                        stop_workflow,
-                        reset_workflow_guard,
-                        channel_running,
-                        relay_keychain,
-                        job_snapshot,
-                        clear_ended_jobs,
-                    )
-                    signals.serving(session)
+    # Armed until shutdown is done, not only while serving. With Python's
+    # default handler back in place, one Ctrl-C during shutdown would raise
+    # inside the ``finally`` and skip every step after it, the proxy included.
+    with _StopSignals(listener) as signals:
+        try:
+            # Before the first client, so a gateway that cannot start is reported
+            # by the process that failed to start it rather than by whoever
+            # happened to connect first.
+            gateway.start(bind_host=bind_host)
+            # After it, because the proxy is configured against the port the gateway
+            # was just given.
+            start_proxy(proxy, gateway)
+            # Server-lifetime like the gateway, so the passphrase a client gives at
+            # attach opens both stores once, and a relay that cannot start is a
+            # startup failure here rather than a failed Run workflow later.
+            relay.start()
+            with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
-                # On a thread, so this loop goes straight back to accepting.
-                threading.Thread(
-                    target=_attach, args=(session, transport), daemon=True
-                ).start()
-    except KeyboardInterrupt:
-        return EXIT_OK
-    finally:
-        # The session outlives its clients but not its server: nothing else is
-        # going to end one that is still running, and leaving it would leave a
-        # runtime and its grant behind.
-        if session is not None:
-            session.finish()
-        conversations.close()
-        relay.close()
-        _end_relay_proxies(proxy, relay_tokens)
-        # The gateway goes with the server that started it, after the last
-        # session it served has ended. The proxy with it, and after it: a
-        # session network still standing is one a sandbox could still be on.
-        gateway.close(None)
-        if proxy is not None:
-            proxy.close()
-        listener.close()
+                if session is not None:
+                    signals.serving(session)
+                # Printed from inside the contexts, so what it says about stopping
+                # is what is actually armed rather than what was hoped for.
+                print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
+                # The token is in the URL because that is how it reaches a browser:
+                # the user opens this, and the page hands it back on the socket it
+                # opens. A client that was never given this address cannot have it.
+                print(f"  open {listener.url}", file=sys.stderr)
+                stop_key = "press q to stop, or Ctrl-C" if quit_key.armed else "press Ctrl-C to stop"
+                print(f"  {stop_key}", file=sys.stderr)
+                while True:
+                    transport = listener.accept()
+                    if transport is None:
+                        return EXIT_OK
+                    # Idempotent while it is running, and a restart for one that
+                    # died under the previous client — which is the only thing that
+                    # makes a shared gateway safe to depend on. A restarted gateway
+                    # has a locked store again, and the next client is asked for
+                    # the passphrase, which is the truthful answer.
+                    gateway.start(bind_host=bind_host)
+                    # A gateway that was restarted is on a different port, so the
+                    # proxy's tunnel ACL is re-rendered against the new one rather
+                    # than left pointing at a socket that has gone.
+                    start_proxy(proxy, gateway)
+                    # Idempotent for the same reason as the gateway. A relay that
+                    # died comes back with its store locked, and this client is
+                    # asked for the passphrase.
+                    relay.start()
+                    if session is not None and session.ended:
+                        # Collected here rather than on the thread that ended it:
+                        # that thread is one attachment among several, and the
+                        # session is not its to bury.
+                        code = session.finish()
+                        session = None
+                        channel_driver = None
+                        if code == EXIT_FATAL:
+                            return code
+                    if session is None:
+                        session = _new_served_session(
+                            gateway,
+                            proxy,
+                            route_browser_workflow,
+                            end_browser_workflow,
+                            start_workflow,
+                            stop_workflow,
+                            reset_workflow_guard,
+                            channel_running,
+                            relay_keychain,
+                            job_snapshot,
+                            clear_ended_jobs,
+                        )
+                        signals.serving(session)
+                    configure_channels()
+                    # On a thread, so this loop goes straight back to accepting.
+                    threading.Thread(
+                        target=_attach, args=(session, transport), daemon=True
+                    ).start()
+        except KeyboardInterrupt:
+            return EXIT_OK
+        finally:
+            # Each step runs whatever the ones before it did. The proxy is last
+            # and owns the containers and networks most likely to outlive this
+            # process, so a failure earlier must not skip it.
+            _shut_down([
+                # The session outlives its clients but not its server: nothing
+                # else is going to end one that is still running, and leaving it
+                # would leave a runtime and its grant behind.
+                ("session", lambda: session.finish() if session is not None else None),
+                ("conversations", conversations.close),
+                ("relay", relay.close),
+                ("relay proxy grants", lambda: _end_relay_proxies(proxy, relay_tokens)),
+                # The gateway goes with the server that started it, after the last
+                # session it served has ended. The proxy with it, and after it: a
+                # session network still standing is one a sandbox could still be on.
+                ("gateway", lambda: gateway.close(None)),
+                ("egress proxy", lambda: proxy.close() if proxy is not None else None),
+                ("listener", listener.close),
+            ])
+
+
+def _shut_down(steps: list) -> None:
+    """Run each ``(name, step)`` in order, whatever the steps before it raised.
+
+    A failure is reported and the next step runs. This process is exiting, so
+    there is nobody to hand the error to, and stopping at it would leave every
+    later step's processes, containers and networks running with no owner.
+    """
+    for name, step in steps:
+        try:
+            step()
+        except Exception as e:
+            print(f"shutdown: stopping the {name} failed: {e}", file=sys.stderr)
 
 
 def _attach(session: "Root", transport: Transport) -> None:

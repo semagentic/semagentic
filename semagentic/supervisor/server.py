@@ -38,6 +38,19 @@ def main() -> int:
     # a useful one anyway: a channel message arrives with no client request to
     # take an id from, and a browser's ids restart at 1 on every reconnect.
     passes = 0
+    stopping = None
+    stop_code = EXIT_OK
+
+    def stop(dispatcher) -> None:
+        nonlocal stop_code
+        try:
+            if dispatcher is not None:
+                dispatcher.finish()
+        except Exception as error:
+            # Off the main thread, so ``__main__``'s handler never sees it.
+            log_fatal(_SUPERVISOR, repr(error))
+            stop_code = EXIT_FATAL
+        emit({"type": "stopped"})
 
     for raw in sys.stdin:
         try:
@@ -86,13 +99,19 @@ def main() -> int:
             dispatcher.submit(request)
             continue
         if kind == "stop":
-            if dispatcher is not None:
-                dispatcher.finish()
-            emit({"type": "stopped"})
-            return EXIT_OK
+            # On a thread of its own, because the teardown asks root to end the
+            # session's gateway grant and release its proxy network, and root's
+            # answers arrive on this loop. Root closes stdin once it reads
+            # ``stopped``, which is what ends this loop.
+            if stopping is None:
+                stopping = threading.Thread(target=stop, args=(dispatcher,), name="child-supervisor-stop")
+                stopping.start()
+            continue
         emit({"type": "fatal", "error": "child supervisor is not configured"})
         return EXIT_FATAL
-    return EXIT_OK
+    if stopping is not None:
+        stopping.join()
+    return stop_code
 
 
 class _RootProxy:

@@ -12,6 +12,7 @@
         "${input:projectDir}"
       ],
       "subProcess": true,
+      "onTerminate": "KeyboardInterrupt",
       "cwd": "${workspaceFolder}",
       "env": {
         "PYTHONUNBUFFERED": "1"

@@ -74,9 +74,9 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         by_provider.setdefault(entry["provider"], []).append(entry["model"])
     assert by_provider["OpenAI"] == ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"]
     assert by_provider["Anthropic"] == [
-        "claude-fable-5",
-        "claude-opus-5",
-        "claude-sonnet-5",
+        "claude-fable-5-1",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
         "claude-haiku-4-5-20251001",
     ]
 
@@ -85,6 +85,22 @@ def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
     """A curated id whose prefix routes elsewhere would name the wrong account."""
     for entry in known_models()["models"]:
         assert kind_from_model(entry["model"]).value == entry["provider"].lower()
+
+
+def test_thinking_capabilities_are_offered_with_curated_models():
+    models = {entry["model"]: entry for entry in known_models()["models"]}
+    assert models["claude-opus-5-5"]["thinking"] == {
+        "mode": "adaptive", "can_disable": False, "supports_budget": False,
+    }
+    assert models["claude-fable-5-1"]["thinking"] == models["claude-opus-5-5"]["thinking"]
+    assert models["claude-sonnet-5-5"]["thinking"] == {
+        "mode": "adaptive", "can_disable": True, "supports_budget": False,
+        "off_mode": "between_tools",
+    }
+    assert models["claude-haiku-4-5-20251001"]["thinking"] == {
+        "mode": "manual", "can_disable": True, "supports_budget": True,
+    }
+    assert "thinking" not in models["gpt-5.6-luna"]
 
 
 def test_the_engines_offered_are_the_prefixes_the_runtime_routes():

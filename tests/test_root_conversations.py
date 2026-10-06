@@ -594,6 +594,85 @@ def test_child_supervisor_writes_audit_entries_only_when_enabled(tmp_path):
             assert '"from": "root"' in path.read_text(encoding="utf-8")
 
 
+def test_a_stopping_child_has_its_teardown_requests_answered(tmp_path):
+    """The child's teardown asks root for things, and root answers before it lets go.
+
+    Ending a session revokes its gateway grant and releases its proxy network,
+    both of which are root's to do. A stop that stopped carrying root's answers,
+    or a child that stopped reading them, would leave the child waiting until it
+    is killed, and the session network behind it.
+
+    The child here is the real supervisor loop with its dispatcher replaced by
+    one whose teardown makes exactly those two requests.
+    """
+    script = (
+        "import sys, types\n"
+        "import semagentic.supervisor.server as server\n"
+        "class Dispatcher:\n"
+        "    def __init__(self, session): self.session = session\n"
+        "    def add_workflow_sink(self, sink): pass\n"
+        "    def start(self): pass\n"
+        "    def finish(self):\n"
+        "        self.session.gateway.end_session('s1', 1)\n"
+        "        self.session.proxy.release_network('s1')\n"
+        "server.Dispatcher = Dispatcher\n"
+        "server.build_backend = lambda name: None\n"
+        "server.Session = lambda backend, gateway, backend_factory, proxy: "
+        "types.SimpleNamespace(gateway=gateway, proxy=proxy)\n"
+        "from semagentic.logger import NO_LOG_FLAG\n"
+        "server.child_output([NO_LOG_FLAG])\n"
+        "raise SystemExit(server.main())\n"
+    )
+    calls = []
+    events = []
+    ready = threading.Event()
+
+    def on_event(frame):
+        events.append(frame.get("type"))
+        if frame.get("type") == "ready":
+            ready.set()
+
+    child = SupervisorProcess(
+        str(tmp_path / "run"),
+        audit_log_path=None,
+        log_path="logs",
+        service=lambda method, _params: calls.append(method) or {},
+        on_event=on_event,
+        command=[sys.executable, "-c", script],
+    )
+    child.start()
+    proc = child._proc
+    assert ready.wait(timeout=10)
+    started = time.monotonic()
+    child.close()
+
+    assert calls == ["end_gateway_session", "release_proxy_network"]
+    assert events[-1] == "stopped"
+    # It exited on its own when root closed its input, rather than being
+    # terminated at the stop timeout.
+    assert proc.returncode == 0
+    assert time.monotonic() - started < 10
+
+
+def test_a_child_that_does_not_stop_is_terminated(monkeypatch, tmp_path):
+    from semagentic.root import supervisor_process
+
+    monkeypatch.setattr(supervisor_process, "_STOP_TIMEOUT", 0.5)
+    script = "import time\nwhile True: time.sleep(1)\n"
+    child = SupervisorProcess(
+        str(tmp_path / "run"),
+        audit_log_path=None,
+        log_path="logs",
+        service=lambda _method, _params: {},
+        on_event=lambda _frame: None,
+        command=[sys.executable, "-c", script],
+    )
+    child.start()
+    proc = child._proc
+    child.close()
+    assert proc.wait(timeout=5) != 0
+
+
 def test_root_keeps_an_entry_it_cannot_place_rather_than_dropping_it(monkeypatch):
     """An entry with no live conversation goes to root's own log.
 

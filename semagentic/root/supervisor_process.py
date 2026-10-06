@@ -20,6 +20,10 @@ _ROOT = "root"
 _SUPERVISOR = "super"
 _STOP = object()
 
+# How long a child is given to tear its session down once asked to stop. Its
+# teardown stops the node containers, each given five seconds by the launcher.
+_STOP_TIMEOUT = 30.0
+
 
 class SupervisorProcess:
     """One child supervisor with an asynchronous root-services wire."""
@@ -87,26 +91,31 @@ class SupervisorProcess:
         return self._enqueue({"type": "run_graph", "request": request})
 
     def close(self) -> None:
+        """Ask the child to stop, and wait for it to finish its teardown.
+
+        The child's teardown asks root to end its gateway grant and release its
+        proxy network, so the writer stays up to carry the answers. The child
+        says ``stopped`` when that teardown is done, the reader closes its stdin
+        on seeing it, and the child exits on that end of input. A child that
+        has not exited by :data:`_STOP_TIMEOUT` is terminated, and whatever its
+        teardown had not reached is left for the proxy's own shutdown.
+        """
         proc = self._proc
         if proc is None:
             return
         self._enqueue({"type": "stop"})
         try:
-            self._queue.put_nowait(_STOP)
-        except queue.Full:
-            pass
+            proc.wait(timeout=_STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self._proc = None
+        self._end_writes()
         if self._writer is not None:
             writer, self._writer = self._writer, None
             writer.join(timeout=2.0)
-        self._proc = None
-        if proc.poll() is None:
-            try:
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
         if self._reader is not None:
             reader, self._reader = self._reader, None
             reader.join(timeout=2.0)
@@ -124,20 +133,32 @@ class SupervisorProcess:
         except queue.Full:
             return False
 
+    def _end_writes(self) -> None:
+        """Let the writer finish what is queued, then close the child's stdin."""
+        try:
+            self._queue.put_nowait(_STOP)
+        except queue.Full:
+            pass
+
     def _write_loop(self) -> None:
-        while True:
-            frame = self._queue.get()
-            if frame is _STOP:
-                return
-            proc = self._proc
-            if proc is None or proc.stdin is None:
-                return
-            try:
+        proc = self._proc
+        if proc is None or proc.stdin is None:
+            return
+        try:
+            while True:
+                frame = self._queue.get()
+                if frame is _STOP:
+                    return
                 self._write_message(_ROOT, _SUPERVISOR, frame, "send")
                 proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                 proc.stdin.flush()
+        except OSError:
+            return
+        finally:
+            try:
+                proc.stdin.close()
             except OSError:
-                return
+                pass
 
     def _read_loop(self) -> None:
         proc = self._proc
@@ -156,6 +177,10 @@ class SupervisorProcess:
             if frame.get("type") == "root_request":
                 self._enqueue(self._service(frame))
             else:
+                if frame.get("type") == "stopped":
+                    # Every request the child's teardown made has been
+                    # answered by now, because it waited for each answer.
+                    self._end_writes()
                 self.on_event(frame)
 
     def _write_message(self, sender: str, receiver: str, frame: dict, status: str) -> None:

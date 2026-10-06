@@ -573,6 +573,7 @@ function updateJob(frame) {
   versions.set(frame.job_id, frame.seq);
   const watching = view.panel === "run" && view.jobId === frame.job_id;
   if (frame.removed) {
+    refreshRecentModels(session.conn);
     session.jobs = session.jobs.filter((job) => job.jobId !== frame.job_id);
     persistJobHistory();
     if (watching) view.panel = "jobs";
@@ -589,6 +590,7 @@ function updateJob(frame) {
   const started = !job.run;
   if (started) job.run = newRun("");
   const statusChanged = started || job.run.status !== frame.status;
+  if (statusChanged && frame.status === "ended") refreshRecentModels(session.conn);
   job.channel = jobChannel(frame.channel);
   job.seq = frame.seq;
   job.revision = frame.revision;
@@ -604,7 +606,7 @@ function updateJob(frame) {
     // turns within it, not a new subject.
     if (ev.type === "workflow_prompt" && !job.run.prompt) job.run.prompt = ev.text;
     job.run.events.push({ type: "event", event: ev });
-    if (ev.type === "pass_complete" && !job.channel) refreshRecentModels(session.conn);
+    if (ev.type === "pass_complete") refreshRecentModels(session.conn);
   }
   if (watching && ev && session.workflowView) {
     session.workflowView.handle(ev);
@@ -1688,6 +1690,7 @@ async function loadWorkflow(conn) {
 }
 
 async function refreshRecentModels(conn) {
+  if (!conn) return;
   try {
     workflow.recentModels = (await conn.request("recent_models", {})).models || [];
   } catch (e) {
@@ -2837,6 +2840,7 @@ async function stopWorkflow() {
   try {
     setState("working", "stopping workflow");
     await session.conn.request("stop_workflow", {});
+    await refreshRecentModels(session.conn);
     session.workflowActive = false;
     if (workflow.input === "telegram") await loadTelegramSettings();
     view.panel = "task";

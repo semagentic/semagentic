@@ -151,6 +151,40 @@ def _start_session(tab: BrowserLikeClient, rid: int = 1) -> dict:
 
 
 
+class _RecordingProxy:
+    """A proxy with nothing to start, that records being closed."""
+
+    managed = False
+
+    def __init__(self):
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _RelayThatFailsToClose(FakeRelayProcess):
+    def close(self) -> None:
+        raise RuntimeError("relay would not stop")
+
+
+def test_a_shutdown_step_that_fails_does_not_skip_the_proxy(monkeypatch, capsys):
+    """The proxy is the last step of shutdown and outlives the process if skipped.
+
+    Its container and session networks are Docker's, so a server that exits
+    without closing it leaves them running with nothing left to remove them.
+    """
+    proxy = _RecordingProxy()
+    monkeypatch.setattr(server, "egress_proxy_for", lambda: proxy)
+    monkeypatch.setattr(server, "RelayProcess", _RelayThatFailsToClose)
+    srv = _Server(monkeypatch)
+    srv.stop()
+
+    assert srv.served["code"] == EXIT_OK
+    assert proxy.closed is True
+    assert "relay would not stop" in capsys.readouterr().err
+
+
 def test_closing_a_tab_leaves_the_session_running(monkeypatch):
     """The reported case: a session started, never chatted with, tab closed.
 
