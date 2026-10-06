@@ -748,6 +748,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .empty { font-size: 14px; color: var(--text-muted); }
 
+.thinking-warning {
+  color: var(--text-warning);
+  font-size: 13px;
+  margin: 8px 0;
+}
+
 /* -- section headers and I/O rows ---------------------------------------- */
 
 .sect-hdr {

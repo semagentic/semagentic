@@ -262,6 +262,16 @@ never cut off. A new message and the firing timer both take `_idle_lock`: the
 message either reaches the old child or starts a new one, never one being torn
 down.
 
+**Stopping a child is a handshake.** Root sends `stop`, and the child tears its
+session down. That teardown asks root to end the gateway grant and release the
+proxy network, so it needs root's answers. The child runs it on its own thread,
+and its stdin loop keeps delivering `root_response` frames meanwhile. Root keeps
+its writer up until the child replies `stopped`, then closes the child's stdin,
+and the child exits on that end of input. A child still running
+`_STOP_TIMEOUT` (30 seconds) after `stop` is terminated. Whatever it had not
+released is then left for the proxy's shutdown, which removes every session
+network it attached to.
+
 The Telegram plugin sends a reply's formatting as message entities, not as
 MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's
 Markdown to plain text plus entities, and split it to Telegram's 4096-unit
@@ -545,7 +555,9 @@ rather than its own.
 the budget said *how much* a model may reason and nothing said *whether*, so a
 node with no budget got the provider's own default — which for a reasoning model
 is to reason. Off is therefore sent rather than omitted (`reasoning: {effort:
-"none"}` on the Responses API, no `thinking` block on Anthropic). And the two
+"none"}` on the Responses API, `thinking: {type: "disabled"}` on Anthropic
+models that permit it). Opus 5.5 requires always-on adaptive thinking and rejects
+an explicit off setting or a numeric budget. And the two
 context modes were renamed from `auto`/`off` to `compaction`/`default`, which
 they had always meant; `context_mode` reads the older spellings, and
 `ContextManager` normalises in `__post_init__` rather than trusting its callers,
@@ -581,6 +593,32 @@ different curated model updates the response budget only when the current value
 still matches the previous model's curated default. It is here rather than in
 the page because it is knowledge about the providers the runtime routes to,
 and every client that connects should offer the same list.
+
+The browser refreshes its cached recent ids after every `pass_complete`,
+including channel-driven passes, on job end or removal, and after
+`stop_workflow` returns. Recording belongs to runtime startup, not shutdown:
+stopping a workflow refreshes what the server already persisted rather than
+recording the editor's current selection as if it had run.
+
+The curated Claude entries also carry a `thinking` capability with `mode`,
+`can_disable` and `supports_budget`, derived from the runtime provider layer's
+`THINKING_CAPABILITIES`. The Anthropic adapter uses the same table to reject
+incompatible settings. The Agent tab reads this metadata instead of identifying
+models by name: always-on models have a disabled adaptive-thinking control,
+optional adaptive models retain off, and unknown models retain the ordinary
+on/off control. A saved off setting or numeric budget that conflicts with the
+selected model is preserved and shown as a warning. **Use model defaults** is
+the explicit action that enables thinking and removes the budget, so opening
+a task or changing its model cannot silently rewrite its reasoning settings.
+Typing a known id refreshes only the Thinking controls, preserving focus in
+the model-name helper.
+
+An optional `off_mode` describes an alternative to fully disabled thinking.
+Sonnet 5.5 uses `between_tools`: the editor labels it **Between tools only**,
+and the adapter maps a zero budget to that mode. Up-front thinking is off,
+but reasoning between tool calls remains enabled. Fable 5.1 is always-on
+adaptive; the earlier Fable 5 and Sonnet 5 capabilities remain available for
+manually entered ids.
 
 **The history budget follows the model unless someone sets it.**
 `max_history_chars` is unset by default, and unset means "size it from the
@@ -945,7 +983,13 @@ connection's `readline`, and closing the reader from inside its own read raises
 from wherever the signal landed.
 
 A second signal restores the default disposition, so a third ends the process
-the way an unhandled interrupt always would. What a stop cannot do yet is
+the way an unhandled interrupt always would. The handlers stay installed until
+`serve_clients` has finished shutting down, so an interrupt during shutdown
+counts toward that third signal. It does not raise out of the shutdown partway.
+Each shutdown step runs even if an earlier one raised; the failure is printed
+and the next step runs. The egress proxy is closed last, and it is the step that
+must not be skipped: its container and session networks belong to Docker, and
+nothing else removes them once this process is gone. What a stop cannot do yet is
 shorten a turn: nothing in the runtime is listening while it works, so
 cancellation is its own feature rather than a shutdown detail.
 
@@ -1339,10 +1383,22 @@ frame closes it, which only the fatal frame is read as by a runtime mid-drain.
 `build_provider()` constructs the adapter. Each provider implements
 `stream(StreamRequest) -> Iterator[ProviderEvent]`, translating its own wire format
 into one canonical event set — `MessageStart`, `TextDelta`, `ThinkingDelta`,
+`ThinkingSignatureDelta`, `RedactedThinkingStart`,
 `ToolUseStart`, `ToolUseDelta`, `ContentBlockStop`, `MessageStop` with `Usage`.
 
 The agent loop never sees a backend-specific shape. `types.py` holds the canonical
 message types; a provider's job is to adapt to and from them and nothing else.
+
+The Anthropic adapter sends `anthropic-version: 2023-06-01` on messages and
+model-list requests; the gateway alone injects `x-api-key`. Thinking signatures
+and opaque redacted-thinking blocks survive assembly and message serialization
+unchanged, including signature-only blocks with no visible thinking text.
+Content-block boundaries preserve the order of text, thinking and tool calls,
+so tool-result follow-ups replay the signed blocks that preceded each call.
+Opus 5.5 leaves thinking to the model's always-on adaptive default, rejects
+numeric budgets and off settings, and rejects non-default temperatures.
+Anthropic usage updates replace cumulative counts rather than adding them.
+An Anthropic stream without `message_stop` raises `ProviderError`.
 
 **`MessageStop` means the response finished.** A provider that refuses a call
 partway through a stream raises `ProviderError` instead, and the node fails with
@@ -1474,6 +1530,16 @@ that label, and removing them would cut a running project off the network.
 Closing the proxy removes its uplink network too: Docker gives each network a
 subnet from a finite pool, and one left behind by every project ever served
 would eventually leave none for the next.
+
+The container is `docker run -d --rm`, so it is detached from the server and
+outlives one that never reaches its teardown. Only an orderly stop closes it;
+a `SIGKILL`ed server leaves it running until the next `serve` of the same
+project replaces it by name. The debugger is the usual source of that kill:
+debugpy's Stop button kills the debuggee's process group with `SIGKILL` unless
+the launch configuration sets `"onTerminate": "KeyboardInterrupt"`, which turns
+the first Stop into a `SIGINT` the server's stop handler shuts down on. The
+`Root: serve project` configuration in `.vscode/launch.json` sets it; a second
+Stop is still the hard kill.
 
 Proxy authentication rather than source address, because the credential names
 the session independently of Docker's network addressing.

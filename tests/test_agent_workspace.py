@@ -211,17 +211,17 @@ def test_a_config_change_cannot_move_the_node(tmp_path):
 
 def test_the_nodes_own_spec_configures_it():
     """The middle layer, resolved where the node is known rather than by the client."""
-    declare_one_node(config={"model": "claude-opus-5", "max_tokens": 1234})
+    declare_one_node(config={"model": "claude-opus-5-5", "max_tokens": 1234})
 
     backend = CapturingBackend()
     _serve(backend, [_start()])
 
-    assert backend.started.model == "claude-opus-5"
+    assert backend.started.model == "claude-opus-5-5"
     assert backend.started.max_tokens == 1234
 
 
 def test_what_the_run_asked_for_beats_the_nodes_spec():
-    declare_one_node(config={"model": "claude-opus-5", "permissions": "plan"})
+    declare_one_node(config={"model": "claude-opus-5-5", "permissions": "plan"})
 
     backend = CapturingBackend()
     _serve(backend, [_start(config={"model": "qwen3.5"})])

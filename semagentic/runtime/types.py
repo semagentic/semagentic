@@ -148,6 +148,14 @@ class Thinking:
 
 
 @dataclass
+class RedactedThinking:
+    data: str
+
+    def to_wire(self) -> dict:
+        return {"type": "redacted_thinking", "data": self.data}
+
+
+@dataclass
 class ToolUse:
     id: str
     name: str
@@ -189,7 +197,7 @@ class Image:
 
 
 # A single piece of message content (the ``ContentBlock`` enum).
-ContentBlock = Union[Text, Thinking, ToolUse, ToolResult, Image]
+ContentBlock = Union[Text, Thinking, RedactedThinking, ToolUse, ToolResult, Image]
 
 
 def block_from_wire(v: dict) -> ContentBlock:
@@ -198,6 +206,8 @@ def block_from_wire(v: dict) -> ContentBlock:
         return Text(text=v.get("text", ""))
     if t == "thinking":
         return Thinking(content=v.get("content", ""), signature=v.get("signature"))
+    if t == "redacted_thinking":
+        return RedactedThinking(data=v["data"])
     if t == "tool_use":
         return ToolUse(
             id=v["id"],

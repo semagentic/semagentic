@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from ..runtime.context_manager import history_chars_for
-from ..runtime.providers import LOCAL_ENGINES
+from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES
 from .memory import system_dir
 
 MODELS_FILE = "last_models.json"
@@ -46,9 +46,9 @@ KNOWN_MODELS = (
     ("OpenAI", "gpt-5.6-luna", 1_050_000, 128_000, 8_192),
     ("OpenAI", "gpt-5.6-terra", 1_050_000, 128_000, 8_192),
     ("OpenAI", "gpt-5.6-sol", 1_050_000, 128_000, 8_192),
-    ("Anthropic", "claude-fable-5", 1_000_000, 128_000, 8_192),
-    ("Anthropic", "claude-opus-5", 1_000_000, 128_000, 8_192),
-    ("Anthropic", "claude-sonnet-5", 1_000_000, 128_000, 8_192),
+    ("Anthropic", "claude-fable-5-1", 1_000_000, 128_000, 8_192),
+    ("Anthropic", "claude-opus-5-5", 1_000_000, 128_000, 8_192),
+    ("Anthropic", "claude-sonnet-5-5", 1_000_000, 128_000, 8_192),
     ("Anthropic", "claude-haiku-4-5-20251001", 200_000, 64_000, 8_192),
 )
 
@@ -87,6 +87,8 @@ def known_models() -> dict:
                 "context_window": {"value": context_window, "editable": False},
                 "max_output_tokens": {"value": max_output_tokens, "editable": False},
                 "default_output_tokens": {"value": default_output_tokens, "editable": True},
+                **({"thinking": THINKING_CAPABILITIES[model].to_wire()}
+                   if model in THINKING_CAPABILITIES else {}),
                 # Characters of history kept before compaction, worked out from
                 # the context window. What a task is set to when this model is
                 # picked, and the user's to change.

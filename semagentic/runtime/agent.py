@@ -32,9 +32,11 @@ from .providers import (
     MessageStart,
     MessageStop,
     Provider,
+    RedactedThinkingStart,
     StreamRequest,
     TextDelta,
     ThinkingDelta,
+    ThinkingSignatureDelta,
     ToolUseDelta,
     ToolUseStart,
     Usage,
@@ -45,6 +47,7 @@ from .gateway_link import GatewayLink
 from .tools import ToolRegistry
 from .types import (
     Message,
+    RedactedThinking,
     Role,
     Text,
     Thinking,
@@ -331,6 +334,7 @@ class Agent:
         content: List = []
         text_buf: List[str] = []
         think_buf: List[str] = []
+        signature_buf: List[str] = []
         pending_tool = None  # {"id","name","buf":[]}
         stop_reason = None
         usage = Usage()
@@ -341,9 +345,13 @@ class Agent:
                 text_buf.clear()
 
         def flush_thinking():
-            if think_buf:
-                content.append(Thinking(content="".join(think_buf)))
+            if think_buf or signature_buf:
+                content.append(Thinking(
+                    content="".join(think_buf),
+                    signature="".join(signature_buf) if signature_buf else None,
+                ))
                 think_buf.clear()
+                signature_buf.clear()
 
         def finalize_tool():
             nonlocal pending_tool
@@ -367,8 +375,16 @@ class Agent:
                 text_buf.append(ev.text)
                 yield TextChunk(text=ev.text)
             elif isinstance(ev, ThinkingDelta):
+                flush_text()
                 think_buf.append(ev.text)
                 yield ThinkingChunk(text=ev.text)
+            elif isinstance(ev, ThinkingSignatureDelta):
+                signature_buf.append(ev.signature)
+            elif isinstance(ev, RedactedThinkingStart):
+                flush_text()
+                flush_thinking()
+                finalize_tool()
+                content.append(RedactedThinking(data=ev.data))
             elif isinstance(ev, ToolUseStart):
                 flush_text()
                 flush_thinking()
@@ -379,6 +395,8 @@ class Agent:
                     pending_tool["buf"].append(ev.partial_json)
             elif isinstance(ev, ContentBlockStop):
                 finalize_tool()
+                flush_text()
+                flush_thinking()
             elif isinstance(ev, MessageStop):
                 stop_reason = ev.stop_reason
                 if ev.usage is not None:

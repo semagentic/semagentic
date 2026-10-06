@@ -44,13 +44,19 @@ pip install -e .        # provides a `semagentic` command
 installing the package itself; `python -m semagentic` then runs it from the source
 tree.
 
-The runtime needs two images built once — the agent runtime, and the egress
+The runtime needs two locally built images — the agent runtime, and the egress
 proxy that stands in front of it:
 
 ```bash
 docker build -t semagentic/runtime:dev .
 docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 ```
+
+Rebuild the runtime image after changing the runtime or provider code. The
+agents run the copy packaged in the image, not the host's source tree.
+Existing agent containers keep their original image: end the affected chat or
+task test, then start a new one to use the rebuilt image. Rebuild the proxy
+image after changing its packaged code or configuration template.
 
 Neither is pulled from a registry. If one is missing, the session fails at startup
 with the `docker build` command to run — the supervisor checks for both before
@@ -315,14 +321,14 @@ nodes:
   description: the workflow's way in and out
   can_interact: true
   config:
-    model: claude-opus-5
+    model: claude-opus-5-5
   prompt: |-
     You take the request, hand the work to the researcher, and report back.
 - name: researcher
   kind: agent
   description: drafts the section
   config:
-    model: claude-opus-5
+    model: claude-opus-5-5
     permissions: auto
   prompt: |-
     You are a research analyst. You are meticulous and always cite sources.
@@ -471,7 +477,7 @@ so there is nothing to fall back on.
   "description": "drafts the section",
   "inputs": ["brief"],
   "outputs": [{"name": "draft", "description": "the section text"}],
-  "config": {"model": "claude-opus-5", "permissions": "auto"}
+  "config": {"model": "claude-opus-5-5", "permissions": "auto"}
 }
 ```
 
@@ -679,7 +685,8 @@ signals are the way. All three ask for the same thing, so the shutdown below is
 the same shutdown whichever you use. A turn already
 running is allowed to finish first — the client sees the rest of it, and is then
 told the server is shutting down. After that the supervisor stops what it
-started, in order: the agent, then its access to your keys, then the gateway.
+started, in order: the agent, then its access to your keys, then the gateway,
+then the egress proxy container.
 Interrupt a second time and the next one ends the process outright, without any
 of that.
 
@@ -769,6 +776,8 @@ On the Agent tab, **Model** opens a menu in three parts:
   remembers what it was asked to run rather than the browser doing it. The trash
   button beside a row drops it; only these rows have one, since the rest are not
   a list of what ran.
+  The browser refreshes Recent after both browser and channel passes, when a
+  chat ends or is removed, and when the workflow is stopped.
 - **A section per provider** — **OpenAI** and **Anthropic**, the hosted ids this
   build knows. Picking one still needs that provider's key.
 - **Another id…** — for anything neither list has, which on a machine serving
@@ -813,9 +822,23 @@ what the next task is filled in with, not where an existing one is dialled. It
 is remembered by this browser, like the theme.
 
 **Max output tokens** caps one response, and is `max_tokens` in the node's spec.
-**Thinking** turns the model's reasoning on or off — on by default, and off is
-sent as a request for *none* rather than left unsaid, so a reasoning model does
-not go on thinking anyway. **Context** is what happens when a conversation
+**Thinking** follows the selected model's capabilities. Claude Opus 5.5 and
+Claude Fable 5.1 show a read-only **Adaptive — always on** control. Claude Sonnet 5.5
+offers **Adaptive — on** and **Between tools only**; the latter disables up-front
+thinking but still permits reasoning between tool calls. Claude Sonnet 5 offers
+ordinary off when entered manually. Claude Haiku 4.5 and models without known
+thinking capabilities keep the ordinary on/off control. Off is sent as a request
+for *none* rather than left unsaid.
+
+Switching models never silently removes a saved thinking setting. If an off
+setting or a numeric budget is incompatible with the selected model, the Agent
+tab shows a warning and **Use model defaults**. Click it before running to enable
+thinking and remove the numeric budget. The same warning appears when opening an
+existing task or typing a known model id through **Another id…**. Numeric budgets
+remain supported for manual-thinking models; the tab does not expose a budget
+editor or an effort control.
+
+**Context** is what happens when a conversation
 outgrows the model's window: `compaction` summarises the oldest turns and keeps
 the recent ones, which is also what lets an overflow be retried, and `default`
 sends the history as it stands and leaves the outcome to the provider.
@@ -1139,6 +1162,19 @@ Anything unrecognized is treated as a local Ollama tag, which is what makes
 `codellama:13b` work without a prefix. Every routed provider is reached at the
 node's own `base_url` when it names one; Ollama otherwise uses
 `http://localhost:11434`.
+
+The Anthropic default and Opus picker entry are `claude-opus-5-5`. This model
+requires always-on adaptive thinking: keep `thinking` enabled and leave
+`thinking_budget` unset. Setting a numeric budget or `thinking: false` fails
+with `requires always-on adaptive thinking`. Leave `temperature` unset;
+custom temperatures fail with `does not support custom temperature`.
+Claude Fable 5.1 likewise requires always-on adaptive thinking. Claude Sonnet 5.5
+maps `thinking_budget: 0` to `thinking: {type: "between_tools"}`, not fully disabled
+thinking, and does not accept a numeric budget. Claude Sonnet 5 permits thinking
+off but not a numeric budget. Models with these known
+restrictions fail explicitly when given an incompatible setting, even outside
+the browser editor. Earlier Claude models that support manual extended thinking still accept
+`thinking_budget`, and `thinking: false` sends an explicit disabled setting.
 
 ### Local models on vLLM or SGLang
 

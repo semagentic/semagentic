@@ -232,7 +232,7 @@ def test_an_emit_on_any_port_ends_the_turn_without_a_follow_up_completion():
 
 def test_a_local_address_is_not_forced_on_a_hosted_provider():
     """Anthropic is one hosted service, so a node's address is not its to take."""
-    cfg = AgentConfig(model="claude-opus-5", base_url="http://localhost:8000/v1")
+    cfg = AgentConfig(model="claude-opus-5-5", base_url="http://localhost:8000/v1")
     assert build_provider(cfg.model, cfg).kind is ProviderKind.ANTHROPIC
 
 

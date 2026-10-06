@@ -38,6 +38,32 @@ from ..types import Message, ToolDef
 LOCAL_ENGINES = ("vllm", "sglang", "ollama")
 
 
+@dataclass(frozen=True)
+class ThinkingCapabilities:
+    mode: str
+    can_disable: bool
+    supports_budget: bool
+    off_mode: str = "disabled"
+
+    def to_wire(self) -> dict:
+        return {
+            "mode": self.mode,
+            "can_disable": self.can_disable,
+            "supports_budget": self.supports_budget,
+            **({"off_mode": self.off_mode} if self.off_mode != "disabled" else {}),
+        }
+
+
+THINKING_CAPABILITIES = {
+    "claude-opus-5-5": ThinkingCapabilities("adaptive", False, False),
+    "claude-fable-5": ThinkingCapabilities("adaptive", False, False),
+    "claude-fable-5-1": ThinkingCapabilities("adaptive", False, False),
+    "claude-sonnet-5": ThinkingCapabilities("adaptive", True, False),
+    "claude-sonnet-5-5": ThinkingCapabilities("adaptive", True, False, "between_tools"),
+    "claude-haiku-4-5-20251001": ThinkingCapabilities("manual", True, True),
+}
+
+
 # --------------------------------------------------------------------------
 # Usage
 # --------------------------------------------------------------------------
@@ -104,6 +130,16 @@ class TextDelta(ProviderEvent):
 @dataclass
 class ThinkingDelta(ProviderEvent):
     text: str
+
+
+@dataclass
+class ThinkingSignatureDelta(ProviderEvent):
+    signature: str
+
+
+@dataclass
+class RedactedThinkingStart(ProviderEvent):
+    data: str
 
 
 @dataclass
@@ -185,7 +221,7 @@ class ProviderKind(enum.Enum):
 
     def default_model(self) -> str:
         return {
-            ProviderKind.ANTHROPIC: "claude-sonnet-4-6",
+            ProviderKind.ANTHROPIC: "claude-opus-5-5",
             ProviderKind.OPENAI: "gpt-5.6-luna",
             ProviderKind.OLLAMA: "qwen3.5",
         }[self]
