@@ -132,6 +132,26 @@ def test_an_idle_timeout_that_is_not_whole_minutes_is_refused(authored):
     assert "idle_timeout_minutes" in str(e.value)
 
 
+def test_a_graph_without_a_saved_conversations_limit_keeps_sixty_four():
+    assert GraphSpec.from_authored({"nodes": []}).settings.max_saved_conversations == 64
+
+
+@pytest.mark.parametrize("authored", [7, 7.0, "7", 256])
+def test_a_saved_conversations_limit_is_a_whole_number(authored):
+    graph = GraphSpec.from_authored({"nodes": [], "max_saved_conversations": authored})
+
+    assert graph.settings.max_saved_conversations == int(authored)
+    assert graph.to_authored()["max_saved_conversations"] == int(authored)
+
+
+@pytest.mark.parametrize("authored", [2.5, 0, -1, 257, True, "many", None])
+def test_a_saved_conversations_limit_that_is_not_a_whole_number_to_256_is_refused(authored):
+    with pytest.raises(GraphError) as e:
+        GraphSpec.from_authored({"nodes": [], "max_saved_conversations": authored})
+
+    assert "max_saved_conversations" in str(e.value)
+
+
 # -- what a node is ---------------------------------------------------------
 
 def test_a_port_may_be_written_as_a_name_or_an_object():

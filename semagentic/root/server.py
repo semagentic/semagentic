@@ -260,7 +260,7 @@ def _new_served_session(
     channel_running: Optional[Callable[[], bool]] = None,
     relay_keychain: Optional["_RelayKeychain"] = None,
     jobs: Optional[Callable[[], dict]] = None,
-    jobs_clearer: Optional[Callable[[], dict]] = None,
+    workspace_reset_done: Optional[Callable[[], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -279,7 +279,7 @@ def _new_served_session(
         channel_running=channel_running,
         relay_keychain=relay_keychain,
         jobs=jobs,
-        jobs_clearer=jobs_clearer,
+        workspace_reset_done=workspace_reset_done,
     )
     session.start()
     return session
@@ -323,7 +323,7 @@ class Root:
         channel_running: Optional[Callable[[], bool]] = None,
         relay_keychain: Optional["_RelayKeychain"] = None,
         jobs: Optional[Callable[[], dict]] = None,
-        jobs_clearer: Optional[Callable[[], dict]] = None,
+        workspace_reset_done: Optional[Callable[[], None]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -354,9 +354,11 @@ class Root:
         self.workflow_stopper = workflow_stopper
         self.workspace_reset_guard = workspace_reset_guard
         self.channel_running = channel_running
-        # Both answer the job queue as it stands: every job, open and ended.
+        # Answers the conversations as they stand: running, frozen and ended.
         self.jobs = jobs
-        self.jobs_clearer = jobs_clearer
+        # Told once a reset has emptied the state folder, which takes every
+        # saved conversation's folder with it.
+        self.workspace_reset_done = workspace_reset_done
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -399,9 +401,6 @@ class Root:
         """Route one client request with access to supervisor-owned resources."""
         if request.get("method") == "list_jobs":
             self.dispatcher.send_result(request.get("rid"), self.jobs() if self.jobs else {"active": False, "jobs": []})
-            return
-        if request.get("method") == "clear_jobs":
-            self.dispatcher.send_result(request.get("rid"), self.jobs_clearer() if self.jobs_clearer else {"active": False, "jobs": []})
             return
         if request.get("method") in {"get_telegram_channel", "create_telegram_invite"}:
             self._handle_telegram(request)
@@ -469,6 +468,8 @@ class Root:
         except EigenError as e:
             self.dispatcher.send_error(rid, str(e))
             return
+        if self.workspace_reset_done is not None:
+            self.workspace_reset_done()
         self.dispatcher.send_result(rid, result)
 
     def _handle_end_workflow(self, request: dict) -> None:
@@ -848,6 +849,9 @@ def serve_clients(address: str) -> int:
 
     root_services = RootServices(gateway, proxy)
     conversations = ConversationSupervisors(service=root_services, relay=None, on_job_event=on_job_event)
+    # Before the relay starts, so a message from a chat frozen by the last run
+    # of the server thaws it rather than starting a conversation beside it.
+    conversations.restore()
     root_services.route_gateway_log()
     # Whether the operator has clicked Run workflow. Everything a message could
     # arrive through -- the relay, and admission through a configured channel --
@@ -908,10 +912,6 @@ def serve_clients(address: str) -> int:
     def job_snapshot() -> dict:
         return {"active": workflow_active, "revision": conversations.revision, "jobs": conversations.jobs()}
 
-    def clear_ended_jobs() -> dict:
-        conversations.clear_ended()
-        return job_snapshot()
-
     def on_relay_event(event: dict) -> None:
         _remember_relay_event(event)
         if channel_driver is not None:
@@ -939,10 +939,11 @@ def serve_clients(address: str) -> int:
                     end_browser_workflow,
                     start_workflow,
                     stop_workflow,
+                    workspace_reset_guard=reset_workflow_guard,
                     channel_running=channel_running,
                     relay_keychain=relay_keychain,
                     jobs=job_snapshot,
-                    jobs_clearer=clear_ended_jobs,
+                    workspace_reset_done=conversations.drop_saved,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -969,24 +970,21 @@ def serve_clients(address: str) -> int:
 
     def stop_workflow() -> Optional[str]:
         nonlocal workflow_active
-        channel = read_graph().settings.input if workflow_active else ""
-        if channel == "telegram":
-            if conversations.has_other_channels("telegram"):
-                return "end every open job before stopping the workflow"
-            workflow_active = False
-            if channel_driver is not None:
-                channel_driver.specs = {}
-            conversations.end_channel("telegram")
-        else:
-            if conversations.active_count() > 0:
-                return "end every open job before stopping the workflow"
-            workflow_active = False
+        workflow_active = False
+        if channel_driver is not None:
+            channel_driver.specs = {}
+        # Frozen rather than ended, browser and channel alike, so each carries
+        # on when its user next writes after the workflow runs again.
+        conversations.freeze_all()
         configure_channels()
         return None
 
     def reset_workflow_guard() -> Optional[str]:
         if conversations.active_count() > 0:
-            return "there are still active jobs in the queue; stop the workflow before resetting the workspace"
+            return "there are still running conversations; stop the workflow before resetting the workspace"
+        # A saved conversation's child may still be stopping in the folder the
+        # reset is about to delete.
+        conversations.wait_for_ended()
         return None
 
     # Armed until shutdown is done, not only while serving. With Python's
@@ -1057,7 +1055,7 @@ def serve_clients(address: str) -> int:
                             channel_running,
                             relay_keychain,
                             job_snapshot,
-                            clear_ended_jobs,
+                            conversations.drop_saved,
                         )
                         signals.serving(session)
                     configure_channels()

@@ -59,13 +59,13 @@ LOCK_FILE = "serve.lock"
 
 WORKFLOW_FILE = "workflow.yaml"
 SOURCES_DIR = "sources"
-JOBS_DIR = "jobs"
+CONVERSATIONS_DIR = "conv"
 _execution_root: Optional[Path] = None
 
 
-def jobs_root() -> Path:
-    """Where root creates opaque per-conversation job directories."""
-    return semagentic_home() / JOBS_DIR
+def conversations_root() -> Path:
+    """Where root creates an opaque directory for each conversation."""
+    return semagentic_home() / CONVERSATIONS_DIR
 
 
 def execution_root() -> Optional[Path]:

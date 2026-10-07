@@ -40,7 +40,6 @@ _SYSTEM_DIR = "system"
 _CONFIG_FILE = "settings.yaml"
 
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
-DEFAULT_RUN_HISTORY_LIMIT = 20
 DEFAULT_CHANNEL_MESSAGE_MAX_CHARS = 8000
 DEFAULT_LOG_PATH = "logs"
 
@@ -66,9 +65,6 @@ class SystemSettings:
     # An install setting because every editor connected to this supervisor
     # writes the same authored graph.
     auto_save_interval_seconds: float = DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
-
-    # How many ended jobs root keeps in the job queue, and a page in its cache.
-    workflow_run_history_limit: int = DEFAULT_RUN_HISTORY_LIMIT
 
     # The largest channel message the supervisor will admit to a workflow.
     # One install-wide bound because every channel enters the same workflow
@@ -141,14 +137,6 @@ class SystemSettings:
         if not isfinite(seconds) or seconds <= 0:
             return DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
         return seconds
-
-    def resolved_run_history_limit(self) -> int:
-        """The history cap, or the built-in default if the value is unusable."""
-        try:
-            limit = int(self.workflow_run_history_limit)
-        except (TypeError, ValueError):
-            return DEFAULT_RUN_HISTORY_LIMIT
-        return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
 
     def resolved_channel_message_max_chars(self) -> int:
         """The channel message limit, or the default if it is unusable."""

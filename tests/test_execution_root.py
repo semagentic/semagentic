@@ -12,7 +12,7 @@ from semagentic.supervisor import workspace  # noqa: E402
 
 def test_execution_root_moves_only_execution_paths(tmp_path):
     authored = workspace.authored_graph_file()
-    run = tmp_path / "jobs" / "r_opaque"
+    run = tmp_path / "conv" / "r_opaque"
 
     workspace.set_execution_root(run)
     try:

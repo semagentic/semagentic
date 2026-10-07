@@ -296,7 +296,7 @@ def test_attaching_says_which_install_this_is(monkeypatch):
         assert caught_up["started"] is False
         assert caught_up["home"] == str(semagentic_home())
         assert caught_up["system_settings"]["auto_save_interval_seconds"] == 5.0
-        assert caught_up["system_settings"]["workflow_run_history_limit"] == 20
+        assert "workflow_run_history_limit" not in caught_up["system_settings"]
         assert caught_up["system_settings"]["channel_message_max_chars"] == 8000
         _close(tab)
     finally:
@@ -581,7 +581,8 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         assert reattached.read_json()["result"]["jobs"][0]["job_id"] == job["job_id"]
         reattached.send_json({"rid": 4, "method": "stop_workflow", "params": {}})
         frames = [reattached.read_json(), reattached.read_json()]
-        assert any(frame.get("type") == "job" and frame.get("status") == "ended" for frame in frames)
+        # Stopping the workflow freezes a channel conversation rather than ending it.
+        assert any(frame.get("type") == "job" and frame.get("status") == "frozen" for frame in frames)
         assert any(frame.get("type") == "result" and frame.get("result", {}).get("active") is False for frame in frames)
         _close(reattached)
         _close(tab)
@@ -631,12 +632,6 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
                        "params": {"job_id": "job-a", "inputs": {"solo:input": "again"}}})
         refused = tab.read_json()
         assert refused["rid"] == 4 and refused["ok"] is False
-
-        tab.send_json({"rid": 5, "method": "clear_jobs", "params": {}})
-        cleared = tab.read_json()
-        while cleared.get("type") == "job":
-            cleared = tab.read_json()
-        assert cleared["result"]["jobs"] == []
         _close(tab)
     finally:
         srv.stop()

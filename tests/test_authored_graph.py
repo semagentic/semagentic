@@ -305,9 +305,9 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "edges": [],
         "name": "",
         "max_parallel": 4,
-        "max_firings": 64,
         "input": "Prompt",
         "idle_timeout_minutes": 5,
+        "max_saved_conversations": 64,
         "egress_allowlist": [],
     }
 

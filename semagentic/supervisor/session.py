@@ -475,12 +475,13 @@ class Session:
             self._graph_runner.approver = approver
         return self._graph_runner.run(rid, seeds)
 
-    def end_workflow(self, rid: int) -> None:
-        """Release retained graph runtimes and discard workflow memory."""
+    def end_workflow(self, rid: int, *, forget: bool = True) -> None:
+        """Release retained graph runtimes and, unless told not to, discard workflow memory."""
         if self._graph_runner is not None:
             self._graph_runner.close(rid)
             self._graph_runner = None
-        self.forget()
+        if forget:
+            self.forget()
 
     def workflow_open_inputs(self) -> List[str]:
         """The open inputs of the workflow currently held by this session."""
@@ -517,9 +518,9 @@ class Session:
             except Exception:
                 pass
 
-    def teardown(self, rid: Optional[int]) -> None:
+    def teardown(self, rid: Optional[int], *, forget: bool = True) -> None:
         if self._graph_runner is not None:
-            self.end_workflow(rid or 0)
+            self.end_workflow(rid or 0, forget=forget)
         try:
             self.backend.stop_session(rid)
         except Exception:

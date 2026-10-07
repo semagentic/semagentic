@@ -16,8 +16,8 @@ because nothing will ever arrive to fire it later.
 ordinary: a reviewer sending work back to a drafter is an edge like any other,
 and the drafter fires again. Each firing takes one message per port and those
 messages are gone, which is what keeps a cycle from going round on work it has
-already done. ``max_firings`` stops a loop whose condition is never met; it is
-not what normally ends a pass.
+already done. Nothing else bounds a cycle: a loop whose condition is never met
+keeps firing until the workflow or the server is stopped.
 
 **The pass ends when nothing can fire.** Not when every node has run: with a
 cycle there is no such moment, and without one the two agree anyway.
@@ -181,7 +181,6 @@ class GraphRunner:
         self.send = send
         self.approver = approver
         self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
-        self.max_firings = max(1, int(graph.settings.max_firings))
         self.outcomes: Dict[str, NodeOutcome] = {}
         # A node that failed is not offered again: what made it fail is still
         # true, so a second firing is the same failure at a later moment.
@@ -300,8 +299,7 @@ class GraphRunner:
 
         **The pass ends when nothing can fire.** Not when every node has run:
         with a cycle in the graph there is no such moment, and without one the
-        two conditions agree anyway. ``max_firings`` is a stop for a loop that
-        never settles, not the thing that normally ends a pass.
+        two conditions agree anyway.
         """
         fired: Dict[str, int] = {name: 0 for name in self.graph.nodes}
         running: Dict[Future, str] = {}
@@ -335,8 +333,6 @@ class GraphRunner:
         ready = []
         for name in sorted(self.graph.nodes):
             if name in busy or name in self.failed:
-                continue
-            if fired[name] >= self.max_firings:
                 continue
             if self._can_fire(name):
                 ready.append(name)

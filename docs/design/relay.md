@@ -113,24 +113,30 @@ concurrently, subject to install-wide limits.
     config.json                  secret_key and allow_from
     state.json                   cursor and channel state
     invites.json                 pending participant invite hashes
-  jobs/<instance-id>/              one supervisor-owned execution
-    workflow.yaml                root's snapshot at instance creation
+  conv/<instance-id>/              one supervisor-owned conversation
+    workflow.yaml                root's snapshot, renewed when the conversation thaws
     mount/<node>/                one node's sandbox-visible workspace
     queue/<node>/<port>/         supervisor-only pending envelopes
+    conversation.json            which conversation it is, and whether frozen or ended
+    transcript.jsonl             the conversation's events
   logs/<instance-id>_log.jsonl    this execution's audit log (audit mode only)
   proxy/                           shared proxy configuration and grants
 ```
 
 `queue/` remains outside `mount/`: a node sees only the messages the supervisor
-has delivered into its inbox, not work waiting to be scheduled. Conversation end
-stops its supervisor and removes `jobs/<instance-id>/` by default. No audit log
+has delivered into its inbox, not work waiting to be scheduled. A channel
+conversation that goes quiet is frozen: its supervisor stops and
+`conv/<instance-id>/` is kept, so the chat's next message carries on in it. An
+ended browser conversation keeps its folder the same way. Only falling past the
+workflow's `max_saved_conversations` removes `conv/<instance-id>/`. No audit log
 is written unless `audit_mode: true`; that setting retains both the run and its
-audit log after conversation end. Reset workspace stops root and every
+audit log after the conversation is gone. Reset workspace stops root and every
 supervisor, then deletes the whole install tree.
 
 **Ending a conversation happens in two parts.** `ConversationSupervisors.end`
 removes the registry entry itself. It then starts a thread to stop the child
-supervisor and delete `jobs/<instance-id>/`.
+supervisor, which keeps `conv/<instance-id>/` and tells the child to keep its
+nodes' memory. `_freeze` has the same two parts.
 
 Removing the entry belongs in the caller. Once `end` returns the conversation is
 unreachable, so the next message on it starts a fresh child rather than reaching

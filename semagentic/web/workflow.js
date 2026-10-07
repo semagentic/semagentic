@@ -38,13 +38,16 @@ const USED_SECTION = "Recent";
 // this section is the shortcut to the last few and not a history to read.
 const RECENT_SHOWN = 3;
 
-// How many times one task may fire in a pass. `WorkflowSettings.max_firings`'s
-// own default, repeated here because a new workflow has to show a number.
-const DEFAULT_MAX_FIRINGS = 64;
-
-// How long a channel chat waits for its user's next message before it ends.
-// `WorkflowSettings.idle_timeout_minutes`'s own default, for the same reason.
+// How long a chat waits for its user's next message before it is frozen.
+// `WorkflowSettings.idle_timeout_minutes`'s own default, repeated here because
+// a new workflow has to show a number.
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+
+// How many frozen and ended conversations are kept, and the most that may be.
+// `WorkflowSettings.max_saved_conversations`'s own default and ceiling, for the
+// same reason.
+const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
+const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
@@ -216,14 +219,12 @@ const workflow = {
   // through a load and a save rather than authored here yet — dropping it
   // would answer a question this page never asked.
   maxParallel: 4,
-  // How many times one task may fire in a pass. A pass normally ends because
-  // nothing can fire; this is the stop for a feedback loop whose condition is
-  // never met, so that a reviewer who never approves costs a bounded number of
-  // turns rather than an unbounded one.
-  maxFirings: DEFAULT_MAX_FIRINGS,
-  // How many whole minutes a channel chat waits for its user's next message
-  // before it ends. A channel such as Telegram has no "end chat" of its own.
+  // How many whole minutes a chat, browser or channel, waits for its user's next
+  // message before it is frozen. The user's next message carries it on from there.
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+  // How many frozen and ended conversations are kept. Past this, the least
+  // recently active one is deleted.
+  maxSavedConversations: DEFAULT_MAX_SAVED_CONVERSATIONS,
   // Whether `load_graph` has answered. Saving writes the graph it is given, so
   // a page that never learned what was on disk must not offer to replace it:
   // this is what the Save button is held to.
@@ -667,9 +668,9 @@ function workflowIntoGraph() {
     edges: edges,
     name: workflow.name.trim(),
     max_parallel: workflow.maxParallel,
-    max_firings: workflow.maxFirings,
     input: workflow.input,
     idle_timeout_minutes: workflow.idleTimeoutMinutes,
+    max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
 }
@@ -730,9 +731,9 @@ function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
   workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
-  workflow.maxFirings = graph.max_firings || workflow.maxFirings;
   workflow.input = graph.input || workflow.input;
   workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
+  workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
@@ -939,7 +940,7 @@ function renderSidebar() {
   const jobsRow = document.createElement("div");
   const jobsActive = view.panel === "jobs" || view.panel === "run";
   jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
-  jobsRow.innerHTML = icon("subtask") + "Job queue";
+  jobsRow.innerHTML = icon("subtask") + "Conversations";
   jobsRow.onclick = () => selectPanel("jobs");
   panels.append(jobsRow);
 
@@ -957,13 +958,9 @@ function renderSidebar() {
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
     const stopping = session.workflowActive;
-    // Once active, what blocks *stopping* is the workflow's own jobs rather
-    // than anything about this button: a job still queued or still running is
-    // a conversation on the other end that has not finished or been
-    // terminated, and stopping out from under it is not this button's call.
-    runBtn.disabled = stopping
-      ? session.jobs.some((job) => !job.channel && !(job.run && job.run.status === "ended"))
-      : Boolean(!workflow.tasks.length || !session.conn);
+    // Stopping is always allowed: root suspends every running conversation,
+    // and each carries on when its user next writes.
+    runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"
       : icon("player-play") + " Run workflow";
@@ -2167,15 +2164,14 @@ function renderSettingsPanel(panel) {
         'aria-label="Set up Telegram in System Channels">' + icon("telegram") + '</button></div>'
       : '<button type="button" data-workflow-input="telegram">Telegram</button>') +
     "</div></details></span></div>" +
-    // Only for a channel: a browser chat is ended by its user and never times out.
-    (workflow.input === "Prompt" ? "" :
-      '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Idle timeout</span>" +
-      '<span class="settings-val"><input class="settings-input" id="wfIdleTimeout" type="number" ' +
-      'min="1" step="1" style="max-width:120px" value="' + esc(workflow.idleTimeoutMinutes) + '">' +
-      ' <span class="panel-note" style="margin:0">minutes</span></span></div>') +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
-    '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
-    'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Idle timeout</span>" +
+    '<span class="settings-val"><input class="settings-input" id="wfIdleTimeout" type="number" ' +
+    'min="1" step="1" style="max-width:120px" value="' + esc(workflow.idleTimeoutMinutes) + '">' +
+    ' <span class="panel-note" style="margin:0">minutes</span></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
+    '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
+    'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:120px" value="' +
+    esc(workflow.maxSavedConversations) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:320px">' +
     '<option value="ask">Ask — users approve each tool call</option>' +
@@ -2202,17 +2198,8 @@ function renderSettingsPanel(panel) {
   inputPicker.onkeydown = (event) => {
     if (event.key === "Escape") inputPicker.open = false;
   };
-  const firings = document.getElementById("wfMaxFirings");
-  firings.onchange = () => {
-    // One is the floor, the same one the supervisor holds it to. A blank box or
-    // a nonsense number goes back to the default rather than to zero, which
-    // would be a workflow that cannot run at all.
-    const asked = parseInt(firings.value, 10);
-    workflow.maxFirings = Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_FIRINGS;
-    firings.value = workflow.maxFirings;
-  };
   const idleTimeout = document.getElementById("wfIdleTimeout");
-  if (idleTimeout) idleTimeout.onchange = () => {
+  idleTimeout.onchange = () => {
     // Whole minutes, one at the least, which is all the supervisor accepts. A
     // fraction, a blank box or anything under a minute puts back the value
     // that was there, rather than rounding to a number nobody typed.
@@ -2221,6 +2208,17 @@ function renderSettingsPanel(panel) {
       workflow.idleTimeoutMinutes = asked;
     }
     idleTimeout.value = workflow.idleTimeoutMinutes;
+  };
+  const maxSaved = document.getElementById("wfMaxSaved");
+  maxSaved.onchange = () => {
+    // A whole number from one to the ceiling, which is all the supervisor
+    // accepts. Anything else puts back the value that was there.
+    const asked = Number(maxSaved.value);
+    if (maxSaved.value.trim() !== "" && Number.isInteger(asked) && asked > 0 &&
+        asked <= MAX_SAVED_CONVERSATIONS_CEILING) {
+      workflow.maxSavedConversations = asked;
+    }
+    maxSaved.value = workflow.maxSavedConversations;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
@@ -2446,10 +2444,6 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
     '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Ended jobs kept</span>" +
-    '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
-    'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
-    '"> <span class="panel-note" style="margin:0">jobs</span></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
     '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
     (settings.audit_mode ? " checked" : "") + "></span></div>" +
@@ -2468,8 +2462,9 @@ function renderSystemSettingsPanel(panel) {
     '<div class="danger-row"><div class="danger-what">' +
     '<div class="danger-title">Reset workspace</div>' +
     '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
-    "the project's state folder</span> — what each task wrote in its workspace, the logs " +
-    "and channel state. workflow.yaml, sources/ and system/ are kept. " +
+    "the project's state folder</span> — what each task wrote in its workspace, the " +
+    "conversations, the logs and channel state. workflow.yaml, sources/ and system/ are kept, " +
+    "and the egress proxy restarts with a fresh configuration and empty logs. " +
     "There is no going back." +
     "</div></div>" +
     '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
@@ -2503,7 +2498,6 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysProxyUrl", "egress_proxy_url", (f) => f.value.trim());
   saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
-  saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
   saveOnChange("sysRetainRuns", "audit_mode", (f) => f.checked);
 
   // The one fact only the supervisor holds: which project folder it serves —

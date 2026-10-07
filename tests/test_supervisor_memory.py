@@ -117,15 +117,6 @@ def test_an_unusable_interval_falls_back_to_the_default(bad):
 
 
 @pytest.mark.parametrize("bad", ["", "not a number", 0, -3, None])
-def test_an_unusable_history_limit_falls_back_to_the_default(bad):
-    _write({"workflow_run_history_limit": bad})
-
-    from semagentic.system_settings import DEFAULT_RUN_HISTORY_LIMIT
-
-    assert load_system_settings().resolved_run_history_limit() == DEFAULT_RUN_HISTORY_LIMIT
-
-
-@pytest.mark.parametrize("bad", ["", "not a number", 0, -3, None])
 def test_an_unusable_channel_message_limit_falls_back_to_the_default(bad):
     _write({"channel_message_max_chars": bad})
 
@@ -317,7 +308,6 @@ def test_every_field_is_one_a_client_may_send():
     assert known_field_names() == {
         "log_path",
         "auto_save_interval_seconds",
-        "workflow_run_history_limit",
         "channel_message_max_chars",
         "audit_mode",
         "egress_proxy_url",

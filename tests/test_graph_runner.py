@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sys
 import threading
+from types import SimpleNamespace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -659,25 +660,6 @@ def test_feedback_fires_a_node_again_and_the_pass_ends_when_it_settles():
     assert [o["text"] for o in result["outputs"]] == ["good"]
 
 
-def test_a_loop_that_never_settles_stops_at_max_firings():
-    """The bound is a stop for a condition that is never met, not the thing that
-    normally ends a pass."""
-    graph = GraphSpec(
-        nodes={
-            "drafter": _spec("drafter", can_interact=True),
-            "reviewer": _spec("reviewer"),
-        },
-        edges=(Edge("work", "drafter", "reviewer"), Edge("revision", "reviewer", "drafter")),
-        settings=WorkflowSettings(max_firings=3),
-    ).derive_ports()
-    script = {"drafter": [("work", "a draft")], "reviewer": [("revision", "never good enough")]}
-
-    result, _, counts = _fire(graph, script, {"drafter:input": ["write it"]})
-
-    assert counts["drafter"] == 3
-    assert {o["node"]: o["fired"] for o in result["nodes"]}["drafter"] == 3
-
-
 def test_a_firing_reads_the_messages_it_was_given_and_no_others():
     """One firing is one message per port. A backlog fires the node again rather
     than arriving all at once, or a node could not tell two items apart."""
@@ -719,7 +701,7 @@ def test_the_run_keeps_no_archive_of_itself():
 
     assert "run_dir" not in result
     assert not hasattr(workspace_mod, "jobs_dir")
-    assert not (workspace_mod.semagentic_home() / "jobs").exists()
+    assert not workspace_mod.conversations_root().exists()
     # And what the run reported is still readable where it was produced.
     assert [e.text for e in Mailbox(node_workspace("critic"), "critic").outbox("review")] == ["sharp"]
 
@@ -979,6 +961,24 @@ def test_ending_an_inactive_workflow_clears_persisted_node_memory():
     supervisor.serve()
 
     assert read_memory(workspace) == []
+
+
+def test_a_teardown_told_not_to_forget_keeps_persisted_node_memory():
+    """What freezing a channel conversation relies on: its child stops, its nodes' memory stays."""
+    from semagentic.supervisor.session import Session
+
+    declare_graph({"researcher": {"can_interact": True}})
+    workspace = node_workspace("researcher")
+    workspace.mkdir(parents=True, exist_ok=True)
+    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "kept"}]}])
+    closed = []
+    session = Session(ScriptedBackend(_PIPELINE, Recorder()), gateway=FakeGateway())
+    session._graph_runner = SimpleNamespace(close=closed.append)
+
+    session.teardown(1, forget=False)
+
+    assert closed == [1]
+    assert [m["content"][0]["text"] for m in read_memory(workspace)] == ["kept"]
 
 
 def test_multiple_prompts_share_one_workflow_chat_transcript():

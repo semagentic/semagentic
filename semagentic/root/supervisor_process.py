@@ -90,7 +90,7 @@ class SupervisorProcess:
         """
         return self._enqueue({"type": "run_graph", "request": request})
 
-    def close(self) -> None:
+    def close(self, *, forget_memory: bool = True) -> None:
         """Ask the child to stop, and wait for it to finish its teardown.
 
         The child's teardown asks root to end its gateway grant and release its
@@ -99,11 +99,14 @@ class SupervisorProcess:
         on seeing it, and the child exits on that end of input. A child that
         has not exited by :data:`_STOP_TIMEOUT` is terminated, and whatever its
         teardown had not reached is left for the proxy's own shutdown.
+
+        ``forget_memory`` false keeps each node's memory in the execution root, for a
+        frozen conversation that a later child will carry on.
         """
         proc = self._proc
         if proc is None:
             return
-        self._enqueue({"type": "stop"})
+        self._enqueue({"type": "stop", "forget": forget_memory})
         try:
             proc.wait(timeout=_STOP_TIMEOUT)
         except subprocess.TimeoutExpired:

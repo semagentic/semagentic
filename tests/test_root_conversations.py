@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -34,6 +35,7 @@ class FakeProcess:
         self.requests = []
         self.started = False
         self.closed = False
+        self.forgot = None
         FakeProcess.instances.append(self)
 
     def start(self):
@@ -46,7 +48,8 @@ class FakeProcess:
         self.requests.append(request)
         return True
 
-    def close(self):
+    def close(self, *, forget_memory=True):
+        self.forgot = forget_memory
         self.closed = True
 
 
@@ -144,7 +147,7 @@ def test_channel_pass_with_output_does_not_send_no_reply_notice():
     assert [message.text for message in relay.sent] == ["Working on your request.", "answer"]
 
 
-def test_stopping_channel_ends_queued_telegram_passes_but_keeps_browser_job():
+def test_stopping_the_workflow_freezes_every_conversation():
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
@@ -153,16 +156,16 @@ def test_stopping_channel_ends_queued_telegram_passes_but_keeps_browser_job():
     root.submit(InboundMessage("browser", "job", "operator", "browser-1", "hello"), "operator:input")
     telegram_child, browser_child = FakeProcess.instances
 
-    assert root.has_other_channels("telegram") is True
-    root.end_channel("telegram")
+    root.freeze_all()
     root.wait_for_ended()
 
     assert telegram_child.closed is True
+    assert telegram_child.forgot is False
     assert len(telegram_child.requests) == 1
-    assert browser_child.closed is False
-    assert root.active_count() == 1
-    assert root.has_other_channels("telegram") is True
-    root.close()
+    assert browser_child.closed is True
+    assert browser_child.forgot is False
+    assert [job["status"] for job in root.jobs()] == ["frozen", "frozen"]
+    assert root.active_count() == 0
 
 
 def _browser_message(job_id, text="hello"):
@@ -253,35 +256,228 @@ def _wait_until(condition, timeout=2.0):
     return condition()
 
 
-def test_a_channel_conversation_waiting_on_its_user_ends_after_the_cutoff(monkeypatch):
+def test_a_channel_conversation_waiting_on_its_user_freezes_after_the_cutoff(monkeypatch):
     updates = []
     root = _idle_root(monkeypatch, updates)
 
     root.submit(_message("one"), "operator:input")
     child = FakeProcess.instances[0]
+    memory = child.execution_root / "mount" / "operator" / "memory.json"
+    memory.parent.mkdir(parents=True)
+    memory.write_text("[]\n", encoding="utf-8")
     _pass_complete(child)
 
     assert _wait_until(lambda: root.active_count() == 0)
     root.wait_for_ended()
     assert child.closed
-    assert [job["status"] for job in root.jobs()] == ["ended"]
-    assert updates[-1]["status"] == "ended"
+    # Told to keep what its nodes remember, and its folder is kept with it.
+    assert child.forgot is False
+    assert memory.is_file()
+    assert [job["status"] for job in root.jobs()] == ["frozen"]
+    assert updates[-1]["status"] == "frozen"
+    record = json.loads((child.execution_root / conversations_mod.CONVERSATION_FILE).read_text(encoding="utf-8"))
+    assert (record["channel"], record["conversation"], record["prompt"]) == ("telegram", "one", "hello")
 
 
-def test_a_channel_conversation_that_resumes_after_the_cutoff_is_a_new_job(monkeypatch):
+def test_a_channel_conversation_that_resumes_after_the_cutoff_carries_on(monkeypatch):
     root = _idle_root(monkeypatch)
 
-    root.submit(_message("one"), "operator:input")
-    _pass_complete(FakeProcess.instances[0])
+    root.submit(_message("one", "first"), "operator:input")
+    first = FakeProcess.instances[0]
+    _pass_complete(first)
     assert _wait_until(lambda: root.active_count() == 0)
+    root.submit(_message("one", "so, what do you think?"), "operator:input")
+
+    (job,) = root.jobs()
+    second = FakeProcess.instances[1]
+    assert second is not first
+    assert second.execution_root == first.execution_root
+    assert job["job_id"] == "telegram:" + first.execution_root.name
+    assert job["status"] == "running"
+    assert job["prompt"] == "first"
+    assert [e["text"] for e in job["events"] if e["type"] == "workflow_prompt"] == [
+        "first", "so, what do you think?",
+    ]
+    root.close()
+
+
+def test_a_thawed_conversation_runs_the_workflow_as_authored_now(monkeypatch):
+    root = _idle_root(monkeypatch)
+    root.submit(_message("one"), "operator:input")
+    first = FakeProcess.instances[0]
+    for name in ("operator", "departed"):
+        (first.execution_root / "mount" / name).mkdir(parents=True)
+        (first.execution_root / "mount" / name / "memory.json").write_text("[]\n", encoding="utf-8")
+    _pass_complete(first)
+    assert _wait_until(lambda: root.active_count() == 0)
+
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="changed", can_interact=True)},
+                             settings=WorkflowSettings(idle_timeout_minutes=1)), authored_graph_file())
     root.submit(_message("one", "again"), "operator:input")
 
-    first, second = root.jobs()
-    assert first["status"] == "ended"
-    assert second["status"] == "running"
-    assert first["job_id"] != second["job_id"]
-    assert second["prompt"] == "again"
+    folder = FakeProcess.instances[1].execution_root
+    assert (folder / "workflow.yaml").read_text(encoding="utf-8") == authored_graph_file().read_text(encoding="utf-8")
+    assert (folder / "mount" / "operator" / "memory.json").is_file()
+    assert not (folder / "mount" / "departed").exists()
     root.close()
+
+
+def test_a_frozen_conversation_outlives_the_registry_that_froze_it(monkeypatch):
+    root = _idle_root(monkeypatch)
+    root.submit(_message("one", "first"), "operator:input")
+    first = FakeProcess.instances[0]
+    _pass_complete(first)
+    root.close()
+    (frozen,) = root.jobs()
+    assert frozen["status"] == "frozen"
+
+    restored = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(),
+                                       process_factory=FakeProcess)
+    restored.restore()
+    (job,) = restored.jobs()
+    assert job["job_id"] == frozen["job_id"]
+    assert job["status"] == "frozen"
+    assert job["prompt"] == "first"
+    assert [event["type"] for event in job["events"]] == [event["type"] for event in frozen["events"]]
+
+    restored.submit(_message("one", "again"), "operator:input")
+    assert FakeProcess.instances[-1].execution_root == first.execution_root
+    assert [job["job_id"] for job in restored.jobs()] == [frozen["job_id"]]
+    restored.close()
+
+
+def test_a_folder_without_a_record_is_not_taken_up():
+    audit_kept = conversations_mod.conversations_root() / "0123456789ab"
+    audit_kept.mkdir(parents=True)
+    (audit_kept / conversations_mod.CONVERSATION_FILE).write_text('{"channel": "browser"}', encoding="utf-8")
+    (conversations_mod.conversations_root() / "fedcba987654").mkdir()
+
+    root = _job_root()
+    root.restore()
+
+    assert root.jobs() == []
+
+
+def _saved_root(monkeypatch, updates=None, limit=1):
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)},
+                             settings=WorkflowSettings(max_saved_conversations=limit)), authored_graph_file())
+    FakeProcess.instances = []
+    return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess,
+                                   on_job_event=updates.append if updates is not None else None)
+
+
+def test_frozen_conversations_past_the_limit_lose_their_folder(monkeypatch):
+    updates = []
+    root = _saved_root(monkeypatch, updates)
+    root.submit(_message("old"), "operator:input")
+    root.submit(_message("new"), "operator:input")
+    old, new = FakeProcess.instances
+
+    root.freeze_all()
+    root.wait_for_ended()
+
+    (kept,) = root.jobs()
+    assert kept["job_id"] == "telegram:" + new.execution_root.name
+    assert not old.execution_root.exists()
+    assert new.execution_root.is_dir()
+    assert any(update["job_id"] == "telegram:" + old.execution_root.name and update.get("removed")
+               for update in updates)
+
+    root.submit(_message("old", "back again"), "operator:input")
+    assert FakeProcess.instances[-1].execution_root not in (old.execution_root, new.execution_root)
+    root.close()
+
+
+def test_an_audited_conversation_past_the_limit_is_kept_but_not_taken_up(monkeypatch):
+    from semagentic import system_settings as settings_mod
+
+    monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings(audit_mode=True))
+    root = _saved_root(monkeypatch)
+    root.submit(_message("old"), "operator:input")
+    root.submit(_message("new"), "operator:input")
+    old, new = FakeProcess.instances
+
+    root.freeze_all()
+    root.wait_for_ended()
+
+    assert old.execution_root.is_dir()
+    assert not (old.execution_root / conversations_mod.CONVERSATION_FILE).exists()
+    restored = _saved_root(monkeypatch, limit=5)
+    restored.restore()
+    assert [job["job_id"] for job in restored.jobs()] == ["telegram:" + new.execution_root.name]
+
+
+def test_dropping_saved_conversations_leaves_running_ones(monkeypatch):
+    root = _job_root()
+    root.submit(_message("frozen"), "operator:input")
+    root.submit(_browser_message("ended"), "operator:input")
+    root.submit(_message("running"), "operator:input")
+    root._freeze(("telegram", "frozen"))
+    root.end("browser", "ended")
+    root.wait_for_ended()
+
+    root.drop_saved()
+
+    assert [job["status"] for job in root.jobs()] == ["running"]
+    root.close()
+
+
+def test_a_browser_conversation_frozen_by_a_stop_carries_on_from_the_page():
+    root = _job_root()
+    root.submit(_browser_message("job-1", "first"), "operator:input")
+    first = FakeProcess.instances[0]
+    _pass_complete(first)
+    root.close()
+
+    restored = _job_root()
+    restored.restore()
+    (job,) = restored.jobs()
+    assert (job["job_id"], job["status"]) == ("job-1", "frozen")
+
+    restored.submit(_browser_message("job-1", "again"), "operator:input")
+    assert FakeProcess.instances[-1].execution_root == first.execution_root
+    assert [job["status"] for job in restored.jobs()] == ["running"]
+    restored.close()
+
+
+def test_an_ended_browser_conversation_is_kept_whole_and_takes_no_more_messages():
+    root = _job_root()
+    root.submit(_browser_message("job-1"), "operator:input")
+    child = FakeProcess.instances[0]
+    (child.execution_root / "mount" / "operator").mkdir(parents=True)
+    (child.execution_root / "mount" / "operator" / "picture.png").write_bytes(b"png")
+
+    root.end("browser", "job-1")
+    root.wait_for_ended()
+
+    assert child.forgot is False
+    assert (child.execution_root / "mount" / "operator" / "picture.png").is_file()
+    restored = _job_root()
+    restored.restore()
+    (job,) = restored.jobs()
+    assert (job["job_id"], job["status"]) == ("job-1", "ended")
+    assert job["ended"] is not None
+    try:
+        restored.submit(_browser_message("job-1", "again"), "operator:input")
+    except EigenError:
+        pass
+    else:
+        raise AssertionError("an ended conversation took a message")
+
+
+def test_ending_a_frozen_browser_conversation_marks_it_ended():
+    root = _job_root()
+    root.submit(_browser_message("job-1"), "operator:input")
+    root._freeze(("browser", "job-1"))
+    root.wait_for_ended()
+
+    root.end("browser", "job-1")
+
+    (job,) = root.jobs()
+    assert job["status"] == "ended"
+    record = json.loads((FakeProcess.instances[0].execution_root / conversations_mod.CONVERSATION_FILE)
+                        .read_text(encoding="utf-8"))
+    assert record["status"] == "ended"
 
 
 def test_a_job_is_listed_by_the_message_that_started_it():
@@ -340,15 +536,20 @@ def test_a_new_message_stops_the_cutoff(monkeypatch):
     root.close()
 
 
-def test_a_browser_conversation_has_no_cutoff(monkeypatch):
+def test_a_browser_conversation_freezes_after_the_cutoff_too(monkeypatch):
     root = _idle_root(monkeypatch)
 
     message = InboundMessage("browser", "job-1", "operator", "browser-1", "hello", "operator")
     root.submit(message, "operator:input")
-    _pass_complete(FakeProcess.instances[0])
-    time.sleep(0.2)
+    child = FakeProcess.instances[0]
+    _pass_complete(child)
 
-    assert root.active_count() == 1
+    assert _wait_until(lambda: root.active_count() == 0)
+    root.wait_for_ended()
+    assert child.forgot is False
+    assert [job["status"] for job in root.jobs()] == ["frozen"]
+    root.submit(InboundMessage("browser", "job-1", "operator", "browser-2", "again", "operator"), "operator:input")
+    assert FakeProcess.instances[-1].execution_root == child.execution_root
     root.close()
 
 
@@ -392,49 +593,42 @@ def test_a_browser_pass_that_cannot_start_says_so_in_its_transcript(monkeypatch)
     root.close()
 
 
-def test_ended_jobs_are_kept_up_to_the_history_limit(monkeypatch):
-    from semagentic.system_settings import SystemSettings, set_system_settings
+def test_ended_jobs_are_kept_up_to_the_saved_conversations_limit(monkeypatch):
+    updates = []
+    root = _saved_root(monkeypatch, updates, limit=2)
+    for name in ("job-1", "job-2", "job-3"):
+        root.submit(_browser_message(name), "operator:input")
+    root.submit(_message("open"), "operator:input")
+    # Ended out of the order they began in: the limit keeps the ones that
+    # ended last.
+    for name in ("job-2", "job-1", "job-3"):
+        root.end("browser", name)
 
-    set_system_settings(SystemSettings(workflow_run_history_limit=2))
-    try:
-        updates = []
-        root = _job_root(updates)
-        for name in ("job-1", "job-2", "job-3"):
-            root.submit(_browser_message(name), "operator:input")
-        root.submit(_message("open"), "operator:input")
-        # Ended out of the order they began in: the limit keeps the ones that
-        # ended last.
-        for name in ("job-2", "job-1", "job-3"):
-            root.end("browser", name)
-
-        assert [(job["job_id"], job["status"]) for job in root.jobs()] == [
-            ("job-1", "ended"), ("job-3", "ended"), ("telegram:" + FakeProcess.instances[3].execution_root.name, "running"),
-        ]
-        assert any(update["job_id"] == "job-2" and update.get("removed") for update in updates)
-
-        root.clear_ended()
-        assert [job["status"] for job in root.jobs()] == ["running"]
-        root.close()
-    finally:
-        set_system_settings(None)
+    assert [(job["job_id"], job["status"]) for job in root.jobs()] == [
+        ("job-1", "ended"), ("job-3", "ended"), ("telegram:" + FakeProcess.instances[3].execution_root.name, "running"),
+    ]
+    assert any(update["job_id"] == "job-2" and update.get("removed") for update in updates)
+    root.close()
 
 
-def test_ending_a_conversation_removes_its_run_without_writing_an_audit_log():
-    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
-    FakeProcess.instances = []
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
-    root.submit(_message("one"), "operator:input")
-    child = FakeProcess.instances[0]
-    (child.execution_root / "mount" / "operator").mkdir(parents=True)
-    assert child.audit_log_path is None
+def test_a_conversation_past_the_limit_is_deleted_without_an_audit_log(monkeypatch):
+    root = _saved_root(monkeypatch)
+    root.submit(_browser_message("old"), "operator:input")
+    old = FakeProcess.instances[0]
+    (old.execution_root / "mount" / "operator").mkdir(parents=True)
+    assert old.audit_log_path is None
+    root.end("browser", "old")
+    root.wait_for_ended()
+    assert old.execution_root.is_dir()
 
-    root.end("telegram", "one")
-    # The teardown runs behind the caller now, so an assertion about the run
+    root.submit(_browser_message("new"), "operator:input")
+    root.end("browser", "new")
+    # The deletion runs behind the caller, so an assertion about the folder
     # being gone has to wait for it the way shutdown does.
     root.wait_for_ended()
 
-    assert child.closed is True
-    assert not child.execution_root.exists()
+    assert old.closed is True
+    assert not old.execution_root.exists()
 
 
 def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
@@ -462,21 +656,21 @@ def test_retained_conversation_runs_keep_the_execution_root(monkeypatch):
     assert child.audit_log_path.read_text(encoding="utf-8") == "audit\n"
 
 
-def test_ending_an_audited_conversation_after_disabling_audit_removes_its_log(monkeypatch):
+def test_deleting_an_audited_conversation_after_disabling_audit_removes_its_log(monkeypatch):
     from semagentic import system_settings as settings_mod
 
-    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
-    FakeProcess.instances = []
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings(audit_mode=True))
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
-    root.submit(_message("one"), "operator:input")
+    root = _saved_root(monkeypatch)
+    root.submit(_browser_message("old"), "operator:input")
     child = FakeProcess.instances[0]
     assert child.audit_log_path is not None
     child.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
     child.audit_log_path.write_text("audit\n", encoding="utf-8")
+    root.end("browser", "old")
 
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings(audit_mode=False))
-    root.end("telegram", "one")
+    root.submit(_browser_message("new"), "operator:input")
+    root.end("browser", "new")
     root.wait_for_ended()
 
     assert not child.execution_root.exists()
@@ -612,7 +806,7 @@ def test_a_stopping_child_has_its_teardown_requests_answered(tmp_path):
         "    def __init__(self, session): self.session = session\n"
         "    def add_workflow_sink(self, sink): pass\n"
         "    def start(self): pass\n"
-        "    def finish(self):\n"
+        "    def finish(self, forget=True):\n"
         "        self.session.gateway.end_session('s1', 1)\n"
         "        self.session.proxy.release_network('s1')\n"
         "server.Dispatcher = Dispatcher\n"
@@ -735,9 +929,9 @@ def test_ending_a_conversation_does_not_wait_for_the_child_to_stop():
     release = threading.Event()
 
     class SlowProcess(FakeProcess):
-        def close(self):
+        def close(self, **kwargs):
             release.wait(timeout=5)
-            super().close()
+            super().close(**kwargs)
 
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=SlowProcess)
     root.submit(_message("one"), "operator:input")
@@ -758,7 +952,8 @@ def test_ending_a_conversation_does_not_wait_for_the_child_to_stop():
     release.set()
     root.wait_for_ended()
     assert child.closed is True
-    assert not child.execution_root.exists()
+    # Ended, not deleted: the folder is kept like a frozen one's.
+    assert child.execution_root.is_dir()
 
 
 def test_closing_the_registry_waits_for_the_teardowns_it_started():
@@ -771,9 +966,9 @@ def test_closing_the_registry_waits_for_the_teardowns_it_started():
     FakeProcess.instances = []
 
     class SlowProcess(FakeProcess):
-        def close(self):
+        def close(self, **kwargs):
             time.sleep(0.05)
-            super().close()
+            super().close(**kwargs)
 
     root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=SlowProcess)
     root.submit(_message("one"), "operator:input")

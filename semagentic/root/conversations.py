@@ -1,9 +1,36 @@
-"""Root registry of isolated child supervisors, one per channel conversation."""
+"""Root registry of isolated child supervisors, one per conversation.
+
+A conversation with no child supervisor behind it is *saved*, and is one of two
+kinds. A *frozen* one carries on when its user next writes: a conversation
+that waited too long for its user, or one running when the workflow or the
+server stopped. An *ended* one is a browser
+conversation its user ended, and takes no more messages. Both keep their whole
+folder under ``conv/``, because what a conversation is includes whatever its
+nodes wrote there, not only what was said.
+
+Freezing or ending stops the child and keeps the folder. *Thawing* starts a new
+child in that same folder, with the current authored workflow, and carries on
+from what the nodes remember. The folder holds:
+
+* ``mount/<node>/``, each node's workspace, including ``memory.json``, the
+  history its runtime reads back when its session starts.
+* ``conversation.json``, which conversation the folder holds and whether it
+  is frozen or ended.
+* ``transcript.jsonl``, the events the Conversations panel shows.
+
+Root writes the last two beside ``mount/`` rather than in it, so no sandbox can
+reach them. A chat id is stored in the file and never used in a path, because
+the platform chooses it. Saved conversations are kept up to the workflow's
+``max_saved_conversations``, and the least recently active past it are deleted.
+"""
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import secrets
+import tempfile
 import threading
 import time
 from collections import defaultdict, deque
@@ -11,15 +38,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from ..constants import WORKSPACE_DIR
+from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow
+from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS
 from ..relay.message import InboundMessage, OutboundMessage
 from ..runtime.errors import EigenError
-from ..supervisor.workspace import authored_graph_file, jobs_root
+from ..supervisor.workspace import authored_graph_file, conversations_root
 from ..system_settings import system_settings
 from .supervisor_process import SupervisorProcess
 
 # The unit a workflow's ``idle_timeout_minutes`` is counted in.
 SECONDS_PER_MINUTE = 60.0
+
+# Root's own files in a conversation's folder.
+CONVERSATION_FILE = "conversation.json"
+TRANSCRIPT_FILE = "transcript.jsonl"
+
+# The statuses of a conversation with no child supervisor behind it. These are
+# the ones ``max_saved_conversations`` counts.
+_SAVED = frozenset({"frozen", "ended"})
+
+# How long a thaw or a deletion waits for the folder's last child to stop. The
+# child's own stop is bounded, so this is only a guard against one that hangs.
+_STOP_WAIT_SECONDS = 30.0
 
 
 @dataclass
@@ -30,7 +72,7 @@ class _Pending:
 
 
 class ConversationSupervisors:
-    """Start, retain and route one isolated workflow supervisor per conversation."""
+    """Start, freeze, thaw and route one isolated workflow supervisor per conversation."""
 
     def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None):
         self.service = service
@@ -40,39 +82,46 @@ class ConversationSupervisors:
         self._children: dict[tuple[str, str], SupervisorProcess] = {}
         self._pending: dict[SupervisorProcess, _Pending] = {}
         self._queues: dict[tuple[str, str], deque[_Pending]] = defaultdict(deque)
-        # Every job, open and ended, in the order they began. A job is one
-        # conversation from its first message to its end, whichever channel it
-        # came in on. An ended job stays as the record of what it did, up to
-        # the install's ``workflow_run_history_limit``.
+        # Every conversation root knows of, in the order they began: running,
+        # waiting for their user, frozen, or ended. A frozen or ended one is
+        # kept up to the workflow's ``max_saved_conversations``.
         self._jobs: dict[str, dict] = {}
-        # The job each open conversation is running.
+        # The job of each conversation that has not ended, frozen ones included.
         self._job_of: dict[tuple[str, str], str] = {}
+        # The folder of every conversation root knows of, by job id.
+        self._folders: dict[str, Path] = {}
         self._revision = 0
         # Held for every read and write of the jobs, and while an update is
         # handed to ``on_job_event``, so a job's updates leave in the order
         # they were made. The client drops an update older than one it has.
         self._jobs_lock = threading.Lock()
-        # One per channel conversation that is waiting for its user. Taken
+        # One per conversation that is waiting for its user. Taken
         # together with ``_idle_lock`` by a new message and by the cutoff, so a
         # message that arrives as the cutoff fires either reaches the old child
-        # or starts a new one, never one being torn down.
+        # or thaws the conversation after it has frozen, never meets one half
+        # frozen. Re-entrant because the cutoff freezes under it, and freezing
+        # trims the saved conversations under it.
         self._idle_timers: dict[tuple[str, str], threading.Timer] = {}
-        self._idle_lock = threading.Lock()
+        self._idle_lock = threading.RLock()
         # How long each open conversation may wait for its user, from the
         # workflow snapshot its child runs, so the timeout and the graph it
         # applies to are read from the same document.
         self._idle_seconds: dict[tuple[str, str], float] = {}
-        # Teardowns still running. Ending a conversation answers its caller at
-        # once and stops the child behind it afterwards, so whoever needs that
-        # work actually finished -- shutdown, a test -- waits on these.
+        # Teardowns and deletions still running. Ending or freezing a
+        # conversation answers its caller at once and stops the child behind it
+        # afterwards, so whoever needs that work actually finished -- shutdown,
+        # a reset, a test -- waits on these.
         self._retiring: set[threading.Thread] = set()
+        # The thread stopping the last child in each folder, while it runs. A
+        # thaw waits for it, so two children never work in one folder.
+        self._stopping: dict[Path, threading.Thread] = {}
         self._retiring_lock = threading.Lock()
 
     def active_count(self) -> int:
-        """How many conversations are still open.
+        """How many conversations have a child supervisor running.
 
-        What stopping the workflow waits on: a conversation still here has a
-        child supervisor behind it that has not finished or been terminated.
+        What a reset of the workspace waits on. A saved conversation is not
+        counted: nothing of it is running.
         """
         return len(self._children)
 
@@ -84,19 +133,60 @@ class ConversationSupervisors:
     def revision(self) -> int:
         return self._revision
 
-    def clear_ended(self) -> None:
-        """Drop every ended job, and with it the record it was kept as."""
+    def restore(self) -> None:
+        """Take up the saved conversations a previous run of the server kept.
+
+        Called once, before any message arrives. A folder without a readable
+        ``conversation.json`` is not a saved conversation -- it is a run kept
+        for audit -- and is left alone.
+        """
+        root = conversations_root()
+        if not root.is_dir():
+            return
+        found = []
+        for folder in root.iterdir():
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            record = _read_record(folder)
+            if record is not None:
+                found.append((folder, record))
+        found.sort(key=lambda item: item[1]["started"])
         with self._jobs_lock:
-            for job_id in [job_id for job_id, job in self._jobs.items() if job["status"] == "ended"]:
+            for folder, record in found:
+                key = (record["channel"], record["conversation"])
+                job_id = _job_id(key, folder)
+                if key in self._job_of or job_id in self._jobs:
+                    continue
+                self._jobs[job_id] = {
+                    "job_id": job_id,
+                    "channel": record["channel"],
+                    "sender_label": record["sender_label"],
+                    "prompt": record["prompt"],
+                    "events": _read_transcript(folder),
+                    "status": record["status"],
+                    "started": record["started"],
+                    "ended": record["ended"],
+                    "last_active": record["last_active"],
+                    "seq": 0,
+                }
+                if record["status"] == "frozen":
+                    self._job_of[key] = job_id
+                self._folders[job_id] = folder
+        self._trim()
+
+    def drop_saved(self) -> None:
+        """Forget every saved conversation. Called once their folders have been deleted."""
+        with self._idle_lock, self._jobs_lock:
+            for job_id in [job_id for job_id, job in self._jobs.items() if job["status"] in _SAVED]:
+                for key in [key for key, held in self._job_of.items() if held == job_id]:
+                    del self._job_of[key]
+                self._folders.pop(job_id, None)
                 self._remove(job_id)
 
     def _open_job(self, key: tuple[str, str], child: SupervisorProcess) -> None:
         channel, conversation = key
-        # A browser names its job itself, and that name is also its
-        # conversation key. A channel conversation has no end of its own, so
-        # each run of one is a new job, named after the execution root it runs
-        # in -- the same name its audit log is filed under.
-        job_id = conversation if channel == "browser" else f"{channel}:{Path(child.execution_root).name}"
+        job_id = _job_id(key, Path(child.execution_root))
+        now = time.time()
         with self._jobs_lock:
             self._jobs[job_id] = {
                 "job_id": job_id,
@@ -105,11 +195,13 @@ class ConversationSupervisors:
                 "prompt": "",
                 "events": [],
                 "status": "running",
-                "started": time.time(),
+                "started": now,
                 "ended": None,
+                "last_active": now,
                 "seq": 0,
             }
             self._job_of[key] = job_id
+            self._folders[job_id] = Path(child.execution_root)
 
     def _job_event(self, message: InboundMessage, event: dict, *, status: Optional[str] = None) -> None:
         key = (message.channel, message.conversation)
@@ -128,8 +220,14 @@ class ConversationSupervisors:
                 job["status"] = "running" if self._queues[key] else "waiting_for_input"
             if status is not None:
                 job["status"] = status
+            job["last_active"] = time.time()
             job["events"].append(event)
             self._publish(job, event=event)
+            folder = self._folders.get(job["job_id"])
+            if folder is not None:
+                _append_transcript(folder, event)
+                if event.get("type") == "workflow_prompt":
+                    _write_record(folder, job, message.conversation)
 
     def _end_job(self, key: tuple[str, str]) -> None:
         with self._jobs_lock:
@@ -138,12 +236,11 @@ class ConversationSupervisors:
                 return
             job["status"] = "ended"
             job["ended"] = time.time()
+            job["last_active"] = job["ended"]
             self._publish(job)
-            ended = sorted((job for job in self._jobs.values() if job["status"] == "ended"),
-                           key=lambda job: job["ended"])
-            excess = len(ended) - system_settings().resolved_run_history_limit()
-            for job in ended[:max(0, excess)]:
-                self._remove(job["job_id"])
+            folder = self._folders.get(job["job_id"])
+            if folder is not None:
+                _write_record(folder, job, key[1])
 
     def _publish(self, job: dict, **fields) -> None:
         """Hand one job update to ``on_job_event``. Called with ``_jobs_lock`` held."""
@@ -154,11 +251,11 @@ class ConversationSupervisors:
             self.on_job_event({
                 "type": "job", "job_id": job["job_id"], "seq": job["seq"], "revision": job["revision"],
                 "channel": job["channel"], "sender_label": job["sender_label"], "status": job["status"],
-                "started": job["started"], "ended": job["ended"], **fields,
+                "started": job["started"], "ended": job["ended"], "last_active": job["last_active"], **fields,
             })
 
     def _remove(self, job_id: str) -> None:
-        """Forget one ended job. Called with ``_jobs_lock`` held."""
+        """Forget one job that is not running. Called with ``_jobs_lock`` held."""
         job = self._jobs.pop(job_id)
         self._revision += 1
         if self.on_job_event is not None:
@@ -176,17 +273,13 @@ class ConversationSupervisors:
             self.relay.send(OutboundMessage(message.channel, message.conversation, text,
                                             reply_to=message.reply_to))
 
-    def has_other_channels(self, channel: str) -> bool:
-        return any(key[0] != channel for key in self._children)
-
-    def end_channel(self, channel: str) -> None:
-        """End every conversation on a stopped channel, including active passes."""
+    def freeze_all(self) -> None:
+        """Freeze every running conversation, including active passes, for the workflow stopping."""
         for key in list(self._children):
-            if key[0] == channel:
-                self.end(*key)
+            self._freeze(key)
 
     def submit(self, message: InboundMessage, endpoint: str) -> None:
-        """Run one message in its conversation, starting the conversation if it is new.
+        """Run one message in its conversation, thawing or starting the conversation first.
 
         Raises ``EigenError`` for a browser job that has already ended. Its
         name is the conversation key, so running it again would put a second
@@ -199,7 +292,13 @@ class ConversationSupervisors:
             if child is None or not child.is_running():
                 if message.channel == "browser" and key not in self._job_of and message.conversation in self._jobs:
                     raise EigenError("this chat has ended; begin a new one")
-                child = self._start(message)
+                folder = self._existing_folder(key, child)
+                if folder is not None:
+                    # Under the lock, so the conversation cannot be trimmed
+                    # between finding its folder and starting in it. A child
+                    # stopping elsewhere never needs this lock to finish.
+                    self._wait_for_stop(folder)
+                child = self._start(message, folder)
                 self._children[key] = child
                 if key not in self._job_of:
                     self._open_job(key, child)
@@ -212,6 +311,13 @@ class ConversationSupervisors:
                 self._notice(message, "Your message is queued.")
             return
         self._run(child, pending)
+
+    def _existing_folder(self, key: tuple[str, str], child: Optional[SupervisorProcess]) -> Optional[Path]:
+        """The folder a conversation already has: a frozen one's, or that of a child that died."""
+        if child is not None:
+            return Path(child.execution_root)
+        with self._jobs_lock:
+            return self._folders.get(self._job_of.get(key, ""))
 
     def _run(self, child: SupervisorProcess, pending: _Pending) -> None:
         self._pending[child] = pending
@@ -232,48 +338,94 @@ class ConversationSupervisors:
             self._notice(message, "Working on your request.")
 
     def close(self) -> None:
-        for key in list(self._children):
-            self.end(*key)
+        """Freeze every conversation, for the server stopping, and wait for their children to stop.
+
+        Frozen rather than ended, so each carries on when its user next writes
+        after the server starts again.
+        """
+        self.freeze_all()
         self._pending.clear()
         self._queues.clear()
         self.wait_for_ended()
 
     def end(self, channel: str, conversation: str) -> None:
-        """Take one conversation out of service, and tear it down behind it.
+        """End one conversation: it is kept, like a frozen one, but takes no more messages.
 
         The registry entry goes synchronously, so the moment this returns
-        nothing can route to the conversation and a new message starts a fresh
-        child. Its job stays, marked ended, as the record of what it did.
-        Stopping the old one means waiting for its container to stop,
-        which is far too long to hold a browser's "End this chat" on, so that
-        and the execution root's removal happen on a thread of their own.
+        nothing can route to the conversation. Stopping its child means
+        waiting for its container to stop, which is far too long to hold a
+        browser's "End this chat" on, so that happens on a thread of its own.
+        A frozen conversation has no child, and is only marked ended.
         """
         key = (channel, conversation)
-        self._disarm_idle(key)
-        self._idle_seconds.pop(key, None)
-        child = self._children.pop(key, None)
-        if child is None:
-            return
-        self._pending.pop(child, None)
-        self._queues.pop(key, None)
-        self._end_job(key)
-        # Read here rather than on the teardown thread: whether to keep the run
-        # is a decision about the moment the conversation ended, not about
-        # whenever the thread gets to it.
-        retain = system_settings().resolved_audit_mode()
-        self._retire(child, remove_root=not retain, remove_log=not retain)
+        with self._idle_lock:
+            self._disarm_idle(key)
+            self._idle_seconds.pop(key, None)
+            child = self._retire(key)
+            if child is not None:
+                self._pending.pop(child, None)
+                self._queues.pop(key, None)
+            elif key not in self._job_of:
+                return
+            self._end_job(key)
+            self._trim()
+
+    def _freeze(self, key: tuple[str, str]) -> None:
+        """Stop a channel conversation's child, and keep its folder for the user's next message.
+
+        Like :meth:`end`, the registry entry goes synchronously and the child
+        stops on a thread of its own. The child is told to keep what its nodes
+        remember, which a stop otherwise discards.
+        """
+        with self._idle_lock:
+            self._disarm_idle(key)
+            self._idle_seconds.pop(key, None)
+            child = self._retire(key)
+            if child is None:
+                return
+            self._pending.pop(child, None)
+            self._queues.pop(key, None)
+            with self._jobs_lock:
+                job = self._jobs.get(self._job_of.get(key, ""))
+                if job is not None:
+                    job["status"] = "frozen"
+                    self._publish(job)
+                    folder = self._folders.get(job["job_id"])
+                    if folder is not None:
+                        _write_record(folder, job, key[1])
+            self._trim()
+
+    def _trim(self) -> None:
+        """Delete the saved conversations past the workflow's ``max_saved_conversations``.
+
+        Saved means frozen or ended. The ones least recently active go first.
+        A frozen one loses its folder, so its user's next message starts a new
+        conversation.
+        """
+        limit = _saved_limit()
+        with self._idle_lock, self._jobs_lock:
+            saved = sorted((job for job in self._jobs.values() if job["status"] in _SAVED),
+                           key=lambda job: job["last_active"], reverse=True)
+            for job in saved[limit:]:
+                job_id = job["job_id"]
+                for key in [key for key, held in self._job_of.items() if held == job_id]:
+                    del self._job_of[key]
+                folder = self._folders.pop(job_id, None)
+                self._remove(job_id)
+                if folder is not None:
+                    self._discard(folder)
 
     def _arm_idle(self, key: tuple[str, str]) -> None:
-        """Start the cutoff for a channel conversation now waiting for its user.
+        """Start the cutoff for a conversation now waiting for its user.
 
         Only when nothing is running or queued, which is why the callers are
-        the places a pass ends. A browser conversation is left alone: the
-        browser ends its own with "End this chat".
+        the places a pass ends. Browser and channel conversations alike: the
+        cutoff freezes, which loses nothing.
         """
         seconds = self._idle_seconds.get(key)
-        # None once the conversation has ended, which a pass finishing as
-        # it is stopped can see: there is nothing left to wait for.
-        if key[0] == "browser" or seconds is None:
+        # None once the conversation has ended or frozen, which a pass
+        # finishing as it is stopped can see: there is nothing left to wait for.
+        if seconds is None:
             return
         timer = threading.Timer(seconds, self._expire)
         timer.args = (key, timer)
@@ -298,37 +450,72 @@ class ConversationSupervisors:
             if child is None or child in self._pending or self._queues.get(key):
                 self._idle_timers.pop(key, None)
                 return
-            self.end(*key)
+            self._freeze(key)
 
-    def _retire(self, child: SupervisorProcess, *, remove_root: bool, remove_log: bool) -> None:
+    def _retire(self, key: tuple[str, str]) -> Optional[SupervisorProcess]:
+        """Take a conversation's child out of service and start stopping it. Returns the child.
+
+        The child is told to keep what its nodes remember, which a stop
+        otherwise discards: the folder outlives it whether the conversation is
+        frozen or ended, and only :meth:`_trim` deletes it.
+
+        Both under ``_retiring_lock``, as one step. A caller that finds the
+        child gone from ``_children`` -- a reset reading :meth:`active_count`
+        -- then also finds its teardown among the threads
+        :meth:`wait_for_ended` waits for.
+        """
+        with self._retiring_lock:
+            child = self._children.pop(key, None)
+            if child is not None:
+                self._spawn(_stop_child, (child,), stops=Path(child.execution_root))
+        return child
+
+    def _discard(self, folder: Path) -> None:
+        """Delete a saved conversation's folder, once its last child has stopped.
+
+        With audit mode on the folder is kept for review, and only its record
+        goes, so it is never taken up again as a frozen conversation.
+        """
+        retain = system_settings().resolved_audit_mode()
+        with self._retiring_lock:
+            self._spawn(_discard_folder, (folder, self._stopping.get(folder), retain))
+
+    def _spawn(self, target, args: tuple, *, stops: Optional[Path] = None) -> None:
+        """Run ``target`` on a thread that :meth:`wait_for_ended` waits for.
+
+        Called with ``_retiring_lock`` held, and the thread is started under
+        it, so ``wait_for_ended`` never finds a thread in the set that it
+        cannot join yet.
+        """
         thread = threading.Thread(
-            target=self._teardown,
-            args=(child, remove_root, remove_log),
+            target=self._tracked,
+            args=(target, args, stops),
             name="conversation-teardown",
             daemon=True,
         )
-        # Started under the lock, so ``wait_for_ended`` never finds a thread in
-        # the set that it cannot join yet.
-        with self._retiring_lock:
-            self._retiring.add(thread)
-            thread.start()
+        self._retiring.add(thread)
+        if stops is not None:
+            self._stopping[stops] = thread
+        thread.start()
 
-    def _teardown(self, child: SupervisorProcess, remove_root: bool, remove_log: bool) -> None:
+    def _tracked(self, target, args, stops: Optional[Path]) -> None:
         try:
-            child.close()
-            if remove_root:
-                shutil.rmtree(child.execution_root, ignore_errors=True)
-            if remove_log and child.audit_log_path is not None:
-                try:
-                    child.audit_log_path.unlink()
-                except FileNotFoundError:
-                    pass
+            target(*args)
         finally:
             with self._retiring_lock:
-                self._retiring.discard(threading.current_thread())
+                current = threading.current_thread()
+                self._retiring.discard(current)
+                if stops is not None and self._stopping.get(stops) is current:
+                    del self._stopping[stops]
+
+    def _wait_for_stop(self, folder: Path) -> None:
+        with self._retiring_lock:
+            thread = self._stopping.get(folder)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=_STOP_WAIT_SECONDS)
 
     def wait_for_ended(self, timeout: float = 30.0) -> None:
-        """Wait for the conversations already ended to finish tearing down.
+        """Wait for the teardowns and deletions already started to finish.
 
         The bound is on the whole set, not on each one: a wedged child must not
         let a queue of them hold shutdown open for a multiple of it.
@@ -339,16 +526,25 @@ class ConversationSupervisors:
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _start(self, message: InboundMessage) -> SupervisorProcess:
-        root = self._new_execution_root()
+    def _start(self, message: InboundMessage, folder: Optional[Path] = None) -> SupervisorProcess:
+        """Start a child for ``message``'s conversation, in ``folder`` if it already has one.
+
+        The authored workflow is copied in either way, so a thawed conversation
+        runs what is authored now. Its nodes keep what they remember by name,
+        and a node no longer in the workflow loses its folder.
+        """
+        root = folder if folder is not None else self._new_execution_root()
         try:
             shutil.copy2(authored_graph_file(), root / "workflow.yaml")
         except OSError as e:
             raise EigenError(f"could not snapshot authored workflow: {e}")
-        minutes = load_workflow(root / "workflow.yaml").settings.idle_timeout_minutes
+        graph = load_workflow(root / "workflow.yaml")
+        if folder is not None:
+            _drop_departed_nodes(root, graph)
+        minutes = graph.settings.idle_timeout_minutes
         self._idle_seconds[(message.channel, message.conversation)] = minutes * SECONDS_PER_MINUTE
         settings = system_settings()
-        audit_log_path = str(settings.resolved_log_dir() / f"{root.name}_log.jsonl") if settings.resolved_audit_mode() else None
+        audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
         child = self.process_factory(
             str(root),
             audit_log_path=audit_log_path,
@@ -361,7 +557,7 @@ class ConversationSupervisors:
 
     @staticmethod
     def _new_execution_root():
-        root = jobs_root()
+        root = conversations_root()
         for _ in range(8):
             candidate = root / secrets.token_hex(6)
             try:
@@ -403,3 +599,149 @@ class ConversationSupervisors:
         if text:
             pending.replied = True
             self.relay.send(OutboundMessage(message.channel, message.conversation, text, reply_to=message.reply_to))
+
+
+def _job_id(key: tuple[str, str], folder: Path) -> str:
+    """A conversation's job id.
+
+    A browser names its job itself, and that name is also its conversation key.
+    A channel conversation is named after its folder, which is also the name
+    its audit log is filed under.
+    """
+    channel, conversation = key
+    return conversation if channel == "browser" else f"{channel}:{Path(folder).name}"
+
+
+def _stop_child(child: SupervisorProcess) -> None:
+    child.close(forget_memory=False)
+
+
+def _saved_limit() -> int:
+    """The authored workflow's ``max_saved_conversations``, or the default if it cannot be read."""
+    try:
+        return load_workflow(authored_graph_file()).settings.max_saved_conversations
+    except EigenError:
+        return DEFAULT_MAX_SAVED_CONVERSATIONS
+
+
+def _audit_log_path(root: Path) -> Path:
+    """Where a conversation's audit log goes: named after its folder, in the log directory."""
+    return system_settings().resolved_log_dir() / f"{Path(root).name}_log.jsonl"
+
+
+def _drop_departed_nodes(root: Path, graph: GraphSpec) -> None:
+    """Delete the folders of nodes the workflow no longer has, and what they remembered."""
+    mounts = Path(root) / WORKSPACE_DIR
+    if not mounts.is_dir():
+        return
+    for entry in mounts.iterdir():
+        if entry.name not in graph.nodes and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def _discard_folder(folder: Path, stopping: Optional[threading.Thread], retain: bool) -> None:
+    if stopping is not None:
+        stopping.join(timeout=_STOP_WAIT_SECONDS)
+    if retain:
+        (folder / CONVERSATION_FILE).unlink(missing_ok=True)
+        return
+    shutil.rmtree(folder, ignore_errors=True)
+    _audit_log_path(folder).unlink(missing_ok=True)
+
+
+def _write_record(folder: Path, job: dict, conversation: str) -> None:
+    """Write which conversation ``folder`` holds, for a server started later to take it up.
+
+    Replaced whole, so a reader never sees half a record. A record that cannot
+    be written costs only what a restart restores: the conversation still
+    freezes and thaws while this server runs.
+    """
+    record = {
+        "channel": job["channel"],
+        "conversation": conversation,
+        "status": "ended" if job["status"] == "ended" else "frozen",
+        "sender_label": job["sender_label"],
+        "prompt": job["prompt"],
+        "started": job["started"],
+        "ended": job["ended"],
+        "last_active": job["last_active"],
+    }
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=f".{CONVERSATION_FILE}.", dir=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(record, stream)
+        os.replace(temporary, folder / CONVERSATION_FILE)
+    except OSError:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def _read_record(folder: Path) -> Optional[dict]:
+    """The record :func:`_write_record` wrote, or ``None`` if it is missing or not one."""
+    try:
+        data = json.loads((folder / CONVERSATION_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    channel = data.get("channel")
+    conversation = data.get("conversation")
+    if not isinstance(channel, str) or not channel:
+        return None
+    if not isinstance(conversation, str) or not conversation:
+        return None
+    started = _seconds(data.get("started"))
+    if started is None:
+        return None
+    ended = _seconds(data.get("ended"))
+    status = "ended" if data.get("status") == "ended" else "frozen"
+    if status == "ended" and ended is None:
+        ended = started
+    last_active = _seconds(data.get("last_active"))
+    return {
+        "channel": channel,
+        "conversation": conversation,
+        "status": status,
+        "sender_label": str(data.get("sender_label") or ""),
+        "prompt": str(data.get("prompt") or ""),
+        "started": started,
+        "ended": ended if status == "ended" else None,
+        "last_active": last_active if last_active is not None else started,
+    }
+
+
+def _seconds(raw) -> Optional[float]:
+    """``raw`` as a time in seconds, or ``None`` if it is not a number."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    return float(raw)
+
+
+def _append_transcript(folder: Path, event: dict) -> None:
+    """Add one event to the conversation's transcript. A failed write loses only what the panel shows."""
+    try:
+        with open(folder / TRANSCRIPT_FILE, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event) + "\n")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _read_transcript(folder: Path) -> list[dict]:
+    """The events :func:`_append_transcript` wrote. A line that does not read back is skipped."""
+    events = []
+    try:
+        with open(folder / TRANSCRIPT_FILE, encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+    except OSError:
+        return []
+    return events

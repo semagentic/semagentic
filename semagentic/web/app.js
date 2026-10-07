@@ -442,15 +442,13 @@ class Connection {
 
 const el = (id) => document.getElementById(id);
 
-/** One entry in the job queue: one conversation, open or ended.
+/** One entry in Conversations: one conversation, running, frozen or ended.
  *
- * Root keeps the queue, whichever channel a job came in on, and this page is a
+ * Root keeps the list, whichever channel a job came in on, and this page is a
  * mirror of it: `updateJob` applies each change root sends, and `restoreJobs`
- * catches up from a whole snapshot. An ended job stays in the queue as the
- * record of what it did, up to the history limit or until the user clears it.
- * Root holds ended jobs only in memory, so this page also keeps them in its
- * own cache (`persistJobHistory`), which is what brings them back after root
- * restarts.
+ * catches up from a whole snapshot. Root keeps every frozen and ended job on
+ * disk, up to the workflow's saved-conversations limit, so this page keeps no
+ * copy of its own.
  *
  * Its `jobId` is root's name for it. A browser job names itself, and that name
  * is also its conversation key. `channel` is null for a browser job and names
@@ -487,8 +485,14 @@ function beginJobRun(job, prompt) {
   return job.run;
 }
 
-function isEndedJob(job) {
-  return Boolean(job.run && job.run.status === "ended");
+/** Whether a job has no child supervisor behind it: frozen, or ended. */
+function isSavedJob(job) {
+  return Boolean(job.run && (job.run.status === "ended" || job.run.status === "frozen"));
+}
+
+/** When a job last did anything, in seconds, for ordering the saved ones. */
+function lastActive(job) {
+  return job.lastActive || job.ended || job.started || 0;
 }
 
 /** Say whether the active workflow has work in hand.
@@ -501,69 +505,21 @@ function isEndedJob(job) {
 function showWorkflowState() {
   if (!session.workflowActive) return;
   const running = session.jobs.some((job) => job.run && job.run.status === "running");
-  setState(running ? "working" : "idle", running ? "workflow running" : "workflow active");
+  setState(running ? "working" : "idle", running ? "working" : "live");
 }
 
-/* -- the job history cache ----------------------------------------------- */
+/* -- the job list ------------------------------------------------------ */
 
-const JOB_HISTORY_KEY = "semagentic.workflowJobs";
-const DEFAULT_JOB_HISTORY_LIMIT = 20;
+// A key this page does not write. Whatever a browser holds under it is a copy
+// of conversations root keeps itself, so it is removed on connect.
+const STALE_JOB_HISTORY_KEY = "semagentic.workflowJobs";
 
-/** The ended jobs this browser kept, newest first.
- *
- * An entry that is not an ended job is dropped rather than trusted: the key is
- * this page's, but what is under it is whatever was last written there.
- */
-function loadJobHistory() {
+function dropStaleJobHistory() {
   try {
-    const raw = window.localStorage.getItem(JOB_HISTORY_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter((job) => job && typeof job.jobId === "string" && isEndedJob(job) &&
-          Array.isArray(job.run.events))
-      : [];
+    window.localStorage.removeItem(STALE_JOB_HISTORY_KEY);
   } catch (e) {
-    return [];
+    // Storage the page cannot reach holds nothing it would show.
   }
-}
-
-/** Trim the ended jobs to the history limit, and keep what is left in the cache.
- *
- * The limit is applied to the queue on this page as well as to the cache.
- * After root restarts, the cache holds jobs root no longer has, and root
- * collects new ones, so without the trim the page would show both sets.
- *
- * `seq` and `revision` are not kept: they number root's updates since it
- * started, and a restarted root numbers them again from zero.
- */
-function persistJobHistory() {
-  const ended = session.jobs.filter(isEndedJob)
-    .sort((a, b) => (b.ended || 0) - (a.ended || 0));
-  const dropped = new Set(ended.slice(session.jobHistoryLimit));
-  if (dropped.size) session.jobs = session.jobs.filter((job) => !dropped.has(job));
-  const kept = ended.slice(0, session.jobHistoryLimit).map((job) => ({
-    jobId: job.jobId, channel: job.channel, senderLabel: job.senderLabel,
-    started: job.started, ended: job.ended, run: job.run,
-  }));
-  // A job carries its whole event stream, so the cache can outgrow the
-  // browser's storage quota long before it reaches the count limit. Drop the
-  // oldest and try again, so the newest job is the one that survives.
-  for (let keep = kept.length; keep >= 0; keep--) {
-    try {
-      window.localStorage.setItem(JOB_HISTORY_KEY, JSON.stringify(kept.slice(0, keep)));
-      return;
-    } catch (e) {
-      // No room for that many. Round again with one fewer.
-    }
-  }
-  // Not even an empty list could be written, so storage is gone. A page that
-  // cannot keep its own history is still useful enough to run.
-}
-
-function configureJobHistoryLimit(raw) {
-  const limit = Number(raw);
-  session.jobHistoryLimit = Number.isInteger(limit) && limit > 0 ? limit : DEFAULT_JOB_HISTORY_LIMIT;
-  persistJobHistory();
 }
 
 /** Apply one change root sent to a job: an event, a new status, or its removal. */
@@ -575,9 +531,12 @@ function updateJob(frame) {
   if (frame.removed) {
     refreshRecentModels(session.conn);
     session.jobs = session.jobs.filter((job) => job.jobId !== frame.job_id);
-    persistJobHistory();
-    if (watching) view.panel = "jobs";
-    render();
+    if (watching) {
+      view.panel = "jobs";
+      render();
+    } else if (view.panel === "jobs") {
+      renderDetail();
+    }
     return;
   }
   let job = jobById(frame.job_id);
@@ -597,8 +556,8 @@ function updateJob(frame) {
   job.senderLabel = frame.sender_label || job.senderLabel;
   job.started = frame.started;
   job.ended = frame.ended;
+  job.lastActive = frame.last_active;
   job.run.status = frame.status;
-  if (statusChanged && frame.status === "ended") persistJobHistory();
   if (statusChanged) showWorkflowState();
   const ev = frame.event;
   if (ev) {
@@ -608,21 +567,25 @@ function updateJob(frame) {
     job.run.events.push({ type: "event", event: ev });
     if (ev.type === "pass_complete") refreshRecentModels(session.conn);
   }
-  if (watching && ev && session.workflowView) {
-    session.workflowView.handle(ev);
-    if (statusChanged) paintState();
-  } else if (view.panel === "jobs" || statusChanged) {
-    render();
+  // Only what this frame changed is drawn again, and only where it is on
+  // screen. A frame arrives for every event of every conversation, and drawing
+  // the page again for each would replace the element under the pointer and
+  // swallow a click that is half done.
+  if (watching) {
+    if (ev && session.workflowView) session.workflowView.handle(ev);
+    // Ending turns the chat read-only: the prompt box and End this chat go.
+    if (statusChanged && frame.status === "ended") renderDetail();
+    else if (statusChanged) paintJobState(job);
+  } else if (view.panel === "jobs") {
+    refreshJobRow(job);
   }
 }
 
-/** Take up root's whole queue, as `list_jobs` or `clear_jobs` answers it.
+/** Take up root's whole list, as `list_jobs` answers it.
  *
  * A job this page has newer news of than the snapshot keeps what it has. A
- * job the snapshot does not list is kept if it has ended, which is how the
- * cache's jobs outlive a root that restarted without them; if this page began
- * it and has not sent it a prompt yet; or if this page heard of it after the
- * snapshot was taken.
+ * job the snapshot does not list is kept only if this page began it and has
+ * not sent it a prompt yet, or heard of it after the snapshot was taken.
  */
 function restoreJobs(snapshot) {
   const present = new Set();
@@ -636,28 +599,13 @@ function restoreJobs(snapshot) {
     run.status = entry.status;
     run.events = entry.events.map((event) => ({ type: "event", event }));
     return { jobId: entry.job_id, channel: jobChannel(entry.channel), senderLabel: entry.sender_label,
-      seq: entry.seq, revision: entry.revision, started: entry.started, ended: entry.ended, run };
+      seq: entry.seq, revision: entry.revision, started: entry.started, ended: entry.ended,
+      lastActive: entry.last_active, run };
   }).filter(Boolean);
   const kept = session.jobs.filter((job) => !present.has(job.jobId) &&
-    (!job.run || isEndedJob(job) || job.revision > (snapshot.revision || 0)));
+    (!job.run || job.revision > (snapshot.revision || 0)));
   session.jobs = [...jobs, ...kept];
   session.workflowActive = snapshot.active === true;
-  persistJobHistory();
-}
-
-/** Drop every ended job: root's, this page's, and the cache's. */
-async function clearJobHistory() {
-  if (!session.conn) return;
-  try {
-    const snapshot = await session.conn.request("clear_jobs", {});
-    // Dropped here as well as at root. Root sends a removal only for the
-    // ended jobs it held, and the cache can hold ones it never had.
-    session.jobs = session.jobs.filter((job) => !isEndedJob(job));
-    restoreJobs(snapshot);
-  } catch (e) {
-    setState("error", "could not clear history: " + (e.message || e));
-  }
-  render();
 }
 
 const session = {
@@ -670,16 +618,15 @@ const session = {
   // session outlives the page, so the ordinary case on a reload is that there
   // is already a transcript to catch up on.
   replay: null,
-  // The job queue, as root last said it stands: every job, open and ended.
+  // The conversations, as root last said they stand: running, frozen and ended.
   jobs: [],
   jobVersions: new Map(),
-  jobHistoryLimit: DEFAULT_JOB_HISTORY_LIMIT,
   // Where the supervisor keeps its files, as `attach` reported it. The same
   // answer for every session, so it is asked for once and not per session.
   home: "",
   // What the supervisor said this install runs with. Held here rather than
-  // read by the panel that shows it, because the autosave timer and the history
-  // limit are set from it as soon as this page attaches, before any panel exists.
+  // read by the panel that shows it, because the autosave timer is set from it
+  // as soon as this page attaches, before any panel exists.
   systemSettings: {},
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
@@ -731,7 +678,6 @@ async function saveSystemSettings(changed) {
 function applySystemSettings(settings) {
   session.systemSettings = settings || {};
   configureAutoSave(session.systemSettings.auto_save_interval_seconds);
-  configureJobHistoryLimit(session.systemSettings.workflow_run_history_limit);
 }
 
 /** The status the supervisor last reported. Read by the Settings panel. */
@@ -874,8 +820,8 @@ async function enterApp() {
 
   const conn = new Connection(socketUrl());
   session.conn = conn;
-  // The cache first, so the snapshot `list_jobs` answers is merged into it.
-  session.jobs = loadJobHistory();
+  dropStaleJobHistory();
+  session.jobs = [];
   session.jobVersions.clear();
   session.workflowActive = false;
   conn.onJob = updateJob;
@@ -1850,8 +1796,9 @@ async function resetWorkspace() {
   const sure = await confirmByTyping({
     title: "Reset workspace",
     body: "Everything under <span class=\"danger-path\">" + esc(home) + "</span> is deleted: " +
-          "what each task wrote in its workspace, the logs and channel state. workflow.yaml, " +
-          "sources/ and system/ are kept. There is no going back.",
+          "what each task wrote in its workspace, the conversations, the logs and channel state. " +
+          "workflow.yaml, sources/ and system/ are kept. The egress proxy restarts with a fresh " +
+          "configuration and empty logs. There is no going back.",
     word: "yes",
     action: "Reset workspace",
   });
@@ -2593,50 +2540,109 @@ function workflowPromptInputs() {
   return prompt ? { [open[0].endpoint]: prompt } : {};
 }
 
-/** The job queue: every job root knows of, and Begin chat.
+/** Conversations: every conversation root knows of, and Begin chat.
  *
  * This is what Run workflow opens instead of a chat directly — the workflow is
- * now armed for input, and a chat is one job of possibly several in that
- * queue, same as a real channel conversation would be. Open jobs come first.
- * Ended ones follow, most recently ended first, and open read-only.
+ * now armed for input, and a chat is one conversation of possibly several,
+ * same as a real channel conversation would be. Running ones come first.
+ * Frozen and ended ones follow, most recently active first. A frozen one is
+ * shown as "suspended" and carries on when its user next writes; an ended one
+ * opens read-only.
  */
 const JOB_STATUS = {
   running: { text: "working", tone: "running" },
   waiting_for_input: { text: "waiting", tone: "success" },
+  frozen: { text: "suspended", tone: "ended" },
   ended: { text: "ended", tone: "ended" },
 };
+const NEW_JOB_STATUS = { text: "new", tone: "success" };
+
+/** What a job's status is called and how its dot looks: one answer for the list and the chat. */
+function jobStatus(job) {
+  const run = job ? job.run : null;
+  return run ? JOB_STATUS[run.status] || JOB_STATUS.running : NEW_JOB_STATUS;
+}
+
+function jobStatusHtml(status, suffix, id) {
+  return '<span class="job-status job-status-' + status.tone + '"' + (id ? ' id="' + id + '"' : "") +
+    '><span class="job-status-dot"></span>' + esc(status.text + (suffix || "")) + "</span>";
+}
+
+/** Point a status already on screen at `status`, changing the element rather than replacing it.
+ *
+ * Replacing it would swallow a click whose press began on it: a click is only
+ * delivered when the press and the release land on the same element.
+ */
+function paintStatus(shown, status, suffix) {
+  shown.className = "job-status job-status-" + status.tone;
+  shown.lastChild.nodeValue = status.text + (suffix || "");
+}
+
+/** Repaint the status in the chat of the job on screen, if `job` is that job. */
+function paintJobState(job) {
+  const shown = el("jobState");
+  if (!shown || !job || view.panel !== "run" || view.jobId !== job.jobId) return;
+  paintStatus(shown, jobStatus(job), "");
+}
+
+/** What a job's row in Conversations is labelled with. */
+function jobLabel(job) {
+  const run = job.run;
+  return job.channel
+    ? (job.senderLabel || "chat") + (run && run.prompt ? " · " + run.prompt : "")
+    : run ? run.prompt || "(no prompt yet)" : "New chat";
+}
+
+/** When a saved job was last active, as its row says it; nothing for a running one. */
+function jobWhen(job) {
+  return isSavedJob(job) && lastActive(job) ? " · " + whenText(lastActive(job)) : "";
+}
+
+/** Bring one job's row in Conversations up to date.
+ *
+ * In place, label and status, when the row is already in the group it belongs
+ * to — running, or saved. A job new to the list, or one that moved between the
+ * groups, changes the order, and only then is the list drawn again; the rest of
+ * the page is left alone either way.
+ */
+function refreshJobRow(job) {
+  const row = [...document.querySelectorAll(".job-row")].find((shown) => shown.dataset.jobId === job.jobId);
+  if (!row || row.dataset.saved !== String(isSavedJob(job))) {
+    renderDetail();
+    return;
+  }
+  row.querySelector(".label").textContent = jobLabel(job);
+  paintStatus(row.querySelector(".job-status"), jobStatus(job), jobWhen(job));
+}
+
+/** A saved job's time: the time of day if it was today, the date and time if not. */
+function whenText(seconds) {
+  const date = new Date(seconds * 1000);
+  return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString() : date.toLocaleString();
+}
 
 function renderJobQueue(panel) {
-  const open = session.jobs.filter((job) => !isEndedJob(job));
-  const ended = session.jobs.filter(isEndedJob).sort((a, b) => (b.ended || 0) - (a.ended || 0));
-  const rows = [...open, ...ended].map((job) => {
-    const run = job.run;
-    const status = run ? JOB_STATUS[run.status] || JOB_STATUS.running : { text: "new", tone: "success" };
-    const when = isEndedJob(job) && job.ended ? " · " + new Date(job.ended * 1000).toLocaleTimeString() : "";
-    return (
-      '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '">' +
-      icon(job.channel === "telegram" ? "telegram" : "message-chatbot") +
-      '<span class="label">' + esc(job.channel ? ("Telegram · " + (job.senderLabel || "chat") +
-        (run.prompt ? " · " + run.prompt : "")) : (run ? (run.prompt || "(no prompt yet)") : "New chat")) + "</span>" +
-      '<span class="job-status job-status-' + status.tone + '"><span class="job-status-dot"></span>' +
-      esc(status.text + when) + "</span>" +
-      "</div>"
-    );
-  });
+  const live = session.jobs.filter((job) => !isSavedJob(job));
+  const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
+  const rows = [...live, ...saved].map((job) => (
+    '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
+    icon(job.channel === "telegram" ? "telegram" : "message-chatbot") +
+    '<span class="label">' + esc(jobLabel(job)) + "</span>" +
+    jobStatusHtml(jobStatus(job), jobWhen(job)) +
+    "</div>"
+  ));
   const empty = rows.length
     ? ""
     : '<div class="empty" style="padding:6px 14px">' +
-      (!session.workflowActive ? "No jobs yet. Run the workflow to take its first message." :
+      (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
         workflow.input === "telegram" ? "No Telegram chats yet." :
           "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
-    '<div class="dt-hdr"><span class="dt-title">Job queue</span>' +
+    '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
     '<span class="dt-hdr-end">' +
-    '<button class="btn" id="clearJobHistory" title="Remove every ended job, here and in this browser\'s cache"' +
-    (ended.length ? "" : " disabled") + '>Clear history</button>' +
     (workflow.input === "Prompt" && session.workflowActive ?
-      '<button class="btn" id="beginChat" title="Start a conversation as a new workflow job">' +
+      '<button class="btn" id="beginChat" title="Start a new conversation">' +
       icon("plus") + " Begin chat</button>" : "") + '</span></div>' +
     '<div class="dt-body"><div class="sb-list">' + rows.join("") + empty + "</div></div>";
 
@@ -2647,7 +2653,6 @@ function renderJobQueue(panel) {
       render();
     };
   }
-  el("clearJobHistory").onclick = clearJobHistory;
   const beginBtn = el("beginChat");
   if (beginBtn) beginBtn.onclick = () => {
     const job = newJob();
@@ -2666,7 +2671,6 @@ function renderWorkflowRun(panel, jobId) {
   const job = jobById(jobId);
   const run = job ? job.run : null;
   const ended = Boolean(run && run.status === "ended");
-  const stateText = run ? "running" : "ready";
   const showPromptBox = !ended && !job?.channel && workflow.input === "Prompt";
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
@@ -2694,17 +2698,16 @@ function renderWorkflowRun(panel, jobId) {
     : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
   const header =
-    '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to the job queue">' +
+    '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to conversations">' +
     icon("arrow-left") + '</button>' + jobHeading +
     '<span class="dt-hdr-end">' + cleanBtn +
     (run ? '<button class="icon-btn" id="copyRun" type="button" ' +
       'title="Copy text to clipboard">' + icon("clipboard-text") + "</button>" : "") + "</span></div>";
-  const footer = ended
-    ? ""
-    : '<div class="chat-foot"><span class="chat-state"><span class="dot" id="chatDot"></span><span id="chatState">' +
-      stateText + "</span></span>" +
-      (job?.channel ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>') +
-      '</div>';
+  // The same status, in the same words, as this job's row in Conversations.
+  const footer =
+    '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
+    (ended || job?.channel ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>') +
+    '</div>';
 
   panel.innerHTML =
     header +
@@ -2777,7 +2780,7 @@ function renderWorkflowRun(panel, jobId) {
       try {
         await session.conn.request("end_workflow", { job_id: jobId });
       } catch (e) {
-        setState("error", "could not close workflow: " + (e.message || e));
+        say("could not end this chat: " + (e.message || e), "system bad");
         return;
       }
     }
@@ -2787,16 +2790,14 @@ function renderWorkflowRun(panel, jobId) {
     const job = jobById(jobId);
     if (job && !job.seq) session.jobs = session.jobs.filter((existing) => existing !== job);
     view.panel = "jobs";
-    setState("idle", "workflow stopped");
     render();
   };
-  paintState();
 }
 
 /** Arm the workflow for input, from Run workflow.
  *
  * What "input" means depends on `workflow.input`: for a channel it is the
- * channel root configures on the relay behind this; for Prompt it is just the job queue opening
+ * channel root configures on the relay behind this; for Prompt it is just Conversations opening
  * for **Begin chat** to use. Either way nothing may reach the graph before
  * this, which is what keeps a workflow still being authored from taking a
  * message meant for whatever was saved last.
@@ -2832,8 +2833,8 @@ async function startWorkflow() {
 
 /** Disarm the workflow, from Stop workflow.
  *
- * Refused server-side while a job is still open — the button is greyed out
- * for the same reason, but the request is what root actually enforces it on.
+ * Root suspends every running conversation, so each carries on when its user
+ * next writes after the workflow runs again.
  */
 async function stopWorkflow() {
   if (!session.conn) return;
@@ -2853,13 +2854,15 @@ async function stopWorkflow() {
 
 async function runWorkflow(jobId) {
   const job = jobById(jobId);
-  if (!job || (job.run && job.run.status !== "waiting_for_input") || !session.conn) return;
+  // A suspended job takes a prompt like a waiting one: root carries it on.
+  const takesPrompt = !job || !job.run || ["waiting_for_input", "frozen"].includes(job.run.status);
+  if (!job || !takesPrompt || !session.conn) return;
   const typedPrompt = String((el("chatInput") || {}).value || "");
   const isPromptInput = workflow.input === "Prompt";
   const runInputs = isPromptInput ? workflowPromptInputs() : {};
 
   if (isPromptInput && !Object.keys(runInputs).length) {
-    setState("error", "type a prompt for the workflow");
+    say("type a prompt for the workflow", "system bad");
     return;
   }
 
@@ -2892,7 +2895,7 @@ async function runWorkflow(jobId) {
     setState("error", "workflow failed");
   } finally {
     if (view.panel === "run" && view.jobId === jobId) {
-      paintState();
+      paintJobState(job);
       return;
     }
     render();

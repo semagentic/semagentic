@@ -248,22 +248,61 @@ returning, so root knows the lock state of a relay it just started without
 opening the store itself. The relay refuses to read a locked encrypted keyring
 instead of invoking an interactive prompt on its protocol stdin, and
 `start_workflow` refuses while either store is locked.
-Stopping a Telegram-bound workflow ends its channel conversations before
-stopping the relay, even if a pass is still in flight. Browser conversations
-keep their own end-of-chat guard. A channel has no end-of-chat of its own, so
-`ConversationSupervisors` ends a channel conversation that has waited the
-workflow's `idle_timeout_minutes` for its user. The timeout is read from the
+Stopping the workflow freezes every running conversation, browser and channel
+alike, before stopping the relay, even if a pass is still in flight; so does
+stopping the server, so Stop workflow is never refused for a conversation in
+progress. `ConversationSupervisors` also freezes any conversation, browser or
+channel, that has waited the workflow's `idle_timeout_minutes` for its user. A
+channel has no end-of-chat of its own, so a channel conversation is never ended;
+a browser one ends only by *End this chat*. The timeout is read from the
 workflow snapshot the conversation's child runs, when the child starts, so a
 workflow edited during a conversation changes neither the graph it runs nor
 how long it waits. The setting is whole minutes, one or more, and
 `WorkflowSettings` refuses a fraction rather than rounding it. The timer starts
 only where a pass ends with nothing queued, so a running or queued pass is
 never cut off. A new message and the firing timer both take `_idle_lock`: the
-message either reaches the old child or starts a new one, never one being torn
-down.
+message either reaches the old child or thaws the conversation once it has
+frozen, never meets one half frozen.
+
+**A saved conversation is its whole folder.** A conversation with no child is
+*saved*, either `frozen` (it carries on when its user next writes) or `ended`
+(a browser conversation its user ended, which takes no more messages). The page
+and the user guide call `frozen` *suspended*. Both are stored the same way:
+freezing and ending each stop the child and keep `conv/<id>/` whole, because a
+conversation is everything its nodes made, files included, not only what was
+said. The cutoff fires only with nothing running or queued, so the folder then
+holds everything the conversation has: each node's workspace, with its
+`memory.json` written after every turn. No runtime keeps anything in its
+process between calls (`bash` starts a process per call). Root always sends the
+child `stop` with `forget: false`, which skips the `Session.forget()` an
+ordinary stop runs; only `_trim` deletes what a conversation remembers. Root
+writes two files of its own beside `mount/`, out of every sandbox's reach:
+`conversation.json`, naming the channel, the chat and whether it is frozen or
+ended, and `transcript.jsonl`, the events the Conversations panel shows. A chat
+id lives in the record, never in a path, because the platform chooses it. Root
+reads the records back at start (`ConversationSupervisors.restore`), so every
+saved conversation survives a restart. A folder with no readable record, such
+as a run kept for audit, is not taken up.
+
+**Thawing starts a child in the same folder.** `submit` finds the folder by the
+conversation's job, waits for the freezing child to finish stopping so two
+children never share a folder, copies in the authored workflow as it is now,
+and deletes the mount of any node no longer in it. Each runtime reads its
+node's `memory.json` back when its session starts. A thawed conversation keeps
+its job id, so it is one entry in Conversations for as long as it is kept. A
+child that died is restarted in its own folder the same way.
+
+**Saved conversations are capped per workflow.** `max_saved_conversations` in
+`WorkflowSettings`, default 64 and at most 256, counts every conversation with no child, frozen
+and ended together. `_trim` runs after every freeze and end, and at `restore`,
+and deletes the least recently active past the cap, folder and all, after its
+last child has stopped. With audit mode on the folder is kept and only
+`conversation.json` goes, so it is never listed or thawed again. A reset of the
+workspace deletes every folder, so it waits for teardowns in flight first, and
+root drops its saved records afterwards (`drop_saved`).
 
 **Stopping a child is a handshake.** Root sends `stop`, and the child tears its
-session down. That teardown asks root to end the gateway grant and release the
+session down, keeping its nodes' memory when the frame says `forget: false`. That teardown asks root to end the gateway grant and release the
 proxy network, so it needs root's answers. The child runs it on its own thread,
 and its stdin loop keeps delivering `root_response` frames meanwhile. Root keeps
 its writer up until the child replies `stopped`, then closes the child's stdin,
@@ -281,37 +320,32 @@ can make Telegram refuse the message. The conversion is in the plugin because
 it is Telegram's format; root and the rest of the relay pass Markdown through
 unchanged.
 
-**The job queue is root's, for every channel, the browser included.**
-`ConversationSupervisors` keeps one record per job — a conversation from its
-first message to its end — with its transcript, status and times. A job is
-listed by the message that started it; later messages are turns within it. Browser jobs
-and channel jobs follow one path. Every change is sent as a `job` frame through
-`Dispatcher.send_job_event`, with a per-job `seq` the client uses to drop
-anything older than what it has, and a queue-wide `revision` it compares against
-a `list_jobs` snapshot. Updates leave under `_jobs_lock`, so a job's frames go
-out in the order they were made. A job's id names it for its whole life. A
-browser job is named by the page, and that name is its conversation key, so
-`submit` refuses to run an ended one again. A channel conversation has no end of
-its own, so each run of one is a new job named `<channel>:<execution root>`.
-Its audit log is named after the same execution root. Ending a conversation marks its job `ended`, and
-the job stays as the record of what it did. Root trims ended jobs to
-`workflow_run_history_limit`, dropping the ones that ended longest ago, and
-`clear_jobs` drops them all. Each removal is sent as a `removed` frame. The
-queue is in memory, so a restart empties it. Retained child execution roots and
-audit logs follow the install's audit mode.
+**The conversation list is root's, for every channel, the browser included.**
+`ConversationSupervisors` keeps one record per conversation, called a job in
+the code and the protocol, with its transcript, status, times and
+`last_active`. A job is listed by the message that started it; later messages
+are turns within it. Browser jobs and channel jobs follow one path. Every
+change is sent as a `job` frame through `Dispatcher.send_job_event`, with a
+per-job `seq` the client uses to drop anything older than what it has, and a
+list-wide `revision` it compares against a `list_jobs` snapshot. Updates leave
+under `_jobs_lock`, so a job's frames go out in the order they were made. A
+job's id names it for its whole life. A browser job is named by the page, and
+that name is its conversation key, so `submit` refuses to run an ended one
+again. A channel job is named `<channel>:<folder>`, after the folder it keeps
+through every freeze and thaw. Its audit log is named after the same folder.
+Ending a conversation marks its job `ended`; freezing one marks it `frozen`.
+Either stays as a saved conversation until `_trim` removes it, which is sent as
+a `removed` frame, and either comes back from its folder after a restart.
 
-**The page keeps the history root cannot.** `app.js` caches ended jobs in
-localStorage (`persistJobHistory`), trimmed to the same limit, newest-ended
-first, and dropping the oldest when the browser's quota is full. On connect, the
-page loads the cache before asking for `list_jobs`, and `restoreJobs` merges the
-two. Root's copy of a job wins. A cached ended job that root does not list is
-kept, and that is how history outlives a root restart. The cache stores neither
-`seq` nor `revision`: both number root's updates since it started, and a
-restarted root counts again from zero. The page applies the limit to its own
-queue too, or a restarted root's new jobs and the cache's old ones would add up
-to twice it. `clear_jobs` clears root's ended jobs, and the page drops its own
-and the cache's, since the cache can hold jobs root never had. The cache ignores
-audit mode, which governs only what root writes to disk.
+**The page keeps no copy.** Root is the one record of every conversation, so
+every browser at every address sees the same list. On connect the page asks for
+`list_jobs`, and `restoreJobs` takes it up. The only jobs the page holds that
+root has not listed are one it began and has not sent a prompt yet, and one it
+heard of after the snapshot was taken. `seq` and `revision` number root's
+updates since it started, and a restarted root counts again from zero, so the
+page clears what it knew of them on every connect. It also removes the
+localStorage key `semagentic.workflowJobs`, which it does not write: whatever a
+browser holds there is a copy of conversations root keeps itself.
 
 A browser's `run_graph` is answered once root accepts the pass, not when the
 pass ends. Its events and its `pass_complete` reach the page as job updates.
@@ -428,7 +462,7 @@ renaming into it would hand the node another node's state.
 
 **Emptying the project's state is the opposite act, and is not an edit to a
 graph.** `reset_workspace` deletes everything under `<project>/.semagentic` —
-each node's workspace and what it wrote there, the job directories, the logs
+each node's workspace and what it wrote there, the conversation directories, the logs
 and channel state — leaving the folder itself, which is where every other path is resolved against. It is
 the user saying the project should run as it did before they ran anything,
 which is why it takes the workspaces `delete_node` deliberately keeps.
@@ -440,6 +474,13 @@ the server doing the reset. What is not runtime state is not in the state
 folder at all: `workflow.yaml`, `sources/` and `system/` — the project's
 settings and the model ids it noticed — sit in the project folder, outside what
 a reset can reach.
+
+Two folders come back at once: `proxy/` and `logs/proxy/`. The managed egress
+proxy is server-lifetime and bind-mounts both, so `Root.reset_workspace` stops
+it before the delete and starts it again after. Left running, it would write
+its access log into a folder no directory entry points at. The restart writes a
+fresh `squid.conf` and an empty session file, and the container opens a new
+access log and cache log. Nothing from before the reset is in them.
 
 It is **refused while a session is running**: that node's workspace is
 bind-mounted into a live sandbox, and taking the files out from under it leaves
@@ -1843,9 +1884,9 @@ fire it later. Ready nodes run on a bounded thread pool.
 **A node may fire many times in one pass.** That is what makes feedback ordinary:
 a reviewer sending work back to a drafter is an edge like any other. Each firing
 takes one message per port and those messages are gone, which is what keeps a
-cycle from going round on work it has already done. `max_firings` stops a loop
-whose condition is never met; it is not what normally ends a pass. **A pass ends
-when nothing can fire** — not when every node has run, because with a cycle there
+cycle from going round on work it has already done. Nothing else bounds a cycle:
+a loop whose condition is never met fires until the workflow or the server is
+stopped. **A pass ends when nothing can fire** — not when every node has run, because with a cycle there
 is no such moment.
 
 **Messages wait in a queue outside every mount point.** A workspace is prepared
@@ -1927,7 +1968,7 @@ settings and the model ids it noticed; `.semagentic/` inside it holds what
 running it produces. `home.project_root()` answers the first and
 `home.semagentic_home()` the second. All of it belongs to the supervisor, which
 is not sandboxed and reads and writes it directly. Two subtrees of it are ever
-handed to a sandbox: `.semagentic/jobs/<id>/mount/<name>/`, bind-mounted into
+handed to a sandbox: `.semagentic/conv/<id>/mount/<name>/`, bind-mounted into
 that node's container at `/workspace`, and `sources/<name>/` at `/src`,
 read-only and only when it has something in it. One node at a time, and never
 another node's.
@@ -2049,7 +2090,6 @@ The settings, and what each one decides:
 | --- | --- |
 | `log_path` | A directory for root-owned per-conversation audit logs, default `logs/`, resolved from the install root unless absolute. |
 | `auto_save_interval_seconds` | How often an open editor saves the graph. |
-| `workflow_run_history_limit` | How many ended jobs root keeps in the job queue, and the page keeps in its cache. |
 | `history_policy` | What is done with a conversation that outgrows the context window. The editor writes it into every node's `context_management` as it saves, which is where it takes effect. |
 | `egress_proxy_url` | An organisation's proxy this install did not start. Setting it stops semagentic running one of its own. |
 

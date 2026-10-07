@@ -240,8 +240,8 @@ open that, and the page is the client; see
 
 **The port is remembered.** The first `serve` uses `127.0.0.1:8080` if it is
 free, otherwise a free port, and the project keeps using that port while it
-stays free. The browser keeps its saved job history per address, so a stable
-port is what keeps that history across restarts.
+stays free. The browser keeps the page's own preferences, such as the theme, per
+address, so a stable port is what keeps them across restarts.
 
 **One server per project, several projects per machine.** Each project runs its
 own gateway, relay and egress proxy, scoped by its instance id, so two projects
@@ -259,7 +259,7 @@ starts one by running a graph of a single node, which is what its chat is.
 command you type: it schedules every node in the graph and runs the pass as one
 job. The request is answered as soon as the pass is accepted. What each task
 does, and the pass's end, reach the browser as updates to that job. **Run
-workflow** in the editor saves the authored graph and opens the **Job queue**;
+workflow** in the editor saves the authored graph and opens **Conversations**;
 each chat's transcript labels each task as work transitions through the graph. A workflow whose input is **Prompt** starts from
 what you type in that transcript's prompt box, and that prompt goes to the one
 task nothing else feeds. Every other task has to be reachable from it: a second
@@ -280,9 +280,11 @@ from its own snapshot. The authored document is the project's `workflow.yaml`:
   .semagentic/              what running the project produces; ignored by git
     instance.json           the project's instance id and remembered port
     channels/<channel>/     channel configuration, state and participant invites
-    jobs/<id>/              one isolated workflow execution
+    conv/<id>/              one conversation's execution, kept while it runs and while it is suspended
       mount/<name>/         that node's host-side mount point — the one folder it can reach
       queue/<name>/<port>/  supervisor-only pending graph messages
+      conversation.json     which conversation the folder holds, and whether it is suspended or ended
+      transcript.jsonl      the conversation's events, as Conversations shows them
 ```
 
 The editor writes `workflow.yaml` as well, so a workflow authored in the page
@@ -290,7 +292,7 @@ and one authored by hand use the same format, and the file can be kept under
 version control with the project. Model history and each node's workspace
 remain supervisor-managed data in `.semagentic/`, outside the workflow document.
 
-A node is given `.semagentic/jobs/<id>/mount/<name>/`, and `sources/<name>/`
+A node is given `.semagentic/conv/<id>/mount/<name>/`, and `sources/<name>/`
 read-only when you have put something in it. Nothing else: it cannot read the
 project's `workflow.yaml`, or reach another node's mount point or another node's
 files. A copy of its own node
@@ -312,8 +314,8 @@ defaults:
 settings:
   name: Research desk
   max_parallel: 4
-  max_firings: 64
   idle_timeout_minutes: 5
+  max_saved_conversations: 64
   egress_allowlist: []
 nodes:
 - name: operator
@@ -353,9 +355,9 @@ stays readable and multiline.
 | --- | --- |
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
-| `max_firings` | How many times one task may fire in a pass. Default 64. A pass normally ends because nothing can fire; this stops a feedback loop whose condition is never met. |
 | `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
-| `idle_timeout_minutes` | How many minutes a channel chat, such as a Telegram one, waits for its user's next message before it ends. A whole number, 1 or more; a fraction is refused. Default 5. A browser chat has no timeout. |
+| `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number, 1 or more; a fraction is refused. Default 5. |
+| `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. Empty narrows nothing. |
 
 The remaining node fields are:
@@ -453,8 +455,8 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `nodes` | The names in play. Omit it and every spec in `nodes/` is used, which is how a spec is kept on disk without being in the graph. |
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
-| `max_firings` | How many times one node may fire in a pass. Default 64. |
-| `idle_timeout_minutes` | How many whole minutes a channel chat waits for its user before it ends. Default 5. |
+| `idle_timeout_minutes` | How many whole minutes a chat waits for its user before it is suspended. Default 5. |
+| `max_saved_conversations` | How many suspended and ended conversations are kept, from 1 to 256. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
 ### nodes/&lt;name&gt;.json
@@ -511,7 +513,7 @@ wrote, or had a coding agent write. It imports nothing from this project:
 ```
 
 ```python
-# <project>/.semagentic/jobs/<id>/mount/scorer/fn/score.py
+# <project>/.semagentic/conv/<id>/mount/scorer/fn/score.py
 def score(inputs):
     """inputs maps each port to a list of {node, port, id, content_type, text}."""
     return {"score": str(len(inputs["draft"][0]["text"]))}
@@ -893,17 +895,16 @@ renames the port, and dropping the last connection wearing a name takes the port
 with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, **Idle timeout** when the
-input is a channel such as Telegram, **Max turns per task**, the
-permission mode every session starts with (`ask`, `auto` or `plan`, the same
-three as `--permissions`), and the egress allowlist. Idle timeout takes whole
-minutes only: a fraction, or anything under one, puts back the value that was
-there. Max turns per task is
-`max_firings`: how many times one task may run in a single pass. A pass normally
-ends because nothing is left to do; this is the stop for a feedback loop whose
-condition is never met, so a reviewer that never approves costs a bounded number
-of turns rather than an unbounded one. Which model and provider a session is
-actually running is on the chat itself, where it applies.
+**Settings** has the workflow's name, input channel, **Idle timeout**,
+**Saved conversations**, the permission
+mode every session starts with (`ask`, `auto` or `plan`, the same three as
+`--permissions`), and the egress allowlist. Idle timeout and Saved conversations
+take whole numbers only, and Saved conversations at most 256: a fraction,
+anything under one, or more than 256 puts back the value that was there. A pass ends when no task has anything left to do. Nothing else
+ends a loop between tasks: a reviewer that never approves keeps sending work
+back until you press **End this chat** or **Stop workflow**, or stop the
+server. Which model and
+provider a session is actually running is on the chat itself, where it applies.
 
 To use Telegram, create a bot with BotFather and keep its token and bot username.
 In **System > Channels**, open **Telegram**. Use **Manage secrets** to set
@@ -927,7 +928,7 @@ running" means the transport started, not that Telegram has verified the bot
 token; missing credentials and connection failures are reported when the
 workflow runs.
 
-Each Telegram chat appears in the browser's **Job queue**. Select it to
+Each Telegram chat appears in the browser's **Conversations**. Select it to
 watch the conversation and the task's live workflow events. This view is read-only
 and remains available across browser reconnects. The bot acknowledges an admitted
 message when work begins, and says when another message is queued behind an
@@ -936,18 +937,23 @@ outward reply, the bot says so instead of remaining silent. The bot shows the
 model's Markdown as Telegram formatting: bold, italics, inline code, code
 blocks, links and lists. A long reply is split into several messages. The interactive
 task must use `Emit` on its open `output` port to send a substantive answer.
-Telegram has no way to end a chat, so the server ends one when no new message
-has arrived for the workflow's **Idle timeout** (five minutes unless you set
-another) after its last pass finished. A chat is never ended while a
-pass is running or a message is queued. The bot sends nothing when it ends a
-chat; the person's next message starts a new conversation with no memory of the
-last one. The ended chat stays in the Job queue, marked *ended*, and a new
-message after that is a new job.
-**Stop workflow** ends all Telegram conversations,
-including any pass or queued
-messages still running. With **Audit mode** off, no per-conversation audit log
-is written and the execution directory is removed on stop. Turn on Audit mode
-before a run if you need a retained trace in the configured log directory.
+Telegram has no way to end a chat, so the server suspends one when no new
+message has arrived for the workflow's **Idle timeout** (five minutes unless
+you set another) after its last pass finished. Suspending stops the chat's
+containers and keeps what each task remembers. A chat is never suspended while a
+pass is running or a message is queued. The bot sends nothing when it suspends a
+chat. The person's next message resumes it: the chat carries on with its earlier
+messages remembered, under the workflow as it is saved now. A task removed from
+the workflow since loses what it remembered. The suspended chat stays in
+Conversations, marked *suspended*, and resuming it continues the same entry.
+**Stop workflow** and stopping the server suspend every Telegram conversation as
+well, cutting off any pass or queued message still running. A suspended chat
+survives a server restart. Suspended chats count toward the workflow's **Saved
+conversations**; past that, the least recently active one is deleted, and its
+person's next message starts a conversation with no memory of the last one.
+With **Audit mode** off, no per-conversation audit log is written. Turn on
+Audit mode before a run if you need a retained trace in the configured log
+directory.
 
 For each participant, optionally enter a name or unit as an invite label and
 press **Create invite**. Share the displayed `/start CODE` command privately
@@ -963,27 +969,36 @@ Leaving the Telegram page clears the displayed code;
 it cannot be retrieved later. A person who already has a known numeric Telegram user
 ID can also be listed directly in the project's channel configuration.
 
-The **Job queue** holds every job, whether it came from **Begin chat** or from
-a channel. Open jobs are listed first, marked *working* while a pass runs and
-*waiting* while the chat waits for its next message. Several jobs can run at
-once. When a job ends — **End this chat**, a channel's idle cutoff, or **Stop
-workflow** — it stays in the queue marked *ended*, below the open ones, as the
-record of what it did. Selecting it shows its transcript read-only, and the copy
-button in the corner puts the whole exchange on the clipboard: what was asked
-and what each task answered, without the tool calls in between.
+**Conversations** holds every conversation, whether it came from **Begin chat**
+or from a channel. Running ones are listed first, marked *working* while a pass
+runs and *waiting* while the chat waits for its next message. Several can run
+at once. A conversation that is not running is either *suspended* or *ended*:
 
-The server keeps the queue in memory, so a reload catches up with it and a
-server restart empties it. The browser also keeps ended jobs in its own
-storage, and puts them back in the queue after a restart. That storage belongs
-to the address the page was opened from, so a server started on a different
-host or port starts with no history in the browser. Both keep the most
-recently ended jobs, up to **Ended jobs kept** in System settings. **Clear
-history** removes every ended job from the server and from this browser's
-storage. The browser's copy is kept whether **Audit mode** is on or off. Audit
-mode decides only what the server writes to disk: with it on, each job's audit
-log is written to the log directory.
+- **Suspended** carries on when its person writes again. Any chat, browser or
+  channel, is suspended when it has gone quiet for the workflow's **Idle
+  timeout**. **Stop workflow**, which is available at any time, and stopping
+  the server suspend every running conversation too. A suspended browser chat
+  is picked up from its prompt box, once the workflow is running.
+- **Ended** is a browser chat you ended with **End this chat**. It is kept, but
+  opens read-only and takes no more prompts; **Begin chat** starts a new one.
 
-The queue can be opened at any time. **Begin chat** appears only while the
+Suspended and ended conversations are listed below the running ones, most
+recently active first. An open chat shows its status in its lower right corner,
+in the same words as its row in the list. The copy button in a chat's corner puts the whole
+exchange on the clipboard: what was asked and what each task answered, without
+the tool calls in between.
+
+The server keeps every suspended and ended conversation on disk, whole: its
+transcript, what each task remembers, and every file a task wrote in its
+workspace. That is what lets a suspended one carry on, and lets both be listed
+again after a restart, in any browser, at any address. They are kept up to the
+workflow's **Saved conversations**, 64 unless you set another. Past that, the
+least recently active is deleted, folder and all. **Audit mode** decides what
+happens then: with it on, the deleted conversation's folder is kept for review
+instead, along with its audit log in the log directory, but it is no longer
+listed.
+
+Conversations can be opened at any time. **Begin chat** appears only while the
 workflow is running. The prompt box in a chat can be dragged taller, and a task
 can still be tested on its own from its Test tab.
 
@@ -997,8 +1012,8 @@ whole run, and turning it back off brings the working back as it was.
 The **System** section below it holds what is not this workflow's: **Channels**
 lists install-level input services, with each channel's configuration and
 participants on its own page. **Settings**
-has the history policy, the egress proxy URL, where the log goes, the autosave
-interval and how many ended jobs to keep — all of them written to
+has the history policy, the egress proxy URL, where the log goes and the
+autosave interval — all of them written to
 `<project>/system/settings.yaml` as you change them. Two rows in it stay
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
@@ -1012,7 +1027,10 @@ everything under the project's `.semagentic/` folder — what each task wrote in
 its workspace, the logs and channel state. What is not runtime state stays:
 `workflow.yaml`, `sources/` and `system/` — the project's settings and the
 model ids it remembered — are in the project folder itself. So does the project's identity,
-which names its keychain store, so your stored keys stay reachable. There
+which names its keychain store, so your stored keys stay reachable. The running
+server's egress proxy is restarted by the reset, so `proxy/` and `logs/proxy/`
+reappear straight away, holding only the proxy's fresh configuration and new,
+empty logs. There
 is no going back and nothing is backed up first, so it opens a dialog that
 wants you to type `yes` — the button in it does nothing until you have — and it
 is refused while a session is running: end
@@ -1214,7 +1232,7 @@ reasoning parsers set.
 ## Permissions and the workspace
 
 Each node works in a folder of its own,
-`<project>/.semagentic/jobs/<id>/mount/<name>`, created when that execution
+`<project>/.semagentic/conv/<id>/mount/<name>`, created when that execution
 first runs. File tools are confined to it, and paths that resolve outside it are
 rejected. Under the `container` backend it is mounted into the sandbox at `/workspace`;
 the node is told nothing about where it sits on your disk. The only other host
@@ -1301,9 +1319,8 @@ default below.
 | --- | --- | --- | --- |
 | `log_path` | a path relative to the project's `.semagentic/` folder or an absolute path | `logs/` | Directory for root-owned per-conversation audit logs, named `<instance-id>_log.jsonl`. |
 | `auto_save_interval_seconds` | a positive number of seconds | `5` | How often an open editor checks for changed graph content and saves it. Invalid or non-positive values use the default. |
-| `workflow_run_history_limit` | a positive whole number | `20` | The maximum number of ended jobs kept in the Job queue, by the server and by the browser's own copy. The ones that ended longest ago are dropped first. Invalid or non-positive values use the default. |
 | `channel_message_max_chars` | a positive whole number | `8000` | The largest message admitted from a configured chat channel into the workflow. Invalid or non-positive values use the default. |
-| `audit_mode` | `true`, `false` | `false` | Write and retain a conversation's root-owned audit log and retain its execution directory. When false, no audit log is written. The browser transcript is retained independently. |
+| `audit_mode` | `true`, `false` | `false` | Write a conversation's root-owned audit log, and keep its execution directory and log when it falls past the workflow's `max_saved_conversations` rather than deleting them. When false, no audit log is written. |
 | `history_policy` | `compaction`, `default` | `compaction` | What is done with a conversation that outgrows the model's context window. `compaction` summarizes the oldest turns and keeps the recent ones, which is also what lets an overflow be retried; `default` sends the history as it stands and leaves the outcome to the provider. The editor writes this into every task's `context_management` as it saves the graph, so a task already on disk keeps the policy it was saved with until the next save. Anything unrecognized uses `compaction`. |
 | `egress_proxy_url` | a proxy URL, e.g. `http://proxy.corp:8080` | empty, meaning run one | An egress proxy this project did **not** start — your organisation's. Setting it stops semagentic starting or configuring one of its own: no proxy container, no session networks, and no allowlist semagentic enforces. Tasks are pointed at this address and what they may reach is whatever that proxy allows, so a workflow's own egress allowlist has no effect while this is set. |
 | `secrets_stored` | `true`, `false` | `false` | Whether the OS keychain holds any non-blank secret, as of the last write from **Manage secrets** or the import script. Not a setting you send — the gateway computes it, and the editor reads it to decide whether to ask for the keychain passphrase at all. |
@@ -1363,8 +1380,9 @@ stream and the root-side gateway and child-supervisor frames for that workflow
 to the same file, so the complete execution trace is together. `log_path: logs/`
 is relative to the project's `.semagentic/` folder. Set an absolute `log_path`, such
 as `~/semagentic/logs/`, to place audit logs elsewhere. With audit mode off
-(the default), no conversation audit log is created and the execution directory
-is removed when the conversation ends. With audit mode on, both are retained.
+(the default), no conversation audit log is created, and a conversation's
+execution directory is removed when it falls past the workflow's **Saved
+conversations**. With audit mode on, both are retained.
 
 Every entry passes through a redactor first: fields named `token`, `session_token`,
 `api_key`, `authorization`, `x-api-key`, `passphrase`, `password` and the like are

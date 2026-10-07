@@ -69,7 +69,6 @@ def _client_system_settings() -> dict:
     settings = system_settings()
     data = settings.to_dict()
     data["auto_save_interval_seconds"] = settings.resolved_auto_save_interval()
-    data["workflow_run_history_limit"] = settings.resolved_run_history_limit()
     data["channel_message_max_chars"] = settings.resolved_channel_message_max_chars()
     data["history_policy"] = settings.resolved_history_policy()
     return data
@@ -533,15 +532,17 @@ class Dispatcher:
         """Whether the session served here is over rather than merely unattached."""
         return self._ended
 
-    def finish(self) -> int:
+    def finish(self, *, forget: bool = True) -> int:
         """Stop the worker and tear the session down, once. Returns its code.
 
         Reached when the session has ended deliberately or the server is
         stopping — never because a client went away, which leaves the session
-        running for whoever attaches next.
+        running for whoever attaches next. ``forget`` false keeps what the
+        workflow's nodes remember, for a conversation that is frozen rather than
+        ended.
         """
         self._drain_requests()
-        self.session.teardown(self._last_rid)
+        self.session.teardown(self._last_rid, forget=forget)
         return self._exit_code
 
     def _displace(self, transport: Transport) -> None:

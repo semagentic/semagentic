@@ -41,11 +41,11 @@ def main() -> int:
     stopping = None
     stop_code = EXIT_OK
 
-    def stop(dispatcher) -> None:
+    def stop(dispatcher, forget: bool) -> None:
         nonlocal stop_code
         try:
             if dispatcher is not None:
-                dispatcher.finish()
+                dispatcher.finish(forget=forget)
         except Exception as error:
             # Off the main thread, so ``__main__``'s handler never sees it.
             log_fatal(_SUPERVISOR, repr(error))
@@ -104,7 +104,10 @@ def main() -> int:
             # answers arrive on this loop. Root closes stdin once it reads
             # ``stopped``, which is what ends this loop.
             if stopping is None:
-                stopping = threading.Thread(target=stop, args=(dispatcher,), name="child-supervisor-stop")
+                # Anything but an explicit false forgets, so a frame that lost
+                # the field ends the conversation rather than keeping it.
+                forget = frame.get("forget") is not False
+                stopping = threading.Thread(target=stop, args=(dispatcher, forget), name="child-supervisor-stop")
                 stopping.start()
             continue
         emit({"type": "fatal", "error": "child supervisor is not configured"})
