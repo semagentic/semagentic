@@ -685,6 +685,9 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
    the row above, not to either one of them. */
 .model-custom-url { width: 100%; }
 
+/* Where the chosen model is served, shown under it whenever it is served here. */
+.model-url { width: 100%; margin-top: 6px; }
+
 select.prop-input, select.settings-input { cursor: pointer; }
 option { background: var(--surface-2); color: var(--text-primary); }
 
@@ -1030,6 +1033,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .settings-key .ic { font-size: 16px; }
 .settings-val { flex: 1; min-width: 0; color: var(--text-primary); font-size: 15px; }
 .settings-val.mono { font-family: var(--font-mono); font-size: 14px; overflow-wrap: anywhere; }
+/* The idle and suspended timeouts side by side, wrapping onto two lines where
+   the row is too narrow for both. */
+.timeout-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 56px; }
+.timeout-field { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.timeout-field .settings-input { width: 96px; }
+.timeout-field .panel-note { margin: 0; }
 
 .settings-input {
   width: 100%;

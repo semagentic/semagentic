@@ -9,6 +9,7 @@ from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
 DEFAULT_IDLE_TIMEOUT_MINUTES = 5
+DEFAULT_SUSPENDED_TIMEOUT_MINUTES = 90
 DEFAULT_MAX_SAVED_CONVERSATIONS = 64
 MAX_SAVED_CONVERSATIONS_CEILING = 256
 
@@ -33,6 +34,11 @@ class WorkflowSettings:
     # conversation's processes and keeps what its nodes remember, so the user's
     # next message carries on from where it left off.
     idle_timeout_minutes: int = DEFAULT_IDLE_TIMEOUT_MINUTES
+    # How long a frozen conversation is kept waiting for its user before it is
+    # ended, in whole minutes, counted from when it was frozen. Ending it means
+    # the user's next message starts a new conversation that remembers nothing
+    # of this one, so a channel chat does not grow without end.
+    suspended_timeout_minutes: int = DEFAULT_SUSPENDED_TIMEOUT_MINUTES
     # How many conversations that are not running are kept, frozen and ended
     # together, each with its whole folder. Past this, the one least recently
     # active is deleted, and a frozen one's user starts afresh on their next
@@ -51,8 +57,12 @@ class WorkflowSettings:
             name=_name(data.get("name"), where),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
             input=str(data.get("input", "Prompt")),
-            idle_timeout_minutes=_idle_timeout_minutes(
-                data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES), where
+            idle_timeout_minutes=_minutes(
+                data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES), "idle_timeout_minutes", where
+            ),
+            suspended_timeout_minutes=_minutes(
+                data.get("suspended_timeout_minutes", DEFAULT_SUSPENDED_TIMEOUT_MINUTES),
+                "suspended_timeout_minutes", where,
             ),
             max_saved_conversations=_max_saved_conversations(
                 data.get("max_saved_conversations", DEFAULT_MAX_SAVED_CONVERSATIONS), where
@@ -66,6 +76,7 @@ class WorkflowSettings:
             "max_parallel": self.max_parallel,
             "input": self.input,
             "idle_timeout_minutes": self.idle_timeout_minutes,
+            "suspended_timeout_minutes": self.suspended_timeout_minutes,
             "max_saved_conversations": self.max_saved_conversations,
             "egress_allowlist": list(self.egress_allowlist),
         }
@@ -88,7 +99,7 @@ def _max_parallel(raw, where: str) -> int:
         raise GraphError(f"{where}: 'max_parallel' must be a whole number")
 
 
-def _idle_timeout_minutes(raw, where: str) -> int:
+def _minutes(raw, key: str, where: str) -> int:
     """Whole minutes, one at the least. A fraction is refused rather than rounded.
 
     YAML reads ``5`` as an int and ``5.0`` as a float, and both mean five
@@ -97,7 +108,7 @@ def _idle_timeout_minutes(raw, where: str) -> int:
     """
     count = _whole_number(raw)
     if count is None or count < 1:
-        raise GraphError(f"{where}: 'idle_timeout_minutes' must be a whole number of minutes, 1 or more")
+        raise GraphError(f"{where}: '{key}' must be a whole number of minutes, 1 or more")
     return count
 
 

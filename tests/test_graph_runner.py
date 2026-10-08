@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from semagentic.graph.layout import read_node_spec, read_memory, write_memory  #
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
-from semagentic.runtime.errors import GraphError, ProviderError  # noqa: E402
+from semagentic.runtime.errors import EigenError, GraphError, ProviderError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
@@ -399,6 +400,104 @@ def test_every_grant_is_revoked_when_its_node_is_done():
     _, _, gateway = _run(_PIPELINE)
 
     assert gateway.live == set()
+
+
+class StoppableBackend(ScriptedBackend):
+    """A sandbox whose turn runs until it is cancelled, like a long model stream.
+
+    Cancelling it ends the turn the way stopping a container does: the reader
+    sees the runtime's output end.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.in_turn = threading.Event()
+        self.cancelled = threading.Event()
+
+    def run_turn(self, rid: int, prompt: str):
+        self.recorder.enter(self.node)
+        try:
+            self.in_turn.set()
+            self.cancelled.wait(timeout=5)
+            raise EigenError("the agent runtime stopped unexpectedly (exit=143)")
+            yield  # a generator, like every backend's turn
+        finally:
+            self.recorder.leave(self.node)
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+
+
+def test_a_cancel_stops_the_node_in_its_turn_and_fires_nothing_after_it():
+    """Stopping a workflow ends its pass now, not when the model finishes."""
+    graph = _graph()
+    recorder = Recorder()
+    gateway = FakeGateway()
+    backends: list = []
+
+    def factory():
+        backend = StoppableBackend({}, recorder)
+        backends.append(backend)
+        return backend
+
+    events: list = []
+    runner = GraphRunner(
+        graph=graph,
+        backend_factory=factory,
+        gateway=gateway,
+        config_for=lambda spec: AgentConfig(),
+        send=lambda node, event: events.append((node, event)),
+        max_parallel=graph.settings.max_parallel,
+    )
+    outcome: dict = {}
+    run = threading.Thread(
+        target=lambda: outcome.update(runner.run(rid=1, seeds={"operator:input": ["the brief"]}))
+    )
+    run.start()
+    try:
+        assert _wait_until(lambda: backends and backends[0].in_turn.is_set())
+        runner.cancel()
+        run.join(timeout=5)
+        assert not run.is_alive()
+    finally:
+        runner.close(rid=1)
+
+    assert backends[0].cancelled.is_set()
+    assert recorder.started == ["operator"]
+    assert [n["node"] for n in outcome["nodes"]] == ["operator"]
+    assert outcome["nodes"][0]["status"] == "failed"
+    assert outcome["nodes"][0]["detail"] == "the workflow was stopped"
+    assert ("", {"type": "pass_complete", "result": outcome}) in events
+    assert gateway.live == set()
+
+
+def test_a_runner_cancelled_before_its_pass_fires_nothing():
+    """A stop that arrives before the pass starts must not let it start."""
+    graph = _graph()
+    recorder = Recorder()
+    runner = GraphRunner(
+        graph=graph,
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+        gateway=FakeGateway(),
+        config_for=lambda spec: AgentConfig(),
+        send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+    runner.cancel()
+    result = runner.run(rid=1, seeds={"operator:input": ["the brief"]})
+    runner.close(rid=1)
+
+    assert recorder.started == []
+    assert result["nodes"] == []
+
+
+def _wait_until(condition, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def test_a_failed_node_leaves_no_live_grant():
@@ -801,6 +900,28 @@ def _through_supervisor(request, script=None, recorder=None):
     )
     supervisor.serve()
     return transport.sent, recorder
+
+
+def test_a_session_cancelled_before_its_runner_exists_runs_no_pass():
+    """The stop can reach the session before the pass has made its runner."""
+    from semagentic.supervisor.session import Session
+
+    declare_graph(
+        {"operator": {"can_interact": True}, "researcher": {}},
+        [{"name": "brief", "from": "operator", "to": "researcher"}],
+    )
+    recorder = Recorder()
+    session = Session(
+        ScriptedBackend(_PIPELINE, recorder),
+        gateway=FakeGateway(),
+        backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
+    )
+    session.cancel_workflow()
+    result = session.run_graph(1, {"inputs": {"operator:input": "the brief"}}, lambda n, e: None, None)
+    session.teardown(1)
+
+    assert recorder.started == []
+    assert result["nodes"] == []
 
 
 def test_check_graph_reports_the_graph_without_running_anything():

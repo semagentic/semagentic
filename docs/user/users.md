@@ -315,6 +315,7 @@ settings:
   name: Research desk
   max_parallel: 4
   idle_timeout_minutes: 5
+  suspended_timeout_minutes: 90
   max_saved_conversations: 64
   egress_allowlist: []
 nodes:
@@ -357,6 +358,7 @@ stays readable and multiline.
 | `max_parallel` | How many tasks may run at once. Default 4. |
 | `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
 | `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number, 1 or more; a fraction is refused. Default 5. |
+| `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number, 1 or more; a fraction is refused. Default 90. |
 | `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. Empty narrows nothing. |
 
@@ -456,6 +458,7 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
 | `idle_timeout_minutes` | How many whole minutes a chat waits for its user before it is suspended. Default 5. |
+| `suspended_timeout_minutes` | How many whole minutes a suspended chat waits for its user before it is ended. Default 90. |
 | `max_saved_conversations` | How many suspended and ended conversations are kept, from 1 to 256. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
@@ -790,8 +793,9 @@ On the Agent tab, **Model** opens a menu in three parts:
   bare `ollama pull` tag such as `codellama:13b` is typed. Below them is a third
   box, the **address** this model is served at — one machine may serve several
   models on several ports, so every local model names its own. It is filled in
-  from **Local model URL** on the Workflow settings page under every engine,
-  `<none>` included, so the usual one is never typed. Clear it for a model that
+  with the last address you typed for a local model (`http://localhost:8000/v1`
+  until you type one) under every engine, `<none>` included, so the usual one is
+  never typed. Clear it for a model that
   is not served here: empty means the provider's own address, which is what a
   hosted id typed under `<none>` wants.
 
@@ -816,12 +820,14 @@ a graph may hold two tasks on two servers on two ports of the same machine.
 Picking a ready-made id out of the menu settles it from the id alone, because a
 menu row has nowhere to say a port: a hosted id under a provider section clears
 it — a `claude-…` task must not carry a local address — and one under an engine
-gets the settings default if it has none yet. Anything with a port of its own is
-named through **Another id…**, which has the box.
+gets the last address you typed if it has none yet.
 
-**Local model URL** is only what a local id is *offered*: changing it changes
-what the next task is filled in with, not where an existing one is dialled. It
-is remembered by this browser, like the theme.
+Whenever the task's model is served here — an id under an engine, or a bare id
+that was given an address — the address is shown in a box under the model, and
+you can change it there. A change is written to this task only. The address you
+type also becomes what the next local model is filled in with; that default is
+remembered by this browser, like the theme, and never changes where an existing
+task is dialled.
 
 **Max output tokens** caps one response, and is `max_tokens` in the node's spec.
 **Thinking** follows the selected model's capabilities. Claude Opus 5.5 and
@@ -895,10 +901,10 @@ renames the port, and dropping the last connection wearing a name takes the port
 with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, **Idle timeout**,
-**Saved conversations**, the permission
+**Settings** has the workflow's name, input channel, **Timeouts** (**Idle**
+and **Suspended**, side by side), **Saved conversations**, the permission
 mode every session starts with (`ask`, `auto` or `plan`, the same three as
-`--permissions`), and the egress allowlist. Idle timeout and Saved conversations
+`--permissions`), and the egress allowlist. The two timeouts and Saved conversations
 take whole numbers only, and Saved conversations at most 256: a fraction,
 anything under one, or more than 256 puts back the value that was there. A pass ends when no task has anything left to do. Nothing else
 ends a loop between tasks: a reviewer that never approves keeps sending work
@@ -938,7 +944,7 @@ model's Markdown as Telegram formatting: bold, italics, inline code, code
 blocks, links and lists. A long reply is split into several messages. The interactive
 task must use `Emit` on its open `output` port to send a substantive answer.
 Telegram has no way to end a chat, so the server suspends one when no new
-message has arrived for the workflow's **Idle timeout** (five minutes unless
+message has arrived for the workflow's **Idle** timeout (five minutes unless
 you set another) after its last pass finished. Suspending stops the chat's
 containers and keeps what each task remembers. A chat is never suspended while a
 pass is running or a message is queued. The bot sends nothing when it suspends a
@@ -946,6 +952,11 @@ chat. The person's next message resumes it: the chat carries on with its earlier
 messages remembered, under the workflow as it is saved now. A task removed from
 the workflow since loses what it remembered. The suspended chat stays in
 Conversations, marked *suspended*, and resuming it continues the same entry.
+A suspended chat whose person has not written again within the workflow's
+**Suspended** timeout (90 minutes unless you set another) is ended. Their next
+message starts a new conversation that remembers nothing of the old one, so a
+chat that is never closed does not grow without end. The bot sends nothing when
+it ends a chat.
 **Stop workflow** and stopping the server suspend every Telegram conversation as
 well, cutting off any pass or queued message still running. A suspended chat
 survives a server restart. Suspended chats count toward the workflow's **Saved
@@ -975,12 +986,16 @@ runs and *waiting* while the chat waits for its next message. Several can run
 at once. A conversation that is not running is either *suspended* or *ended*:
 
 - **Suspended** carries on when its person writes again. Any chat, browser or
-  channel, is suspended when it has gone quiet for the workflow's **Idle
-  timeout**. **Stop workflow**, which is available at any time, and stopping
-  the server suspend every running conversation too. A suspended browser chat
+  channel, is suspended when it has gone quiet for the workflow's **Idle**
+  timeout. **Stop workflow**, which is available at any time, and stopping
+  the server suspend every running conversation too. A pass still running is
+  stopped at once rather than finished. The chat keeps what was said before
+  that pass, but not the reply that was cut short. A suspended browser chat
   is picked up from its prompt box, once the workflow is running.
-- **Ended** is a browser chat you ended with **End this chat**. It is kept, but
-  opens read-only and takes no more prompts; **Begin chat** starts a new one.
+- **Ended** is a browser chat you ended with **End this chat**, or any chat
+  that stayed suspended for the workflow's **Suspended** timeout. It is kept,
+  but opens read-only and takes no more prompts. **Begin chat** starts a new
+  browser chat, and a channel user's next message starts a new conversation.
 
 Suspended and ended conversations are listed below the running ones, most
 recently active first. An open chat shows its status in its lower right corner,
@@ -1014,11 +1029,10 @@ lists install-level input services, with each channel's configuration and
 participants on its own page. **Settings**
 has the history policy, the egress proxy URL, where the log goes and the
 autosave interval — all of them written to
-`<project>/system/settings.yaml` as you change them. Two rows in it stay
+`<project>/system/settings.yaml` as you change them. One row in it stays
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
-outright — and the **Local model URL** that seeds the address box for the next
-task you give one to. It also shows the project folder this supervisor serves,
+outright. It also shows the project folder this supervisor serves,
 and holds **Manage secrets** and **Reset workspace**.
 
 Under those rows is the **Danger Zone**. **Manage secrets** is the dialog
@@ -1216,9 +1230,9 @@ A node that names none gets the provider's own default, which for the
 OpenAI-compatible provider is the hosted API. So a `vllm/…` node with no
 `base_url` reaches `api.openai.com` rather than your server — name the address.
 There is no install-wide setting for it, because a graph may hold two nodes on
-two engines on two ports and one value cannot be both. The editor's **System →
-Settings** panel has a **Local model URL**, but that only seeds the box for the
-next node you give one to; the node's own `base_url` is what is dialled.
+two engines on two ports and one value cannot be both. The editor fills a new
+node's address box with the last address you typed, but the node's own
+`base_url` is what is dialled.
 
 The request is made by the gateway on this machine, so `localhost` means this
 machine and not the container. Gateway requests to `localhost` and literal loopback addresses
@@ -1392,12 +1406,21 @@ Entries written by the gateway carry a `tag` field naming the conversation they
 belong to — the same `<instance-id>` the file is named after. The gateway serves
 every conversation at once, and the tag is how its entries reach the right log.
 
-To read a log as a spreadsheet, where messages are grouped by session and then
-by `rid`, and request/response pairs fold into one row with their latency:
+Every log entry carries a `rid`: the number root gave the request that caused
+it, whether a message from a channel or a request from the editor page. Rids
+count up across the whole project and are never reused, so one number finds
+the same request in root's log and in a conversation's. Entries that no request
+caused, such as the teardown of a chat that went idle, have none.
+
+To read a log as a spreadsheet, where entries are grouped by `rid`, and each
+message's send and receive fold into one row with the time it took:
 
 ```bash
 python tools/log_to_csv.py logs/<instance-id>_log.jsonl -o session.csv
 ```
+
+With no log named, it converts the root log of the project in the current
+directory.
 
 The `session` column keeps a session's entries grouped when an audit log
 contains multiple node sessions. The tool cuts the log into sessions before

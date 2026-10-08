@@ -33,24 +33,23 @@ def main() -> int:
     requests = RootRequests(emit)
     root = RootLink(requests.request)
     dispatcher = None
-    # This conversation's pass ids. Minted here rather than by root because a
-    # pass id only has to be unique within this conversation. Root cannot mint
-    # a useful one anyway: a channel message arrives with no client request to
-    # take an id from, and a browser's ids restart at 1 on every reconnect.
-    passes = 0
     stopping = None
     stop_code = EXIT_OK
 
-    def stop(dispatcher, forget: bool) -> None:
+    def stop(dispatcher, forget: bool, rid) -> None:
         nonlocal stop_code
         try:
             if dispatcher is not None:
-                dispatcher.finish(forget=forget)
+                # Cancelled first: a conversation is stopped because its user,
+                # or the workflow, wants it stopped, and the teardown would
+                # otherwise wait for a running pass to finish.
+                dispatcher.cancel()
+                dispatcher.finish(forget=forget, rid=rid)
         except Exception as error:
             # Off the main thread, so ``__main__``'s handler never sees it.
             log_fatal(_SUPERVISOR, repr(error))
             stop_code = EXIT_FATAL
-        emit({"type": "stopped"})
+        emit({"type": "stopped", "rid": rid})
 
     for raw in sys.stdin:
         try:
@@ -89,13 +88,14 @@ def main() -> int:
                 lambda event: emit({"type": "workflow_event", "rid": event.get("rid"), "event": event})
             )
             dispatcher.start()
-            emit({"type": "ready"})
+            emit({"type": "ready", "rid": frame.get("rid")})
             continue
         if kind == "run_graph" and dispatcher is not None:
+            # The rid root gave the message this pass is for. Every frame the
+            # pass sends carries it.
             request = frame.get("request") or {}
-            passes += 1
-            request["rid"] = passes
-            requests.set_rid(passes)
+            request["rid"] = frame.get("rid")
+            requests.set_rid(request["rid"])
             dispatcher.submit(request)
             continue
         if kind == "stop":
@@ -107,7 +107,12 @@ def main() -> int:
                 # Anything but an explicit false forgets, so a frame that lost
                 # the field ends the conversation rather than keeping it.
                 forget = frame.get("forget") is not False
-                stopping = threading.Thread(target=stop, args=(dispatcher, forget), name="child-supervisor-stop")
+                # The teardown's requests to root are the stop's, not the last
+                # pass's.
+                requests.set_rid(frame.get("rid"))
+                stopping = threading.Thread(
+                    target=stop, args=(dispatcher, forget, frame.get("rid")), name="child-supervisor-stop"
+                )
                 stopping.start()
             continue
         emit({"type": "fatal", "error": "child supervisor is not configured"})

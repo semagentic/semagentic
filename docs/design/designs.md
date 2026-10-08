@@ -252,9 +252,8 @@ Stopping the workflow freezes every running conversation, browser and channel
 alike, before stopping the relay, even if a pass is still in flight; so does
 stopping the server, so Stop workflow is never refused for a conversation in
 progress. `ConversationSupervisors` also freezes any conversation, browser or
-channel, that has waited the workflow's `idle_timeout_minutes` for its user. A
-channel has no end-of-chat of its own, so a channel conversation is never ended;
-a browser one ends only by *End this chat*. The timeout is read from the
+channel, that has waited the workflow's `idle_timeout_minutes` for its user. The
+timeout is read from the
 workflow snapshot the conversation's child runs, when the child starts, so a
 workflow edited during a conversation changes neither the graph it runs nor
 how long it waits. The setting is whole minutes, one or more, and
@@ -263,6 +262,20 @@ only where a pass ends with nothing queued, so a running or queued pass is
 never cut off. A new message and the firing timer both take `_idle_lock`: the
 message either reaches the old child or thaws the conversation once it has
 frozen, never meets one half frozen.
+
+**A frozen conversation is ended once it has stayed frozen too long.** A
+channel has no end-of-chat of its own, so without this a channel conversation
+would carry its whole history forever, and the model would slow down as it
+grew. Freezing arms a second timer, for the workflow's
+`suspended_timeout_minutes`, read from the same snapshot as the idle timeout.
+When it fires, the conversation is ended like *End this chat* ends a browser
+one: its folder is kept, and a channel user's next message starts a new
+conversation in a new folder. A message that thaws the conversation first
+cancels it, under `_idle_lock` like the idle timer. The countdown runs from when
+the conversation froze, which `conversation.json` records as `suspended`, so a
+server restart re-arms it with only the time left, and ends at once a
+conversation that is already past it. The countdown is cancelled while the
+server is stopped and counts the stopped time when it restarts.
 
 **A saved conversation is its whole folder.** A conversation with no child is
 *saved*, either `frozen` (it carries on when its user next writes) or `ended`
@@ -301,15 +314,38 @@ last child has stopped. With audit mode on the folder is kept and only
 workspace deletes every folder, so it waits for teardowns in flight first, and
 root drops its saved records afterwards (`drop_saved`).
 
-**Stopping a child is a handshake.** Root sends `stop`, and the child tears its
-session down, keeping its nodes' memory when the frame says `forget: false`. That teardown asks root to end the gateway grant and release the
+**Stopping a child is a handshake.** Root sends `stop`, and the child first
+cancels the pass it is running, then tears its session down, keeping its nodes'
+memory when the frame says `forget: false`. That teardown asks root to end the gateway grant and release the
 proxy network, so it needs root's answers. The child runs it on its own thread,
 and its stdin loop keeps delivering `root_response` frames meanwhile. Root keeps
 its writer up until the child replies `stopped`, then closes the child's stdin,
 and the child exits on that end of input. A child still running
-`_STOP_TIMEOUT` (30 seconds) after `stop` is terminated. Whatever it had not
-released is then left for the proxy's shutdown, which removes every session
-network it attached to.
+`_STOP_TIMEOUT` (30 seconds) after `stop` is terminated.
+
+**A stop cancels the running pass rather than waiting for it.** A conversation
+is stopped because its user, or the workflow, wants it stopped, and a pass may
+be a model reasoning for minutes. Without the cancel, the teardown waits for the
+worker to finish the pass and root's timeout kills the child first. The runtime
+cannot be asked to stop mid-turn, because it reads its input only between turns,
+so `GraphRunner.cancel` kills the container of each node that is in a turn
+(`SandboxBackend.cancel`, then `ContainerLauncher.kill`). It is `docker kill`, not
+`docker stop`: the runtime is the container's first process and ignores SIGTERM,
+so a stop always waits out its five seconds and then kills anyway. The worker reading that turn sees the runtime's output
+end, the node fails with "the workflow was stopped", nothing more fires, and
+the pass ends. The cut-short turn is not remembered: a runtime writes its memory
+when a turn ends. Earlier turns are already on disk. The cancel is sticky. A
+session cancelled before its pass has made a runner cancels the runner when it
+is made, so a pass queued behind the stop never starts.
+
+**Root takes back what a child did not.** Every grant a child gets comes through
+root's services: a gateway session, a proxy session, a proxy network.
+`SupervisorProcess` records each one by session id, and drops it when the child
+gives it back. When the child is gone, by `close()` or by dying on its own (a
+conversation's next message closes a dead child before starting another),
+root revokes whatever is still recorded. A child torn down in order leaves
+nothing. One that was terminated or crashed would otherwise leave a live gateway
+session, and the gateway would keep relaying a model stream that nobody reads.
 
 The Telegram plugin sends a reply's formatting as message entities, not as
 MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's
@@ -349,12 +385,11 @@ browser holds there is a copy of conversations root keeps itself.
 
 A browser's `run_graph` is answered once root accepts the pass, not when the
 pass ends. Its events and its `pass_complete` reach the page as job updates.
-The request's `rid` therefore lives only as long as the acceptance takes. That
-keeps the connection's one streamed turn free for a Test session, and lets
-several browser jobs run passes at once. It also means a page that reloads
-mid-pass cannot be sent a stale result under a `rid` its new connection has
-reused. The page's `rid` is not the audit log's: each child numbers its own
-passes, and that number is the one its log entries carry.
+The request is therefore answered as soon as the pass is accepted. That keeps
+the connection's one streamed turn free for a Test session, and lets several
+browser jobs run passes at once. The pass runs under the rid root gave the
+page's request, so root's log and the conversation's find it by the same
+number.
 
 Root acknowledges admitted channel input
 or queueing immediately and sends a no-reply notice only when a pass completes
@@ -703,10 +738,18 @@ node dialling localhost, or a `vllm/…` node sent to the hosted API because
 nobody typed a port. It runs only on a real change, since re-picking the id
 already set is not a new answer to where it is served.
 
+Once set, the address is shown in a box under the model whenever the model is
+served here — an id under an engine, or a bare id that has an address — and an
+edit there writes the task's `base_url`. That box steps aside while the helper is
+open, since the helper has its own.
+
 The default that seeds those boxes is the page's, in `localStorage`, and it
 decides nothing on its own: a task that has not been given an address has none,
-whatever is stored. It is client state for the reason the theme is — what this
-person usually runs — and the authoritative copy is the node's, in the graph.
+whatever is stored. It is the last non-empty address typed into either box, with
+`DEFAULT_LOCAL_BASE_URL` before any has been; there is no settings row for it,
+because the box under a local model already shows it and is where it changes.
+It is client state for the reason the theme is — what this person usually runs
+— and the authoritative copy is the node's, in the graph.
 
 Three rules hold that helper together, and they are all the same rule: the
 controls make *one* node between them. **Changing the engine clears the name and
@@ -852,7 +895,7 @@ is then recorded as arriving before it left, and the tool reads each one as
 two halves that never met.
 
 So the supervisor dates its replies. `Dispatcher._dated` puts its own reading
-under `now` on every `result` frame — beside `rid` and `type`, as transport
+under `now` on every `result` frame — beside `id`, `rid` and `type`, as transport
 metadata rather than inside any verb's answer, so no verb's contract mentions
 it. The page pairs that reading with the moment it sent the request being
 answered and keeps `now - (sent + received) / 2`, then stamps its later
@@ -874,11 +917,9 @@ sent that would not have been sent anyway. Four properties make it hold:
   on the supervisor's timeline. What is left unadjusted is one entry per
   connection: the page's record of *sending* its first request, made before
   any reply could arrive.
-* **Nothing outside the rid sequence.** `log_to_csv.assign_sessions` reads a
-  `cli -> super` frame carrying rid 1 as the mark of a client's first request,
-  and so of where one session ends and the next begins. A probe of its own
-  would have to spend a rid or sit outside the sequence; riding the replies
-  spends none.
+* **No request of its own.** A probe would be a request like any other: root
+  would give it a rid and the log would record it. Riding the replies adds
+  nothing to either.
 
 What is left is the error in the estimate, which assumes the trip took the
 same time each way: at most half a round trip, milliseconds against the
@@ -1488,6 +1529,13 @@ part-way — an agent loop ending a turn early — would leave frames for the ne
 call to read as its own answer, so `http_stream` drains to the terminating frame
 in a `finally` and drops the link if it cannot. A stream is closed by exactly one
 frame whichever way it ended, which is what the drain looks for.
+
+The gateway checks that the session is still registered before it relays each
+line. Once the session has ended, it sends the terminating frame and closes the
+upstream request, which stops the provider generating the response. The socket
+cannot be relied on for this: a sandbox stopped by removing its container may
+never reset the connection, so the gateway's writes keep succeeding into the
+socket buffer for minutes.
 
 `AgentConfig.stream_chunk_timeout_secs` bounds the wait for the *next* chunk
 rather than for the whole response, which is the only form of the question that
@@ -2261,10 +2309,32 @@ A tool frame's tag comes from the session it presents, never from the frame. A
 sandbox that could name its own conversation could write into another one's log.
 Control frames may declare it, because that pipe has one writer: root.
 
-Routing never reads `rid`. A rid identifies a pass within its own conversation,
-and two conversations running at once legitimately use the same one. An entry
-that arrives with no live conversation to place it goes to root's own log rather
-than being dropped.
+Routing never reads `rid`: an entry is filed by its tag. An entry that arrives
+with no live conversation to place it goes to root's own log rather than being
+dropped.
+
+**A rid names one request from outside, everywhere.** Root gives one to each
+request that comes into the system: a channel's message, when
+`ConversationSupervisors.submit` takes it, and a request from the page, as
+root's transport reads it (`Transport.stamp`, set by a dispatcher given
+`mint_rid`). Every frame sent while handling that request carries the number,
+on every hop and in every log. A frame no outside request caused has none: the
+teardown of a conversation that went idle, or of a server stopping. A stop the
+page asked for carries the rid of that request, into the child's teardown.
+
+The numbers come from `RequestIds`, one count for the project, saved to
+`.semagentic/request_id` before each is handed out. A count per log would
+restart at 1 whenever a conversation thawed, and give one browser job two
+numbers, one in root's log and one in the conversation's. A count per client or
+per child is worse: every reconnect and every thaw starts again.
+
+Matching a reply to its request is a different job, and each hop does it its
+own way. The page numbers what it sends with `id`, and the dispatcher puts that
+`id` on every frame it sends for the request until the result, then forgets it.
+An `id` is the sending connection's own, so a new connection clears the ones
+left. A child matches root's answers by the `id` on `root_request`. The pipes to
+the runtime and the gateway carry one exchange at a time, so their replies are
+matched by order.
 
 The root is the only process that appends audit files. The gateway calls
 `force_stream_output()` in its `__main__` guard, and the runtime, child
@@ -2274,9 +2344,13 @@ them over the control channel at moments the supervisor is reading — forwardin
 during a streaming turn would fill the pipe while the supervisor blocked writing
 the next event to a client that had stopped reading, wedging both.
 
-Entries carry `rid`, the turn id, which is what lets `tools/log_to_csv.py`
-fold a request and its response into one row with the latency between them. It
-pairs entries within a log; it does not decide which log they belong to.
+Entries carry `rid`, which `tools/log_to_csv.py` groups them by. Within a
+group it folds the two entries of one message, the sender's send and the
+receiver's receive, into one row with the latency between them. A request and
+its reply are two messages, so two rows. The page's send of a request has no
+rid, because root gives it one on receipt; the tool gives the send the rid of
+its receive (`adopt_rids`). It pairs entries within a log; it does not decide
+which log they belong to.
 
 `_redact()` masks any field whose key names a credential — `token`,
 `session_token`, `api_key`, `authorization`, `x-api-key`, `passphrase`, `password`
@@ -2321,7 +2395,7 @@ asserted in prose:
 | `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
 | `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
-| `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, and that a second caller cannot interleave on one link. |
+| `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, that a second caller cannot interleave on one link, and that a stream whose gateway session ends stops reading upstream. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
 | `tests/test_recent_models.py` | That the curated ids carry the provider that serves them, arrive grouped by it, and route to that provider, and that the engine names offered are prefixes the runtime routes; that the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |

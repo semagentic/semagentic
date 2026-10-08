@@ -3,8 +3,10 @@
 A conversation with no child supervisor behind it is *saved*, and is one of two
 kinds. A *frozen* one carries on when its user next writes: a conversation
 that waited too long for its user, or one running when the workflow or the
-server stopped. An *ended* one is a browser
-conversation its user ended, and takes no more messages. Both keep their whole
+server stopped. An *ended* one takes no more messages: a browser conversation
+its user ended, or a frozen one whose user did not come back within the
+workflow's ``suspended_timeout_minutes``. A channel user's next message after
+that starts a new conversation. Both keep their whole
 folder under ``conv/``, because what a conversation is includes whatever its
 nodes wrote there, not only what was said.
 
@@ -26,6 +28,7 @@ the platform chooses it. Saved conversations are kept up to the workflow's
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -41,14 +44,14 @@ from typing import Optional
 from ..constants import WORKSPACE_DIR
 from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow
-from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS
+from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_SUSPENDED_TIMEOUT_MINUTES
 from ..relay.message import InboundMessage, OutboundMessage
 from ..runtime.errors import EigenError
 from ..supervisor.workspace import authored_graph_file, conversations_root
 from ..system_settings import system_settings
 from .supervisor_process import SupervisorProcess
 
-# The unit a workflow's ``idle_timeout_minutes`` is counted in.
+# The unit a workflow's ``idle_timeout_minutes`` and ``suspended_timeout_minutes`` are counted in.
 SECONDS_PER_MINUTE = 60.0
 
 # Root's own files in a conversation's folder.
@@ -68,17 +71,23 @@ _STOP_WAIT_SECONDS = 30.0
 class _Pending:
     message: InboundMessage
     endpoint: str
+    # The rid root gave this message when it arrived.
+    rid: int
     replied: bool = False
 
 
 class ConversationSupervisors:
     """Start, freeze, thaw and route one isolated workflow supervisor per conversation."""
 
-    def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None):
+    def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None, mint_rid=None):
         self.service = service
         self.relay = relay
         self.process_factory = process_factory
         self.on_job_event = on_job_event
+        # Gives a message its rid when it arrives without one, as a channel's
+        # does (:mod:`semagentic.root.request_ids`). A page's request was given
+        # its rid when root read it, and brings that one.
+        self.mint_rid = mint_rid if mint_rid is not None else itertools.count(1).__next__
         self._children: dict[tuple[str, str], SupervisorProcess] = {}
         self._pending: dict[SupervisorProcess, _Pending] = {}
         self._queues: dict[tuple[str, str], deque[_Pending]] = defaultdict(deque)
@@ -107,6 +116,11 @@ class ConversationSupervisors:
         # workflow snapshot its child runs, so the timeout and the graph it
         # applies to are read from the same document.
         self._idle_seconds: dict[tuple[str, str], float] = {}
+        # One per frozen conversation, ending it once it has stayed frozen for
+        # its workflow's ``suspended_timeout_minutes``. Taken under
+        # ``_idle_lock`` like the cutoff, so a message that thaws the
+        # conversation and the timer that ends it never both win.
+        self._end_timers: dict[tuple[str, str], threading.Timer] = {}
         # Teardowns and deletions still running. Ending or freezing a
         # conversation answers its caller at once and stops the child behind it
         # afterwards, so whoever needs that work actually finished -- shutdown,
@@ -151,6 +165,7 @@ class ConversationSupervisors:
             if record is not None:
                 found.append((folder, record))
         found.sort(key=lambda item: item[1]["started"])
+        frozen = []
         with self._jobs_lock:
             for folder, record in found:
                 key = (record["channel"], record["conversation"])
@@ -167,12 +182,21 @@ class ConversationSupervisors:
                     "started": record["started"],
                     "ended": record["ended"],
                     "last_active": record["last_active"],
+                    "suspended": record["suspended"],
                     "seq": 0,
                 }
                 if record["status"] == "frozen":
                     self._job_of[key] = job_id
+                    frozen.append((key, folder, record["suspended"]))
                 self._folders[job_id] = folder
         self._trim()
+        # What was frozen before the restart has been frozen all along, so its
+        # time counts from then. One past its time is ended now.
+        now = time.time()
+        with self._idle_lock:
+            for key, folder, suspended in frozen:
+                if self._job_of.get(key) is not None:
+                    self._arm_end(key, max(0.0, suspended + _suspended_seconds(folder) - now))
 
     def drop_saved(self) -> None:
         """Forget every saved conversation. Called once their folders have been deleted."""
@@ -180,6 +204,7 @@ class ConversationSupervisors:
             for job_id in [job_id for job_id, job in self._jobs.items() if job["status"] in _SAVED]:
                 for key in [key for key, held in self._job_of.items() if held == job_id]:
                     del self._job_of[key]
+                    self._disarm_end(key)
                 self._folders.pop(job_id, None)
                 self._remove(job_id)
 
@@ -198,6 +223,7 @@ class ConversationSupervisors:
                 "started": now,
                 "ended": None,
                 "last_active": now,
+                "suspended": None,
                 "seq": 0,
             }
             self._job_of[key] = job_id
@@ -273,21 +299,30 @@ class ConversationSupervisors:
             self.relay.send(OutboundMessage(message.channel, message.conversation, text,
                                             reply_to=message.reply_to))
 
-    def freeze_all(self) -> None:
-        """Freeze every running conversation, including active passes, for the workflow stopping."""
-        for key in list(self._children):
-            self._freeze(key)
+    def freeze_all(self, rid: Optional[int] = None) -> None:
+        """Freeze every running conversation, including active passes, for the workflow stopping.
 
-    def submit(self, message: InboundMessage, endpoint: str) -> None:
+        ``rid`` is the request that stopped it, when one did.
+        """
+        for key in list(self._children):
+            self._freeze(key, rid)
+
+    def submit(self, message: InboundMessage, endpoint: str, rid: Optional[int] = None) -> None:
         """Run one message in its conversation, thawing or starting the conversation first.
+
+        ``rid`` is the one the message was given when it arrived, if it has
+        one yet; a message without one is given one here.
 
         Raises ``EigenError`` for a browser job that has already ended. Its
         name is the conversation key, so running it again would put a second
         job under the name of one that is still in the record.
         """
+        if rid is None:
+            rid = self.mint_rid()
         key = (message.channel, message.conversation)
         with self._idle_lock:
             self._disarm_idle(key)
+            self._disarm_end(key)
             child = self._children.get(key)
             if child is None or not child.is_running():
                 if message.channel == "browser" and key not in self._job_of and message.conversation in self._jobs:
@@ -298,11 +333,21 @@ class ConversationSupervisors:
                     # between finding its folder and starting in it. A child
                     # stopping elsewhere never needs this lock to finish.
                     self._wait_for_stop(folder)
-                child = self._start(message, folder)
+                if child is not None:
+                    # A child that died on its own never ran its teardown, so
+                    # root takes back what it was granted before the next one
+                    # starts under the same log tag.
+                    child.close(forget_memory=False, rid=rid)
+                child = self._start(message, folder, rid)
                 self._children[key] = child
                 if key not in self._job_of:
                     self._open_job(key, child)
-        pending = _Pending(message, endpoint)
+                else:
+                    with self._jobs_lock:
+                        job = self._jobs.get(self._job_of[key])
+                        if job is not None:
+                            job["suspended"] = None
+        pending = _Pending(message, endpoint, rid)
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
         if child in self._pending:
@@ -328,7 +373,7 @@ class ConversationSupervisors:
                 "channel": message.channel, "sender": message.sender,
                 "sender_label": message.sender_label, "conversation": message.conversation,
             },
-        }})
+        }}, pending.rid)
         if not submitted:
             self._pending.pop(child, None)
             self._notice(message, "Could not start your request. Please try again.", status="waiting_for_input")
@@ -344,11 +389,16 @@ class ConversationSupervisors:
         after the server starts again.
         """
         self.freeze_all()
+        # Not counted down while the server is stopped: the next one restores
+        # these and counts from when each was frozen.
+        with self._idle_lock:
+            for key in list(self._end_timers):
+                self._disarm_end(key)
         self._pending.clear()
         self._queues.clear()
         self.wait_for_ended()
 
-    def end(self, channel: str, conversation: str) -> None:
+    def end(self, channel: str, conversation: str, rid: Optional[int] = None) -> None:
         """End one conversation: it is kept, like a frozen one, but takes no more messages.
 
         The registry entry goes synchronously, so the moment this returns
@@ -356,12 +406,14 @@ class ConversationSupervisors:
         waiting for its container to stop, which is far too long to hold a
         browser's "End this chat" on, so that happens on a thread of its own.
         A frozen conversation has no child, and is only marked ended.
+        ``rid`` is the request that ended it.
         """
         key = (channel, conversation)
         with self._idle_lock:
             self._disarm_idle(key)
+            self._disarm_end(key)
             self._idle_seconds.pop(key, None)
-            child = self._retire(key)
+            child = self._retire(key, rid)
             if child is not None:
                 self._pending.pop(child, None)
                 self._queues.pop(key, None)
@@ -370,29 +422,34 @@ class ConversationSupervisors:
             self._end_job(key)
             self._trim()
 
-    def _freeze(self, key: tuple[str, str]) -> None:
+    def _freeze(self, key: tuple[str, str], rid: Optional[int] = None) -> None:
         """Stop a channel conversation's child, and keep its folder for the user's next message.
 
         Like :meth:`end`, the registry entry goes synchronously and the child
         stops on a thread of its own. The child is told to keep what its nodes
-        remember, which a stop otherwise discards.
+        remember, which a stop otherwise discards. ``rid`` is the request that
+        froze it; one that went idle has none.
         """
         with self._idle_lock:
             self._disarm_idle(key)
             self._idle_seconds.pop(key, None)
-            child = self._retire(key)
+            child = self._retire(key, rid)
             if child is None:
                 return
             self._pending.pop(child, None)
             self._queues.pop(key, None)
             with self._jobs_lock:
                 job = self._jobs.get(self._job_of.get(key, ""))
+                folder = None
                 if job is not None:
                     job["status"] = "frozen"
+                    job["suspended"] = time.time()
                     self._publish(job)
                     folder = self._folders.get(job["job_id"])
                     if folder is not None:
                         _write_record(folder, job, key[1])
+            if folder is not None:
+                self._arm_end(key, _suspended_seconds(folder))
             self._trim()
 
     def _trim(self) -> None:
@@ -410,6 +467,7 @@ class ConversationSupervisors:
                 job_id = job["job_id"]
                 for key in [key for key, held in self._job_of.items() if held == job_id]:
                     del self._job_of[key]
+                    self._disarm_end(key)
                 folder = self._folders.pop(job_id, None)
                 self._remove(job_id)
                 if folder is not None:
@@ -452,7 +510,35 @@ class ConversationSupervisors:
                 return
             self._freeze(key)
 
-    def _retire(self, key: tuple[str, str]) -> Optional[SupervisorProcess]:
+    def _arm_end(self, key: tuple[str, str], seconds: float) -> None:
+        """Start the countdown to ending a conversation that has just been frozen.
+
+        Called with ``_idle_lock`` held.
+        """
+        timer = threading.Timer(seconds, self._end_suspended)
+        timer.args = (key, timer)
+        timer.daemon = True
+        self._disarm_end(key)
+        self._end_timers[key] = timer
+        timer.start()
+
+    def _disarm_end(self, key: tuple[str, str]) -> None:
+        timer = self._end_timers.pop(key, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _end_suspended(self, key: tuple[str, str], timer: threading.Timer) -> None:
+        with self._idle_lock:
+            # A message that thawed the conversation first has removed this
+            # timer, and so has anything that ended or deleted it.
+            if self._end_timers.get(key) is not timer:
+                return
+            self._end_timers.pop(key, None)
+            if key in self._children:
+                return
+            self.end(*key)
+
+    def _retire(self, key: tuple[str, str], rid: Optional[int]) -> Optional[SupervisorProcess]:
         """Take a conversation's child out of service and start stopping it. Returns the child.
 
         The child is told to keep what its nodes remember, which a stop
@@ -467,7 +553,7 @@ class ConversationSupervisors:
         with self._retiring_lock:
             child = self._children.pop(key, None)
             if child is not None:
-                self._spawn(_stop_child, (child,), stops=Path(child.execution_root))
+                self._spawn(_stop_child, (child, rid), stops=Path(child.execution_root))
         return child
 
     def _discard(self, folder: Path) -> None:
@@ -526,7 +612,7 @@ class ConversationSupervisors:
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _start(self, message: InboundMessage, folder: Optional[Path] = None) -> SupervisorProcess:
+    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int) -> SupervisorProcess:
         """Start a child for ``message``'s conversation, in ``folder`` if it already has one.
 
         The authored workflow is copied in either way, so a thawed conversation
@@ -552,7 +638,7 @@ class ConversationSupervisors:
             service=self.service,
             on_event=lambda event: self._event(child, event),
         )
-        child.start()
+        child.start(rid)
         return child
 
     @staticmethod
@@ -612,8 +698,8 @@ def _job_id(key: tuple[str, str], folder: Path) -> str:
     return conversation if channel == "browser" else f"{channel}:{Path(folder).name}"
 
 
-def _stop_child(child: SupervisorProcess) -> None:
-    child.close(forget_memory=False)
+def _stop_child(child: SupervisorProcess, rid: Optional[int]) -> None:
+    child.close(forget_memory=False, rid=rid)
 
 
 def _saved_limit() -> int:
@@ -622,6 +708,19 @@ def _saved_limit() -> int:
         return load_workflow(authored_graph_file()).settings.max_saved_conversations
     except EigenError:
         return DEFAULT_MAX_SAVED_CONVERSATIONS
+
+
+def _suspended_seconds(folder: Path) -> float:
+    """How long the conversation in ``folder`` may stay frozen before it is ended.
+
+    From the workflow that conversation runs, the same document its idle
+    timeout is read from.
+    """
+    try:
+        minutes = load_workflow(Path(folder) / "workflow.yaml").settings.suspended_timeout_minutes
+    except (EigenError, OSError):
+        minutes = DEFAULT_SUSPENDED_TIMEOUT_MINUTES
+    return minutes * SECONDS_PER_MINUTE
 
 
 def _audit_log_path(root: Path) -> Path:
@@ -665,6 +764,7 @@ def _write_record(folder: Path, job: dict, conversation: str) -> None:
         "started": job["started"],
         "ended": job["ended"],
         "last_active": job["last_active"],
+        "suspended": job.get("suspended"),
     }
     temporary = None
     try:
@@ -702,6 +802,12 @@ def _read_record(folder: Path) -> Optional[dict]:
     if status == "ended" and ended is None:
         ended = started
     last_active = _seconds(data.get("last_active"))
+    if last_active is None:
+        last_active = started
+    # When it was frozen. A record written while it was running has none, and
+    # a conversation still running when the server stopped was last doing
+    # something at ``last_active``.
+    suspended = _seconds(data.get("suspended"))
     return {
         "channel": channel,
         "conversation": conversation,
@@ -710,7 +816,8 @@ def _read_record(folder: Path) -> Optional[dict]:
         "prompt": str(data.get("prompt") or ""),
         "started": started,
         "ended": ended if status == "ended" else None,
-        "last_active": last_active if last_active is not None else started,
+        "last_active": last_active,
+        "suspended": suspended if suspended is not None else last_active,
     }
 
 

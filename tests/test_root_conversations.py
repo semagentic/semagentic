@@ -33,23 +33,29 @@ class FakeProcess:
         self.service = service
         self.on_event = on_event
         self.requests = []
+        self.rids = []
         self.started = False
         self.closed = False
         self.forgot = None
+        self.started_rid = None
+        self.stopped_rid = None
         FakeProcess.instances.append(self)
 
-    def start(self):
+    def start(self, rid=None):
         self.started = True
+        self.started_rid = rid
 
     def is_running(self):
         return self.started and not self.closed
 
-    def run_graph(self, request):
+    def run_graph(self, request, rid):
         self.requests.append(request)
+        self.rids.append(rid)
         return True
 
-    def close(self, *, forget_memory=True):
+    def close(self, *, forget_memory=True, rid=None):
         self.forgot = forget_memory
+        self.stopped_rid = rid
         self.closed = True
 
 
@@ -85,7 +91,9 @@ def test_root_isolates_conversations_in_separate_execution_roots():
     assert [request["params"]["inputs"] for request in second.requests] == [{"operator:input": ["second"]}]
     assert first.audit_log_path is None
     assert second.audit_log_path is None
-    assert all("rid" not in request for request in first.requests + second.requests)
+    # One count across conversations, so a rid names one message wherever it
+    # is logged. The third message waits behind the first conversation's pass.
+    assert first.rids == [1] and second.rids == [2]
 
 
 def test_root_routes_child_output_only_to_its_conversation():
@@ -104,6 +112,54 @@ def test_root_routes_child_output_only_to_its_conversation():
         OutboundMessage("telegram", "one", "Working on your request.", reply_to="reply"),
         OutboundMessage("telegram", "one", "answer", reply_to="reply"),
     ]
+
+
+def test_every_message_gets_its_own_rid_and_a_thaw_does_not_start_again():
+    """A rid is root's, given as the message arrives, and never reused in one log.
+
+    A thawed conversation is a new child writing to the same log, so a count
+    kept by the child would start again at 1.
+    """
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+    root.submit(_message("one", "first"), "operator:input")
+    first = FakeProcess.instances[0]
+    first.on_event({"type": "workflow_event", "event": {"rid": 1, "type": "event", "event": {"type": "pass_complete"}}})
+    root.freeze_all()
+    root.submit(_message("one", "second"), "operator:input")
+    second = FakeProcess.instances[1]
+
+    assert first.rids == [1] and first.started_rid == 1
+    assert second.rids == [2] and second.started_rid == 2
+    # Nothing asked for that freeze, so its teardown names no request.
+    assert first.stopped_rid is None
+    root.close()
+
+
+def test_a_message_keeps_the_rid_it_arrived_with():
+    """A page's request was given its rid when root read it, and the pass runs under that one."""
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+    root.submit(_message("one"), "operator:input", 41)
+
+    assert FakeProcess.instances[0].rids == [41]
+    root.close()
+
+
+def test_a_stop_carries_the_rid_of_the_request_that_asked_for_it():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root.submit(_message("one"), "operator:input")
+
+    root.freeze_all(9)
+    root.wait_for_ended()
+
+    assert FakeProcess.instances[0].stopped_rid == 9
 
 
 def test_root_serializes_messages_for_one_conversation():
@@ -129,9 +185,8 @@ def test_root_serializes_messages_for_one_conversation():
         "Working on your request.", "Your message is queued.",
         "This request finished without a reply. Please try again.", "Working on your request.",
     ]
-    # Root sends no rid at all: the child mints one per pass, because a pass id
-    # only has to be unique within its conversation.
-    assert all("rid" not in request for request in child.requests)
+    # Each message has its own rid, the queued one included.
+    assert child.rids == [1, 2]
 
 
 def test_channel_pass_with_output_does_not_send_no_reply_notice():
@@ -240,9 +295,14 @@ def _pass_complete(child):
     }})
 
 
-def _idle_root(monkeypatch, updates=None, minutes=1):
+def _idle_root(monkeypatch, updates=None, minutes=1, suspended=100000):
+    # A minute here is a twentieth of a second. The suspended timeout defaults
+    # to far longer than the suite, so a test that leaves a frozen conversation
+    # behind does not have it ended under the next one.
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)},
-                             settings=WorkflowSettings(idle_timeout_minutes=minutes)), authored_graph_file())
+                             settings=WorkflowSettings(idle_timeout_minutes=minutes,
+                                                       suspended_timeout_minutes=suspended)),
+                   authored_graph_file())
     FakeProcess.instances = []
     monkeypatch.setattr(conversations_mod, "SECONDS_PER_MINUTE", 0.05)
     return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(),
@@ -277,6 +337,59 @@ def test_a_channel_conversation_waiting_on_its_user_freezes_after_the_cutoff(mon
     assert updates[-1]["status"] == "frozen"
     record = json.loads((child.execution_root / conversations_mod.CONVERSATION_FILE).read_text(encoding="utf-8"))
     assert (record["channel"], record["conversation"], record["prompt"]) == ("telegram", "one", "hello")
+
+
+def test_a_suspended_conversation_is_ended_after_the_suspended_timeout(monkeypatch):
+    """A chat whose user does not come back is ended, so it cannot grow without end.
+
+    Its user's next message then starts a new conversation in a new folder.
+    """
+    root = _idle_root(monkeypatch, minutes=1, suspended=2)
+    root.submit(_message("one"), "operator:input")
+    first = FakeProcess.instances[0]
+    _pass_complete(first)
+
+    assert _wait_until(lambda: [job["status"] for job in root.jobs()] == ["ended"])
+    root.submit(_message("one", "back"), "operator:input")
+
+    assert FakeProcess.instances[-1].execution_root != first.execution_root
+    assert sorted(job["status"] for job in root.jobs()) == ["ended", "running"]
+    root.close()
+
+
+def test_a_message_before_the_suspended_timeout_carries_the_conversation_on(monkeypatch):
+    root = _idle_root(monkeypatch, minutes=1, suspended=6)
+    root.submit(_message("one"), "operator:input")
+    first = FakeProcess.instances[0]
+    _pass_complete(first)
+    assert _wait_until(lambda: [job["status"] for job in root.jobs()] == ["frozen"])
+
+    root.submit(_message("one", "back"), "operator:input")
+    time.sleep(0.5)  # longer than the suspended timeout
+
+    assert FakeProcess.instances[-1].execution_root == first.execution_root
+    assert [job["status"] for job in root.jobs()] == ["running"]
+    root.close()
+
+
+def test_a_conversation_frozen_too_long_before_a_restart_is_ended_on_restore():
+    """The countdown runs from when it was frozen, not from when the server came back."""
+    root = _job_root()
+    root.submit(_message("one"), "operator:input")
+    child = FakeProcess.instances[0]
+    _pass_complete(child)
+    root.close()
+    path = child.execution_root / conversations_mod.CONVERSATION_FILE
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert abs(record["suspended"] - time.time()) < 60
+    record["suspended"] = time.time() - 2 * 3600
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    restored = _job_root()
+    restored.restore()
+
+    assert _wait_until(lambda: [job["status"] for job in restored.jobs()] == ["ended"])
+    restored.close()
 
 
 def test_a_channel_conversation_that_resumes_after_the_cutoff_carries_on(monkeypatch):
@@ -583,7 +696,7 @@ def test_an_ended_browser_job_cannot_be_run_again():
 
 def test_a_browser_pass_that_cannot_start_says_so_in_its_transcript(monkeypatch):
     root = _job_root()
-    monkeypatch.setattr(FakeProcess, "run_graph", lambda self, request: False)
+    monkeypatch.setattr(FakeProcess, "run_graph", lambda self, request, rid: False)
     root.submit(_browser_message("job-1"), "operator:input")
 
     job = root.jobs()[0]
@@ -806,7 +919,8 @@ def test_a_stopping_child_has_its_teardown_requests_answered(tmp_path):
         "    def __init__(self, session): self.session = session\n"
         "    def add_workflow_sink(self, sink): pass\n"
         "    def start(self): pass\n"
-        "    def finish(self, forget=True):\n"
+        "    def cancel(self): pass\n"
+        "    def finish(self, forget=True, rid=None):\n"
         "        self.session.gateway.end_session('s1', 1)\n"
         "        self.session.proxy.release_network('s1')\n"
         "server.Dispatcher = Dispatcher\n"
@@ -865,6 +979,65 @@ def test_a_child_that_does_not_stop_is_terminated(monkeypatch, tmp_path):
     proc = child._proc
     child.close()
     assert proc.wait(timeout=5) != 0
+
+
+def test_a_terminated_child_has_what_it_was_granted_taken_back(monkeypatch, tmp_path):
+    """A child killed before its teardown runs must not leave its grants live.
+
+    The child's own teardown ends its gateway session and releases its proxy
+    network. A child terminated at the stop timeout never reaches it, and a
+    gateway session left registered keeps a model stream it started relaying
+    to a node that is gone.
+    """
+    from semagentic.root import supervisor_process
+
+    monkeypatch.setattr(supervisor_process, "_STOP_TIMEOUT", 0.5)
+    script = (
+        "import json, sys, time\n"
+        "for i, method in enumerate(['register_gateway_session', 'register_proxy_session', 'proxy_network']):\n"
+        "    print(json.dumps({'type': 'root_request', 'rid': 1, 'id': i, 'method': method,"
+        " 'params': {'session_id': 's1'}}), flush=True)\n"
+        "print(json.dumps({'type': 'ready'}), flush=True)\n"
+        "while True: time.sleep(1)\n"
+    )
+    calls = []
+    ready = threading.Event()
+    child = SupervisorProcess(
+        str(tmp_path / "run"),
+        audit_log_path=None,
+        log_path="logs",
+        service=lambda method, params: calls.append((method, params.get("session_id"))) or {},
+        on_event=lambda frame: frame.get("type") == "ready" and ready.set(),
+        command=[sys.executable, "-c", script],
+    )
+    child.start()
+    assert ready.wait(timeout=10)
+    calls.clear()
+    child.close()
+
+    assert calls == [
+        ("end_gateway_session", "s1"),
+        ("end_proxy_session", "s1"),
+        ("release_proxy_network", "s1"),
+    ]
+
+
+def test_a_child_that_died_is_closed_before_its_conversation_starts_another():
+    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root.submit(_message("one", "first"), "operator:input")
+    first = FakeProcess.instances[0]
+    first.on_event({"type": "workflow_event", "event": {
+        "rid": 1, "type": "event", "event": {"type": "pass_complete"},
+    }})
+    first.started = False  # the process exited on its own
+
+    root.submit(_message("one", "second"), "operator:input")
+
+    assert first.closed and first.forgot is False
+    assert len(FakeProcess.instances) == 2
+    assert FakeProcess.instances[1].execution_root == first.execution_root
 
 
 def test_root_keeps_an_entry_it_cannot_place_rather_than_dropping_it(monkeypatch):

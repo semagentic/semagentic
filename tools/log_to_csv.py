@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """Convert a Semagentic JSONL log into a readable CSV.
 
-Log entries are grouped by session and then by ``rid`` (the chat turn id).
-Within a group, two entries carrying the same message are a talking pair -- one
-message sent and received -- and fold into a single CSV row holding both
-timestamps and the latency between them in milliseconds. Entries left unpaired
-keep a row of their own. Rows are ordered by the time the message was sent, so
-a turn reads top to bottom as a story regardless of how many messages it
-contains.
+Log entries are grouped by session and then by ``rid``. A rid is the number
+root gives a request that comes in from outside -- a user's message, or a
+request from the editor page -- and every frame sent while handling it carries
+that number. Within a group, two entries carrying the same message are a
+talking pair -- one message sent and received -- and fold into a single CSV row
+holding both timestamps and the latency between them in milliseconds. Entries
+left unpaired keep a row of their own. Rows are ordered by the time the message
+was sent, so a request reads top to bottom as a story regardless of how many
+messages it took.
 
-**A rid is unique within a session, not within a log.** Every client mints its
-own sequence from 1, and a supervisor running as a server writes one log across
-every client it serves -- so a log can hold several rid 1s, one per session.
-Grouping on the rid alone would put them in one group, which costs two things:
-the file stops reading in time order once two sessions interleave, and a send
-whose own receive is missing pairs with the *next session's* identical frame
-and reports the gap between the two sessions as that hop's latency. So the
-entries are cut into sessions first (see :func:`assign_sessions`).
+**One hop is logged with the rid on one side only.** The page sends a request
+without a rid, and root gives it one as it reads it, so root's record of the
+receive carries a rid the page's record of the send does not. The send takes
+the rid of its receive before anything is grouped (see :func:`adopt_rids`).
+
+**A log can repeat a rid.** Root numbers requests across the whole project, so
+a log written that way never does. But logs from builds where the browser
+numbered its own requests, or a child supervisor its own passes, start again at
+1 for every client and every thaw. Grouping on the rid alone would put those in
+one group, which costs two things: the file stops reading in time order, and a
+send whose own receive is missing pairs with a later identical frame and
+reports the gap as that hop's latency. So the entries are cut into sessions
+first (see :func:`assign_sessions`).
 
 Output columns:
     session, rid, logging time, from, to, message, time sent, time received,
@@ -43,19 +50,23 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def default_input() -> Path:
-    """The log this install actually writes.
+    """The log the project in the current directory writes.
 
-    Asked of the install rather than assumed, and asked the way the supervisor
-    asks: the settings are loaded first, because ``log_path``
-    are two of them, so where the log went is a fact about this install rather
-    than something to guess at. Guessing a path instead reads
-    whatever happens to sit there — an old log from a run configured
-    differently, which is converted without complaint because it is a perfectly
-    good file.
+    Asked of the project rather than assumed, and asked the way the supervisor
+    asks: the settings are loaded first, because ``log_path`` is one of them,
+    so where the log went is a fact about this project rather than something to
+    guess at. Guessing a path instead reads whatever happens to sit there — an
+    old log from a run configured differently, which is converted without
+    complaint because it is a perfectly good file.
+
+    Resolved only when no log is named on the command line, because it needs a
+    project and a named log does not.
     """
     from semagentic.logger import process_log_path
+    from semagentic.root.project import open_project
     from semagentic.supervisor.memory import load_system_settings
 
+    open_project(Path.cwd())
     load_system_settings()
     return process_log_path()
 
@@ -262,37 +273,78 @@ def make_standalone(entry: Entry) -> Row:
 #: labelled this way -- the client logs the send, the supervisor the receive.
 CLIENT_HOP = ("cli", "super")
 
+#: The hop root starts a child supervisor on, with ``configure``.
+CHILD_HOP = ("root", "super")
+
+
+def adopt_rids(entries: list[Entry]) -> None:
+    """Give a send logged without a rid the rid its receive was logged with, in place.
+
+    Root gives a request its rid as it reads it, so the receive carries one and
+    the send does not. Apart from that the two messages are the same, which is
+    what finds the pair: the earliest unclaimed receive on the same hop whose
+    message, less its rid, is the send's message. The send then also takes the
+    receive's message key, so the two pair like any other.
+    """
+    receives: dict[tuple, deque[Entry]] = defaultdict(deque)
+    for entry in sorted(entries, key=lambda e: e.order_key):
+        message = entry.message
+        if entry.direction != "receive" or entry.rid is None or not isinstance(message, dict):
+            continue
+        bare = {key: value for key, value in message.items() if key != "rid"}
+        receives[(entry.endpoints, json.dumps(bare, ensure_ascii=False, sort_keys=True))].append(entry)
+
+    for entry in sorted(entries, key=lambda e: e.order_key):
+        if entry.direction != "send" or entry.rid is not None or not isinstance(entry.message, dict):
+            continue
+        pool = receives.get((entry.endpoints, entry.message_key))
+        while pool and not happened_after(pool[0], entry):
+            pool.popleft()
+        if pool:
+            receive = pool.popleft()
+            entry.rid = receive.rid
+            entry.message_key = receive.message_key
+
 
 def assign_sessions(entries: list[Entry]) -> None:
     """Number each entry with the session it belongs to, in place.
 
-    A session is one client's conversation with the supervisor, and the signal
-    that a new one has begun is the client's **first request**: every client
-    mints its rids from 1 and only ever increments, so ``rid`` 1 on the
-    ``cli -> super`` hop happens exactly once per session -- once as the
-    client's record of sending it, once as the supervisor's record of
-    receiving it. A second entry with the same status and that rid is
-    therefore a second client.
+    A session is a stretch of a log in which no rid is reused. Two things start
+    one, and each is a frame that is logged twice -- once as sent, once as
+    received -- so a second entry of it with the same status is the next one:
 
-    Counted per status rather than per entry because both halves of that one
-    frame are logged, and because either half may be missing: a client that
-    reports nothing leaves only the supervisor's receive, and the rule has to
-    hold for one entry per session as well as two.
+    * **A client's first request**, ``rid`` 1 on the ``cli -> super`` hop. A
+      client that numbered its own requests started each connection at 1.
+    * **A child supervisor's start**, ``configure`` on the ``root -> super``
+      hop. A child that numbered its own passes started each thaw at 1.
+
+    Counted per status rather than per entry because either half may be
+    missing: a client that reports nothing leaves only the supervisor's
+    receive, and the rule has to hold for one entry per session as well as two.
 
     Deliberately not keyed on the rid merely *decreasing*. It legitimately
     does inside a session: an approval decision takes a fresh, higher rid
     while the turn it answers goes on streaming events under its own lower
     one, so "the rid went backwards" would cut a session in half at every
     approval.
+
+    Where root numbers the requests, no rid repeats and neither start costs
+    anything: a session is then only an ordering.
     """
     session = 0
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for entry in sorted(entries, key=lambda e: e.order_key):
+        marker = None
         if entry.endpoints == CLIENT_HOP and numeric_rid(entry.rid) == 1:
-            if entry.status in seen:
+            marker = ("client", entry.status)
+        elif entry.endpoints == CHILD_HOP and isinstance(entry.message, dict) \
+                and entry.message.get("type") == "configure":
+            marker = ("child", entry.status)
+        if marker is not None:
+            if marker in seen:
                 session += 1
                 seen = set()
-            seen.add(entry.status)
+            seen.add(marker)
         entry.session = session
 
 
@@ -400,6 +452,7 @@ def build_rows(entries: list[Entry]) -> Iterator[Row]:
     rather than interleaving them at every repeated rid.
     """
 
+    adopt_rids(entries)
     assign_sessions(entries)
 
     groups: dict[tuple[int, Any], list[Entry]] = defaultdict(list)
@@ -444,12 +497,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Convert a Semagentic JSONL log into a grouped, readable CSV."
     )
-    default_log = default_input()
     parser.add_argument(
         "input",
         nargs="?",
-        default=str(default_log),
-        help=f"Path to the .jsonl log file (default: {default_log})",
+        help=(
+            "Path to the .jsonl log file (default: the log of the semagentic "
+            "project in the current directory)"
+        ),
     )
     parser.add_argument(
         "-o",
@@ -467,7 +521,20 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    input_path = Path(args.input).expanduser()
+    if args.input is None:
+        from semagentic.runtime.errors import EigenError
+
+        try:
+            input_path = default_input()
+        except EigenError:
+            print(
+                f"no log file given, and {Path.cwd()} is not a semagentic project; "
+                "name the .jsonl log, or run this from the project folder",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        input_path = Path(args.input).expanduser()
     if not input_path.is_absolute():
         input_path = (Path.cwd() / input_path).resolve()
     if not input_path.exists():

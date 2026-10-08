@@ -37,6 +37,7 @@ one connection served directly here: the browser, in ``serve_clients`` below.
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import signal
 import sys
@@ -79,7 +80,9 @@ from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from ..supervisor.workspace import read_graph, reset_workspace as clear_workspace
+from ..home import semagentic_home
 from .conversations import ConversationSupervisors
+from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from ..relay.message import InboundMessage
 from ..supervisor.transport import (
@@ -120,7 +123,7 @@ def gateway_bind_host_for_name(name: str, proxy: Optional[EgressProxy]) -> str:
 def start_proxy(
     proxy: Optional[EgressProxy],
     gateway: GatewayProcess,
-    rid: int = 0,
+    rid: Optional[int] = None,
     allowlist=None,
 ) -> None:
     """Start the egress proxy against the gateway that is already running.
@@ -253,14 +256,15 @@ def _new_served_session(
     gateway: GatewayProcess,
     proxy: Optional[EgressProxy],
     workflow_handler: Optional[Callable[[dict], None]] = None,
-    workflow_ender: Optional[Callable[[str], None]] = None,
+    workflow_ender: Optional[Callable[[str, Optional[int]], None]] = None,
     workflow_starter: Optional[Callable[[], Optional[str]]] = None,
-    workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
+    workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
     workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[], bool]] = None,
     relay_keychain: Optional["_RelayKeychain"] = None,
     jobs: Optional[Callable[[], dict]] = None,
     workspace_reset_done: Optional[Callable[[], None]] = None,
+    mint_rid: Optional[Callable[[], int]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -280,6 +284,7 @@ def _new_served_session(
         relay_keychain=relay_keychain,
         jobs=jobs,
         workspace_reset_done=workspace_reset_done,
+        mint_rid=mint_rid,
     )
     session.start()
     return session
@@ -316,14 +321,15 @@ class Root:
         graph_path: Optional[str] = None,
         proxy: Optional[EgressProxy] = None,
         workflow_handler: Optional[Callable[[dict], None]] = None,
-        workflow_ender: Optional[Callable[[str], None]] = None,
+        workflow_ender: Optional[Callable[[str, Optional[int]], None]] = None,
         workflow_starter: Optional[Callable[[], Optional[str]]] = None,
-        workflow_stopper: Optional[Callable[[], Optional[str]]] = None,
+        workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
         workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[], bool]] = None,
         relay_keychain: Optional["_RelayKeychain"] = None,
         jobs: Optional[Callable[[], dict]] = None,
         workspace_reset_done: Optional[Callable[[], None]] = None,
+        mint_rid: Optional[Callable[[], int]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -379,6 +385,9 @@ class Root:
             graph_path=graph_path,
             relay_keychain=relay_keychain,
             first_attach=claim_first_attach,
+            # Root numbers every request that arrives. The project's count when
+            # it is served; one of its own otherwise.
+            mint_rid=mint_rid if mint_rid is not None else itertools.count(1).__next__,
         )
 
     # -- what a client asks of this supervisor ------------------------------
@@ -475,7 +484,7 @@ class Root:
     def _handle_end_workflow(self, request: dict) -> None:
         job_id = str((request.get("params") or {}).get("job_id") or "operator")
         if self.workflow_ender is not None:
-            self.workflow_ender(job_id)
+            self.workflow_ender(job_id, request.get("rid"))
         self.dispatcher.close_workflow(job_id)
         self.dispatcher.send_result(request.get("rid"), {"closed": True})
 
@@ -499,7 +508,7 @@ class Root:
         self.dispatcher.send_result(rid, {"active": True})
 
     def _handle_stop_workflow(self, request: dict) -> None:
-        error = self.workflow_stopper() if self.workflow_stopper is not None else None
+        error = self.workflow_stopper(request.get("rid")) if self.workflow_stopper is not None else None
         if error:
             self.dispatcher.send_error(request.get("rid"), error)
             return
@@ -511,7 +520,7 @@ class Root:
             self.proxy.close()
         result = clear_workspace()
         if self.proxy is not None and self.proxy.managed:
-            start_proxy(self.proxy, self.gateway, self.dispatcher.last_rid or 0)
+            start_proxy(self.proxy, self.gateway, self.dispatcher.last_rid)
         return result
 
     # -- the process's own lifecycle ---------------------------------------
@@ -848,7 +857,12 @@ def serve_clients(address: str) -> int:
             session.dispatcher.send_job_event(event)
 
     root_services = RootServices(gateway, proxy)
-    conversations = ConversationSupervisors(service=root_services, relay=None, on_job_event=on_job_event)
+    # One count for the whole project, shared by the page's requests and the
+    # channels' messages, so a rid names one request wherever it is logged.
+    request_ids = RequestIds(semagentic_home() / REQUEST_ID_FILE)
+    conversations = ConversationSupervisors(
+        service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next
+    )
     # Before the relay starts, so a message from a chat frozen by the last run
     # of the server thaws it rather than starting a conversation beside it.
     conversations.restore()
@@ -900,14 +914,14 @@ def serve_clients(address: str) -> int:
         # does, its end included, reaches the page as updates to the job, the
         # same way a channel job's do.
         try:
-            conversations.submit(message, endpoint)
+            conversations.submit(message, endpoint, rid)
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e))
             return
         session.dispatcher.send_result(rid, {"job_id": job_id})
 
-    def end_browser_workflow(job_id: str) -> None:
-        conversations.end("browser", job_id)
+    def end_browser_workflow(job_id: str, rid: Optional[int]) -> None:
+        conversations.end("browser", job_id, rid)
 
     def job_snapshot() -> dict:
         return {"active": workflow_active, "revision": conversations.revision, "jobs": conversations.jobs()}
@@ -944,10 +958,10 @@ def serve_clients(address: str) -> int:
                     relay_keychain=relay_keychain,
                     jobs=job_snapshot,
                     workspace_reset_done=conversations.drop_saved,
+                    mint_rid=request_ids.next,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
-                    session.dispatcher,
                     relay,
                     {spec.key: spec for spec in specs},
                     conversations=conversations,
@@ -968,14 +982,14 @@ def serve_clients(address: str) -> int:
         configure_channels()
         return None
 
-    def stop_workflow() -> Optional[str]:
+    def stop_workflow(rid: Optional[int]) -> Optional[str]:
         nonlocal workflow_active
         workflow_active = False
         if channel_driver is not None:
             channel_driver.specs = {}
         # Frozen rather than ended, browser and channel alike, so each carries
         # on when its user next writes after the workflow runs again.
-        conversations.freeze_all()
+        conversations.freeze_all(rid)
         configure_channels()
         return None
 
@@ -1056,6 +1070,7 @@ def serve_clients(address: str) -> int:
                             relay_keychain,
                             job_snapshot,
                             conversations.drop_saved,
+                            mint_rid=request_ids.next,
                         )
                         signals.serving(session)
                     configure_channels()

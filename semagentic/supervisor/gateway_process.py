@@ -155,7 +155,7 @@ class GatewayProcess:
         resp = self._call({"method": "ping"})
         return bool(resp.get("ok") and resp.get("result") == "pong")
 
-    def get_endpoint(self, rid: int) -> Tuple[str, int]:
+    def get_endpoint(self, rid: Optional[int]) -> Tuple[str, int]:
         """Where a runtime should call this gateway.
 
         The gateway binds port 0 and the OS chooses, so this is the only way to
@@ -227,7 +227,7 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway could not store the secrets")
         return bool((resp.get("result") or {}).get("secrets_stored"))
 
-    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
+    def register_session(self, session_id: str, token: str, rid: Optional[int], proxy: str = "") -> None:
         """Tell the gateway a session exists, and what will prove it.
 
         Called before the runtime can make its first call. The token is the
@@ -254,7 +254,7 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway refused the session registration")
         self._sessions.add(session_id)
 
-    def end_session(self, session_id: Optional[str], rid: int) -> None:
+    def end_session(self, session_id: Optional[str], rid: Optional[int]) -> None:
         """Revoke one session's grant, naming which.
 
         Named rather than implied, because several are live at once: the node

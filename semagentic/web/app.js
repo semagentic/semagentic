@@ -141,10 +141,14 @@ class Connection {
   constructor(url) {
     this.url = url;
     this.socket = null;
-    this.nextRid = 0;
-    this.pending = new Map();   // rid -> {resolve, reject}
-    this.turn = null;           // {rid, onEvent, resolve, reject}
-    this.ignored = new Set();   // rids whose result is not awaited
+    // This page's number for each request it sends, which every frame the
+    // supervisor sends back for that request carries as `id`. Not the `rid`:
+    // root gives a request its rid when it arrives, numbered across the whole
+    // project, and this page only learns it from those frames.
+    this.nextId = 0;
+    this.pending = new Map();   // id -> {resolve, reject}
+    this.turn = null;           // {id, rid, onEvent, resolve, reject}
+    this.ignored = new Set();   // ids whose result is not awaited
     this.onShutdown = () => {};
     this.onClose = () => {};
     this.onDetached = () => {};  // another page took this session over
@@ -256,16 +260,16 @@ class Connection {
     }
   }
 
-  /** One request, resolved by the result frame carrying its rid. */
+  /** One request, resolved by the result frame carrying its id. */
   request(method, params) {
     return new Promise((resolve, reject) => {
-      const rid = ++this.nextRid;
+      const id = ++this.nextId;
       // When it went out, for the reply's reading of the supervisor's clock.
-      this.pending.set(rid, { resolve, reject, sentAt: nowMs() });
+      this.pending.set(id, { resolve, reject, sentAt: nowMs() });
       try {
-        this._send({ rid, method, params: params || {} });
+        this._send({ id, method, params: params || {} });
       } catch (e) {
-        this.pending.delete(rid);
+        this.pending.delete(id);
         reject(e);
       }
     });
@@ -313,10 +317,10 @@ class Connection {
   /** A streamed request: events until the result frame that ends it. */
   stream(method, params, onEvent) {
     return new Promise((resolve, reject) => {
-      const rid = ++this.nextRid;
-      this.turn = { rid, onEvent, resolve, reject, sentAt: nowMs() };
+      const id = ++this.nextId;
+      this.turn = { id, rid: null, onEvent, resolve, reject, sentAt: nowMs() };
       try {
-        this._send({ rid, method, params: params || {} });
+        this._send({ id, method, params: params || {} });
       } catch (e) {
         this.turn = null;
         reject(e);
@@ -358,10 +362,10 @@ class Connection {
 
   /** Answer an approval request. Its own result is acknowledgement, not news. */
   sendApproval(approvalId, approved) {
-    const rid = ++this.nextRid;
-    this.ignored.add(rid);
+    const id = ++this.nextId;
+    this.ignored.add(id);
     this._send({
-      rid,
+      id,
       method: "approval_decision",
       params: { approval_id: approvalId, approved: Boolean(approved) },
     });
@@ -377,8 +381,8 @@ class Connection {
     }
 
     if (msg.type === "result" && typeof msg.now === "string") {
-      const waiting = this.pending.get(msg.rid)
-        || (this.turn && this.turn.rid === msg.rid ? this.turn : null);
+      const waiting = this.pending.get(msg.id)
+        || (this.turn && this.turn.id === msg.id ? this.turn : null);
       if (waiting) this._observeClock(waiting.sentAt, msg.now);
     }
 
@@ -403,15 +407,18 @@ class Connection {
       return;
     }
 
-    const rid = msg.rid;
+    const id = msg.id;
 
-    if (this.ignored.has(rid)) {
-      if (msg.type === "result") this.ignored.delete(rid);
+    if (id !== undefined && this.ignored.has(id)) {
+      if (msg.type === "result") this.ignored.delete(id);
       return;
     }
 
     const turn = this.turn;
-    if (turn && rid === turn.rid) {
+    if (turn && id !== undefined && id === turn.id) {
+      // Kept so a transcript read back later can be matched to this turn,
+      // which is recorded under its rid.
+      turn.rid = msg.rid;
       if (msg.type === "event") {
         turn.onEvent(msg.event || {});
         return;
@@ -425,14 +432,14 @@ class Connection {
     }
 
     if (msg.type !== "result") return;
-    const waiter = this.pending.get(rid);
+    const waiter = this.pending.get(id);
     if (!waiter) {
       // A result for a request nobody is waiting on. The supervisor answers a
-      // frame it could not read with a null rid, which lands here.
+      // frame it could not read with no id, which lands here.
       if (!msg.ok) console.warn("supervisor error:", msg.error);
       return;
     }
-    this.pending.delete(rid);
+    this.pending.delete(id);
     if (msg.ok) waiter.resolve(msg.result || {});
     else waiter.reject(new ProtocolError(msg.error || "the request failed", msg.fatal));
   }

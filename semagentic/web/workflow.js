@@ -43,6 +43,10 @@ const RECENT_SHOWN = 3;
 // a new workflow has to show a number.
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
 
+// How long a frozen chat waits for its user before it is ended.
+// `WorkflowSettings.suspended_timeout_minutes`'s own default, for the same reason.
+const DEFAULT_SUSPENDED_TIMEOUT_MINUTES = 90;
+
 // How many frozen and ended conversations are kept, and the most that may be.
 // `WorkflowSettings.max_saved_conversations`'s own default and ceiling, for the
 // same reason.
@@ -82,7 +86,9 @@ const OTHER_MODEL = "__other";
  * into the graph, and it is what the runtime dials.
  *
  * What is kept here is only the value the boxes are *seeded* with, so the
- * common case is a URL nobody has to type. It is in `localStorage` for the
+ * common case is a URL nobody has to type. It is the last address typed into a
+ * task's address box, or `DEFAULT_LOCAL_BASE_URL` before any has been. It is
+ * in `localStorage` for the
  * reason the theme is: it is what this person usually runs, and two tabs on
  * two machines may honestly disagree without the supervisor arbitrating. It
  * decides nothing on its own — a task that has not been given an address has
@@ -222,6 +228,9 @@ const workflow = {
   // How many whole minutes a chat, browser or channel, waits for its user's next
   // message before it is frozen. The user's next message carries it on from there.
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+  // How many whole minutes a frozen chat waits for its user before it is
+  // ended. The user's next message then starts a new conversation.
+  suspendedTimeoutMinutes: DEFAULT_SUSPENDED_TIMEOUT_MINUTES,
   // How many frozen and ended conversations are kept. Past this, the least
   // recently active one is deleted.
   maxSavedConversations: DEFAULT_MAX_SAVED_CONVERSATIONS,
@@ -670,6 +679,7 @@ function workflowIntoGraph() {
     max_parallel: workflow.maxParallel,
     input: workflow.input,
     idle_timeout_minutes: workflow.idleTimeoutMinutes,
+    suspended_timeout_minutes: workflow.suspendedTimeoutMinutes,
     max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
@@ -733,6 +743,7 @@ function graphIntoWorkflow(graph) {
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.input = graph.input || workflow.input;
   workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
+  workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
@@ -1343,11 +1354,20 @@ function renderAgentTab(task) {
       : '<span class="empty">' + esc(emptyText) + "</span>";
   };
 
+  // The address is shown under the model whenever the model is served here: an
+  // id under an engine always is, and a bare id is when it was given an address.
+  const showsUrl = splitModelId(task.agent.model).engine !== NO_ENGINE || Boolean(task.agent.baseUrl);
+
   document.getElementById("tabContent").innerHTML =
     '<div class="prop-grid">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
     '<button class="prop-input mono prop-picker" id="modelBtn" type="button">' +
     esc(task.agent.model) + "</button>" +
+    (showsUrl
+      ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
+        'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' +
+        esc(task.agent.baseUrl) + '">'
+      : "") +
     '<div class="model-custom" id="modelCustom" hidden>' +
     '<div class="model-custom-row">' +
     '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
@@ -1416,6 +1436,7 @@ function renderAgentTab(task) {
   const engineBtn = document.getElementById("engineBtn");
   const engineModel = document.getElementById("engineModel");
   const engineUrl = document.getElementById("engineUrl");
+  const modelUrl = document.getElementById("modelUrl");
   // The prefix the helper will put on whatever is typed beside it. It lives
   // here rather than on the task because it is half of an id being composed,
   // and only a whole id is a model.
@@ -1495,6 +1516,18 @@ function renderAgentTab(task) {
   };
   engineModel.oninput = compose;
   engineUrl.oninput = compose;
+  // An address typed for one task is what the next local model is offered.
+  // Only a non-empty one: clearing the box answers for this task alone.
+  const rememberUrl = (url) => {
+    if (url) setLocalBaseUrl(url);
+  };
+  engineUrl.onchange = () => rememberUrl(engineUrl.value.trim());
+  if (modelUrl) {
+    modelUrl.onchange = () => {
+      task.agent.baseUrl = modelUrl.value.trim();
+      rememberUrl(task.agent.baseUrl);
+    };
+  }
   engineModel.onkeydown = (e) => {
     // Enter is the only thing that closes the helper. Anything else — a click
     // on the engine button, a click away — leaves it open on an id that is
@@ -1533,6 +1566,9 @@ function renderAgentTab(task) {
           // This task's own address, which for a local id it already has. The
           // page default is only for one that has never been given one.
           engineUrl.value = task.agent.baseUrl || seedUrl();
+          // The helper has its own address box, so the one under the model
+          // steps aside rather than showing the same value twice.
+          if (modelUrl) modelUrl.hidden = true;
           custom.hidden = false;
           engineModel.focus();
           engineModel.select();
@@ -2164,10 +2200,17 @@ function renderSettingsPanel(panel) {
         'aria-label="Set up Telegram in System Channels">' + icon("telegram") + '</button></div>'
       : '<button type="button" data-workflow-input="telegram">Telegram</button>') +
     "</div></details></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Idle timeout</span>" +
-    '<span class="settings-val"><input class="settings-input" id="wfIdleTimeout" type="number" ' +
-    'min="1" step="1" style="max-width:120px" value="' + esc(workflow.idleTimeoutMinutes) + '">' +
-    ' <span class="panel-note" style="margin:0">minutes</span></span></div>' +
+    // One row for both, because the second picks up where the first leaves
+    // off: idle suspends a chat, and suspended for long enough ends it.
+    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
+    '<span class="settings-val timeout-pair">' +
+    '<label class="timeout-field" for="wfIdleTimeout">Idle ' +
+    '<input class="settings-input" id="wfIdleTimeout" type="number" min="1" step="1" value="' +
+    esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
+    '<label class="timeout-field" for="wfSuspendedTimeout">Suspended ' +
+    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="1" step="1" value="' +
+    esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
+    "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
     'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:120px" value="' +
@@ -2208,6 +2251,15 @@ function renderSettingsPanel(panel) {
       workflow.idleTimeoutMinutes = asked;
     }
     idleTimeout.value = workflow.idleTimeoutMinutes;
+  };
+  const suspendedTimeout = document.getElementById("wfSuspendedTimeout");
+  suspendedTimeout.onchange = () => {
+    // The same rule as the idle timeout: whole minutes, one at the least.
+    const asked = Number(suspendedTimeout.value);
+    if (suspendedTimeout.value.trim() !== "" && Number.isInteger(asked) && asked > 0) {
+      workflow.suspendedTimeoutMinutes = asked;
+    }
+    suspendedTimeout.value = workflow.suspendedTimeoutMinutes;
   };
   const maxSaved = document.getElementById("wfMaxSaved");
   maxSaved.onchange = () => {
@@ -2401,10 +2453,10 @@ function wireAllowlistCard() {
  * Nothing here travels with a workflow: one opened on another machine gets that
  * machine's answers.
  *
- * Two rows are this browser's rather than the install's — the theme, and the
- * address a local model is offered at. Two tabs on two machines may disagree
- * about those without the supervisor arbitrating, so they stay in
- * `localStorage`. Every other row is the supervisor's, saved as it is changed.
+ * The theme row is this browser's rather than the install's. Two tabs on two
+ * machines may disagree about it without the supervisor arbitrating, so it
+ * stays in `localStorage`. Every other row is the supervisor's, saved as it is
+ * changed.
  */
 function renderSystemSettingsPanel(panel) {
   const settings = systemSettings();
@@ -2418,10 +2470,6 @@ function renderSystemSettingsPanel(panel) {
     '<option value="light">Light</option>' +
     '<option value="dark">Dark</option>' +
     "</select></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("cpu") + " Local model URL</span>" +
-    '<span class="settings-val"><input class="settings-input mono" id="sysLocalUrl" spellcheck="false" ' +
-    'style="max-width:280px" placeholder="' + esc(DEFAULT_LOCAL_BASE_URL) + '" value="' +
-    esc(localBaseUrl()) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Project</span>" +
     '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
@@ -2477,14 +2525,6 @@ function renderSystemSettingsPanel(panel) {
   document.getElementById("sysTheme").onchange = (e) => {
     setTheme(e.target.value);
   };
-  // The address a local model is *offered* at, and only that. Every task that
-  // has one keeps the one it was given, so changing this changes what the next
-  // one is seeded with rather than where anything already authored is dialled.
-  document.getElementById("sysLocalUrl").onchange = (e) => {
-    setLocalBaseUrl(e.target.value);
-    e.target.value = localBaseUrl();
-  };
-
   // Saved when the box is left rather than on each keystroke: a half-typed path
   // is not where the log goes, and every save writes the settings file.
   const saveOnChange = (id, key, read) => {

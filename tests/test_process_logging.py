@@ -799,10 +799,10 @@ def test_the_client_holds_its_entries_until_the_supervisor_is_reading(monkeypatc
 
     transport = _RecordingTransport(
         [
-            {"rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "hi"}},
-            {"rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "there"}},
-            {"rid": 1, "type": "result", "ok": True, "result": {"done": True}},
-            {"rid": 2, "type": "result", "ok": True, "result": {}},
+            {"id": 1, "rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "hi"}},
+            {"id": 1, "rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "there"}},
+            {"id": 1, "rid": 1, "type": "result", "ok": True, "result": {"done": True}},
+            {"id": 2, "rid": 2, "type": "result", "ok": True, "result": {}},
         ]
     )
     client = SupervisorClient(transport=transport)

@@ -565,3 +565,48 @@ def test_a_receive_long_before_its_send_is_still_a_separate_exchange(tmp_path):
 
     assert len(rows) == 2
     assert [row["latency (ms)"] for row in rows] == ["", ""]
+
+
+def test_a_send_takes_the_rid_root_gave_its_receive(tmp_path):
+    """The page sends a request with no rid, and root's receive carries the one it gave.
+
+    The two halves are still one hop, and the row is filed under that rid
+    rather than with the entries that have none.
+    """
+    sent = {"id": 4, "method": "list_jobs", "params": {}}
+    received = {**sent, "rid": 31}
+    reply = {"rid": 31, "id": 4, "type": "result", "ok": True, "result": {}}
+    rows = convert(tmp_path, [
+        entry("2026-08-05T04:01:01", "send", "cli", "super", sent),
+        entry("2026-08-05T04:01:01.5", "receive", "cli", "super", received),
+        *exchange("2026-08-05T04:01:02", "2026-08-05T04:01:02.5", "super", "cli", reply),
+    ])
+
+    assert [row["rid"] for row in rows] == ["31", "31"]
+    assert all(row["time sent"] and row["time received"] for row in rows)
+    assert rows[0]["latency (ms)"] == "500.000"
+
+
+def test_each_start_of_a_child_supervisor_begins_a_session(tmp_path):
+    """A child that numbered its own passes started each thaw at rid 1.
+
+    Without the cut, two passes of one conversation fold into one group.
+    """
+    def thaw(minute: str, text: str) -> list[dict]:
+        configure = {"type": "configure", "execution_root": "/conv/abc"}
+        run_graph = {"type": "run_graph", "request": {"params": {"inputs": {"operator:input": [text]}}}}
+        event = {"type": "workflow_event", "rid": 1, "event": {"type": "output", "text": text}}
+        return (
+            exchange(f"{minute}:01", f"{minute}:01", "root", "super", configure)
+            + exchange(f"{minute}:02", f"{minute}:02", "root", "super", run_graph)
+            + exchange(f"{minute}:03", f"{minute}:03", "super", "root", event)
+        )
+
+    rows = convert(tmp_path, thaw("2026-08-05T04:01", "first") + thaw("2026-08-05T04:09", "second"))
+
+    by_session = {}
+    for row in rows:
+        by_session.setdefault(row["session"], []).append(row)
+    assert sorted(by_session) == ["1", "2"]
+    assert ["first" in row["message"] for row in by_session["1"] if row["rid"] == "1"] == [True]
+    assert ["second" in row["message"] for row in by_session["2"] if row["rid"] == "1"] == [True]
