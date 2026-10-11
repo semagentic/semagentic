@@ -9,7 +9,9 @@ from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
 DEFAULT_IDLE_TIMEOUT_MINUTES = 5
+IDLE_TIMEOUT_MINUTES_RANGE = (1, 60)
 DEFAULT_SUSPENDED_TIMEOUT_MINUTES = 90
+SUSPENDED_TIMEOUT_MINUTES_RANGE = (60, 300)
 DEFAULT_MAX_SAVED_CONVERSATIONS = 64
 MAX_SAVED_CONVERSATIONS_CEILING = 256
 
@@ -58,11 +60,12 @@ class WorkflowSettings:
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
             input=str(data.get("input", "Prompt")),
             idle_timeout_minutes=_minutes(
-                data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES), "idle_timeout_minutes", where
+                data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES),
+                "idle_timeout_minutes", IDLE_TIMEOUT_MINUTES_RANGE, where,
             ),
             suspended_timeout_minutes=_minutes(
                 data.get("suspended_timeout_minutes", DEFAULT_SUSPENDED_TIMEOUT_MINUTES),
-                "suspended_timeout_minutes", where,
+                "suspended_timeout_minutes", SUSPENDED_TIMEOUT_MINUTES_RANGE, where,
             ),
             max_saved_conversations=_max_saved_conversations(
                 data.get("max_saved_conversations", DEFAULT_MAX_SAVED_CONVERSATIONS), where
@@ -99,16 +102,17 @@ def _max_parallel(raw, where: str) -> int:
         raise GraphError(f"{where}: 'max_parallel' must be a whole number")
 
 
-def _minutes(raw, key: str, where: str) -> int:
-    """Whole minutes, one at the least. A fraction is refused rather than rounded.
+def _minutes(raw, key: str, bounds: Tuple[int, int], where: str) -> int:
+    """Whole minutes within ``bounds``, both ends included, refused rather than rounded or clamped.
 
     YAML reads ``5`` as an int and ``5.0`` as a float, and both mean five
     minutes. ``5.5`` means something this setting cannot hold, and rounding it
     would run the workflow on a number nobody wrote.
     """
+    low, high = bounds
     count = _whole_number(raw)
-    if count is None or count < 1:
-        raise GraphError(f"{where}: '{key}' must be a whole number of minutes, 1 or more")
+    if count is None or not low <= count <= high:
+        raise GraphError(f"{where}: '{key}' must be a whole number of minutes from {low} to {high}")
     return count
 
 

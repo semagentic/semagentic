@@ -20,7 +20,7 @@ from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     authored_graph_file,
     node_source_dir,
-    reset_workspace,
+    reset_project,
 )
 
 
@@ -55,11 +55,74 @@ def test_the_command_line_init_is_the_same_act(tmp_path):
     assert project.is_project(tmp_path / "gameday")
 
 
-def test_init_refuses_a_folder_that_is_already_a_project(tmp_path):
-    root = project.init_project(tmp_path / "gameday")
+def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
+    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    (root / "sources" / "operator" / "data.csv").write_text("1\n", encoding="utf-8")
+    (root / ".semagentic" / "mount").mkdir()
+    (root / "system").mkdir()
+    (root / "system" / "settings.yaml").write_text("audit_mode: true\n", encoding="utf-8")
+    other = tmp_path / "other.yaml"
+    write_workflow(GraphSpec(nodes={"scout": NodeSpec(name="scout", prompt="You look.")}), other)
 
-    with pytest.raises(EigenError, match="already a semagentic project"):
-        project.init_project(root)
+    assert project.init_project(root, other) == root
+
+    assert set(load_workflow(root / "workflow.yaml").nodes) == {"scout"}
+    assert [entry.name for entry in (root / "sources").iterdir()] == ["scout"]
+    assert list((root / "sources" / "scout").iterdir()) == []
+    assert not (root / ".semagentic" / "mount").exists()
+    assert not (root / "system").exists()
+
+
+def test_init_on_a_project_keeps_who_it_is(tmp_path):
+    """The instance id names the keychain store, so a new one would orphan the keys."""
+    root = project.init_project(tmp_path / "gameday")
+    identity = (root / ".semagentic" / "instance.json").read_text()
+
+    project.init_project(root)
+
+    assert (root / ".semagentic" / "instance.json").read_text() == identity
+
+
+def test_init_on_a_project_leaves_files_semagentic_did_not_create(tmp_path):
+    root = project.init_project(tmp_path / "gameday")
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+
+    project.init_project(root)
+
+    assert (root / "README.md").read_text(encoding="utf-8") == "hello\n"
+
+
+def test_init_on_a_project_reads_the_new_workflow_before_deleting_the_old(tmp_path):
+    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+
+    with pytest.raises(EigenError, match="there is no workflow"):
+        project.init_project(root, tmp_path / "missing.yaml")
+
+    assert set(load_workflow(root / "workflow.yaml").nodes) == {"operator"}
+
+
+def test_init_refuses_a_project_that_is_being_served(tmp_path):
+    """That server is reading and writing the files init would delete."""
+    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    project.open_project(root)
+    project.lock_project()
+    held = project._lock_handle
+    try:
+        with pytest.raises(EigenError, match="is being served"):
+            project.init_project(root)
+        assert set(load_workflow(root / "workflow.yaml").nodes) == {"operator"}
+    finally:
+        held.close()
+        project._lock_handle = None
+
+
+def test_the_command_line_says_when_it_cleared_a_project(tmp_path, capsys):
+    root = tmp_path / "gameday"
+    assert server.main(["init", str(root)]) == 0
+    assert "created a semagentic project" in capsys.readouterr().err
+
+    assert server.main(["init", str(root)]) == 0
+    assert "cleared and re-created the semagentic project" in capsys.readouterr().err
 
 
 def test_init_refuses_to_write_over_a_workflow_somebody_wrote(tmp_path):
@@ -167,7 +230,7 @@ def test_an_address_asked_for_wins_and_is_not_remembered(tmp_path):
 
 # -- reset ------------------------------------------------------------------
 
-def test_a_reset_keeps_what_the_user_wrote_and_who_the_project_is(tmp_path):
+def test_a_reset_leaves_the_project_as_init_makes_one_and_keeps_who_it_is(tmp_path):
     root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
     project.open_project(root)
     identity = (root / ".semagentic" / "instance.json").read_text()
@@ -176,14 +239,14 @@ def test_a_reset_keeps_what_the_user_wrote_and_who_the_project_is(tmp_path):
     (root / "system").mkdir()
     (root / "system" / "settings.yaml").write_text("log_path: logs\n", encoding="utf-8")
 
-    gone = reset_workspace()
+    gone = reset_project()
 
-    assert "logs" in gone["removed"]
+    assert ".semagentic/logs" in gone["removed"]
     assert (root / ".semagentic" / "instance.json").read_text() == identity
     assert (root / ".semagentic" / ".gitignore").exists()
-    assert load_workflow(root / "workflow.yaml").nodes["operator"].prompt == "You help."
-    assert (root / "sources" / "operator" / "data.csv").exists()
-    assert (root / "system" / "settings.yaml").read_text(encoding="utf-8") == "log_path: logs\n"
+    assert load_workflow(root / "workflow.yaml").nodes == {}
+    assert list((root / "sources").iterdir()) == []
+    assert not (root / "system").exists()
 
 
 # -- the first attach -------------------------------------------------------

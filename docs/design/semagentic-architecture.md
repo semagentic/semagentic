@@ -451,8 +451,10 @@ in the project's state folder refuses the second.
 **Configuration and state are kept apart.** The top of the project holds what
 configures it: `workflow.yaml`, `sources/` and `system/`. These can be versioned with
 the project. `.semagentic/` holds what running it produces, and git ignores it. A reset
-empties `.semagentic/` and never touches the configuration. The keychain store is
-outside the folder entirely: a project is the user's to copy, zip and push, and its keys
+deletes both and leaves the project as `init` makes one: an empty workflow, no settings
+and no state. It keeps the project's identity, and any file in the folder that
+semagentic did not create. The keychain store is outside the folder entirely, so a
+reset does not reach it: a project is the user's to copy, zip and push, and its keys
 should not travel with it.
 
 **The limit.** Projects belong to the same OS user. A keychain file is protected by its

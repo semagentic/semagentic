@@ -124,8 +124,15 @@ def test_an_idle_timeout_is_whole_minutes(authored):
     assert graph.to_authored()["idle_timeout_minutes"] == 3
 
 
-@pytest.mark.parametrize("authored", [2.5, "2.5", 0, -1, True, "soon", None])
-def test_an_idle_timeout_that_is_not_whole_minutes_is_refused(authored):
+@pytest.mark.parametrize("authored", [1, 60])
+def test_an_idle_timeout_may_be_either_end_of_its_range(authored):
+    graph = GraphSpec.from_authored({"nodes": [], "idle_timeout_minutes": authored})
+
+    assert graph.settings.idle_timeout_minutes == authored
+
+
+@pytest.mark.parametrize("authored", [2.5, "2.5", 0, -1, 61, True, "soon", None])
+def test_an_idle_timeout_that_is_not_whole_minutes_from_1_to_60_is_refused(authored):
     with pytest.raises(GraphError) as e:
         GraphSpec.from_authored({"nodes": [], "idle_timeout_minutes": authored})
 
@@ -144,8 +151,15 @@ def test_a_suspended_timeout_is_whole_minutes(authored):
     assert graph.to_authored()["suspended_timeout_minutes"] == 90
 
 
-@pytest.mark.parametrize("authored", [2.5, 0, -1, True, "never", None])
-def test_a_suspended_timeout_that_is_not_whole_minutes_is_refused(authored):
+@pytest.mark.parametrize("authored", [60, 300])
+def test_a_suspended_timeout_may_be_either_end_of_its_range(authored):
+    graph = GraphSpec.from_authored({"nodes": [], "suspended_timeout_minutes": authored})
+
+    assert graph.settings.suspended_timeout_minutes == authored
+
+
+@pytest.mark.parametrize("authored", [2.5, 0, -1, 59, 301, True, "never", None])
+def test_a_suspended_timeout_that_is_not_whole_minutes_from_60_to_300_is_refused(authored):
     with pytest.raises(GraphError) as e:
         GraphSpec.from_authored({"nodes": [], "suspended_timeout_minutes": authored})
 

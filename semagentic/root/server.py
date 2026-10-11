@@ -79,7 +79,7 @@ from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
-from ..supervisor.workspace import read_graph, reset_workspace as clear_workspace
+from ..supervisor.workspace import read_graph, reset_project as clear_project
 from ..home import semagentic_home
 from .conversations import ConversationSupervisors
 from .request_ids import REQUEST_ID_FILE, RequestIds
@@ -89,7 +89,14 @@ from ..supervisor.transport import (
     SupervisorListener,
     Transport,
 )
-from .project import claim_first_attach, init_project, listen_address, lock_project, open_project
+from .project import (
+    claim_first_attach,
+    init_project,
+    is_project,
+    listen_address,
+    lock_project,
+    open_project,
+)
 
 
 def gateway_bind_host(backend, proxy: Optional[EgressProxy]) -> str:
@@ -259,11 +266,11 @@ def _new_served_session(
     workflow_ender: Optional[Callable[[str, Optional[int]], None]] = None,
     workflow_starter: Optional[Callable[[], Optional[str]]] = None,
     workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
-    workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
+    project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[], bool]] = None,
     relay_keychain: Optional["_RelayKeychain"] = None,
     jobs: Optional[Callable[[], dict]] = None,
-    workspace_reset_done: Optional[Callable[[], None]] = None,
+    project_reset_done: Optional[Callable[[], None]] = None,
     mint_rid: Optional[Callable[[], int]] = None,
 ) -> Root:
     session = Root(
@@ -279,11 +286,11 @@ def _new_served_session(
         workflow_ender=workflow_ender,
         workflow_starter=workflow_starter,
         workflow_stopper=workflow_stopper,
-        workspace_reset_guard=workspace_reset_guard,
+        project_reset_guard=project_reset_guard,
         channel_running=channel_running,
         relay_keychain=relay_keychain,
         jobs=jobs,
-        workspace_reset_done=workspace_reset_done,
+        project_reset_done=project_reset_done,
         mint_rid=mint_rid,
     )
     session.start()
@@ -324,11 +331,11 @@ class Root:
         workflow_ender: Optional[Callable[[str, Optional[int]], None]] = None,
         workflow_starter: Optional[Callable[[], Optional[str]]] = None,
         workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
-        workspace_reset_guard: Optional[Callable[[], Optional[str]]] = None,
+        project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[], bool]] = None,
         relay_keychain: Optional["_RelayKeychain"] = None,
         jobs: Optional[Callable[[], dict]] = None,
-        workspace_reset_done: Optional[Callable[[], None]] = None,
+        project_reset_done: Optional[Callable[[], None]] = None,
         mint_rid: Optional[Callable[[], int]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
@@ -358,13 +365,13 @@ class Root:
         # with, just decided outside this class.
         self.workflow_starter = workflow_starter
         self.workflow_stopper = workflow_stopper
-        self.workspace_reset_guard = workspace_reset_guard
+        self.project_reset_guard = project_reset_guard
         self.channel_running = channel_running
         # Answers the conversations as they stand: running, frozen and ended.
         self.jobs = jobs
-        # Told once a reset has emptied the state folder, which takes every
-        # saved conversation's folder with it.
-        self.workspace_reset_done = workspace_reset_done
+        # Told once a reset has emptied the project, which takes every saved
+        # conversation's folder with it.
+        self.project_reset_done = project_reset_done
         # Two objects, two lifetimes' worth of concerns. The session is one
         # node's — its runtime, its identity at the gateway, what it runs with.
         # The dispatcher is the client seam: the connections watching, the
@@ -414,8 +421,8 @@ class Root:
         if request.get("method") in {"get_telegram_channel", "create_telegram_invite"}:
             self._handle_telegram(request)
             return
-        if request.get("method") == "reset_workspace":
-            self._handle_reset_workspace(request)
+        if request.get("method") == "reset_project":
+            self._handle_reset_project(request)
             return
         if request.get("method") == "start_workflow":
             self._handle_start_workflow(request)
@@ -462,23 +469,23 @@ class Root:
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error))
 
-    def _handle_reset_workspace(self, request: dict) -> None:
+    def _handle_reset_project(self, request: dict) -> None:
         rid = request.get("rid")
-        if self.workspace_reset_guard is not None:
-            error = self.workspace_reset_guard()
+        if self.project_reset_guard is not None:
+            error = self.project_reset_guard()
             if error:
                 self.dispatcher.send_error(rid, error)
                 return
         if self.session.started:
-            self.dispatcher.send_error(rid, "end the session before resetting the workspace")
+            self.dispatcher.send_error(rid, "end the session before resetting the project")
             return
         try:
-            result = self.reset_workspace()
+            result = self.reset_project()
         except EigenError as e:
             self.dispatcher.send_error(rid, str(e))
             return
-        if self.workspace_reset_done is not None:
-            self.workspace_reset_done()
+        if self.project_reset_done is not None:
+            self.project_reset_done()
         self.dispatcher.send_result(rid, result)
 
     def _handle_end_workflow(self, request: dict) -> None:
@@ -514,11 +521,11 @@ class Root:
             return
         self.dispatcher.send_result(request.get("rid"), {"active": False})
 
-    def reset_workspace(self) -> dict:
-        """Reset install files without leaving the managed proxy on stale mounts."""
+    def reset_project(self) -> dict:
+        """Reset the project's files without leaving the managed proxy on stale mounts."""
         if self.proxy is not None and self.proxy.managed:
             self.proxy.close()
-        result = clear_workspace()
+        result = clear_project()
         if self.proxy is not None and self.proxy.managed:
             start_proxy(self.proxy, self.gateway, self.dispatcher.last_rid)
         return result
@@ -953,11 +960,11 @@ def serve_clients(address: str) -> int:
                     end_browser_workflow,
                     start_workflow,
                     stop_workflow,
-                    workspace_reset_guard=reset_workflow_guard,
+                    project_reset_guard=reset_workflow_guard,
                     channel_running=channel_running,
                     relay_keychain=relay_keychain,
                     jobs=job_snapshot,
-                    workspace_reset_done=conversations.drop_saved,
+                    project_reset_done=conversations.drop_saved,
                     mint_rid=request_ids.next,
                 )
             if channel_driver is None:
@@ -994,8 +1001,12 @@ def serve_clients(address: str) -> int:
         return None
 
     def reset_workflow_guard() -> Optional[str]:
+        # A running workflow has its channels armed against the workflow the
+        # reset is about to delete.
+        if workflow_active:
+            return "stop the workflow before resetting the project"
         if conversations.active_count() > 0:
-            return "there are still running conversations; stop the workflow before resetting the workspace"
+            return "there are still running conversations; stop the workflow before resetting the project"
         # A saved conversation's child may still be stopping in the folder the
         # reset is about to delete.
         conversations.wait_for_ended()
@@ -1149,7 +1160,9 @@ def main(argv=None) -> int:
         description=(
             "Make DIR a project: a workflow.yaml the editor saves to, a sources/ "
             "folder for what each node runs, and a .semagentic/ folder for what "
-            "running it produces."
+            "running it produces. A DIR that is already a project is cleared "
+            "first: its workflow, sources, settings and state are deleted, and "
+            "its stored secrets are kept."
         ),
     )
     init.add_argument("directory", metavar="DIR", help="the project folder; created if it does not exist")
@@ -1188,8 +1201,10 @@ def main(argv=None) -> int:
 
     try:
         if args.command == "init":
+            existing = is_project(os.path.expanduser(args.directory))
             root = init_project(args.directory, args.source)
-            print(f"created a semagentic project in {root}", file=sys.stderr)
+            made = "cleared and re-created the" if existing else "created a"
+            print(f"{made} semagentic project in {root}", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
             return EXIT_OK
 

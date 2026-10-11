@@ -233,10 +233,25 @@ open that, and the page is the client; see
 
 | Command | Meaning |
 | --- | --- |
-| `semagentic init DIR` | Make `DIR` a project, creating it if needed. It may already hold other files, such as a git repository, but not a `workflow.yaml` or another project. |
+| `semagentic init DIR` | Make `DIR` a project, creating it if needed. It may already hold other files, such as a git repository, and they are left alone. A `DIR` that is already a project is cleared and made again; see below. A `DIR` that is not a project may not hold a `workflow.yaml`. |
 | `semagentic init DIR --from FILE` | The same, starting from the workflow document in `FILE`, which is checked first. A `sources/<name>/` folder is made for each of its nodes; copy any files the nodes need into them. |
 | `semagentic serve [DIR]` | Serve the project in `DIR`, or in the current folder. |
 | `semagentic serve [DIR] --listen ADDRESS` | Serve on `ADDRESS` instead of the project's remembered port. Loopback only: a client elsewhere reaches it through an SSH tunnel. |
+
+**Running `init` on a project again clears it.** It does not ask first. The
+project's `workflow.yaml`, `sources/`, `system/` and everything under
+`.semagentic/` are deleted, as [Project reset](#the-workflow-editor) deletes
+them, and the new workflow is written in their place. With `--from FILE`, the
+file is read first, so a file that is missing or does not load leaves the
+project as it was. What stays:
+
+- The project's identity, so the secrets you stored for it stay reachable, and
+  the port it last served on.
+- Any file in the folder that semagentic did not create.
+
+`init` prints `cleared and re-created the semagentic project in DIR` when it
+did this. A project that is being served is refused, with `DIR is being
+served. Stop its server before running init on it`: stop the server first.
 
 **The port is remembered.** The first `serve` uses `127.0.0.1:8080` if it is
 free, otherwise a free port, and the project keeps using that port while it
@@ -357,8 +372,8 @@ stays readable and multiline.
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
 | `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
-| `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number, 1 or more; a fraction is refused. Default 5. |
-| `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number, 1 or more; a fraction is refused. Default 90. |
+| `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number from 1 to 60; a fraction or anything outside that is refused. Default 5. |
+| `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number from 60 to 300; a fraction or anything outside that is refused. Default 90. |
 | `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. Empty narrows nothing. |
 
@@ -457,8 +472,8 @@ defaults.json layout. The runtime workspace section below remains applicable.
 | `nodes` | The names in play. Omit it and every spec in `nodes/` is used, which is how a spec is kept on disk without being in the graph. |
 | `edges` | `from` and `to` are each `node:port`. Two edges out of one output port is fan-out: both consumers get the same thing. |
 | `max_parallel` | How many nodes may run at once. Default 4. |
-| `idle_timeout_minutes` | How many whole minutes a chat waits for its user before it is suspended. Default 5. |
-| `suspended_timeout_minutes` | How many whole minutes a suspended chat waits for its user before it is ended. Default 90. |
+| `idle_timeout_minutes` | How many whole minutes a chat waits for its user before it is suspended, from 1 to 60. Default 5. |
+| `suspended_timeout_minutes` | How many whole minutes a suspended chat waits for its user before it is ended, from 60 to 300. Default 90. |
 | `max_saved_conversations` | How many suspended and ended conversations are kept, from 1 to 256. Default 64. |
 | `egress_allowlist` | Host patterns this workflow's nodes may reach through the managed proxy, on top of the ones semagentic always allows. Empty by default, which narrows nothing. |
 
@@ -905,8 +920,9 @@ The **Workflow** section of the sidebar holds what is not one task's:
 and **Suspended**, side by side), **Saved conversations**, the permission
 mode every session starts with (`ask`, `auto` or `plan`, the same three as
 `--permissions`), and the egress allowlist. The two timeouts and Saved conversations
-take whole numbers only, and Saved conversations at most 256: a fraction,
-anything under one, or more than 256 puts back the value that was there. A pass ends when no task has anything left to do. Nothing else
+take whole numbers only, each in its own range: Idle from 1 to 60, Suspended
+from 60 to 300, and Saved conversations from 1 to 256. A fraction or anything
+outside the range puts back the value that was there. A pass ends when no task has anything left to do. Nothing else
 ends a loop between tasks: a reviewer that never approves keeps sending work
 back until you press **End this chat** or **Stop workflow**, or stop the
 server. Which model and
@@ -1033,22 +1049,35 @@ autosave interval — all of them written to
 in this browser instead: the colour **Theme** — `System`, which follows the
 device and changes with it while the page is open, or `Light` or `Dark`
 outright. It also shows the project folder this supervisor serves,
-and holds **Manage secrets** and **Reset workspace**.
+and holds **Manage secrets** and **Project reset**.
 
 Under those rows is the **Danger Zone**. **Manage secrets** is the dialog
-described under [API keys](#api-keys) above. **Reset workspace** deletes
-everything under the project's `.semagentic/` folder — what each task wrote in
-its workspace, the logs and channel state. What is not runtime state stays:
-`workflow.yaml`, `sources/` and `system/` — the project's settings and the
-model ids it remembered — are in the project folder itself. So does the project's identity,
-which names its keychain store, so your stored keys stay reachable. The running
-server's egress proxy is restarted by the reset, so `proxy/` and `logs/proxy/`
-reappear straight away, holding only the proxy's fresh configuration and new,
-empty logs. There
-is no going back and nothing is backed up first, so it opens a dialog that
-wants you to type `yes` — the button in it does nothing until you have — and it
-is refused while a session is running: end
-the session first, because a running task's workspace is mounted into its
+described under [API keys](#api-keys) above. **Project reset** returns the
+project to what `semagentic init` made. It deletes `workflow.yaml`, `sources/`
+and `system/` — the project's settings and the model ids it remembered — and
+everything under the project's `.semagentic/` folder: what each task wrote in
+its workspace, the conversations, the logs and channel state. An empty
+`workflow.yaml` and an empty `sources/` are written back, and the settings
+return to their defaults.
+
+Three things stay. The project's identity stays, and it names the keychain
+store, so your stored keys stay reachable. The keychain store itself is outside
+the project folder and is not touched. Any file in the project folder that
+semagentic did not create stays too: a git repository, a README, your own
+notes.
+
+The running server's egress proxy is restarted by the reset, so `proxy/` and
+`logs/proxy/` reappear straight away, holding only the proxy's fresh
+configuration and new, empty logs. An `egress_proxy_url` that was set is read
+when the server starts, so the server keeps using that proxy until it is
+restarted.
+
+There is no going back and nothing is backed up first, so it opens a dialog
+that wants you to type `yes` — the button in it does nothing until you have.
+It is refused while the workflow is running, with `stop the workflow before
+resetting the project`: stop the workflow first. It is also refused while a
+test session is running, with `end the session before resetting the project`:
+end the session first, because a running task's workspace is mounted into its
 sandbox.
 
 #### Saving, and what is loaded when you open the page

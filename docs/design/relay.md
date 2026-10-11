@@ -130,8 +130,9 @@ conversation that goes quiet is frozen: its supervisor stops and
 ended browser conversation keeps its folder the same way. Only falling past the
 workflow's `max_saved_conversations` removes `conv/<instance-id>/`. No audit log
 is written unless `audit_mode: true`; that setting retains both the run and its
-audit log after the conversation is gone. Reset workspace stops root and every
-supervisor, then deletes the whole install tree.
+audit log after the conversation is gone. Project reset is refused while the workflow
+is running, and otherwise deletes every `conv/<instance-id>/` with the rest of the
+project's state.
 
 **Ending a conversation happens in two parts.** `ConversationSupervisors.end`
 removes the registry entry itself. It then starts a thread to stop the child
@@ -540,6 +541,14 @@ not inherit the ability to reach Telegram. Under an org-provided proxy there is
 no Semagentic session file to write; the relay uses the configured proxy and the
 org policy decides what hosts are reachable, exactly as it already does for
 runtime egress.
+
+Every way one of those calls can fail reaches the plugin as a `ProviderError`.
+The poll loop retries on that error and on nothing else, so any other exception
+ends its thread and the channel stops receiving. `urllib` wraps a failure to send
+a request, but not one that happens while waiting for or reading the reply: a
+connection closed with no response, a timeout, a body cut short. `ChannelHttp`
+converts those too. A long poll sees the first of them whenever the managed proxy
+is stopped under it, which a project reset does.
 
 This is intentionally per channel rather than per relay process. A single relay
 may run several first-party plugins, but each gets only the proxy URL for the

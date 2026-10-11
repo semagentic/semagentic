@@ -15,7 +15,8 @@ it is, which instance it is, and that nothing else is serving it.
 
 **The instance id names the project outside its folder.** Docker objects and
 the keychain store are scoped by it, so it is minted once, when the project is
-created, and kept for good: a reset leaves it, and so does moving the folder.
+created, and kept for good: a reset leaves it, and so do moving the folder and
+running ``init`` on it again.
 It is a slug of the folder name plus random hex, because a folder name alone is
 not unique — two projects called ``work``, or two users on one Docker daemon
 who both called theirs ``gameday``.
@@ -41,7 +42,7 @@ from ..graph.workflow_config import load_workflow, write_workflow
 from ..home import INSTANCE_FILE, project_root, semagentic_home, set_project
 from ..runtime.errors import EigenError
 from ..supervisor.transport import DEFAULT_SUPERVISOR_PORT
-from ..supervisor.workspace import LOCK_FILE, SOURCES_DIR, WORKFLOW_FILE
+from ..supervisor.workspace import LOCK_FILE, SOURCES_DIR, WORKFLOW_FILE, delete_project_files
 
 
 # Written into ``.semagentic/`` rather than the project's own ``.gitignore``:
@@ -70,14 +71,26 @@ def init_project(directory, source=None) -> Path:
     """Make ``directory`` a project, from the workflow at ``source`` if given.
 
     The folder may already exist and hold other files — a git repository, say.
-    It may not already be a project, or hold a ``workflow.yaml``: creating over
-    one would replace a workflow somebody wrote.
+    Those are left as they are.
+
+    A folder that is already a project is cleared and made again: its workflow,
+    sources, settings and state go, as in a reset, and the new workflow is
+    written in their place. Its instance id is kept, because the keychain store
+    is named by it and a new id would orphan every key stored for the project.
+    A project a server is running is refused instead, since that server is
+    reading and writing the files this would delete.
+
+    A folder that is not a project may not hold a ``workflow.yaml``: nothing
+    says semagentic wrote it, and creating over it would replace a workflow
+    somebody wrote.
+
+    ``source`` is read before anything is deleted, so a file that is missing or
+    does not load leaves the folder as it was.
     """
     root = Path(directory).expanduser().resolve()
     target = root / WORKFLOW_FILE
-    if is_project(root):
-        raise EigenError(f"{root} is already a semagentic project. Serve it with: semagentic serve {root}")
-    if target.exists():
+    existing = is_project(root)
+    if not existing and target.exists():
         raise EigenError(f"{target} already exists. Move it aside, or choose another folder")
 
     graph = GraphSpec()
@@ -86,6 +99,11 @@ def init_project(directory, source=None) -> Path:
         if not source_path.is_file():
             raise EigenError(f"there is no workflow at {source_path}")
         graph = load_workflow(source_path)
+
+    if existing:
+        if _being_served(root):
+            raise EigenError(f"{root} is being served. Stop its server before running init on it")
+        delete_project_files(root)
 
     state = root / HOME_DIR_NAME
     try:
@@ -97,7 +115,8 @@ def init_project(directory, source=None) -> Path:
     except OSError as e:
         raise EigenError(f"could not create the project at {root}: {e}")
     write_workflow(graph, target)
-    _write_instance(state, {"id": new_instance_id(root), "port": None})
+    if not existing:
+        _write_instance(state, {"id": new_instance_id(root), "port": None})
     return root
 
 
@@ -127,6 +146,27 @@ def lock_project() -> None:
         handle.close()
         raise EigenError(f"another semagentic server is already serving {project_root()}")
     _lock_handle = handle
+
+
+def _being_served(root: Path) -> bool:
+    """Whether a server holds the lock of the project at ``root``."""
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - Windows, where this runs under WSL2
+        return False
+    try:
+        handle = open(root / HOME_DIR_NAME / LOCK_FILE, "r+")
+    except OSError:
+        # No lock file is a project no server has ever locked.
+        return False
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        # Closing the descriptor releases the lock this just took.
+        handle.close()
+    return False
 
 
 def claim_first_attach() -> bool:

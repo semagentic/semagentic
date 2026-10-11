@@ -628,9 +628,6 @@ const session = {
   // The conversations, as root last said they stand: running, frozen and ended.
   jobs: [],
   jobVersions: new Map(),
-  // Where the supervisor keeps its files, as `attach` reported it. The same
-  // answer for every session, so it is asked for once and not per session.
-  home: "",
   // What the supervisor said this install runs with. Held here rather than
   // read by the panel that shows it, because the autosave timer is set from it
   // as soon as this page attaches, before any panel exists.
@@ -651,11 +648,6 @@ const chat = { msgs: null, input: null, send: null, generation: 0 };
 /** The project folder this supervisor serves. Read by the Settings panel. */
 function projectFolder() {
   return session.project || "";
-}
-
-/** The project's state folder, the one a reset empties. Read by the Settings panel. */
-function installHome() {
-  return session.home || "";
 }
 
 /** What this install runs with. Read by the System settings panel. */
@@ -894,7 +886,6 @@ async function enterApp() {
     setState("working", "attaching");
     const caughtUp = await conn.request("attach", { after: 0 });
     session.project = caughtUp.project || "";
-    session.home = caughtUp.home || "";
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
 
@@ -1777,11 +1768,11 @@ function confirmByTyping({ title, body, word, action }) {
   });
 }
 
-/** Empty this install: delete everything under its home folder.
-
- * The Danger Zone's one entry, and the only control on the page that throws
- * away files it never wrote — the graph, every node's spec and prompt, what
- * each node wrote in its workspace, the log, and the install's settings. It is
+/** Reset the project: delete its workflow, sources, settings and state.
+ *
+ * In the Danger Zone, and the only control on the page that throws away files
+ * it never wrote — the workflow, every task's sources, what each task wrote in
+ * its workspace, the conversations, the logs and the project's settings. It is
  * the supervisor that does it, because the folder is the supervisor's and this
  * page only ever knew its name.
  *
@@ -1790,40 +1781,50 @@ function confirmByTyping({ title, body, word, action }) {
  * page asks with a dialog that a second click dismisses — this one cannot be
  * pressed by mistake.
  *
- * What is on screen is cleared with it. The page held the graph that has just
- * been deleted, and leaving those tasks on screen would leave the Save button
- * offering to write the install straight back.
+ * What is on screen is reloaded afterwards. The page held the workflow that
+ * has just been deleted, and leaving those tasks on screen would leave the
+ * autosave writing them straight back.
  */
-async function resetWorkspace() {
+async function resetProject() {
   if (!session.conn) {
     saveState("bad", "not connected to a supervisor");
     return;
   }
-  const home = installHome() || "the project's state folder";
+  const folder = projectFolder() || "the project folder";
   const sure = await confirmByTyping({
-    title: "Reset workspace",
-    body: "Everything under <span class=\"danger-path\">" + esc(home) + "</span> is deleted: " +
+    title: "Project reset",
+    body: "Everything semagentic keeps under <span class=\"danger-path\">" + esc(folder) +
+          "</span> is deleted: workflow.yaml, sources/, system/, and everything in .semagentic/ — " +
           "what each task wrote in its workspace, the conversations, the logs and channel state. " +
-          "workflow.yaml, sources/ and system/ are kept. The egress proxy restarts with a fresh " +
-          "configuration and empty logs. There is no going back.",
+          "The egress proxy restarts with a fresh configuration and empty logs. There is no going back.",
     word: "yes",
-    action: "Reset workspace",
+    action: "Project reset",
   });
   if (!sure) return;
 
   saveState("", "resetting…");
+  // Held for the whole reset, so the autosave cannot write the workflow on
+  // screen back between the delete and the reload below.
+  autoSaveInFlight = true;
   try {
-    const gone = await session.conn.request("reset_workspace", {});
-    // The workflow, the settings and the remembered models are the project's
-    // own files and the reset leaves them, so what is on screen is still what
-    // is on disk.
+    const conn = session.conn;
+    const gone = await conn.request("reset_project", {});
+    // The workflow, the settings and the remembered models are all files the
+    // reset deleted, so each is read again rather than left as it was.
+    graphIntoWorkflow(await conn.request("load_graph", {}));
+    lastSavedGraph = JSON.stringify(workflowIntoGraph());
+    view.taskId = null;
+    applySystemSettings(await conn.request("get_system_settings", {}));
+    await refreshRecentModels(conn);
     render();
     // The folder is named on the panel the button is on, so the line that
     // reports the click says what happened rather than repeating the path.
     const count = (gone.removed || []).length;
-    saveState("ok", `workspace reset · ${count} entr${count === 1 ? "y" : "ies"} · ${clockTime()}`);
+    saveState("ok", `project reset · ${count} entr${count === 1 ? "y" : "ies"} · ${clockTime()}`);
   } catch (e) {
-    saveState("bad", "could not reset the workspace: " + (e.message || e));
+    saveState("bad", "could not reset the project: " + (e.message || e));
+  } finally {
+    autoSaveInFlight = false;
   }
 }
 

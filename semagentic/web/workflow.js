@@ -40,12 +40,15 @@ const RECENT_SHOWN = 3;
 
 // How long a chat waits for its user's next message before it is frozen.
 // `WorkflowSettings.idle_timeout_minutes`'s own default, repeated here because
-// a new workflow has to show a number.
+// a new workflow has to show a number, with the range it accepts.
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+const IDLE_TIMEOUT_MINUTES_RANGE = [1, 60];
 
 // How long a frozen chat waits for its user before it is ended.
-// `WorkflowSettings.suspended_timeout_minutes`'s own default, for the same reason.
+// `WorkflowSettings.suspended_timeout_minutes`'s own default and range, for the
+// same reason.
 const DEFAULT_SUSPENDED_TIMEOUT_MINUTES = 90;
+const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
 
 // How many frozen and ended conversations are kept, and the most that may be.
 // `WorkflowSettings.max_saved_conversations`'s own default and ceiling, for the
@@ -2205,21 +2208,23 @@ function renderSettingsPanel(panel) {
     '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
     '<span class="settings-val timeout-pair">' +
     '<label class="timeout-field" for="wfIdleTimeout">Idle ' +
-    '<input class="settings-input" id="wfIdleTimeout" type="number" min="1" step="1" value="' +
+    '<input class="settings-input" id="wfIdleTimeout" type="number" min="' + IDLE_TIMEOUT_MINUTES_RANGE[0] +
+    '" max="' + IDLE_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
     esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     '<label class="timeout-field" for="wfSuspendedTimeout">Suspended ' +
-    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="1" step="1" value="' +
+    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="' +
+    SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
     esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
-    'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:120px" value="' +
+    'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
     esc(workflow.maxSavedConversations) + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:320px">' +
-    '<option value="ask">Ask — users approve each tool call</option>' +
-    '<option value="auto">Auto — automatically approve everything</option>' +
-    '<option value="plan">Plan — discussion only, no change made</option>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permission to change</span>" +
+    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
+    '<option value="ask">Ask — approval required</option>' +
+    '<option value="auto">Auto — automatically approve</option>' +
+    '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
     "</div>" +
     renderAllowlistCard() +
@@ -2243,20 +2248,22 @@ function renderSettingsPanel(panel) {
   };
   const idleTimeout = document.getElementById("wfIdleTimeout");
   idleTimeout.onchange = () => {
-    // Whole minutes, one at the least, which is all the supervisor accepts. A
-    // fraction, a blank box or anything under a minute puts back the value
+    // Whole minutes within the range, which is all the supervisor accepts. A
+    // fraction, a blank box or anything outside the range puts back the value
     // that was there, rather than rounding to a number nobody typed.
     const asked = Number(idleTimeout.value);
-    if (idleTimeout.value.trim() !== "" && Number.isInteger(asked) && asked > 0) {
+    if (idleTimeout.value.trim() !== "" && Number.isInteger(asked) &&
+        asked >= IDLE_TIMEOUT_MINUTES_RANGE[0] && asked <= IDLE_TIMEOUT_MINUTES_RANGE[1]) {
       workflow.idleTimeoutMinutes = asked;
     }
     idleTimeout.value = workflow.idleTimeoutMinutes;
   };
   const suspendedTimeout = document.getElementById("wfSuspendedTimeout");
   suspendedTimeout.onchange = () => {
-    // The same rule as the idle timeout: whole minutes, one at the least.
+    // The same rule as the idle timeout, over its own range.
     const asked = Number(suspendedTimeout.value);
-    if (suspendedTimeout.value.trim() !== "" && Number.isInteger(asked) && asked > 0) {
+    if (suspendedTimeout.value.trim() !== "" && Number.isInteger(asked) &&
+        asked >= SUSPENDED_TIMEOUT_MINUTES_RANGE[0] && asked <= SUSPENDED_TIMEOUT_MINUTES_RANGE[1]) {
       workflow.suspendedTimeoutMinutes = asked;
     }
     suspendedTimeout.value = workflow.suspendedTimeoutMinutes;
@@ -2508,14 +2515,15 @@ function renderSystemSettingsPanel(panel) {
     '<button class="danger-btn" id="sysSecretsBtn" type="button">Manage secrets</button>' +
     "</div>" +
     '<div class="danger-row"><div class="danger-what">' +
-    '<div class="danger-title">Reset workspace</div>' +
-    '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
-    "the project's state folder</span> — what each task wrote in its workspace, the " +
-    "conversations, the logs and channel state. workflow.yaml, sources/ and system/ are kept, " +
-    "and the egress proxy restarts with a fresh configuration and empty logs. " +
+    '<div class="danger-title">Project reset</div>' +
+    '<div class="danger-note">Deletes everything semagentic keeps under ' +
+    '<span class="danger-path" id="sysResetProject">the project folder</span> — workflow.yaml, ' +
+    "sources/, system/, and everything in .semagentic/: what each task wrote in its workspace, " +
+    "the conversations, the logs and channel state. " +
+    "The egress proxy restarts with a fresh configuration and empty logs. " +
     "There is no going back." +
     "</div></div>" +
-    '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
+    '<button class="danger-btn" id="sysResetBtn" type="button">Project reset</button>' +
     "</div></div></div>";
 
   // The chosen setting, not the theme showing: "system" is a standing
@@ -2547,9 +2555,8 @@ function renderSystemSettingsPanel(panel) {
   document.getElementById("sysWorkspace").textContent = projectFolder() || "not connected";
   // Named in the warning as well as in the row above it: the folder a button
   // empties is the one thing the user has to recognise before pressing it.
-  const home = installHome();
-  if (home) document.getElementById("sysResetHome").textContent = home;
-  document.getElementById("sysResetBtn").onclick = resetWorkspace;   // in app.js
+  if (projectFolder()) document.getElementById("sysResetProject").textContent = projectFolder();
+  document.getElementById("sysResetBtn").onclick = resetProject;     // in app.js
   document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js
 }
 

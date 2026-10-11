@@ -39,7 +39,7 @@ def semagentic_home_under_tmp(monkeypatch, tmp_path_factory):
 
     A process has no project until one is set, and starting a session reads the
     project's settings, writes its workflow and creates folders the runtime may
-    write in. ``reset_workspace`` deletes everything under the state folder.
+    write in. ``reset_project`` deletes the workflow, the sources and the state.
     A fresh temporary project keeps all of that away from anything real.
 
     The project is set through the same seam ``semagentic serve`` uses. There

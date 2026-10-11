@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic import conversation_log  # noqa: E402
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
 from semagentic.logger import NO_LOG_FLAG  # noqa: E402
+from semagentic.graph import workflow_settings as workflow_settings_mod  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.graph.workflow_config import write_workflow  # noqa: E402
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
@@ -298,7 +299,9 @@ def _pass_complete(child):
 def _idle_root(monkeypatch, updates=None, minutes=1, suspended=100000):
     # A minute here is a twentieth of a second. The suspended timeout defaults
     # to far longer than the suite, so a test that leaves a frozen conversation
-    # behind does not have it ended under the next one.
+    # behind does not have it ended under the next one. Its range is widened to
+    # hold that default and the few scaled minutes a test waits out.
+    monkeypatch.setattr(workflow_settings_mod, "SUSPENDED_TIMEOUT_MINUTES_RANGE", (1, 100000))
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)},
                              settings=WorkflowSettings(idle_timeout_minutes=minutes,
                                                        suspended_timeout_minutes=suspended)),

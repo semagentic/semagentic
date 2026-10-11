@@ -755,7 +755,7 @@ class Dispatcher:
                             "workflow_status": self._workflow_status,
                             "workflow_events": self._workflow_transcript[after:],
                             # Which project this is, and the state folder in
-                            # it that a reset empties. A client that has just
+                            # it. A client that has just
                             # attached is entitled to know which project it is
                             # looking at, and it is the same answer for every
                             # session, so it is said once here rather than

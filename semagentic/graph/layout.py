@@ -32,7 +32,8 @@ the tree belongs here first.
                                 autosave interval, and run-history limit. Not a
                                 node's config: these describe how the project is
                                 served, not any agent in it. Configuration, not
-                                runtime state, so a reset leaves it.
+                                runtime state. A reset deletes it, as it does
+                                workflow.yaml and sources/.
 
     system/last_models.json     NOTICED, not authored. The model ids this
                                 project has been asked to run, most recent

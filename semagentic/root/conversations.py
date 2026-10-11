@@ -134,7 +134,7 @@ class ConversationSupervisors:
     def active_count(self) -> int:
         """How many conversations have a child supervisor running.
 
-        What a reset of the workspace waits on. A saved conversation is not
+        What a reset of the project waits on. A saved conversation is not
         counted: nothing of it is running.
         """
         return len(self._children)

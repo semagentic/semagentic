@@ -189,7 +189,7 @@ sends is not about a session at all**:
 | --- | --- | --- |
 | `needs_unlock`, `unlock`, `secrets_status`, `get_secrets`, `set_secrets` | the gateway's keychain | No — answered before any session exists |
 | `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
-| `reset_workspace` | the install itself | No — but it is refused while a session is running |
+| `reset_project` | the project itself | No — but it is refused while a session is running |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
@@ -256,8 +256,9 @@ channel, that has waited the workflow's `idle_timeout_minutes` for its user. The
 timeout is read from the
 workflow snapshot the conversation's child runs, when the child starts, so a
 workflow edited during a conversation changes neither the graph it runs nor
-how long it waits. The setting is whole minutes, one or more, and
-`WorkflowSettings` refuses a fraction rather than rounding it. The timer starts
+how long it waits. The setting is whole minutes from 1 to 60, and
+`WorkflowSettings` refuses a fraction or a number outside that rather than
+rounding or clamping it. The timer starts
 only where a pass ends with nothing queued, so a running or queued pass is
 never cut off. A new message and the firing timer both take `_idle_lock`: the
 message either reaches the old child or thaws the conversation once it has
@@ -267,7 +268,8 @@ frozen, never meets one half frozen.
 channel has no end-of-chat of its own, so without this a channel conversation
 would carry its whole history forever, and the model would slow down as it
 grew. Freezing arms a second timer, for the workflow's
-`suspended_timeout_minutes`, read from the same snapshot as the idle timeout.
+`suspended_timeout_minutes`, read from the same snapshot as the idle timeout
+and held to whole minutes from 60 to 300 the same way.
 When it fires, the conversation is ended like *End this chat* ends a browser
 one: its folder is kept, and a channel user's next message starts a new
 conversation in a new folder. A message that thaws the conversation first
@@ -311,7 +313,7 @@ and ended together. `_trim` runs after every freeze and end, and at `restore`,
 and deletes the least recently active past the cap, folder and all, after its
 last child has stopped. With audit mode on the folder is kept and only
 `conversation.json` goes, so it is never listed or thawed again. A reset of the
-workspace deletes every folder, so it waits for teardowns in flight first, and
+project deletes every folder, so it waits for teardowns in flight first, and
 root drops its saved records afterwards (`drop_saved`).
 
 **Stopping a child is a handshake.** Root sends `stop`, and the child first
@@ -495,23 +497,34 @@ case rather than a defensive one — `delete_node` leaves a workspace behind —
 name free in the graph is not on its own proof the folder is free too, and
 renaming into it would hand the node another node's state.
 
-**Emptying the project's state is the opposite act, and is not an edit to a
-graph.** `reset_workspace` deletes everything under `<project>/.semagentic` —
-each node's workspace and what it wrote there, the conversation directories, the logs
-and channel state — leaving the folder itself, which is where every other path is resolved against. It is
-the user saying the project should run as it did before they ran anything,
-which is why it takes the workspaces `delete_node` deliberately keeps.
+**Resetting the project is the opposite act, and is not an edit to a
+graph.** `reset_project` deletes everything semagentic keeps in the project
+folder. Under `<project>/.semagentic` that is each node's workspace and what it
+wrote there, the conversation directories, the logs and channel state. At the
+top of the project it is `workflow.yaml`, `sources/` and `system/` — the
+project's settings and the model ids it noticed. It then writes an empty
+`workflow.yaml` and an empty `sources/`, so the project is as `semagentic init`
+makes one. This is why it takes the workspaces and source folders `delete_node`
+deliberately keeps.
 
 Three things in the state folder survive it: `instance.json`, `serve.lock` and
 the `.gitignore`. The instance id names the project's keychain store, so a reset
 that dropped it would orphan every key the user stored, and the lock is held by
-the server doing the reset. What is not runtime state is not in the state
-folder at all: `workflow.yaml`, `sources/` and `system/` — the project's
-settings and the model ids it noticed — sit in the project folder, outside what
-a reset can reach.
+the server doing the reset. The state folder itself survives, because every
+state path is resolved against it. The keychain store is outside the project
+folder and is not touched.
+
+A file semagentic did not create also survives. `init` accepts a folder that
+already holds a git repository or the user's own files, so the reset deletes by
+name — the entries above — and never walks the project folder.
+
+The state folder is emptied before the authored files. A reset that stops on a
+file it cannot delete has then not yet taken the workflow. The settings file is
+one of the things deleted, so `reset_project` also drops the settings the
+process holds, and the next reader loads the defaults.
 
 Two folders come back at once: `proxy/` and `logs/proxy/`. The managed egress
-proxy is server-lifetime and bind-mounts both, so `Root.reset_workspace` stops
+proxy is server-lifetime and bind-mounts both, so `Root.reset_project` stops
 it before the delete and starts it again after. Left running, it would write
 its access log into a folder no directory entry points at. The restart writes a
 fresh `squid.conf` and an empty session file, and the container opens a new
@@ -520,7 +533,14 @@ access log and cache log. Nothing from before the reset is in them.
 It is **refused while a session is running**: that node's workspace is
 bind-mounted into a live sandbox, and taking the files out from under it leaves
 a container writing into a folder nothing will read. Ending the session is the
-user's to do, so the refusal says so rather than doing it for them.
+user's to do, so the refusal says so rather than doing it for them. It is
+**refused while the workflow is running** for the same kind of reason: the
+relay's channels are armed against the workflow the reset would delete.
+
+The page reloads what it holds once the reset answers: the graph, the system
+settings and the remembered models. It holds the autosave off from the request
+until that reload, because the tasks still on screen are a changed graph to the
+autosave, and a save landing after the delete would write them back.
 
 The client asks the user to **type the word**, in **a dialog the page draws
 itself**. A browser is free to suppress its own `confirm` and `prompt` — a page
@@ -2171,6 +2191,20 @@ process exits, however it exits.
 random hex digits, because a folder name alone is not unique — two projects
 called `work`, or two users on one Docker daemon who both called theirs
 `gameday`. Moving the folder keeps it.
+
+**`init` on a folder that is already a project clears it and makes it again.**
+`init_project` deletes what a reset deletes, through the same
+`workspace.delete_project_files`, and then writes the new workflow and its
+source folders. It keeps `instance.json` and writes no new id: the keychain
+store is named by the id, so a new one would orphan every key stored for the
+project. Three constraints hold. The `--from` file is loaded before anything is
+deleted, so a file that does not load leaves the project as it was. A project
+whose `serve.lock` is held is refused, because that server is reading and
+writing the files `init` would delete; `init` tests the lock by taking it
+without blocking and releasing it at once. And `delete_project_files` takes
+the folder as an argument, because the `init` process is never pointed at a
+project the way `serve` is. A folder that is not a project and holds a
+`workflow.yaml` is still refused: nothing says semagentic wrote that file.
 
 **The listening port is remembered.** `instance.json` also records the port the
 project last served on, and `serve` uses it again while it is free, choosing and
