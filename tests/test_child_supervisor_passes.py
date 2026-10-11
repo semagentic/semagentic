@@ -1,4 +1,4 @@
-"""A child supervisor numbers the passes of the one conversation it owns."""
+"""A child supervisor runs each pass under the rid root gave its message."""
 
 from __future__ import annotations
 
@@ -27,8 +27,11 @@ class FakeDispatcher:
     def submit(self, request):
         self.submitted.append(request)
 
-    def finish(self):
+    def cancel(self):
         pass
+
+    def finish(self, forget=True, rid=None):
+        self.finished_rid = rid
 
 
 def _run(monkeypatch, tmp_path, frames):
@@ -61,40 +64,48 @@ def _configure(tmp_path):
     }
 
 
-def _pass(text):
-    return {"type": "run_graph", "request": {"method": "run_graph", "params": {"inputs": {"operator:input": [text]}}}}
+def _pass(text, rid):
+    return {"type": "run_graph", "rid": rid,
+            "request": {"method": "run_graph", "params": {"inputs": {"operator:input": [text]}}}}
 
 
-def test_the_child_numbers_its_passes_from_one(monkeypatch, tmp_path):
-    """Root sends no id, so the child gives each pass one as it takes it.
+def test_each_pass_runs_under_the_rid_root_gave_its_message(monkeypatch, tmp_path):
+    """The child does not number passes. A rid is root's, given when the message arrived.
 
-    Ascending from 1 rather than root's decreasing counter: the id only has to
-    be unique within this conversation's own audit log, which is the only log it
-    appears in.
+    Numbers counted here would start again at 1 every time the conversation
+    thaws, so one log would hold the same rid for different messages.
     """
     dispatcher, _ = _run(monkeypatch, tmp_path, [
-        _configure(tmp_path), _pass("first"), _pass("second"), {"type": "stop"},
+        _configure(tmp_path), _pass("first", 7), _pass("second", 12), {"type": "stop"},
     ])
 
-    assert [request["rid"] for request in dispatcher.submitted] == [1, 2]
+    assert [request["rid"] for request in dispatcher.submitted] == [7, 12]
 
 
-def test_two_conversations_number_their_passes_the_same_way(monkeypatch, tmp_path):
-    """Two children running at once both call their first pass 1.
+def test_the_teardown_runs_under_the_rid_of_the_stop(monkeypatch, tmp_path):
+    """A conversation stopped by a request is torn down as part of that request."""
+    dispatcher, out = _run(monkeypatch, tmp_path, [
+        _configure(tmp_path), _pass("first", 7), {"type": "stop", "rid": 9, "forget": False},
+    ])
 
-    Nothing routes on the id any more -- a gateway entry is filed by the tag
-    naming its conversation -- so the two sequences cannot be confused for one.
-    """
-    first, _ = _run(monkeypatch, tmp_path, [_configure(tmp_path), _pass("a"), {"type": "stop"}])
-    second, _ = _run(monkeypatch, tmp_path, [_configure(tmp_path), _pass("b"), {"type": "stop"}])
-
-    assert first.submitted[0]["rid"] == second.submitted[0]["rid"] == 1
+    assert dispatcher.finished_rid == 9
+    assert out[-1] == {"type": "stopped", "rid": 9}
 
 
-def test_a_workflow_event_carries_the_pass_it_belongs_to(monkeypatch, tmp_path):
-    """What the child streams up is grouped by pass in the conversation's log."""
+def test_a_stop_no_request_asked_for_has_no_rid(monkeypatch, tmp_path):
+    """A conversation that went idle is stopped by nobody, so its teardown names no request."""
+    dispatcher, out = _run(monkeypatch, tmp_path, [
+        _configure(tmp_path), _pass("first", 7), {"type": "stop", "forget": False},
+    ])
+
+    assert dispatcher.finished_rid is None
+    assert out[-1] == {"type": "stopped", "rid": None}
+
+
+def test_a_workflow_event_carries_the_rid_of_its_request(monkeypatch, tmp_path):
+    """What the child streams up is grouped by request in the conversation's log."""
     dispatcher, _ = _run(monkeypatch, tmp_path, [
-        _configure(tmp_path), _pass("first"), {"type": "stop"},
+        _configure(tmp_path), _pass("first", 1), {"type": "stop"},
     ])
 
     out = io.StringIO()
@@ -106,11 +117,11 @@ def test_a_workflow_event_carries_the_pass_it_belongs_to(monkeypatch, tmp_path):
     assert frame["rid"] == 1
 
 
-def test_an_event_with_no_pass_is_not_given_one(monkeypatch, tmp_path):
-    """A default here would be indistinguishable from a real first pass.
+def test_an_event_with_no_rid_is_not_given_one(monkeypatch, tmp_path):
+    """A default here would claim the event belonged to some request.
 
-    The child's own ids start at 1, so a placeholder would claim the event
-    belonged to the first pass rather than showing it arrived detached.
+    An event that lost its rid on the way shows up as that, rather than being
+    filed under a request it may have nothing to do with.
     """
     dispatcher, _ = _run(monkeypatch, tmp_path, [_configure(tmp_path), {"type": "stop"}])
 

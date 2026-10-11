@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -53,6 +54,13 @@ class ChannelHttp:
             raise ProviderError(f"HTTP {e.code} from channel provider: {detail[:2000]}") from e
         except urllib.error.URLError as e:
             raise ProviderError(f"cannot reach channel provider: {e.reason}") from e
+        except (OSError, http.client.HTTPException) as e:
+            # ``urllib`` wraps a failure to send the request in ``URLError``,
+            # but not one that happens while waiting for or reading the reply:
+            # a connection the proxy or the provider closed, a timeout, a body
+            # cut short. A plugin's poll loop retries on ``ProviderError`` and
+            # nothing else, so one of these left as it is ends the loop's thread.
+            raise ProviderError(f"connection to the channel provider failed: {e}") from e
 
     def _opener(self):
         if not self.proxy_url:

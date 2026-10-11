@@ -1,11 +1,10 @@
-"""Supervisor policy for channel-driven workflow passes."""
+"""Root's admission of channel messages to the workflow."""
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
 from dataclasses import dataclass
 from enum import Enum
-from typing import Deque, Mapping, Optional
+from typing import Mapping, Optional
 
 from ..relay.message import InboundMessage, OutboundMessage
 from ..relay.spec import ChannelSpec, channel_key
@@ -66,19 +65,19 @@ def admit(
 
 
 class ChannelDriver:
-    """Turn relay events into ordinary dispatcher requests and replies."""
+    """Admit relay events and hand what is admitted to its conversation.
 
-    def __init__(self, dispatcher, relay, specs: Mapping[str, ChannelSpec], *, graph_path: Optional[str] = None, conversations=None):
-        self.dispatcher = dispatcher
+    Each admitted message goes to ``conversations``, which gives it its rid,
+    runs it in its conversation, queues it behind a pass already running there,
+    and sends the replies.
+    """
+
+    def __init__(self, relay, specs: Mapping[str, ChannelSpec], *, conversations, graph_path: Optional[str] = None):
         self.relay = relay
         self.specs = dict(specs)
         self.graph_path = graph_path
         self.conversations = conversations
         self.seen = SeenMessages()
-        self._next_rid = -1
-        self._pending: dict[int, InboundMessage] = {}
-        self._busy: set[str] = set()
-        self._queues: dict[str, Deque[InboundMessage]] = defaultdict(deque)
 
     def on_event(self, event: dict) -> None:
         if event.get("type") != "message":
@@ -109,67 +108,7 @@ class ChannelDriver:
         if len(inputs) != 1:
             self._refuse(message, "This workflow does not have exactly one open input.")
             return
-        if message.conversation in self._busy:
-            self._queues[message.conversation].append(message)
-            return
-        if self.conversations is not None:
-            self.conversations.submit(message, inputs[0])
-            return
-        self._submit(message, inputs[0])
-
-    def on_output(self, payload: dict) -> None:
-        if payload.get("type") != "event":
-            return
-        rid = payload.get("rid")
-        message = self._pending.get(rid)
-        if message is None:
-            return
-        event = payload.get("event") or {}
-        if event.get("type") == "output":
-            output = event.get("output") or {}
-            text = str(output.get("text") or "")
-            if text:
-                self.relay.send(OutboundMessage(
-                    channel=message.channel,
-                    conversation=message.conversation,
-                    text=text,
-                    reply_to=message.reply_to,
-                ))
-        if event.get("type") == "pass_complete":
-            self._complete(rid, message)
-
-    def _submit(self, message: InboundMessage, endpoint: str) -> None:
-        rid = self._next_rid
-        self._next_rid -= 1
-        self._pending[rid] = message
-        self._busy.add(message.conversation)
-        self.dispatcher.submit({
-            "rid": rid,
-            "method": "run_graph",
-            "params": {
-                "inputs": {endpoint: [message.text]},
-                "origin": {
-                    "channel": message.channel,
-                    "sender": message.sender,
-                    "sender_label": message.sender_label,
-                    "conversation": message.conversation,
-                },
-            },
-        })
-
-    def _complete(self, rid: int, message: InboundMessage) -> None:
-        self._pending.pop(rid, None)
-        self._busy.discard(message.conversation)
-        queued = self._queues[message.conversation]
-        if not queued:
-            return
-        graph = read_graph(self.graph_path)
-        inputs = graph.open_inputs()
-        if len(inputs) != 1:
-            while queued:
-                self._refuse(queued.popleft(), "This workflow does not have exactly one open input.")
-            return
-        self._submit(queued.popleft(), inputs[0])
+        self.conversations.submit(message, inputs[0])
 
     def _refuse(self, message: InboundMessage, reason: str) -> None:
         if not reason:

@@ -24,6 +24,15 @@ _STOP = object()
 # teardown stops the node containers, each given five seconds by the launcher.
 _STOP_TIMEOUT = 30.0
 
+# The root services that grant something to a child, each paired with the one
+# that takes it back, in the order a child's own teardown takes them back.
+_GRANTS = {
+    "register_gateway_session": "end_gateway_session",
+    "register_proxy_session": "end_proxy_session",
+    "proxy_network": "release_proxy_network",
+}
+_REVOKES = {revoke: grant for grant, revoke in _GRANTS.items()}
+
 
 class SupervisorProcess:
     """One child supervisor with an asynchronous root-services wire."""
@@ -47,8 +56,16 @@ class SupervisorProcess:
         self._writer: Optional[threading.Thread] = None
         self._reader: Optional[threading.Thread] = None
         self._log_drain: Optional[LogDrain] = None
+        # What root has granted this child and the child has not yet given
+        # back, by grant, as the session id each was granted for. Kept so a
+        # child that is terminated, or dies, before its teardown runs does not
+        # leave a gateway grant spending the user's credentials for a node that
+        # is gone.
+        self._held: dict[str, set[str]] = {grant: set() for grant in _GRANTS}
+        self._held_lock = threading.Lock()
 
-    def start(self) -> None:
+    def start(self, rid: Optional[int] = None) -> None:
+        """Start the child. ``rid`` is the request it is started for."""
         if self.is_running():
             return
         try:
@@ -72,6 +89,7 @@ class SupervisorProcess:
         # this child starts is read from it.
         self._enqueue({
             "type": "configure",
+            "rid": rid,
             "project": str(project_root()),
             "execution_root": self.execution_root,
             "log_path": self.log_path,
@@ -80,17 +98,11 @@ class SupervisorProcess:
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def run_graph(self, request: dict) -> bool:
-        """Hand one pass to the child, which gives it its id.
+    def run_graph(self, request: dict, rid: int) -> bool:
+        """Hand one pass to the child, under the rid of the message it is for."""
+        return self._enqueue({"type": "run_graph", "rid": rid, "request": request})
 
-        The frame carries no ``rid``: the child mints it on arrival, so root
-        does not have one to put here. This is the one hop in a pass logged
-        without an id on either side; everything the child does under it is
-        numbered.
-        """
-        return self._enqueue({"type": "run_graph", "request": request})
-
-    def close(self) -> None:
+    def close(self, *, forget_memory: bool = True, rid: Optional[int] = None) -> None:
         """Ask the child to stop, and wait for it to finish its teardown.
 
         The child's teardown asks root to end its gateway grant and release its
@@ -99,11 +111,15 @@ class SupervisorProcess:
         on seeing it, and the child exits on that end of input. A child that
         has not exited by :data:`_STOP_TIMEOUT` is terminated, and whatever its
         teardown had not reached is left for the proxy's own shutdown.
+
+        ``forget_memory`` false keeps each node's memory in the execution root, for a
+        frozen conversation that a later child will carry on. ``rid`` is the
+        request that stopped it; a child stopped because it went idle has none.
         """
         proc = self._proc
         if proc is None:
             return
-        self._enqueue({"type": "stop"})
+        self._enqueue({"type": "stop", "rid": rid, "forget": forget_memory})
         try:
             proc.wait(timeout=_STOP_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -122,7 +138,28 @@ class SupervisorProcess:
         if self._log_drain is not None:
             drain, self._log_drain = self._log_drain, None
             drain.join()
+        self._revoke_held(rid)
         forget(self.log_tag)
+
+    def _revoke_held(self, rid: Optional[int]) -> None:
+        """Take back whatever the child was granted and did not give back itself.
+
+        Nothing is left when the child's own teardown ran. Before the log tag is
+        forgotten, so the entries these calls make still reach this
+        conversation's log.
+        """
+        with self._held_lock:
+            held = {grant: sorted(ids) for grant, ids in self._held.items()}
+            for ids in self._held.values():
+                ids.clear()
+        for grant, revoke in _GRANTS.items():
+            for session_id in held[grant]:
+                try:
+                    with serving(self.log_tag):
+                        self.service(revoke, {"session_id": session_id, "rid": rid})
+                except EigenError:
+                    # Best effort: one that fails must not keep the rest held.
+                    pass
 
     def _enqueue(self, frame: dict) -> bool:
         if not self.is_running():
@@ -195,12 +232,26 @@ class SupervisorProcess:
         # Echoed back as the child sent it, so the reply lands in the log under
         # the pass that asked. The child's own, never one invented here.
         rid = frame.get("rid")
+        method = str(frame.get("method") or "")
+        params = frame.get("params") or {}
         try:
             # This runs on this child's own reader thread, and the gateway call
             # it makes runs on the same one, so naming the conversation here is
             # what lets an entry written inside that call find its way back.
             with serving(self.log_tag):
-                result = self.service(str(frame.get("method") or ""), frame.get("params") or {})
+                result = self.service(method, params)
+            self._track(method, params)
             return {"type": "root_response", "rid": rid, "id": request_id, "ok": True, "result": result}
         except EigenError as e:
             return {"type": "root_response", "rid": rid, "id": request_id, "ok": False, "error": str(e)}
+
+    def _track(self, method: str, params: dict) -> None:
+        """Note a grant made to the child, or one it has given back."""
+        session_id = str(params.get("session_id") or "")
+        if not session_id:
+            return
+        with self._held_lock:
+            if method in _GRANTS:
+                self._held[method].add(session_id)
+            elif method in _REVOKES:
+                self._held[_REVOKES[method]].discard(session_id)

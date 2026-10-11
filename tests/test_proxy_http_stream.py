@@ -270,20 +270,77 @@ def test_an_upstream_silent_from_the_start_is_an_ordinary_error(monkeypatch):
 
     worker = _silent_gateway(monkeypatch)
     with pytest.raises(ProviderError, match=r"no response from https://api.example.com/v1 in 0.5 s") as e:
-        worker._stream_http_request({}, 1, io.StringIO())
+        worker._stream_http_request({}, 1, io.StringIO(), lambda: True)
     assert e.value.recoverable
 
 
 def test_an_upstream_that_goes_silent_mid_stream_ends_it_on_the_terminating_frame(monkeypatch):
     worker = _silent_gateway(monkeypatch, [b"data: one\n"])
     out = io.StringIO()
-    worker._stream_http_request({}, 1, out)
+    worker._stream_http_request({}, 1, out, lambda: True)
 
     frames = [json.loads(line) for line in out.getvalue().splitlines()]
     assert frames == [
         {"rid": 1, "chunk": "data: one\n"},
         {"rid": 1, "ok": False, "done": True, "error": "no response from https://api.example.com/v1 in 0.5 s"},
     ]
+
+
+class _OpenUpstream:
+    """An upstream response with more to send, which records being closed."""
+
+    def __init__(self, lines):
+        self.headers = {}
+        self.read_lines = 0
+        self.closed = False
+        self._lines = list(lines)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+        return False
+
+    def __iter__(self):
+        for line in self._lines:
+            self.read_lines += 1
+            yield line
+
+
+def test_a_stream_whose_session_ends_stops_reading_upstream(monkeypatch):
+    """A node torn down mid-stream must not leave its model request running.
+
+    The session is ended when the node is torn down. A sandbox whose container
+    is removed may never reset its connection, so the writes below would keep
+    succeeding; it is the session, not the socket, that says nobody is reading.
+    """
+    from semagentic.gateway import worker
+
+    upstream = _OpenUpstream([b"data: one\n", b"data: two\n", b"data: three\n"])
+    monkeypatch.setattr(worker, "_open_upstream", lambda payload: (object(), 0.5, "https://api.example.com/v1"))
+    monkeypatch.setattr(worker, "egress_urlopen", lambda req, timeout: upstream)
+    sessions = worker._Sessions()
+    sessions.register("s1", "t1")
+
+    out = io.StringIO()
+    real_emit = worker._emit
+
+    def emit_then_end(payload, peer, writer=None):
+        real_emit(payload, peer, writer)
+        if "chunk" in payload:
+            sessions.end("s1")
+
+    monkeypatch.setattr(worker, "_emit", emit_then_end)
+    worker._stream_http_request({}, 1, out, lambda: sessions.holds("s1"))
+
+    frames = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert frames == [
+        {"rid": 1, "chunk": "data: one\n"},
+        {"rid": 1, "ok": False, "done": True, "error": "the session this stream was for has ended"},
+    ]
+    assert upstream.closed
+    assert upstream.read_lines == 2
 
 
 def test_a_silent_upstream_on_the_buffered_path_is_an_ordinary_error(monkeypatch):

@@ -88,6 +88,6 @@ class RootRequests:
             self._ready.notify_all()
 
     def set_rid(self, rid: Optional[int]) -> None:
-        """Bind root-service calls from the child dispatcher to one pass."""
+        """Stamp the root-service calls that follow with the rid of the request they serve."""
         with self._ready:
             self._rid = rid

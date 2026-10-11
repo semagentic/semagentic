@@ -144,11 +144,11 @@ class SupervisorClient:
         return self.events("run_turn", {"prompt": prompt})
 
     def send_approval(self, approval_id: int, approved: bool) -> None:
-        rid = self._next_id()
-        self._pending_approval_ids.add(rid)
+        request_id = self._next_id()
+        self._pending_approval_ids.add(request_id)
         self._send(
             {
-                "rid": rid,
+                "id": request_id,
                 "method": "approval_decision",
                 "params": {"approval_id": approval_id, "approved": bool(approved)},
             }
@@ -174,11 +174,11 @@ class SupervisorClient:
 
     def request(self, method: str, params: dict) -> dict:
         self._flush_logs()
-        rid = self._next_id()
-        self._send({"rid": rid, "method": method, "params": params})
+        request_id = self._next_id()
+        self._send({"id": request_id, "method": method, "params": params})
         while True:
             msg = self._read()
-            if msg.get("rid") != rid:
+            if msg.get("id") != request_id:
                 continue
             if msg.get("type") != "result":
                 continue
@@ -195,19 +195,19 @@ class SupervisorClient:
         result arrives. What differs is only how many nodes are producing them,
         and that is on the events themselves.
         """
-        rid = self._next_id()
-        self._send({"rid": rid, "method": method, "params": params})
+        request_id = self._next_id()
+        self._send({"id": request_id, "method": method, "params": params})
         # The supervisor is writing events from here until its result arrives,
         # and is not reading. The client's entries wait that out.
         self._streaming = True
         try:
             while True:
                 msg = self._read()
-                mid = msg.get("rid")
+                mid = msg.get("id")
                 if mid in self._pending_approval_ids and msg.get("type") == "result":
                     self._pending_approval_ids.discard(mid)
                     continue
-                if mid != rid:
+                if mid != request_id:
                     continue
                 if msg.get("type") == "event":
                     yield msg.get("event", {})

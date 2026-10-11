@@ -69,7 +69,6 @@ def _client_system_settings() -> dict:
     settings = system_settings()
     data = settings.to_dict()
     data["auto_save_interval_seconds"] = settings.resolved_auto_save_interval()
-    data["workflow_run_history_limit"] = settings.resolved_run_history_limit()
     data["channel_message_max_chars"] = settings.resolved_channel_message_max_chars()
     data["history_policy"] = settings.resolved_history_policy()
     return data
@@ -92,8 +91,18 @@ class Dispatcher:
         graph_path: Optional[str] = None,
         relay_keychain: Optional[Any] = None,
         first_attach: Optional[Callable[[], bool]] = None,
+        mint_rid: Optional[Callable[[], int]] = None,
     ):
         self.session = session
+        # Gives each request a connection delivers its rid
+        # (:mod:`semagentic.root.request_ids`). ``None`` where requests arrive
+        # already numbered, which is how a child supervisor is handed its
+        # passes.
+        self.mint_rid = mint_rid
+        # The client's ``id`` for each request numbered here, by rid, until its
+        # result goes. Frames for that request carry it back, which is how the
+        # client matches them to what it asked.
+        self._reply_ids: dict = {}
         # Task test sessions are keyed by node name so different tasks may keep
         # independent runtimes instead of overwriting the one current session a
         # browser tab looks at.
@@ -159,9 +168,8 @@ class Dispatcher:
         # not set it: only ``shutdown``, a fatal, or the supervisor stopping do.
         self._ended = False
         self._exit_code = EXIT_OK
-        # The rid of the last request the worker took, for a teardown to
-        # attribute itself to. ``None`` until one arrives, which is the truthful
-        # answer for a supervisor torn down before any client asked it anything.
+        # The rid of the request the worker is handling, for work done on its
+        # behalf by code that is not handed the request itself.
         self._last_rid: Optional[int] = None
         # The answer to the one approval that may be outstanding. Delivered by
         # whichever attachment is reading, and waited for on the worker thread.
@@ -210,7 +218,7 @@ class Dispatcher:
 
     @property
     def last_rid(self) -> Optional[int]:
-        """What a teardown outside this class attributes itself to."""
+        """The rid of the request the worker is handling."""
         return self._last_rid
 
     def request_stop(self) -> None:
@@ -303,6 +311,28 @@ class Dispatcher:
             if self._session_key:
                 self._test_transcripts.setdefault(self._session_key, []).append(payload)
 
+    def _stamp(self, request: dict) -> None:
+        """Give one request from the client its rid, and keep its ``id`` for the reply."""
+        rid = self.mint_rid()
+        request["rid"] = rid
+        with self._send_lock:
+            self._reply_ids[rid] = request.get("id")
+
+    def _with_reply_id(self, payload: dict) -> dict:
+        """``payload`` with the client's ``id`` on it, when it answers a request numbered here.
+
+        The result is the last frame of a request, so it lets the ``id`` go.
+        Called with ``_send_lock`` held.
+        """
+        rid = payload.get("rid")
+        if rid is None or rid not in self._reply_ids:
+            return payload
+        if payload.get("type") == "result":
+            reply_id = self._reply_ids.pop(rid)
+        else:
+            reply_id = self._reply_ids[rid]
+        return {**payload, "id": reply_id}
+
     def _send(self, payload: dict, record: bool = True) -> None:
         """Add one frame to the transcript, and give it to whoever is attached.
 
@@ -320,11 +350,15 @@ class Dispatcher:
                 self._transcript.append(payload)
                 if self._session_key:
                     self._test_transcripts.setdefault(self._session_key, []).append(payload)
+            # The ``id`` goes on the copy sent, not the one recorded: it is the
+            # sending connection's, and a client that attaches later numbers its
+            # own requests from scratch.
+            outgoing = self._with_reply_id(payload)
             transport = self._attachment
             if transport is None:
                 return
             try:
-                transport.send(self._dated(payload))
+                transport.send(self._dated(outgoing))
             except EigenError:
                 self._attachment = None
 
@@ -360,7 +394,7 @@ class Dispatcher:
             self._workflow_run_id = None
             self._workflow_status = "idle"
             self._workflow_transcript = []
-        self.session.end_workflow(self._last_rid or 0)
+        self.session.end_workflow(self._last_rid)
 
     @staticmethod
     def _dated(payload: dict) -> dict:
@@ -523,8 +557,15 @@ class Dispatcher:
 
     def _bind(self, transport: Transport) -> None:
         """Make this connection the one that is spoken to."""
+        if self.mint_rid is not None:
+            transport.stamp = self._stamp
         with self._send_lock:
             previous, self._attachment = self._attachment, transport
+            if previous is not transport:
+                # An ``id`` is the connection's own count, and a new connection
+                # starts it again: a result still owed to the last one must not
+                # arrive here under a number this one has reused.
+                self._reply_ids.clear()
         if previous is not None and previous is not transport:
             self._displace(previous)
 
@@ -533,15 +574,27 @@ class Dispatcher:
         """Whether the session served here is over rather than merely unattached."""
         return self._ended
 
-    def finish(self) -> int:
+    def cancel(self) -> None:
+        """Cut short the pass the worker is running, so :meth:`finish` need not wait for it.
+
+        For a workflow being stopped, where the user wants the work to end now.
+        Without it, ``finish`` waits for the pass to run to its end, however
+        long the model takes.
+        """
+        self.session.cancel_workflow()
+
+    def finish(self, *, forget: bool = True, rid: Optional[int] = None) -> int:
         """Stop the worker and tear the session down, once. Returns its code.
 
         Reached when the session has ended deliberately or the server is
         stopping — never because a client went away, which leaves the session
-        running for whoever attaches next.
+        running for whoever attaches next. ``forget`` false keeps what the
+        workflow's nodes remember, for a conversation that is frozen rather than
+        ended. ``rid`` is the request that ended it; a server stopping, or a
+        conversation that went idle, has none.
         """
         self._drain_requests()
-        self.session.teardown(self._last_rid)
+        self.session.teardown(rid, forget=forget)
         return self._exit_code
 
     def _displace(self, transport: Transport) -> None:
@@ -702,7 +755,7 @@ class Dispatcher:
                             "workflow_status": self._workflow_status,
                             "workflow_events": self._workflow_transcript[after:],
                             # Which project this is, and the state folder in
-                            # it that a reset empties. A client that has just
+                            # it. A client that has just
                             # attached is entitled to know which project it is
                             # looking at, and it is the same answer for every
                             # session, so it is said once here rather than
@@ -1088,6 +1141,7 @@ class Dispatcher:
         self._read_from(self.transport)
         self._drain_requests()
         if self._stopping:
-            self._notify_stopping(self._last_rid)
+            # No request asked for this: the process is being stopped.
+            self._notify_stopping(None)
             self.transport.interrupt()
         return self._exit_code

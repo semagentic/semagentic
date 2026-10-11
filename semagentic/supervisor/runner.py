@@ -16,8 +16,8 @@ because nothing will ever arrive to fire it later.
 ordinary: a reviewer sending work back to a drafter is an edge like any other,
 and the drafter fires again. Each firing takes one message per port and those
 messages are gone, which is what keeps a cycle from going round on work it has
-already done. ``max_firings`` stops a loop whose condition is never met; it is
-not what normally ends a pass.
+already done. Nothing else bounds a cycle: a loop whose condition is never met
+keeps firing until the workflow or the server is stopped.
 
 **The pass ends when nothing can fire.** Not when every node has run: with a
 cycle there is no such moment, and without one the two agree anyway.
@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -181,7 +182,6 @@ class GraphRunner:
         self.send = send
         self.approver = approver
         self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
-        self.max_firings = max(1, int(graph.settings.max_firings))
         self.outcomes: Dict[str, NodeOutcome] = {}
         # A node that failed is not offered again: what made it fail is still
         # true, so a second firing is the same failure at a later moment.
@@ -197,6 +197,14 @@ class GraphRunner:
         # and one conversation, so concurrent firings of it are already ruled
         # out by ``_ready``.
         self.runtimes: Dict[str, NodeRuntime] = {}
+        # Set by :meth:`cancel` and never cleared: a runner whose workflow was
+        # stopped runs nothing more. ``_in_turn`` names the nodes whose runtime
+        # is in a turn now, which are the ones a cancel has to stop. Both are
+        # read and written under ``_cancel_lock``, so a node either sees the
+        # cancel before its turn starts or is stopped by it.
+        self._cancelled = False
+        self._in_turn: set = set()
+        self._cancel_lock = threading.Lock()
 
     # -- the run -----------------------------------------------------------
 
@@ -247,9 +255,28 @@ class GraphRunner:
         self.send("", {"type": "pass_complete", "result": result})
         return result
 
-    def close(self, rid: int) -> None:
+    def close(self, rid: Optional[int]) -> None:
         """Release the node runtimes retained for this workflow."""
         self._stop_runtimes(rid)
+
+    def cancel(self) -> None:
+        """Stop the pass that is running, from another thread.
+
+        No node fires after this, and each node in a turn has its runtime
+        stopped where it stands. The thread running the pass then reads the end
+        of that runtime's output, the node fails, and the pass ends with nothing
+        left to fire. The turn that was cut short is not remembered: a runtime
+        writes its memory when a turn ends, and this one did not end. Earlier
+        turns are already on disk.
+
+        The runtimes are stopped but not released. :meth:`close` still does
+        that, and ends their gateway and proxy sessions.
+        """
+        with self._cancel_lock:
+            self._cancelled = True
+            busy = [self.runtimes[name] for name in self._in_turn if name in self.runtimes]
+        for runtime in busy:
+            runtime.backend.cancel()
 
     def _begin_pass(self) -> None:
         """Reset per-pass bookkeeping without discarding retained runtimes."""
@@ -300,8 +327,7 @@ class GraphRunner:
 
         **The pass ends when nothing can fire.** Not when every node has run:
         with a cycle in the graph there is no such moment, and without one the
-        two conditions agree anyway. ``max_firings`` is a stop for a loop that
-        never settles, not the thing that normally ends a pass.
+        two conditions agree anyway.
         """
         fired: Dict[str, int] = {name: 0 for name in self.graph.nodes}
         running: Dict[Future, str] = {}
@@ -309,7 +335,7 @@ class GraphRunner:
         with ThreadPoolExecutor(max_workers=self.max_parallel) as pool:
             while True:
                 for name in self._ready(fired, set(running.values())):
-                    if len(running) >= self.max_parallel:
+                    if len(running) >= self.max_parallel or self._cancelled:
                         break
                     fired[name] += 1
                     taken = self._take(name)
@@ -335,8 +361,6 @@ class GraphRunner:
         ready = []
         for name in sorted(self.graph.nodes):
             if name in busy or name in self.failed:
-                continue
-            if fired[name] >= self.max_firings:
                 continue
             if self._can_fire(name):
                 ready.append(name)
@@ -411,9 +435,12 @@ class GraphRunner:
         try:
             produced = future.result()
         except EigenError as e:
+            # A runtime stopped by a cancel reports only that its output ended,
+            # which would read as a crash.
+            detail = "the workflow was stopped" if self._cancelled else str(e)
             self.failed.add(name)
-            self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=str(e), fired=firings)
-            self.send(name, {"type": "agent_finished", "status": FAILED, "detail": str(e)})
+            self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=detail, fired=firings)
+            self.send(name, {"type": "agent_finished", "status": FAILED, "detail": detail})
             return
 
         previous = self.outcomes.get(name)
@@ -472,8 +499,16 @@ class GraphRunner:
             runtime = self._start_runtime(rid, spec, workspace)
             self.runtimes[spec.name] = runtime
             self.send(spec.name, {"type": "agent_started"})
-        for event in runtime.backend.run_turn(rid, ""):
-            self.send(spec.name, event)
+        with self._cancel_lock:
+            if self._cancelled:
+                raise GraphError("the workflow was stopped")
+            self._in_turn.add(spec.name)
+        try:
+            for event in runtime.backend.run_turn(rid, ""):
+                self.send(spec.name, event)
+        finally:
+            with self._cancel_lock:
+                self._in_turn.discard(spec.name)
 
         return mailbox.harvest(spec.output_names())
 
@@ -513,7 +548,7 @@ class GraphRunner:
             raise
         return NodeRuntime(backend, session_id, proxy_token, network)
 
-    def _stop_runtimes(self, rid: int) -> None:
+    def _stop_runtimes(self, rid: Optional[int]) -> None:
         for runtime in self.runtimes.values():
             try:
                 runtime.backend.stop_session(rid)

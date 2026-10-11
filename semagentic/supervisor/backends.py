@@ -73,6 +73,15 @@ class SandboxBackend(ABC):
         """
         raise NotImplementedError
 
+    def cancel(self) -> None:
+        """Stop the runtime where it stands, from another thread.
+
+        For a turn that must not run to its end. The thread reading the turn
+        then reads the end of the runtime's output and fails the turn.
+        :meth:`stop_session` is still what releases the runtime afterwards.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def clear_history(self, rid: int) -> None:
         raise NotImplementedError
@@ -167,6 +176,13 @@ class ContainerSandboxBackend(SandboxBackend):
         if self._log_drain is not None:
             drain, self._log_drain = self._log_drain, None
             drain.join()
+
+    def cancel(self) -> None:
+        # Killed without the shutdown handshake: a runtime in a turn does not
+        # read its input until the turn ends, so it would never see the frame.
+        proc = self._proc
+        if proc is not None:
+            self.launcher.kill(proc)
 
     # -- verbs -------------------------------------------------------------
 

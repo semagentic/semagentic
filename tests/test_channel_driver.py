@@ -1,4 +1,4 @@
-"""Supervisor channel admission and dispatch."""
+"""Channel admission, and handing what is admitted to its conversation."""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from semagentic.supervisor.channel_store import create_invite, read_channel_conf
 from support import declare_graph  # noqa: E402
 
 
-class FakeDispatcher:
+class FakeConversations:
     def __init__(self):
         self.submitted = []
 
-    def submit(self, request: dict) -> None:
-        self.submitted.append(request)
+    def submit(self, message: InboundMessage, endpoint: str) -> None:
+        self.submitted.append((message, endpoint))
 
 
 class FakeRelay:
@@ -80,94 +80,48 @@ def test_admission_uses_the_global_message_size_limit():
     assert result.reason == "message is too long"
 
 
-def test_channel_message_submits_a_workflow_request_with_origin():
-    declare_graph({"operator": {"can_interact": True}}, input="telegram")
-    dispatcher = FakeDispatcher()
-    relay = FakeRelay()
-    driver = ChannelDriver(
-        dispatcher,
+def _driver(conversations, relay, allow_from=("123",)):
+    return ChannelDriver(
         relay,
-        {"telegram": ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", allow_from=("123",))},
+        {"telegram": ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", allow_from=allow_from)},
+        conversations=conversations,
     )
 
-    driver.on_event(_message().to_wire())
+
+def test_an_admitted_message_goes_to_its_conversation():
+    declare_graph({"operator": {"can_interact": True}}, input="telegram")
+    conversations = FakeConversations()
+    relay = FakeRelay()
+
+    _driver(conversations, relay).on_event(_message().to_wire())
 
     assert relay.sent == []
-    assert dispatcher.submitted == [
-        {
-            "rid": -1,
-            "method": "run_graph",
-            "params": {
-                "inputs": {"operator:input": ["hello"]},
-                "origin": {
-                    "channel": "telegram",
-                    "sender": "123",
-                    "sender_label": "@ada",
-                    "conversation": "42",
-                },
-            },
-        }
-    ]
+    assert conversations.submitted == [(_message(), "operator:input")]
 
 
 def test_channel_message_for_unbound_workflow_is_refused():
     declare_graph({"operator": {"can_interact": True}}, input="Prompt")
-    dispatcher = FakeDispatcher()
+    conversations = FakeConversations()
     relay = FakeRelay()
-    driver = ChannelDriver(
-        dispatcher,
-        relay,
-        {"telegram": ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", allow_from=("123",))},
-    )
 
-    driver.on_event(_message().to_wire())
+    _driver(conversations, relay).on_event(_message().to_wire())
 
-    assert dispatcher.submitted == []
+    assert conversations.submitted == []
     assert relay.sent[0].conversation == "42"
     assert "no workflow" in relay.sent[0].text
-
-
-def test_channel_output_sends_reply_and_pass_complete_drains_queue():
-    declare_graph({"operator": {"can_interact": True}}, input="telegram")
-    dispatcher = FakeDispatcher()
-    relay = FakeRelay()
-    driver = ChannelDriver(
-        dispatcher,
-        relay,
-        {"telegram": ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", allow_from=("123",))},
-    )
-
-    driver.on_event(_message("first", message_id="1").to_wire())
-    driver.on_event(_message("second", message_id="2").to_wire())
-    assert [request["rid"] for request in dispatcher.submitted] == [-1]
-
-    driver.on_output({
-        "rid": -1,
-        "type": "event",
-        "event": {"type": "output", "output": {"text": "answer"}},
-    })
-    driver.on_output({"rid": -1, "type": "event", "event": {"type": "pass_complete"}})
-
-    assert relay.sent == [OutboundMessage("telegram", "42", "answer", reply_to="1")]
-    assert [request["rid"] for request in dispatcher.submitted] == [-1, -2]
-    assert dispatcher.submitted[1]["params"]["inputs"] == {"operator:input": ["second"]}
 
 
 def test_invite_command_enrolls_sender_without_running_workflow():
     declare_graph({"operator": {"can_interact": True}}, input="telegram")
     write_channel_config(ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN"))
     code, _ = create_invite("telegram")
-    dispatcher = FakeDispatcher()
+    conversations = FakeConversations()
     relay = FakeRelay()
-    driver = ChannelDriver(
-        dispatcher,
-        relay,
-        {"telegram": ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN")},
-    )
+    driver = _driver(conversations, relay, allow_from=())
 
     driver.on_event(_message(f"/start {code}").to_wire())
 
-    assert dispatcher.submitted == []
+    assert conversations.submitted == []
     assert relay.sent == [OutboundMessage("telegram", "42", "You're connected.", reply_to="9")]
     assert read_channel_config("telegram").allow_from == ("123",)
 
@@ -175,15 +129,11 @@ def test_invite_command_enrolls_sender_without_running_workflow():
 def test_invalid_invite_is_refused_without_running_workflow():
     declare_graph({"operator": {"can_interact": True}}, input="telegram")
     write_channel_config(ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN"))
-    dispatcher = FakeDispatcher()
+    conversations = FakeConversations()
     relay = FakeRelay()
-    driver = ChannelDriver(
-        dispatcher,
-        relay,
-        {"telegram": ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN")},
-    )
+    driver = _driver(conversations, relay, allow_from=())
 
     driver.on_event(_message("/invite NOPE").to_wire())
 
-    assert dispatcher.submitted == []
+    assert conversations.submitted == []
     assert relay.sent == [OutboundMessage("telegram", "42", "This invite is not valid.", reply_to="9")]

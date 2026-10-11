@@ -38,13 +38,23 @@ const USED_SECTION = "Recent";
 // this section is the shortcut to the last few and not a history to read.
 const RECENT_SHOWN = 3;
 
-// How many times one task may fire in a pass. `WorkflowSettings.max_firings`'s
-// own default, repeated here because a new workflow has to show a number.
-const DEFAULT_MAX_FIRINGS = 64;
-
-// How long a channel chat waits for its user's next message before it ends.
-// `WorkflowSettings.idle_timeout_minutes`'s own default, for the same reason.
+// How long a chat waits for its user's next message before it is frozen.
+// `WorkflowSettings.idle_timeout_minutes`'s own default, repeated here because
+// a new workflow has to show a number, with the range it accepts.
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+const IDLE_TIMEOUT_MINUTES_RANGE = [1, 60];
+
+// How long a frozen chat waits for its user before it is ended.
+// `WorkflowSettings.suspended_timeout_minutes`'s own default and range, for the
+// same reason.
+const DEFAULT_SUSPENDED_TIMEOUT_MINUTES = 90;
+const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
+
+// How many frozen and ended conversations are kept, and the most that may be.
+// `WorkflowSettings.max_saved_conversations`'s own default and ceiling, for the
+// same reason.
+const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
+const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
@@ -79,7 +89,9 @@ const OTHER_MODEL = "__other";
  * into the graph, and it is what the runtime dials.
  *
  * What is kept here is only the value the boxes are *seeded* with, so the
- * common case is a URL nobody has to type. It is in `localStorage` for the
+ * common case is a URL nobody has to type. It is the last address typed into a
+ * task's address box, or `DEFAULT_LOCAL_BASE_URL` before any has been. It is
+ * in `localStorage` for the
  * reason the theme is: it is what this person usually runs, and two tabs on
  * two machines may honestly disagree without the supervisor arbitrating. It
  * decides nothing on its own — a task that has not been given an address has
@@ -216,14 +228,15 @@ const workflow = {
   // through a load and a save rather than authored here yet — dropping it
   // would answer a question this page never asked.
   maxParallel: 4,
-  // How many times one task may fire in a pass. A pass normally ends because
-  // nothing can fire; this is the stop for a feedback loop whose condition is
-  // never met, so that a reviewer who never approves costs a bounded number of
-  // turns rather than an unbounded one.
-  maxFirings: DEFAULT_MAX_FIRINGS,
-  // How many whole minutes a channel chat waits for its user's next message
-  // before it ends. A channel such as Telegram has no "end chat" of its own.
+  // How many whole minutes a chat, browser or channel, waits for its user's next
+  // message before it is frozen. The user's next message carries it on from there.
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+  // How many whole minutes a frozen chat waits for its user before it is
+  // ended. The user's next message then starts a new conversation.
+  suspendedTimeoutMinutes: DEFAULT_SUSPENDED_TIMEOUT_MINUTES,
+  // How many frozen and ended conversations are kept. Past this, the least
+  // recently active one is deleted.
+  maxSavedConversations: DEFAULT_MAX_SAVED_CONVERSATIONS,
   // Whether `load_graph` has answered. Saving writes the graph it is given, so
   // a page that never learned what was on disk must not offer to replace it:
   // this is what the Save button is held to.
@@ -667,9 +680,10 @@ function workflowIntoGraph() {
     edges: edges,
     name: workflow.name.trim(),
     max_parallel: workflow.maxParallel,
-    max_firings: workflow.maxFirings,
     input: workflow.input,
     idle_timeout_minutes: workflow.idleTimeoutMinutes,
+    suspended_timeout_minutes: workflow.suspendedTimeoutMinutes,
+    max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
   };
 }
@@ -730,9 +744,10 @@ function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map(taskFromNode);
   workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
-  workflow.maxFirings = graph.max_firings || workflow.maxFirings;
   workflow.input = graph.input || workflow.input;
   workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
+  workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
+  workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
@@ -939,7 +954,7 @@ function renderSidebar() {
   const jobsRow = document.createElement("div");
   const jobsActive = view.panel === "jobs" || view.panel === "run";
   jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
-  jobsRow.innerHTML = icon("subtask") + "Job queue";
+  jobsRow.innerHTML = icon("subtask") + "Conversations";
   jobsRow.onclick = () => selectPanel("jobs");
   panels.append(jobsRow);
 
@@ -957,13 +972,9 @@ function renderSidebar() {
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
     const stopping = session.workflowActive;
-    // Once active, what blocks *stopping* is the workflow's own jobs rather
-    // than anything about this button: a job still queued or still running is
-    // a conversation on the other end that has not finished or been
-    // terminated, and stopping out from under it is not this button's call.
-    runBtn.disabled = stopping
-      ? session.jobs.some((job) => !job.channel && !(job.run && job.run.status === "ended"))
-      : Boolean(!workflow.tasks.length || !session.conn);
+    // Stopping is always allowed: root suspends every running conversation,
+    // and each carries on when its user next writes.
+    runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"
       : icon("player-play") + " Run workflow";
@@ -1346,11 +1357,20 @@ function renderAgentTab(task) {
       : '<span class="empty">' + esc(emptyText) + "</span>";
   };
 
+  // The address is shown under the model whenever the model is served here: an
+  // id under an engine always is, and a bare id is when it was given an address.
+  const showsUrl = splitModelId(task.agent.model).engine !== NO_ENGINE || Boolean(task.agent.baseUrl);
+
   document.getElementById("tabContent").innerHTML =
     '<div class="prop-grid">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
     '<button class="prop-input mono prop-picker" id="modelBtn" type="button">' +
     esc(task.agent.model) + "</button>" +
+    (showsUrl
+      ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
+        'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' +
+        esc(task.agent.baseUrl) + '">'
+      : "") +
     '<div class="model-custom" id="modelCustom" hidden>' +
     '<div class="model-custom-row">' +
     '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
@@ -1419,6 +1439,7 @@ function renderAgentTab(task) {
   const engineBtn = document.getElementById("engineBtn");
   const engineModel = document.getElementById("engineModel");
   const engineUrl = document.getElementById("engineUrl");
+  const modelUrl = document.getElementById("modelUrl");
   // The prefix the helper will put on whatever is typed beside it. It lives
   // here rather than on the task because it is half of an id being composed,
   // and only a whole id is a model.
@@ -1498,6 +1519,18 @@ function renderAgentTab(task) {
   };
   engineModel.oninput = compose;
   engineUrl.oninput = compose;
+  // An address typed for one task is what the next local model is offered.
+  // Only a non-empty one: clearing the box answers for this task alone.
+  const rememberUrl = (url) => {
+    if (url) setLocalBaseUrl(url);
+  };
+  engineUrl.onchange = () => rememberUrl(engineUrl.value.trim());
+  if (modelUrl) {
+    modelUrl.onchange = () => {
+      task.agent.baseUrl = modelUrl.value.trim();
+      rememberUrl(task.agent.baseUrl);
+    };
+  }
   engineModel.onkeydown = (e) => {
     // Enter is the only thing that closes the helper. Anything else — a click
     // on the engine button, a click away — leaves it open on an id that is
@@ -1536,6 +1569,9 @@ function renderAgentTab(task) {
           // This task's own address, which for a local id it already has. The
           // page default is only for one that has never been given one.
           engineUrl.value = task.agent.baseUrl || seedUrl();
+          // The helper has its own address box, so the one under the model
+          // steps aside rather than showing the same value twice.
+          if (modelUrl) modelUrl.hidden = true;
           custom.hidden = false;
           engineModel.focus();
           engineModel.select();
@@ -2167,20 +2203,28 @@ function renderSettingsPanel(panel) {
         'aria-label="Set up Telegram in System Channels">' + icon("telegram") + '</button></div>'
       : '<button type="button" data-workflow-input="telegram">Telegram</button>') +
     "</div></details></span></div>" +
-    // Only for a channel: a browser chat is ended by its user and never times out.
-    (workflow.input === "Prompt" ? "" :
-      '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Idle timeout</span>" +
-      '<span class="settings-val"><input class="settings-input" id="wfIdleTimeout" type="number" ' +
-      'min="1" step="1" style="max-width:120px" value="' + esc(workflow.idleTimeoutMinutes) + '">' +
-      ' <span class="panel-note" style="margin:0">minutes</span></span></div>') +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Max turns per task</span>" +
-    '<span class="settings-val"><input class="settings-input" id="wfMaxFirings" type="number" ' +
-    'min="1" step="1" style="max-width:120px" value="' + esc(workflow.maxFirings) + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permissions</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:320px">' +
-    '<option value="ask">Ask — users approve each tool call</option>' +
-    '<option value="auto">Auto — automatically approve everything</option>' +
-    '<option value="plan">Plan — discussion only, no change made</option>' +
+    // One row for both, because the second picks up where the first leaves
+    // off: idle suspends a chat, and suspended for long enough ends it.
+    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
+    '<span class="settings-val timeout-pair">' +
+    '<label class="timeout-field" for="wfIdleTimeout">Idle ' +
+    '<input class="settings-input" id="wfIdleTimeout" type="number" min="' + IDLE_TIMEOUT_MINUTES_RANGE[0] +
+    '" max="' + IDLE_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
+    esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
+    '<label class="timeout-field" for="wfSuspendedTimeout">Suspended ' +
+    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="' +
+    SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
+    esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
+    "</span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
+    '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
+    'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
+    esc(workflow.maxSavedConversations) + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permission to change</span>" +
+    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
+    '<option value="ask">Ask — approval required</option>' +
+    '<option value="auto">Auto — automatically approve</option>' +
+    '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
     "</div>" +
     renderAllowlistCard() +
@@ -2202,25 +2246,38 @@ function renderSettingsPanel(panel) {
   inputPicker.onkeydown = (event) => {
     if (event.key === "Escape") inputPicker.open = false;
   };
-  const firings = document.getElementById("wfMaxFirings");
-  firings.onchange = () => {
-    // One is the floor, the same one the supervisor holds it to. A blank box or
-    // a nonsense number goes back to the default rather than to zero, which
-    // would be a workflow that cannot run at all.
-    const asked = parseInt(firings.value, 10);
-    workflow.maxFirings = Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_FIRINGS;
-    firings.value = workflow.maxFirings;
-  };
   const idleTimeout = document.getElementById("wfIdleTimeout");
-  if (idleTimeout) idleTimeout.onchange = () => {
-    // Whole minutes, one at the least, which is all the supervisor accepts. A
-    // fraction, a blank box or anything under a minute puts back the value
+  idleTimeout.onchange = () => {
+    // Whole minutes within the range, which is all the supervisor accepts. A
+    // fraction, a blank box or anything outside the range puts back the value
     // that was there, rather than rounding to a number nobody typed.
     const asked = Number(idleTimeout.value);
-    if (idleTimeout.value.trim() !== "" && Number.isInteger(asked) && asked > 0) {
+    if (idleTimeout.value.trim() !== "" && Number.isInteger(asked) &&
+        asked >= IDLE_TIMEOUT_MINUTES_RANGE[0] && asked <= IDLE_TIMEOUT_MINUTES_RANGE[1]) {
       workflow.idleTimeoutMinutes = asked;
     }
     idleTimeout.value = workflow.idleTimeoutMinutes;
+  };
+  const suspendedTimeout = document.getElementById("wfSuspendedTimeout");
+  suspendedTimeout.onchange = () => {
+    // The same rule as the idle timeout, over its own range.
+    const asked = Number(suspendedTimeout.value);
+    if (suspendedTimeout.value.trim() !== "" && Number.isInteger(asked) &&
+        asked >= SUSPENDED_TIMEOUT_MINUTES_RANGE[0] && asked <= SUSPENDED_TIMEOUT_MINUTES_RANGE[1]) {
+      workflow.suspendedTimeoutMinutes = asked;
+    }
+    suspendedTimeout.value = workflow.suspendedTimeoutMinutes;
+  };
+  const maxSaved = document.getElementById("wfMaxSaved");
+  maxSaved.onchange = () => {
+    // A whole number from one to the ceiling, which is all the supervisor
+    // accepts. Anything else puts back the value that was there.
+    const asked = Number(maxSaved.value);
+    if (maxSaved.value.trim() !== "" && Number.isInteger(asked) && asked > 0 &&
+        asked <= MAX_SAVED_CONVERSATIONS_CEILING) {
+      workflow.maxSavedConversations = asked;
+    }
+    maxSaved.value = workflow.maxSavedConversations;
   };
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
@@ -2403,10 +2460,10 @@ function wireAllowlistCard() {
  * Nothing here travels with a workflow: one opened on another machine gets that
  * machine's answers.
  *
- * Two rows are this browser's rather than the install's — the theme, and the
- * address a local model is offered at. Two tabs on two machines may disagree
- * about those without the supervisor arbitrating, so they stay in
- * `localStorage`. Every other row is the supervisor's, saved as it is changed.
+ * The theme row is this browser's rather than the install's. Two tabs on two
+ * machines may disagree about it without the supervisor arbitrating, so it
+ * stays in `localStorage`. Every other row is the supervisor's, saved as it is
+ * changed.
  */
 function renderSystemSettingsPanel(panel) {
   const settings = systemSettings();
@@ -2420,10 +2477,6 @@ function renderSystemSettingsPanel(panel) {
     '<option value="light">Light</option>' +
     '<option value="dark">Dark</option>' +
     "</select></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("cpu") + " Local model URL</span>" +
-    '<span class="settings-val"><input class="settings-input mono" id="sysLocalUrl" spellcheck="false" ' +
-    'style="max-width:280px" placeholder="' + esc(DEFAULT_LOCAL_BASE_URL) + '" value="' +
-    esc(localBaseUrl()) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Project</span>" +
     '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
@@ -2446,10 +2499,6 @@ function renderSystemSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
     '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " Ended jobs kept</span>" +
-    '<span class="settings-val"><input class="settings-input" id="sysHistoryLimit" type="number" min="1" ' +
-    'step="1" style="max-width:140px" value="' + esc(settings.workflow_run_history_limit) +
-    '"> <span class="panel-note" style="margin:0">jobs</span></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
     '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
     (settings.audit_mode ? " checked" : "") + "></span></div>" +
@@ -2466,13 +2515,15 @@ function renderSystemSettingsPanel(panel) {
     '<button class="danger-btn" id="sysSecretsBtn" type="button">Manage secrets</button>' +
     "</div>" +
     '<div class="danger-row"><div class="danger-what">' +
-    '<div class="danger-title">Reset workspace</div>' +
-    '<div class="danger-note">Deletes everything under <span class="danger-path" id="sysResetHome">' +
-    "the project's state folder</span> — what each task wrote in its workspace, the logs " +
-    "and channel state. workflow.yaml, sources/ and system/ are kept. " +
+    '<div class="danger-title">Project reset</div>' +
+    '<div class="danger-note">Deletes everything semagentic keeps under ' +
+    '<span class="danger-path" id="sysResetProject">the project folder</span> — workflow.yaml, ' +
+    "sources/, system/, and everything in .semagentic/: what each task wrote in its workspace, " +
+    "the conversations, the logs and channel state. " +
+    "The egress proxy restarts with a fresh configuration and empty logs. " +
     "There is no going back." +
     "</div></div>" +
-    '<button class="danger-btn" id="sysResetBtn" type="button">Reset workspace</button>' +
+    '<button class="danger-btn" id="sysResetBtn" type="button">Project reset</button>' +
     "</div></div></div>";
 
   // The chosen setting, not the theme showing: "system" is a standing
@@ -2482,14 +2533,6 @@ function renderSystemSettingsPanel(panel) {
   document.getElementById("sysTheme").onchange = (e) => {
     setTheme(e.target.value);
   };
-  // The address a local model is *offered* at, and only that. Every task that
-  // has one keeps the one it was given, so changing this changes what the next
-  // one is seeded with rather than where anything already authored is dialled.
-  document.getElementById("sysLocalUrl").onchange = (e) => {
-    setLocalBaseUrl(e.target.value);
-    e.target.value = localBaseUrl();
-  };
-
   // Saved when the box is left rather than on each keystroke: a half-typed path
   // is not where the log goes, and every save writes the settings file.
   const saveOnChange = (id, key, read) => {
@@ -2503,7 +2546,6 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysProxyUrl", "egress_proxy_url", (f) => f.value.trim());
   saveOnChange("sysLogPath", "log_path", (f) => f.value.trim());
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
-  saveOnChange("sysHistoryLimit", "workflow_run_history_limit", (f) => Number(f.value));
   saveOnChange("sysRetainRuns", "audit_mode", (f) => f.checked);
 
   // The one fact only the supervisor holds: which project folder it serves —
@@ -2513,9 +2555,8 @@ function renderSystemSettingsPanel(panel) {
   document.getElementById("sysWorkspace").textContent = projectFolder() || "not connected";
   // Named in the warning as well as in the row above it: the folder a button
   // empties is the one thing the user has to recognise before pressing it.
-  const home = installHome();
-  if (home) document.getElementById("sysResetHome").textContent = home;
-  document.getElementById("sysResetBtn").onclick = resetWorkspace;   // in app.js
+  if (projectFolder()) document.getElementById("sysResetProject").textContent = projectFolder();
+  document.getElementById("sysResetBtn").onclick = resetProject;     // in app.js
   document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js
 }
 

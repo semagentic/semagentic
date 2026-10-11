@@ -120,7 +120,7 @@ class _Session:
         self.runtime.update_config(AgentConfig.from_dict(params.get("config") or {}))
         return self.status()
 
-    def status(self, rid: int = 0, params: Optional[dict] = None) -> dict:
+    def status(self, rid: Optional[int] = None, params: Optional[dict] = None) -> dict:
         from dataclasses import asdict
 
         return asdict(self.runtime.status())

@@ -4,7 +4,6 @@ defaults: {}
 settings:
   name: Apartment Manager Telegram Bot
   max_parallel: 4
-  max_firings: 64
   input: Prompt
   idle_timeout_minutes: 5
   egress_allowlist: []

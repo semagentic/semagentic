@@ -4,8 +4,8 @@ One file, ``<project>/system/settings.yaml``. It survives every session and
 every node, because what it records is how the project is served rather than a
 run of it: where the log goes, how often an editor saves, and the egress proxy
 this project did not start. It is configuration, not runtime state, so it sits
-in the project folder beside ``workflow.yaml`` rather than in ``.semagentic/``,
-and a reset of the state leaves it alone.
+in the project folder beside ``workflow.yaml`` rather than in ``.semagentic/``.
+A reset of the project deletes it with the rest of the configuration.
 
 Three levels of configuration, and this is the middle one. A node's own config
 (:class:`~semagentic.config.AgentConfig`) is per-session and goes to the
@@ -36,18 +36,17 @@ import yaml
 from .config import CONTEXT_COMPACTION, CONTEXT_DEFAULT, context_mode
 from .home import project_root, semagentic_home
 
-_SYSTEM_DIR = "system"
+SYSTEM_DIR = "system"
 _CONFIG_FILE = "settings.yaml"
 
 DEFAULT_AUTO_SAVE_INTERVAL_SECONDS = 5.0
-DEFAULT_RUN_HISTORY_LIMIT = 20
 DEFAULT_CHANNEL_MESSAGE_MAX_CHARS = 8000
 DEFAULT_LOG_PATH = "logs"
 
 
 def system_dir() -> Path:
     """``<project>/system``: the project's settings and what it has noticed, not its runtime state."""
-    return project_root() / _SYSTEM_DIR
+    return project_root() / SYSTEM_DIR
 
 
 def config_path() -> Path:
@@ -66,9 +65,6 @@ class SystemSettings:
     # An install setting because every editor connected to this supervisor
     # writes the same authored graph.
     auto_save_interval_seconds: float = DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
-
-    # How many ended jobs root keeps in the job queue, and a page in its cache.
-    workflow_run_history_limit: int = DEFAULT_RUN_HISTORY_LIMIT
 
     # The largest channel message the supervisor will admit to a workflow.
     # One install-wide bound because every channel enters the same workflow
@@ -141,14 +137,6 @@ class SystemSettings:
         if not isfinite(seconds) or seconds <= 0:
             return DEFAULT_AUTO_SAVE_INTERVAL_SECONDS
         return seconds
-
-    def resolved_run_history_limit(self) -> int:
-        """The history cap, or the built-in default if the value is unusable."""
-        try:
-            limit = int(self.workflow_run_history_limit)
-        except (TypeError, ValueError):
-            return DEFAULT_RUN_HISTORY_LIMIT
-        return limit if limit > 0 else DEFAULT_RUN_HISTORY_LIMIT
 
     def resolved_channel_message_max_chars(self) -> int:
         """The channel message limit, or the default if it is unusable."""

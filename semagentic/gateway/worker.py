@@ -31,7 +31,7 @@ import threading
 import urllib.error
 import urllib.request
 from contextvars import ContextVar
-from typing import IO, Dict, Optional
+from typing import IO, Callable, Dict, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
@@ -194,7 +194,7 @@ def _open_upstream(payload: dict):
     return req, timeout, url
 
 
-def _stream_http_request(payload: dict, rid, writer: IO[str]) -> None:
+def _stream_http_request(payload: dict, rid, writer: IO[str], live: Callable[[], bool]) -> None:
     """Proxy one response to the runtime as it arrives, a line at a time.
 
     The buffered path reads the whole body before it answers, which for a model
@@ -213,6 +213,13 @@ def _stream_http_request(payload: dict, rid, writer: IO[str]) -> None:
     After one, the runtime is already consuming a stream, so the terminal frame
     carries the failure instead — the stream is always closed by exactly one
     frame saying how it ended.
+
+    ``live`` is asked before each line is relayed. A stream can outlast the
+    session that asked for it: the session is ended when its node is torn down,
+    and a sandbox that is stopped by removing its container may never reset the
+    connection, so writes to it keep succeeding into the socket buffer. Once
+    the session has ended the upstream request is closed, which is what stops
+    the provider generating, and billing for, a response nobody will read.
     """
     req, timeout, url = _open_upstream(payload)
     started = False
@@ -220,10 +227,14 @@ def _stream_http_request(payload: dict, rid, writer: IO[str]) -> None:
         with egress_urlopen(req, timeout=timeout) as resp:
             headers = dict(resp.headers.items())
             for raw in resp:
+                if not live():
+                    error = "the session this stream was for has ended"
+                    break
                 started = True
                 _emit({"rid": rid, "chunk": raw.decode("utf-8", "replace")}, _AGENT, writer)
-            _emit({"rid": rid, "ok": True, "done": True, "headers": headers}, _AGENT, writer)
-            return
+            else:
+                _emit({"rid": rid, "ok": True, "done": True, "headers": headers}, _AGENT, writer)
+                return
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
         error = f"HTTP {e.code} from {url}: {detail[:2000]}"
@@ -331,6 +342,11 @@ class _Sessions:
         with self._lock:
             return len(self._tokens)
 
+    def holds(self, session_id) -> bool:
+        """Whether ``session_id`` is still registered."""
+        with self._lock:
+            return isinstance(session_id, str) and session_id in self._tokens
+
     def proxy_for(self, session_id) -> str:
         """The egress address to make this session's requests through."""
         with self._lock:
@@ -391,11 +407,12 @@ def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[st
     # Everything below this line egresses as the session that asked, not as
     # this process. One connection is served on one thread, so the binding
     # covers the whole of this frame's handling and nothing else's.
-    with egress_as(sessions.proxy_for(req.get("session_id"))):
-        _serve_tool_frame(registry, req, rid, method, writer)
+    session_id = req.get("session_id")
+    with egress_as(sessions.proxy_for(session_id)):
+        _serve_tool_frame(registry, req, rid, method, writer, lambda: sessions.holds(session_id))
 
 
-def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str]) -> None:
+def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str], live: Callable[[], bool]) -> None:
     """The work of one authorized frame, with its caller's egress in force."""
 
     if method == "describe":
@@ -405,7 +422,7 @@ def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str]) -> None
     if method in ("proxy_http", "proxy_http_stream"):
         try:
             if method == "proxy_http_stream":
-                _stream_http_request(req.get("payload", {}), rid, writer)
+                _stream_http_request(req.get("payload", {}), rid, writer, live)
             else:
                 result = _handle_http_request(req.get("payload", {}))
                 _emit({"rid": rid, "ok": True, **result}, _AGENT, writer)

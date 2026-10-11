@@ -25,16 +25,16 @@ class RootServices:
 
     def __call__(self, method: str, params: dict) -> dict:
         if method == "gateway_endpoint":
-            host, port = self.gateway.get_endpoint(int(params.get("rid") or 0))
+            host, port = self.gateway.get_endpoint(params.get("rid"))
             return {"host": host, "port": port}
         if method == "register_gateway_session":
             self.gateway.register_session(
                 str(params.get("session_id") or ""), str(params.get("token") or ""),
-                int(params.get("rid") or 0), proxy=str(params.get("proxy") or ""),
+                params.get("rid"), proxy=str(params.get("proxy") or ""),
             )
             return {}
         if method == "end_gateway_session":
-            self.gateway.end_session(str(params.get("session_id") or ""), int(params.get("rid") or 0))
+            self.gateway.end_session(str(params.get("session_id") or ""), params.get("rid"))
             return {}
         if method == "allow_provider_url":
             if self.proxy is not None:

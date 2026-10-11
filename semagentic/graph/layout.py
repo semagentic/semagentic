@@ -32,7 +32,8 @@ the tree belongs here first.
                                 autosave interval, and run-history limit. Not a
                                 node's config: these describe how the project is
                                 served, not any agent in it. Configuration, not
-                                runtime state, so a reset leaves it.
+                                runtime state. A reset deletes it, as it does
+                                workflow.yaml and sources/.
 
     system/last_models.json     NOTICED, not authored. The model ids this
                                 project has been asked to run, most recent
@@ -56,13 +57,21 @@ the tree belongs here first.
         state.json              cursor and last channel state.
         invites.json            pending participant invite hashes.
 
-    jobs/<id>/                  One child supervisor's private execution root.
+    conv/<id>/                  One conversation's private execution root.
                                 Root chooses an opaque id and copies its
                                 authored workflow to workflow.yaml here before
-                                starting the child. Root removes this whole
-                                directory when the conversation ends.
+                                starting each child. Root keeps this directory
+                                while the conversation runs, and after it is
+                                frozen or ended, and removes it only past the
+                                workflow's saved-conversations limit.
 
         workflow.yaml           SUPERVISOR-READ snapshot for this execution.
+
+        conversation.json       ROOT-ONLY. Which conversation this is, and
+                                whether it is frozen or ended, read back when
+                                the server starts.
+
+        transcript.jsonl        ROOT-ONLY. The conversation's events.
 
         queue/<name>/<port>/    SUPERVISOR-ONLY pending envelopes. It stays
                                 outside every mount so a node cannot read,
@@ -123,7 +132,7 @@ the tree belongs here first.
 ```
 
 **Who owns which half.** This module owns everything below
-`jobs/<id>/mount/<name>/` and is handed that path. `sources/<name>/`
+`conv/<id>/mount/<name>/` and is handed that path. `sources/<name>/`
 is the author's and is resolved by the supervisor, which is what decides whether
 it is mounted at all. Root turns the
 project into authored and execution roots; a child supervisor receives exactly
@@ -225,7 +234,8 @@ def memory_file(workspace: Path) -> Path:
     Beside the mailboxes rather than in ``state/``, because it has a lifetime of
     its own: ``state/`` is what the node made and outlives everything, the
     mailboxes are one firing, and this is one conversation. It survives a
-    firing, and the supervisor drops it when the conversation ends.
+    firing. A session ended on its own drops it; a workflow conversation keeps
+    it, frozen or ended, until root deletes the conversation's folder.
     """
     return Path(workspace) / MEMORY_FILE
 

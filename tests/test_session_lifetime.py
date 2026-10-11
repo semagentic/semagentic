@@ -144,7 +144,7 @@ def _close(tab: BrowserLikeClient) -> None:
 
 
 def _start_session(tab: BrowserLikeClient, rid: int = 1) -> dict:
-    tab.send_json({"rid": rid, "method": "start_session", "params": {"node": "solo", "config": {}}})
+    tab.send_json({"id": rid, "method": "start_session", "params": {"node": "solo", "config": {}}})
     reply = tab.read_json()
     assert reply["ok"] is True, reply
     return reply
@@ -200,7 +200,7 @@ def test_closing_a_tab_leaves_the_session_running(monkeypatch):
         # Served at once, on the same listener, with no session to wait out.
         second = srv.tab()
         second.sock.settimeout(10)
-        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        second.send_json({"id": 1, "method": "attach", "params": {"after": 0}})
         caught_up = second.read_json()
         assert caught_up["ok"] is True, caught_up
         _close(second)
@@ -220,14 +220,14 @@ def test_a_new_tab_is_caught_up_on_what_it_missed(monkeypatch):
     try:
         first = srv.tab()
         _start_session(first)
-        first.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        first.send_json({"id": 2, "method": "run_turn", "params": {"prompt": "hello"}})
         assert first.read_json()["event"] == {"type": "notice", "text": "turn"}
         assert first.read_json()["result"] == {"done": True}
         _close(first)
 
         second = srv.tab()
         second.sock.settimeout(10)
-        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        second.send_json({"id": 1, "method": "attach", "params": {"after": 0}})
         caught_up = second.read_json()["result"]
 
         # The turn the first tab ran is in the record the second is given.
@@ -258,14 +258,14 @@ def test_leaving_a_view_and_coming_back_redraws_the_same_conversation(monkeypatc
     try:
         tab = srv.tab()
         _start_session(tab)
-        tab.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        tab.send_json({"id": 2, "method": "run_turn", "params": {"prompt": "hello"}})
         assert tab.read_json()["event"] == {"type": "notice", "text": "turn"}
         assert tab.read_json()["result"] == {"done": True}
 
         # Opening another editor tab, then coming back to the chat.
-        tab.send_json({"rid": 3, "method": "attach", "params": {"after": 0}})
+        tab.send_json({"id": 3, "method": "attach", "params": {"after": 0}})
         first_look = tab.read_json()["result"]
-        tab.send_json({"rid": 4, "method": "attach", "params": {"after": 0}})
+        tab.send_json({"id": 4, "method": "attach", "params": {"after": 0}})
         second_look = tab.read_json()["result"]
 
         assert first_look["events"] == second_look["events"]
@@ -290,13 +290,13 @@ def test_attaching_says_which_install_this_is(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        tab.send_json({"id": 1, "method": "attach", "params": {"after": 0}})
         caught_up = tab.read_json()["result"]
 
         assert caught_up["started"] is False
         assert caught_up["home"] == str(semagentic_home())
         assert caught_up["system_settings"]["auto_save_interval_seconds"] == 5.0
-        assert caught_up["system_settings"]["workflow_run_history_limit"] == 20
+        assert "workflow_run_history_limit" not in caught_up["system_settings"]
         assert caught_up["system_settings"]["channel_message_max_chars"] == 8000
         _close(tab)
     finally:
@@ -321,7 +321,7 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
         relay = FakeRelayProcess.instances[0]
         assert relay.started is True
         assert all(specs == [] for specs, _cursors, _proxies in relay.configured)
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
 
         specs, cursors, proxies = relay.configured[-1]
@@ -343,10 +343,10 @@ def test_prompt_workflow_does_not_start_configured_telegram_channel(monkeypatch)
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
         assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
-        tab.send_json({"rid": 2, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 2, "method": "get_telegram_channel", "params": {}})
         assert tab.read_json()["result"]["running"] is False
         _close(tab)
     finally:
@@ -378,24 +378,24 @@ def test_one_unlock_at_attach_opens_gateway_and_relay(monkeypatch):
         relay = FakeRelayProcess.instances[0]
         # The gateway's store needs nothing here, so it is the relay's that
         # makes the client prompt.
-        tab.send_json({"rid": 1, "method": "needs_unlock", "params": {}})
+        tab.send_json({"id": 1, "method": "needs_unlock", "params": {}})
         assert tab.read_json()["result"] == {"needed": True}
-        tab.send_json({"rid": 2, "method": "unlock", "params": {"passphrase": "test-passphrase"}})
+        tab.send_json({"id": 2, "method": "unlock", "params": {"passphrase": "test-passphrase"}})
         assert tab.read_json()["result"] == {"unlocked": True}
         assert gateway_unlocks == ["test-passphrase"]
         assert relay.unlocks == ["test-passphrase"]
-        tab.send_json({"rid": 3, "method": "needs_unlock", "params": {}})
+        tab.send_json({"id": 3, "method": "needs_unlock", "params": {}})
         assert tab.read_json()["result"] == {"needed": False}
 
         # Starting, stopping and starting again reconfigures the same relay
         # and asks for nothing more.
-        tab.send_json({"rid": 4, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 4, "method": "start_workflow", "params": {}})
         assert tab.read_json()["result"] == {"active": True}
         assert relay.configured[-1][0][0].channel == "telegram"
-        tab.send_json({"rid": 5, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
         assert tab.read_json()["result"]["active"] is False
         assert relay.configured[-1][0] == []
-        tab.send_json({"rid": 6, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 6, "method": "start_workflow", "params": {}})
         assert tab.read_json()["result"] == {"active": True}
         assert relay.closed is False
         assert relay.unlocks == ["test-passphrase"]
@@ -418,7 +418,7 @@ def test_rejected_passphrase_is_not_forwarded_to_relay(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "unlock", "params": {"passphrase": "wrong"}})
+        tab.send_json({"id": 1, "method": "unlock", "params": {"passphrase": "wrong"}})
         assert tab.read_json()["ok"] is False
         assert FakeRelayProcess.instances[0].unlocks == []
         _close(tab)
@@ -435,7 +435,7 @@ def test_workflow_does_not_start_on_a_locked_keychain(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         reply = tab.read_json()
         assert reply["ok"] is False
         assert "unlock the keychain" in reply["error"]
@@ -453,7 +453,7 @@ def test_new_secrets_passphrase_is_given_to_the_relay(monkeypatch):
     try:
         tab = srv.tab()
         tab.send_json({
-            "rid": 1, "method": "set_secrets",
+            "id": 1, "method": "set_secrets",
             "params": {"values": {"TELEGRAM_BOT_TOKEN": "t"}, "passphrase": "rotated"},
         })
         assert tab.read_json()["ok"] is True
@@ -473,27 +473,27 @@ def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypat
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 0, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 0, "method": "get_telegram_channel", "params": {}})
         assert tab.read_json()["result"]["running"] is False
         assert read_channel_config("telegram") is None
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
         assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
         assert FakeRelayProcess.instances[0].configured[-1][0][0].channel == "telegram"
-        tab.send_json({"rid": 2, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 2, "method": "get_telegram_channel", "params": {}})
         assert tab.read_json()["result"]["running"] is True
 
-        tab.send_json({"rid": 3, "method": "create_telegram_invite", "params": {"label": "Unit 4B"}})
+        tab.send_json({"id": 3, "method": "create_telegram_invite", "params": {"label": "Unit 4B"}})
         invite = tab.read_json()
         assert invite["unlogged"] is True
         assert invite["result"]["code"]
-        tab.send_json({"rid": 4, "method": "attach", "params": {}})
+        tab.send_json({"id": 4, "method": "attach", "params": {}})
         assert invite["result"]["code"] not in json.dumps(tab.read_json()["result"])
 
-        tab.send_json({"rid": 5, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
         assert tab.read_json()["result"]["active"] is False
         assert FakeRelayProcess.instances[0].configured[-1][0] == []
-        tab.send_json({"rid": 6, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 6, "method": "get_telegram_channel", "params": {}})
         assert tab.read_json()["result"]["running"] is False
         _close(tab)
     finally:
@@ -518,13 +518,13 @@ def test_stop_telegram_workflow_ends_running_chat(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
         relay = FakeRelayProcess.instances[0]
         relay.on_event(InboundMessage("telegram", "chat", "123", "message-1", "hello").to_wire())
         assert len(FakeProcess.instances) == 1
 
-        tab.send_json({"rid": 2, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 2, "method": "stop_workflow", "params": {}})
         reply = tab.read_json()
         while reply.get("type") == "job":
             reply = tab.read_json()
@@ -553,7 +553,7 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
         FakeRelayProcess.instances[0].on_event(
             InboundMessage("telegram", "chat", "123", "message-1", "hello", "@ada").to_wire()
@@ -568,7 +568,7 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         }})
         assert tab.read_json()["event"]["type"] == "agent_started"
 
-        tab.send_json({"rid": 2, "method": "list_jobs", "params": {}})
+        tab.send_json({"id": 2, "method": "list_jobs", "params": {}})
         snapshot = tab.read_json()["result"]
         assert snapshot["active"] is True
         assert len(snapshot["jobs"]) == 1
@@ -577,11 +577,12 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         assert [event["type"] for event in job["events"]] == ["workflow_prompt", "channel_notice", "agent_started"]
 
         reattached = srv.tab()
-        reattached.send_json({"rid": 3, "method": "list_jobs", "params": {}})
+        reattached.send_json({"id": 3, "method": "list_jobs", "params": {}})
         assert reattached.read_json()["result"]["jobs"][0]["job_id"] == job["job_id"]
-        reattached.send_json({"rid": 4, "method": "stop_workflow", "params": {}})
+        reattached.send_json({"id": 4, "method": "stop_workflow", "params": {}})
         frames = [reattached.read_json(), reattached.read_json()]
-        assert any(frame.get("type") == "job" and frame.get("status") == "ended" for frame in frames)
+        # Stopping the workflow freezes a channel conversation rather than ending it.
+        assert any(frame.get("type") == "job" and frame.get("status") == "frozen" for frame in frames)
         assert any(frame.get("type") == "result" and frame.get("result", {}).get("active") is False for frame in frames)
         _close(reattached)
         _close(tab)
@@ -603,9 +604,9 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
-        tab.send_json({"rid": 2, "method": "run_graph",
+        tab.send_json({"id": 2, "method": "run_graph",
                        "params": {"job_id": "job-a", "inputs": {"solo:input": "hello"}}})
         prompt = tab.read_json()
         assert prompt["type"] == "job"
@@ -613,8 +614,10 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
         assert prompt["channel"] == "browser"
         assert prompt["event"]["type"] == "workflow_prompt"
         accepted = tab.read_json()
-        assert accepted["rid"] == 2
+        assert accepted["id"] == 2
         assert accepted["result"] == {"job_id": "job-a"}
+        # The pass runs under the rid root gave the page's request.
+        assert FakeProcess.instances[0].rids == [accepted["rid"]]
 
         FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
             "type": "event", "event": {"type": "pass_complete", "result": {"nodes": []}},
@@ -623,23 +626,47 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
         assert done["event"]["type"] == "pass_complete"
         assert done["status"] == "waiting_for_input"
 
-        tab.send_json({"rid": 3, "method": "end_workflow", "params": {"job_id": "job-a"}})
+        tab.send_json({"id": 3, "method": "end_workflow", "params": {"job_id": "job-a"}})
         frames = [tab.read_json(), tab.read_json()]
         assert any(frame.get("type") == "job" and frame.get("status") == "ended" for frame in frames)
 
-        tab.send_json({"rid": 4, "method": "run_graph",
+        tab.send_json({"id": 4, "method": "run_graph",
                        "params": {"job_id": "job-a", "inputs": {"solo:input": "again"}}})
         refused = tab.read_json()
-        assert refused["rid"] == 4 and refused["ok"] is False
-
-        tab.send_json({"rid": 5, "method": "clear_jobs", "params": {}})
-        cleared = tab.read_json()
-        while cleared.get("type") == "job":
-            cleared = tab.read_json()
-        assert cleared["result"]["jobs"] == []
+        assert refused["id"] == 4 and refused["ok"] is False
         _close(tab)
     finally:
         srv.stop()
+
+
+def test_root_gives_each_request_a_rid_and_answers_it_by_the_pages_id(monkeypatch):
+    """The page numbers what it sends; root numbers what arrives, across every connection.
+
+    A reconnecting page starts its own count again, which is why the rid is not
+    the page's: root's keeps counting, so no two requests share one in a log.
+    """
+    from semagentic.home import semagentic_home
+    from semagentic.root.request_ids import REQUEST_ID_FILE
+
+    srv = _Server(monkeypatch)
+    try:
+        first = srv.tab()
+        first.send_json({"id": 1, "method": "list_jobs", "params": {}})
+        one = first.read_json()
+        first.send_json({"id": 2, "method": "list_jobs", "params": {}})
+        two = first.read_json()
+        _close(first)
+
+        second = srv.tab()
+        second.send_json({"id": 1, "method": "list_jobs", "params": {}})
+        three = second.read_json()
+        _close(second)
+    finally:
+        srv.stop()
+
+    assert [one["id"], two["id"], three["id"]] == [1, 2, 1]
+    assert one["rid"] < two["rid"] < three["rid"]
+    assert int((semagentic_home() / REQUEST_ID_FILE).read_text()) >= three["rid"]
 
 
 def test_server_persists_relay_cursor_and_channel_state():
@@ -839,7 +866,7 @@ def test_a_client_reads_and_writes_the_installs_settings(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"rid": 1, "method": "get_system_settings", "params": {}})
+        tab.send_json({"id": 1, "method": "get_system_settings", "params": {}})
         before = tab.read_json()["result"]
 
         assert "global_system_prompt" not in before
@@ -937,17 +964,17 @@ def test_a_new_tab_continues_the_same_session(monkeypatch):
     try:
         first = srv.tab()
         _start_session(first)
-        first.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "first"}})
+        first.send_json({"id": 2, "method": "run_turn", "params": {"prompt": "first"}})
         first.read_json(), first.read_json()
         _close(first)
 
         second = srv.tab()
         second.sock.settimeout(10)
-        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        second.send_json({"id": 1, "method": "attach", "params": {"after": 0}})
         second.read_json()
         # No start_session: it is already started, and asking again would be
         # asking for a second one.
-        second.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "second"}})
+        second.send_json({"id": 2, "method": "run_turn", "params": {"prompt": "second"}})
         assert second.read_json()["event"] == {"type": "notice", "text": "turn"}
         assert second.read_json()["result"] == {"done": True}
         _close(second)
@@ -972,7 +999,7 @@ def test_a_second_tab_displaces_the_first(monkeypatch):
 
         second = srv.tab()
         second.sock.settimeout(10)
-        second.send_json({"rid": 1, "method": "attach", "params": {"after": 0}})
+        second.send_json({"id": 1, "method": "attach", "params": {"after": 0}})
         assert second.read_json()["ok"] is True
 
         first.sock.settimeout(10)
@@ -997,17 +1024,17 @@ def test_ending_a_chat_ends_the_session_and_not_the_supervisor(monkeypatch):
     try:
         tab = srv.tab()
         _start_session(tab)
-        tab.send_json({"rid": 2, "method": "run_turn", "params": {"prompt": "hello"}})
+        tab.send_json({"id": 2, "method": "run_turn", "params": {"prompt": "hello"}})
         assert tab.read_json()["event"] == {"type": "notice", "text": "turn"}
         assert tab.read_json()["result"] == {"done": True}
 
-        tab.send_json({"rid": 3, "method": "end_session", "params": {}})
+        tab.send_json({"id": 3, "method": "end_session", "params": {}})
         assert tab.read_json()["result"] == {"ended": True}
         assert srv.backends[0].stopped is True, "the runtime was left running"
 
         # The session is gone, and so is the record of it: what a client
         # attaching now would be caught up on is a session that has ended.
-        tab.send_json({"rid": 4, "method": "attach", "params": {"after": 0}})
+        tab.send_json({"id": 4, "method": "attach", "params": {"after": 0}})
         caught_up = tab.read_json()["result"]
         assert caught_up["started"] is False
         assert caught_up["node"] == ""
@@ -1016,7 +1043,7 @@ def test_ending_a_chat_ends_the_session_and_not_the_supervisor(monkeypatch):
         # And the same connection is still good for everything else — including
         # starting the next session, which is the whole point of not having
         # stopped.
-        tab.send_json({"rid": 5, "method": "check_graph", "params": {}})
+        tab.send_json({"id": 5, "method": "check_graph", "params": {}})
         assert tab.read_json()["ok"] is True
         _start_session(tab, rid=6)
         assert srv.backends[0].started is True
@@ -1031,7 +1058,7 @@ def test_ending_a_session_is_something_a_client_asks_for(monkeypatch):
     try:
         tab = srv.tab()
         _start_session(tab)
-        tab.send_json({"rid": 2, "method": "shutdown", "params": {}})
+        tab.send_json({"id": 2, "method": "shutdown", "params": {}})
         assert tab.read_json()["result"] == {"bye": True}
         _close(tab)
 

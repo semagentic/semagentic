@@ -37,9 +37,9 @@ import shutil
 from pathlib import Path
 from typing import List, Optional
 
-from ..constants import QUEUE_DIR, WORKSPACE_DIR
+from ..constants import HOME_DIR_NAME, QUEUE_DIR, WORKSPACE_DIR
 from ..logger import process_log_path, remove_log_dir
-from ..system_settings import system_settings
+from ..system_settings import SYSTEM_DIR, set_system_settings
 from ..graph.layout import prepare_workspace
 from ..graph.spec import (
     Edge,
@@ -59,13 +59,13 @@ LOCK_FILE = "serve.lock"
 
 WORKFLOW_FILE = "workflow.yaml"
 SOURCES_DIR = "sources"
-JOBS_DIR = "jobs"
+CONVERSATIONS_DIR = "conv"
 _execution_root: Optional[Path] = None
 
 
-def jobs_root() -> Path:
-    """Where root creates opaque per-conversation job directories."""
-    return semagentic_home() / JOBS_DIR
+def conversations_root() -> Path:
+    """Where root creates an opaque directory for each conversation."""
+    return semagentic_home() / CONVERSATIONS_DIR
 
 
 def execution_root() -> Optional[Path]:
@@ -403,34 +403,35 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
 _KEPT_BY_RESET = frozenset({INSTANCE_FILE, LOCK_FILE, ".gitignore"})
 
 
-def reset_workspace() -> dict:
-    """Empty the project's state: everything under ``<project>/.semagentic``.
+def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str]:
+    """Delete what semagentic keeps in the project at ``root``, and say what went.
 
-    Each node's mount point and what it wrote there, the job directories, the
-    logs, channel state and the proxy's files. What is not runtime state is not
-    here and is not touched: ``workflow.yaml``, ``sources/`` and ``system/`` sit
-    in the project folder itself. Nor is the project's identity, which is what
-    its keychain store is named by.
-    A caller that only wants one node gone has :func:`remove_node`.
+    Under ``.semagentic/`` that is everything but the project's identity. At the
+    top of the project it is ``workflow.yaml``, ``sources/`` and ``system/``.
+    Any other file in the folder is left: ``init`` accepts a folder that already
+    holds a git repository or the user's own files, and those were never
+    semagentic's to delete.
 
-    The folder is kept rather than removed with its contents because it is
-    where every other path in this module is resolved against. For the same
-    reason this empties the state folder and not wherever a setting points away
-    from it.
+    Takes the folder rather than resolving it, because ``semagentic init``
+    clears a project this process was never pointed at. ``log_dir`` is where
+    this process is writing its log, when it is writing one into this project.
 
-    Names go back, not paths. What the caller reports is that the state was
-    emptied, and the full paths are the ones it was already told at the door.
+    The state is emptied before the authored files, so a failure on a file that
+    cannot be deleted has not yet taken the workflow.
+
+    Paths relative to the project go back, not full ones: the caller already
+    knows the folder.
     """
-    if execution_root() is not None:
-        raise GraphError("only root may reset the install workspace")
-    home = semagentic_home()
-    if not home.is_dir():
-        return {"home": str(home), "removed": []}
-    log_dir = process_log_path().parent
+    home = root / HOME_DIR_NAME
+    entries = []
+    if home.is_dir():
+        entries += [entry for entry in sorted(home.iterdir()) if entry.name not in _KEPT_BY_RESET]
+    entries += [root / SYSTEM_DIR, root / SOURCES_DIR, root / WORKFLOW_FILE]
     removed = []
-    for entry in sorted(home.iterdir()):
-        if entry.name in _KEPT_BY_RESET:
+    for entry in entries:
+        if not entry.is_symlink() and not entry.exists():
             continue
+        name = entry.relative_to(root).as_posix()
         try:
             # The log directory is removed under the lock its own writers use
             # (:func:`~semagentic.logger.remove_log_dir`): a drain thread may
@@ -439,17 +440,51 @@ def reset_workspace() -> dict:
             # points at.
             if entry == log_dir:
                 remove_log_dir(entry)
-            # A symlinked directory is unlinked rather than walked: what is
-            # under this folder is what goes, and following one out of the
-            # install would delete files the install does not own.
+            # A symlinked directory is unlinked rather than walked: what is in
+            # the project is what goes, and following one out of it would
+            # delete files the project does not own.
             elif entry.is_dir() and not entry.is_symlink():
                 shutil.rmtree(entry)
             else:
                 entry.unlink()
         except OSError as e:
-            raise GraphError(f"could not empty {home}: {entry.name}: {e}")
-        removed.append(entry.name)
-    return {"home": str(home), "removed": removed}
+            raise GraphError(f"could not clear {root}: {name}: {e}")
+        removed.append(name)
+    return removed
+
+
+def reset_project() -> dict:
+    """Return the project to what ``semagentic init`` makes: an empty workflow and no state.
+
+    Everything :func:`delete_project_files` names goes: under ``.semagentic/``
+    each node's mount point and what it wrote there, the job directories, the
+    logs, channel state and the proxy's files, and at the top of the project
+    ``workflow.yaml``, ``sources/`` and ``system/``. An empty ``workflow.yaml``
+    and an empty ``sources/`` are then written back, as ``init`` writes them.
+    A caller that only wants one node gone has :func:`remove_node`.
+
+    The project's identity stays, because its keychain store is named by it;
+    the store itself is outside the folder and is not touched. The state folder
+    stays, because every state path in this module is resolved against it. The
+    logs go with the state folder and not from wherever a setting points away
+    from it.
+    """
+    if execution_root() is not None:
+        raise GraphError("only root may reset the project")
+    root = project_root()
+    log_dir = process_log_path().parent if semagentic_home().is_dir() else None
+    try:
+        removed = delete_project_files(root, log_dir)
+    finally:
+        # The settings file is one of the things deleted, so this process
+        # reads it again rather than keep running on what the file said.
+        set_system_settings(None)
+    try:
+        (root / SOURCES_DIR).mkdir(exist_ok=True)
+    except OSError as e:
+        raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}")
+    write_workflow(GraphSpec(), root / WORKFLOW_FILE)
+    return {"project": str(root), "removed": removed}
 
 
 def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] = None) -> Path:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import replace
@@ -436,6 +437,125 @@ def test_closing_the_pipe_ends_the_container(session):
         assert _wait_until(lambda: not _containers_for(endpoint.session_id))
     finally:
         launcher.stop(proc)
+
+
+@needs_image
+def test_killing_a_runtime_removes_its_container_at_once(session):
+    """A cancelled turn's container goes without the stop's five-second grace.
+
+    The runtime is the container's first process and ignores SIGTERM, so
+    ``docker stop`` always waits out its timeout. A cancel throws the turn away
+    and has no reason to wait.
+    """
+    cfg, endpoint, _, _ = session
+    launcher = ContainerLauncher(image=IMAGE)
+    proc = launcher.spawn(cfg, endpoint)
+    try:
+        assert _wait_until(lambda: _containers_for(endpoint.session_id)), "spawn started no container"
+        started = time.monotonic()
+        launcher.kill(proc)
+        assert proc.poll() is not None
+        assert time.monotonic() - started < 3
+        assert _wait_until(lambda: not _containers_for(endpoint.session_id))
+    finally:
+        launcher.stop(proc)
+
+
+class _EndlessModel:
+    """A local model server whose answer never ends, like a model reasoning at length."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        server = self
+
+        self.streaming = threading.Event()
+        self.closed = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"object":"list","data":[{"id":"endless","object":"model"}]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b": still thinking\n")
+                        self.wfile.flush()
+                        server.streaming.set()
+                        time.sleep(0.05)
+                except OSError:
+                    server.closed.set()
+
+            def log_message(self, *args):
+                pass
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self._httpd.server_port}/v1"
+        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self._httpd.shutdown()
+
+
+@needs_image
+def test_a_cancelled_turn_ends_now_and_its_model_request_with_it(session, monkeypatch):
+    """Stopping a workflow mid-stream ends the turn and the request it was reading.
+
+    The runtime reads its input only between turns, so it cannot be asked to
+    stop. The cancel kills its container instead, and the turn's reader sees
+    the output end. The gateway's relay then fails and closes the model request.
+    The gateway runs in this process, with no provider keys, so the test never
+    reads the developer's keychain.
+    """
+    import semagentic.gateway.worker as worker
+    from semagentic.gateway import default as gateway_default
+    from semagentic.gateway.request_preparer import GatewayRequest
+
+    monkeypatch.setattr(worker, "_build_gateway_request", lambda: GatewayRequest(provider_headers={}))
+    model = _EndlessModel()
+    cfg, _, _, _ = session
+    cfg = replace(cfg, model="vllm/endless", base_url=model.base_url)
+    backend = ContainerSandboxBackend()
+    sessions = worker._Sessions()
+    sessions.register("sid", "tok")
+    channel = worker.ToolChannel(gateway_default(), sessions, host=backend.gateway_bind_host())
+    channel.start()
+    endpoint = GatewayEndpoint(channel.host, channel.port, "sid", "tok")
+
+    ended: dict = {}
+
+    def turn():
+        try:
+            for _ in backend.run_turn(1, "hello"):
+                pass
+        except EigenError as e:
+            ended["error"] = str(e)
+
+    try:
+        backend.start_session(cfg, lambda *_: False, endpoint, rid=1)
+        reader = threading.Thread(target=turn)
+        reader.start()
+        assert model.streaming.wait(timeout=60), "the turn never reached the model"
+
+        started = time.monotonic()
+        backend.cancel()
+        reader.join(timeout=10)
+        assert not reader.is_alive()
+        assert time.monotonic() - started < 3
+        assert "stopped unexpectedly" in ended["error"]
+        assert model.closed.wait(timeout=5), "the model request outlived the turn"
+    finally:
+        backend.stop_session(rid=2)
+        model.close()
 
 
 # -- the session network, and the credential that must not reach argv --------

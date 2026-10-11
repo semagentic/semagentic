@@ -95,6 +95,19 @@ class Launcher(ABC):
             except Exception:
                 pass
 
+    def kill(self, proc: subprocess.Popen) -> None:
+        """Stop a runtime at once, giving it no time to finish what it is doing.
+
+        For a turn that is being cancelled, whose work is thrown away.
+        """
+        if proc.poll() is not None:
+            return
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+
 
 def _container_name(session_id: str) -> str:
     """A name the launcher can later hand to ``docker stop``."""
@@ -222,6 +235,21 @@ class ContainerLauncher(Launcher):
                     capture_output=True,
                     timeout=30,
                 )
+            except (OSError, subprocess.SubprocessError):
+                pass  # super().stop() below still terminates the client
+        super().stop(proc)
+
+    def kill(self, proc: subprocess.Popen) -> None:
+        """Kill the container, then close the pipe to the ``docker run`` client.
+
+        ``docker stop`` would take five seconds here. The runtime is the
+        container's first process, which ignores SIGTERM, so the stop always
+        ends in the SIGKILL this sends at once.
+        """
+        name, self._name = self._name, None
+        if name is not None:
+            try:
+                subprocess.run([self.docker, "kill", name], capture_output=True, timeout=30)
             except (OSError, subprocess.SubprocessError):
                 pass  # super().stop() below still terminates the client
         super().stop(proc)

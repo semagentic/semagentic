@@ -137,6 +137,9 @@ class Session:
         # scheduler survives subsequent user inputs so those runtimes and their
         # in-memory conversations do too.
         self._graph_runner: Optional[GraphRunner] = None
+        # Set by :meth:`cancel_workflow`. Never cleared: the session of a
+        # stopped workflow runs no further pass.
+        self._cancelled = False
         # The spec this session is on. Held because a typed turn is a message on
         # one of its ports, and which port that is is a fact about the node.
         self.node_spec: Optional[NodeSpec] = None
@@ -473,14 +476,32 @@ class Session:
             # node events under a stale id that the client correctly ignores.
             self._graph_runner.send = send
             self._graph_runner.approver = approver
+        # After the runner exists, because a cancel that arrived first found
+        # none to stop and left only the flag.
+        if self._cancelled:
+            self._graph_runner.cancel()
         return self._graph_runner.run(rid, seeds)
 
-    def end_workflow(self, rid: int) -> None:
-        """Release retained graph runtimes and discard workflow memory."""
+    def cancel_workflow(self) -> None:
+        """Stop the running pass, and any pass after it, from another thread.
+
+        For a workflow being stopped. The flag is set before the runner is read,
+        and :meth:`run_graph` reads the flag after it makes a runner, so a pass
+        whose runner is made at the same moment is cancelled by one or the
+        other.
+        """
+        self._cancelled = True
+        runner = self._graph_runner
+        if runner is not None:
+            runner.cancel()
+
+    def end_workflow(self, rid: Optional[int], *, forget: bool = True) -> None:
+        """Release retained graph runtimes and, unless told not to, discard workflow memory."""
         if self._graph_runner is not None:
             self._graph_runner.close(rid)
             self._graph_runner = None
-        self.forget()
+        if forget:
+            self.forget()
 
     def workflow_open_inputs(self) -> List[str]:
         """The open inputs of the workflow currently held by this session."""
@@ -517,9 +538,9 @@ class Session:
             except Exception:
                 pass
 
-    def teardown(self, rid: Optional[int]) -> None:
+    def teardown(self, rid: Optional[int], *, forget: bool = True) -> None:
         if self._graph_runner is not None:
-            self.end_workflow(rid or 0)
+            self.end_workflow(rid, forget=forget)
         try:
             self.backend.stop_session(rid)
         except Exception:

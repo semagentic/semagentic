@@ -240,7 +240,7 @@ def clear_log() -> None:
 def remove_log_dir(path: Path) -> None:
     """Delete ``path`` — the log's directory — without racing a drain thread.
 
-    ``reset_workspace`` empties the whole install, log directory included, and
+    ``reset_project`` empties the state folder, log directory included, and
     is reachable over RPC while a session's drain threads may still be
     writing. Removing it under the same lock is what :func:`clear_log` does
     for the single log file; this is the same guard for the directory a

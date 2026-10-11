@@ -365,7 +365,7 @@ def test_a_relative_log_path_uses_the_execution_root_and_instance_filename(monke
     logger = _reload_logger()
     from semagentic import system_settings as settings_mod
 
-    execution_root = tmp_path / "jobs" / "r_123"
+    execution_root = tmp_path / "conv" / "r_123"
     monkeypatch.setattr(settings_mod, "_settings", settings_mod.SystemSettings.from_dict({"log_path": "logs"}))
     logger.set_execution_log_root(execution_root)
     try:
@@ -799,10 +799,10 @@ def test_the_client_holds_its_entries_until_the_supervisor_is_reading(monkeypatc
 
     transport = _RecordingTransport(
         [
-            {"rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "hi"}},
-            {"rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "there"}},
-            {"rid": 1, "type": "result", "ok": True, "result": {"done": True}},
-            {"rid": 2, "type": "result", "ok": True, "result": {}},
+            {"id": 1, "rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "hi"}},
+            {"id": 1, "rid": 1, "type": "event", "event": {"type": "text_chunk", "text": "there"}},
+            {"id": 1, "rid": 1, "type": "result", "ok": True, "result": {"done": True}},
+            {"id": 2, "rid": 2, "type": "result", "ok": True, "result": {}},
         ]
     )
     client = SupervisorClient(transport=transport)

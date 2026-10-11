@@ -24,7 +24,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from ..logger import log_message
 from ..runtime.errors import EigenError, PeerGoneError, TransportError
@@ -331,6 +331,10 @@ class _SocketTransport(Transport):
     binary = False
 
     def __init__(self, sock: Optional[socket.socket] = None):
+        #: Called with each request read, before it is logged. Root sets it to
+        #: give the request its rid, so the log's record of the receive carries
+        #: the number every frame after it will.
+        self.stamp: Optional[Callable[[dict], None]] = None
         self._sock: Optional[socket.socket] = None
         self._reader = None
         self._writer = None
@@ -368,6 +372,8 @@ class _SocketTransport(Transport):
             payload = json.loads(text)
         except json.JSONDecodeError as e:
             raise TransportError(f"invalid JSON from the {self.peer}: {e}")
+        if self.stamp is not None and isinstance(payload, dict) and payload.get("method") not in (None, "log"):
+            self.stamp(payload)
         if not is_unlogged(payload):
             log_message(self.far, self.near, payload, "receive")
         return payload
