@@ -200,7 +200,7 @@ body {
   vertical-align: -0.15em;
 }
 
-.ic.telegram-brand { fill: currentColor; stroke: none; }
+.ic.brand { fill: currentColor; stroke: none; }
 
 /* -- the frame ----------------------------------------------------------- */
 
@@ -1075,16 +1075,16 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .input-channel-unavailable span { flex: 1; padding: 5px 0; }
 .input-channel-unavailable button { width: auto; color: var(--text-secondary); cursor: pointer; }
 
-.telegram-invite {
+.channel-invite {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
 }
-.telegram-invite code { overflow-wrap: anywhere; }
-.telegram-invite .panel-note { width: 100%; }
-.telegram-guide {
+.channel-invite code { overflow-wrap: anywhere; }
+.channel-invite .panel-note { width: 100%; }
+.channel-guide {
   margin-top: 16px;
   padding: 12px 14px;
   background: var(--surface-1);
@@ -1094,15 +1094,15 @@ option { background: var(--surface-2); color: var(--text-primary); }
   font-size: 14px;
   line-height: 1.5;
 }
-.telegram-guide-title { color: var(--text-primary); font-weight: 500; margin-bottom: 6px; }
-.telegram-guide ol { margin: 0; padding-left: 20px; }
-.telegram-guide li { margin: 3px 0; }
-.telegram-guide p { margin: 8px 0 0; color: var(--text-muted); }
-.telegram-guide code { font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
-.telegram-settings .settings-row:not(.telegram-participants) .panel-note { display: block; margin-top: 5px; }
-.telegram-status .settings-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.telegram-participants .settings-input { max-width: 320px; }
-.telegram-participants .settings-val > .panel-note { display: inline-block; margin-left: 8px; }
+.channel-guide-title { color: var(--text-primary); font-weight: 500; margin-bottom: 6px; }
+.channel-guide ol { margin: 0; padding-left: 20px; }
+.channel-guide li { margin: 3px 0; }
+.channel-guide p { margin: 8px 0 0; color: var(--text-muted); }
+.channel-guide code { font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
+.channel-settings .settings-row:not(.channel-participants) .panel-note { display: block; margin-top: 5px; }
+.channel-status .settings-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.channel-participants .settings-input { max-width: 320px; }
+.channel-participants .settings-val > .panel-note { display: inline-block; margin-left: 8px; }
 
 .channel-row {
   width: 100%;

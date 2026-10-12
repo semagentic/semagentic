@@ -176,6 +176,7 @@ class ConversationSupervisors:
                     "job_id": job_id,
                     "channel": record["channel"],
                     "sender_label": record["sender_label"],
+                    "conversation_label": record["conversation_label"],
                     "prompt": record["prompt"],
                     "events": _read_transcript(folder),
                     "status": record["status"],
@@ -217,6 +218,7 @@ class ConversationSupervisors:
                 "job_id": job_id,
                 "channel": channel,
                 "sender_label": "",
+                "conversation_label": "",
                 "prompt": "",
                 "events": [],
                 "status": "running",
@@ -236,11 +238,16 @@ class ConversationSupervisors:
             if job is None:
                 return
             if event.get("type") == "workflow_prompt":
-                # The message that started the job is what it is listed as.
-                # Later messages are turns within it, not a new subject.
-                if not job["prompt"]:
+                # A browser job is listed as the message that started it:
+                # later messages are turns within it, not a new subject. A
+                # channel job is listed as its latest message, beside the name
+                # of whoever sent that one.
+                if message.channel != "browser" or not job["prompt"]:
                     job["prompt"] = str(event.get("text") or "")
                 job["sender_label"] = message.sender_label
+                # Kept when this message came without one, which is a plugin
+                # that could not find the name out this time.
+                job["conversation_label"] = message.conversation_label or job["conversation_label"]
                 job["status"] = "running"
             elif event.get("type") == "pass_complete":
                 job["status"] = "running" if self._queues[key] else "waiting_for_input"
@@ -276,7 +283,8 @@ class ConversationSupervisors:
         if self.on_job_event is not None:
             self.on_job_event({
                 "type": "job", "job_id": job["job_id"], "seq": job["seq"], "revision": job["revision"],
-                "channel": job["channel"], "sender_label": job["sender_label"], "status": job["status"],
+                "channel": job["channel"], "sender_label": job["sender_label"],
+                "conversation_label": job["conversation_label"], "status": job["status"],
                 "started": job["started"], "ended": job["ended"], "last_active": job["last_active"], **fields,
             })
 
@@ -760,6 +768,7 @@ def _write_record(folder: Path, job: dict, conversation: str) -> None:
         "conversation": conversation,
         "status": "ended" if job["status"] == "ended" else "frozen",
         "sender_label": job["sender_label"],
+        "conversation_label": job["conversation_label"],
         "prompt": job["prompt"],
         "started": job["started"],
         "ended": job["ended"],
@@ -813,6 +822,7 @@ def _read_record(folder: Path) -> Optional[dict]:
         "conversation": conversation,
         "status": status,
         "sender_label": str(data.get("sender_label") or ""),
+        "conversation_label": str(data.get("conversation_label") or ""),
         "prompt": str(data.get("prompt") or ""),
         "started": started,
         "ended": ended if status == "ended" else None,

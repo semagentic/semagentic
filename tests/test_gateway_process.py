@@ -444,14 +444,14 @@ def test_the_gateway_reports_secret_presence_without_reading_a_locked_store(monk
 
 
 @pytest.mark.parametrize("present", [False, True])
-def test_telegram_token_status_reports_presence_without_the_token(monkeypatch, present):
+def test_secret_present_reports_presence_without_the_value(monkeypatch, present):
     def token_present(name):
         assert name == "telegram_bot_token"
         return present
 
     monkeypatch.setattr(worker_mod, "has_secret", token_present)
     monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
-    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "telegram_token_status"}) + "\n")
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secret_present", "name": "TELEGRAM_BOT_TOKEN"}) + "\n")
     fake_out = io.StringIO()
     monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
     monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
@@ -460,6 +460,21 @@ def test_telegram_token_status_reports_presence_without_the_token(monkeypatch, p
 
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["result"] == {"present": present}
+
+
+def test_secret_present_refuses_a_name_that_is_not_a_known_secret(monkeypatch):
+    monkeypatch.setattr(worker_mod, "has_secret", lambda name: pytest.fail("the store was asked"))
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secret_present", "name": "HOME"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    reply = json.loads(fake_out.getvalue().strip())
+    assert reply["ok"] is False
+    assert "HOME" in reply["error"]
 
 
 def test_the_gateway_reads_back_every_known_secrets_value(monkeypatch):

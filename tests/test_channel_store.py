@@ -7,10 +7,13 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.relay.spec import ChannelSpec  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
+from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.supervisor.transport import is_unlogged  # noqa: E402
 from semagentic.supervisor.channel_store import (  # noqa: E402
     add_allowed_sender,
@@ -18,11 +21,12 @@ from semagentic.supervisor.channel_store import (  # noqa: E402
     channel_invites_path,
     channel_state_path,
     create_invite,
-    ensure_telegram_channel,
+    ensure_channel,
     read_channel_config,
     read_channel_state,
     read_invites,
     redeem_invite,
+    set_channel_admission,
     write_channel_config,
     write_channel_state,
 )
@@ -107,22 +111,22 @@ def test_telegram_editor_commands_create_private_one_use_invite():
     responses = []
     root = Root.__new__(Root)
     token = {"present": False}
-    root.gateway = SimpleNamespace(telegram_token_present=lambda rid: token["present"])
+    root.gateway = SimpleNamespace(secret_present=lambda rid, name: name == "TELEGRAM_BOT_TOKEN" and token["present"])
     root.dispatcher = SimpleNamespace(
         send_result=lambda rid, result: responses.append(result),
         send_error=lambda rid, error: responses.append({"error": error}),
         _send=lambda frame, record=True: responses.append((frame, record)),
     )
-    root._handle_telegram({"rid": 1, "method": "get_telegram_channel"})
+    root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "telegram"}})
     assert responses[-1]["configured"] is False
     assert responses[-1]["token_present"] is False
     assert read_channel_config("telegram") is None
     token["present"] = True
-    root._handle_telegram({"rid": 1, "method": "get_telegram_channel"})
+    root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "telegram"}})
     assert responses[-1]["token_present"] is True
     assert read_channel_config("telegram") is None
 
-    root._handle_telegram({"rid": 2, "method": "create_telegram_invite", "params": {"label": "Unit 4B"}})
+    root._handle_channel({"rid": 2, "method": "create_channel_invite", "params": {"channel": "telegram", "label": "Unit 4B"}})
     assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
     frame, recorded = responses[-1]
     code = frame["result"]["code"]
@@ -130,11 +134,101 @@ def test_telegram_editor_commands_create_private_one_use_invite():
     assert is_unlogged(frame)
     assert code not in channel_invites_path("telegram").read_text(encoding="utf-8")
     assert redeem_invite("telegram", code, "123456789").ok is True
-    root._handle_telegram({"rid": 3, "method": "get_telegram_channel"})
+    root._handle_channel({"rid": 3, "method": "get_channel", "params": {"channel": "telegram"}})
     assert responses[-1]["allow_from"] == ["123456789"]
 
-    root._handle_telegram({"rid": 4, "method": "get_telegram_channel"})
+    root._handle_channel({"rid": 4, "method": "get_channel", "params": {"channel": "telegram"}})
     assert read_channel_config("telegram").allow_from == ("123456789",)
-    assert ensure_telegram_channel().allow_from == ("123456789",)
-    root._handle_telegram({"rid": 5, "method": "create_telegram_invite", "params": ["label"]})
+    assert ensure_channel("telegram").allow_from == ("123456789",)
+    root._handle_channel({"rid": 5, "method": "create_channel_invite", "params": ["label"]})
     assert "object" in responses[-1]["error"]
+
+
+def test_a_built_in_channel_is_stored_with_its_own_defaults():
+    spec = ensure_channel("discord")
+
+    assert spec.secret_key == "DISCORD_BOT_TOKEN"
+    assert "gateway.discord.gg" in spec.provider_hosts
+    assert read_channel_config("discord") == spec
+    assert read_channel_config("telegram") is None
+
+
+def test_a_channel_that_is_not_built_in_is_not_stored():
+    with pytest.raises(EigenError, match="unknown channel"):
+        ensure_channel("carrier-pigeon")
+    assert read_channel_config("carrier-pigeon") is None
+
+
+def test_editor_commands_name_their_channel():
+    responses = []
+    asked = []
+    root = Root.__new__(Root)
+    root.gateway = SimpleNamespace(secret_present=lambda rid, name: asked.append(name) or True)
+    root.channel_running = lambda channel: channel == "discord"
+    root.dispatcher = SimpleNamespace(
+        send_result=lambda rid, result: responses.append(result),
+        send_error=lambda rid, error: responses.append({"error": error}),
+        _send=lambda frame, record=True: responses.append((frame, record)),
+    )
+
+    root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "discord"}})
+    assert asked == ["DISCORD_BOT_TOKEN"]
+    assert responses[-1]["running"] is True
+    root._handle_channel({"rid": 2, "method": "get_channel", "params": {"channel": "telegram"}})
+    assert responses[-1]["running"] is False
+
+    root._handle_channel({"rid": 3, "method": "create_channel_invite", "params": {"channel": "discord"}})
+    code = responses[-1][0]["result"]["code"]
+    assert redeem_invite("discord", code, "123456789").ok is True
+    assert read_channel_config("discord").allow_from == ("123456789",)
+    assert read_channel_config("telegram") is None
+
+    for params in ({}, {"channel": "carrier-pigeon"}, {"channel": ["discord"]}):
+        root._handle_channel({"rid": 4, "method": "get_channel", "params": params})
+        assert "unknown channel" in responses[-1]["error"]
+
+
+def test_who_is_admitted_is_stored_and_survives_an_invite():
+    assert set_channel_admission("telegram", "anyone").admission == "anyone"
+    assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
+
+    add_allowed_sender("telegram", "123")
+    assert read_channel_config("telegram").admission == "anyone"
+    assert read_channel_config("telegram").allow_from == ("123",)
+
+    with pytest.raises(EigenError, match="admission must be one of"):
+        set_channel_admission("telegram", "everyone")
+    assert read_channel_config("telegram").admission == "anyone"
+
+
+def test_a_stored_admission_that_is_not_a_known_one_is_refused():
+    with pytest.raises(EigenError, match="admission must be one of"):
+        ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "admission": "everyone"})
+
+
+def test_the_editor_reads_and_sets_who_is_admitted():
+    responses = []
+    root = Root.__new__(Root)
+    root.gateway = SimpleNamespace(secret_present=lambda rid, name: True)
+    root.dispatcher = SimpleNamespace(
+        send_result=lambda rid, result: responses.append(result),
+        send_error=lambda rid, error: responses.append({"error": error}),
+    )
+
+    # Before anything is stored, each channel answers with its default.
+    root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "discord"}})
+    assert responses[-1]["admission"] == "anyone"
+    root._handle_channel({"rid": 2, "method": "get_channel", "params": {"channel": "telegram"}})
+    assert responses[-1]["admission"] == "invited"
+    assert read_channel_config("discord") is None
+
+    root._handle_channel({"rid": 3, "method": "set_channel_admission",
+                          "params": {"channel": "discord", "admission": "invited"}})
+    assert responses[-1]["admission"] == "invited"
+    assert read_channel_config("discord").admission == "invited"
+
+    for admission in ("everyone", None, ["anyone"]):
+        root._handle_channel({"rid": 4, "method": "set_channel_admission",
+                              "params": {"channel": "discord", "admission": admission}})
+        assert "admission must be" in responses[-1]["error"]
+    assert read_channel_config("discord").admission == "invited"

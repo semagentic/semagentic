@@ -7,13 +7,13 @@ import hmac
 import json
 import os
 import secrets as random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 from typing import Optional
 
-from ..relay.spec import ChannelSpec
+from ..relay.spec import ADMISSIONS, ChannelSpec, default_channel_spec
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
 
@@ -79,13 +79,11 @@ def write_channel_config(spec: ChannelSpec) -> Path:
     return path
 
 
-def ensure_telegram_channel() -> ChannelSpec:
-    spec = read_channel_config("telegram")
+def ensure_channel(channel: str) -> ChannelSpec:
+    """The stored spec of a built-in channel, written with its defaults if there is none."""
+    spec = read_channel_config(channel)
     if spec is None:
-        spec = ChannelSpec(
-            channel="telegram", secret_key="TELEGRAM_BOT_TOKEN",
-            provider_hosts=("api.telegram.org",),
-        )
+        spec = default_channel_spec(channel)
         write_channel_config(spec)
     return spec
 
@@ -98,12 +96,16 @@ def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
     allow_from = list(spec.allow_from)
     if value not in allow_from:
         allow_from.append(value)
-    updated = ChannelSpec(
-        channel=spec.channel,
-        secret_key=spec.secret_key,
-        allow_from=tuple(allow_from),
-        provider_hosts=spec.provider_hosts,
-    )
+    updated = replace(spec, allow_from=tuple(allow_from))
+    write_channel_config(updated)
+    return updated
+
+
+def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
+    """Store who may drive a workflow through a built-in channel."""
+    if admission not in ADMISSIONS:
+        raise EigenError(f"admission must be one of {', '.join(ADMISSIONS)}")
+    updated = replace(ensure_channel(channel), admission=admission)
     write_channel_config(updated)
     return updated
 

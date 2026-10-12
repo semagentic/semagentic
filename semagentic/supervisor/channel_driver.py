@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Mapping, Optional
 
 from ..relay.message import InboundMessage, OutboundMessage
-from ..relay.spec import ChannelSpec, channel_key
+from ..relay.spec import ADMIT_ANYONE, ChannelSpec, channel_key
 from ..runtime.errors import EigenError
 from .channel_store import read_channel_config, redeem_invite
 from .memory import system_settings
@@ -55,7 +55,7 @@ def admit(
     if seen.seen(message):
         return AdmissionResult(Admission.IGNORE, "duplicate message")
     seen.mark(message)
-    if message.sender not in spec.allow_from:
+    if spec.admission != ADMIT_ANYONE and message.sender not in spec.allow_from:
         return AdmissionResult(Admission.REFUSE, "sender is not allowed")
     if len(message.text) > channel_message_max_chars:
         return AdmissionResult(Admission.REFUSE, "message is too long")
@@ -91,6 +91,9 @@ class ChannelDriver:
         if spec is None:
             self._refuse(message, "This channel is not configured.")
             return
+        # The stored spec, read for each message, so a change to who is
+        # admitted applies to the next message without restarting the channel.
+        spec = read_channel_config(message.channel) or spec
         graph = read_graph(self.graph_path)
         result = admit(
             message,

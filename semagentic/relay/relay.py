@@ -17,6 +17,7 @@ from ..secrets import (
     unlock_secret_store,
 )
 from .channel_http import ChannelHttp, HttpResponse
+from .channel_ws import ChannelSocket, ChannelWebSocket
 from .message import InboundMessage, OutboundMessage
 from .spec import ChannelSpec, channel_key
 
@@ -36,6 +37,10 @@ class ChannelContext:
     deliver: Callable[[InboundMessage], None]
     checkpoint: Callable[[str], None]
     http: Callable[..., HttpResponse]
+    websocket: Callable[..., ChannelSocket]
+    # Tells root this channel's connection state and why: "connected",
+    # "degraded" while the plugin is retrying, "failed" once it has given up.
+    report: Callable[[str, str], None]
     stopping: threading.Event
     log: Callable[[str], None]
 
@@ -44,6 +49,10 @@ class ChannelPlugin(ABC):
     """One chat service, owning its provider protocol."""
 
     id: str
+    # Whether the plugin reports its own connection state through
+    # ``ChannelContext.report``. One that does not is reported connected as
+    # soon as ``start`` returns.
+    reports_state: bool = False
 
     @abstractmethod
     def start(self, ctx: ChannelContext) -> None:
@@ -117,13 +126,17 @@ class Relay:
                     deliver=self._deliver,
                     checkpoint=lambda value, _spec=spec: self._checkpoint(_spec, value),
                     http=context_http(proxies.get(key, "")),
+                    websocket=ChannelWebSocket(proxies.get(key, "")).connect,
+                    report=lambda state, detail, _spec=spec: self._state(_spec, state, detail),
                     stopping=stopping,
                     log=self.log,
                 )
+                # Before ``start``, so it cannot overwrite a state the plugin's
+                # own thread reports.
+                self._state(spec, "connecting" if plugin.reports_state else "connected", "")
                 plugin.start(ctx)
                 self._plugins[key] = plugin
                 self._stopping[key] = stopping
-                self._state(spec, "connected", "")
             except EigenError as e:
                 if not e.recoverable:
                     raise

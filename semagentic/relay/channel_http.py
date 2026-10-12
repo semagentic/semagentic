@@ -9,7 +9,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from ..runtime.errors import ProviderError
+from ..runtime.errors import ProviderError, ProviderStatusError
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,11 @@ class ChannelHttp:
                 )
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
-            raise ProviderError(f"HTTP {e.code} from channel provider: {detail[:2000]}") from e
+            raise ProviderStatusError(
+                f"HTTP {e.code} from channel provider: {detail[:2000]}",
+                status=int(e.code),
+                retry_after=_retry_after(e.headers.get("Retry-After") if e.headers else None),
+            ) from e
         except urllib.error.URLError as e:
             raise ProviderError(f"cannot reach channel provider: {e.reason}") from e
         except (OSError, http.client.HTTPException) as e:
@@ -68,3 +72,12 @@ class ChannelHttp:
         return urllib.request.build_opener(
             urllib.request.ProxyHandler({"http": self.proxy_url, "https": self.proxy_url})
         )
+
+
+def _retry_after(value: Optional[str]) -> Optional[float]:
+    """A ``Retry-After`` header as seconds. ``None`` for no header, or for the date form."""
+    try:
+        seconds = float(value) if value is not None else None
+    except ValueError:
+        return None
+    return seconds if seconds is not None and seconds >= 0 else None

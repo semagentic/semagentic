@@ -40,11 +40,11 @@ from semagentic.supervisor.transport import (  # noqa: E402
     ServerSideWebSocketTransport,
     SupervisorListener,
 )
-from semagentic.supervisor.websocket import (  # noqa: E402
+from semagentic.supervisor.httprequest import read_http_request  # noqa: E402
+from semagentic.websocket import (  # noqa: E402
     MAX_MESSAGE_BYTES,
     WebSocketConnection,
     accept_key,
-    read_http_request,
 )
 
 from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402

@@ -6,6 +6,7 @@ import json
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -410,7 +411,7 @@ def test_a_channel_conversation_that_resumes_after_the_cutoff_carries_on(monkeyp
     assert second.execution_root == first.execution_root
     assert job["job_id"] == "telegram:" + first.execution_root.name
     assert job["status"] == "running"
-    assert job["prompt"] == "first"
+    assert job["prompt"] == "so, what do you think?"
     assert [e["text"] for e in job["events"] if e["type"] == "workflow_prompt"] == [
         "first", "so, what do you think?",
     ]
@@ -440,7 +441,7 @@ def test_a_thawed_conversation_runs_the_workflow_as_authored_now(monkeypatch):
 
 def test_a_frozen_conversation_outlives_the_registry_that_froze_it(monkeypatch):
     root = _idle_root(monkeypatch)
-    root.submit(_message("one", "first"), "operator:input")
+    root.submit(replace(_message("one", "first"), conversation_label="Game Night"), "operator:input")
     first = FakeProcess.instances[0]
     _pass_complete(first)
     root.close()
@@ -454,6 +455,7 @@ def test_a_frozen_conversation_outlives_the_registry_that_froze_it(monkeypatch):
     assert job["job_id"] == frozen["job_id"]
     assert job["status"] == "frozen"
     assert job["prompt"] == "first"
+    assert job["conversation_label"] == "Game Night"
     assert [event["type"] for event in job["events"]] == [event["type"] for event in frozen["events"]]
 
     restored.submit(_message("one", "again"), "operator:input")
@@ -596,21 +598,49 @@ def test_ending_a_frozen_browser_conversation_marks_it_ended():
     assert record["status"] == "ended"
 
 
-def test_a_job_is_listed_by_the_message_that_started_it():
+def test_a_browser_job_is_listed_by_the_message_that_started_it():
     """A later message is a turn within the job, not a new subject for it."""
-    write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
-    FakeProcess.instances = []
-    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+    root = _job_root()
 
-    root.submit(_message("one", "what do you think about Drew Lock?"), "operator:input")
+    root.submit(_browser_message("job-1", "what do you think about Drew Lock?"), "operator:input")
     _pass_complete(FakeProcess.instances[0])
-    root.submit(_message("one", "I think so too."), "operator:input")
+    root.submit(_browser_message("job-1", "I think so too."), "operator:input")
 
     (job,) = root.jobs()
     assert job["prompt"] == "what do you think about Drew Lock?"
     assert [e["text"] for e in job["events"] if e["type"] == "workflow_prompt"] == [
         "what do you think about Drew Lock?", "I think so too.",
     ]
+    root.close()
+
+
+def test_a_channel_job_is_listed_by_its_latest_message_and_who_sent_it():
+    updates = []
+    root = _job_root(updates)
+
+    root.submit(replace(_message("one", "what is the score?"), sender_label="@ada", conversation_label="Game Night"),
+                "operator:input")
+    _pass_complete(FakeProcess.instances[0])
+    root.submit(replace(_message("one", "and the one before?"), sender_label="@grace", conversation_label="Game Night"),
+                "operator:input")
+
+    (job,) = root.jobs()
+    assert (job["conversation_label"], job["sender_label"], job["prompt"]) == (
+        "Game Night", "@grace", "and the one before?",
+    )
+    assert (updates[-1]["conversation_label"], updates[-1]["sender_label"]) == ("Game Night", "@grace")
+    root.close()
+
+
+def test_a_message_without_a_conversation_label_keeps_the_one_the_job_has():
+    root = _job_root()
+
+    root.submit(replace(_message("one"), conversation_label="#general"), "operator:input")
+    _pass_complete(FakeProcess.instances[0])
+    root.submit(_message("one", "again"), "operator:input")
+
+    (job,) = root.jobs()
+    assert job["conversation_label"] == "#general"
     root.close()
 
 

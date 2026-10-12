@@ -639,12 +639,14 @@ def main() -> int:
             )
             continue
 
-        if method == "telegram_token_status":
-            _emit({
-                "rid": rid,
-                "ok": True,
-                "result": {"present": has_secret(secret_name_from_env("TELEGRAM_BOT_TOKEN"))},
-            }, _SUPERVISOR)
+        if method == "secret_present":
+            # Whether one known secret is stored, and nothing about its value.
+            try:
+                stored = secret_name_from_env(str(req.get("name") or ""))
+            except KeyError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e.args[0])}, _SUPERVISOR)
+                continue
+            _emit({"rid": rid, "ok": True, "result": {"present": has_secret(stored)}}, _SUPERVISOR)
             continue
 
         if method == "get_secrets":

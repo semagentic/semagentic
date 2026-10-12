@@ -150,6 +150,7 @@ store:
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
+| `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord channel relay |
 
 WebSearch needs at least one of the four search keys. With none stored, every
 search fails with:
@@ -265,6 +266,9 @@ served at once never share a proxy, a network or a keychain store. A second
 
 Projects are separate from each other. A Telegram bot token can serve only one
 project at a time: Telegram answers a second poller of the same bot with a 409.
+Use a Discord bot token in one project at a time as well. Discord accepts a
+second connection for the same bot, and then both projects receive every
+message and both answer it.
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab
@@ -982,7 +986,28 @@ With **Audit mode** off, no per-conversation audit log is written. Turn on
 Audit mode before a run if you need a retained trace in the configured log
 directory.
 
-For each participant, optionally enter a name or unit as an invite label and
+**Who can use this bot**, on each channel's page, decides who may drive the
+workflow through that channel.
+
+| Choice | Who is admitted | Default for |
+| --- | --- | --- |
+| **Invited users only** | People who redeemed an invite you created. Anyone else is told they are not allowed. | Telegram |
+| **Anyone who can message it** | Everyone who can reach the bot. No invite is needed, and the invite controls are hidden. | Discord |
+
+The defaults differ because the services do. Anyone who learns a Telegram
+bot's username can message it. A Discord bot is reached only through a server
+it was added to, and you decide who may add it: with **Public Bot** turned off
+in the Discord Developer Portal, only you can.
+
+Every admitted message runs the workflow on your model and tool keys, and
+every conversation starts containers on your machine. Nothing limits how many
+conversations run at once. Choose **Anyone** only for a bot you mean to be
+public. A change applies to the next message, with no restart. The choice is
+stored in the project's channel configuration, not in the workflow, so a
+workflow file you receive cannot open your bot.
+
+With **Invited users only**, each participant needs an invite.
+For each one, optionally enter a name or unit as an invite label and
 press **Create invite**. Share the displayed `/start CODE` command privately
 and tell them the bot's username, so they can open that bot in Telegram and
 send the command to it. The code is shown once, expires after seven days and
@@ -995,6 +1020,51 @@ to see who has joined. Invite creation works before the workflow starts.
 Leaving the Telegram page clears the displayed code;
 it cannot be retrieved later. A person who already has a known numeric Telegram user
 ID can also be listed directly in the project's channel configuration.
+
+To use Discord, create an application in the Discord Developer Portal, add a
+bot to it and copy the bot's token. The bot needs no privileged intents. Add the
+bot to a server that your participants are in: Discord lets a person message a
+bot directly only when they share a server with it. In **System > Channels**,
+open **Discord** and use **Manage secrets** to set `DISCORD_BOT_TOKEN`. In
+**Workflow > Settings**, select **Discord** as Input and start the workflow. The
+workflow saves only `input: discord`.
+
+Discord works as Telegram does, with these differences:
+
+- **Direct messages and mentions.** The bot answers a person who messages it
+  directly. In a server it answers a message that mentions it with `@`, or that
+  replies to one of its messages, and it answers as a reply to that message. It
+  ignores every other message in a server. Mention the bot itself: Discord
+  also offers a role with the bot's name, and the bot does not see a mention of
+  that role.
+- **Conversations.** Each person's direct messages are one conversation. A
+  server channel is one conversation too, shared by everyone who mentions the
+  bot there, so they share what the workflow remembers.
+- **Anyone can use the bot unless you change it.** Discord starts as **Anyone
+  who can message it**: every member of a server the bot is in can message it
+  or mention it. Set **Who can use this bot** to **Invited users only** to
+  require an invite.
+- **A server channel is public.** Every member of the channel can read the
+  answers, whoever asked. Keep a workflow that answers from private data to
+  direct messages.
+- **Invites**, when they are required. The participant sends the `/start CODE`
+  command to the bot as a direct message. Redemption records their numeric
+  Discord user ID, and it covers direct messages and every server the bot is
+  in. Someone who mentions the bot without an invite is told they are not
+  allowed.
+- **Status.** *Running* means Discord accepted the bot token. A token Discord
+  rejects shows `Discord rejected the bot token`, and the channel stays stopped
+  until you correct the token and start the workflow again. A connection that
+  drops shows the reason while the relay retries.
+- **Messages sent while the workflow is stopped are lost.** Discord does not
+  keep them for the bot. Telegram keeps a stopped bot's messages for about a
+  day and delivers them when the workflow runs again.
+- **Replies.** Discord renders the model's Markdown itself. A reply longer than
+  2000 characters is split into several messages, and a code block that crosses
+  a split is closed and reopened. A reply cannot mention `@everyone`, a role or
+  a person, whatever the model wrote.
+- **Egress.** The relay reaches `discord.com`, `gateway.discord.gg` and
+  `*.discord.gg`. An organization's proxy must allow them.
 
 **Conversations** holds every conversation, whether it came from **Begin chat**
 or from a channel. Running ones are listed first, marked *working* while a pass
@@ -1014,7 +1084,23 @@ at once. A conversation that is not running is either *suspended* or *ended*:
   browser chat, and a channel user's next message starts a new conversation.
 
 Suspended and ended conversations are listed below the running ones, most
-recently active first. An open chat shows its status in its lower right corner,
+recently active first.
+
+A row says which conversation it is and what was said in it. A browser chat is
+listed by its first prompt. A channel conversation is listed by its name and
+its latest message, so its row changes as the conversation goes on. The name
+depends on where the conversation is:
+
+- **One person.** A Discord direct message or a private Telegram chat is named
+  after the person.
+- **Several people.** A Discord server channel is named after the channel, such
+  as `#general`. A Telegram group is named by its title. The row also names who
+  sent the latest message, as in `#general · Ada: what is the score?`.
+
+Discord is asked for a server channel's name. If it does not give one, the row
+shows the latest sender's name instead.
+
+An open chat shows its status in its lower right corner,
 in the same words as its row in the list. The copy button in a chat's corner puts the whole
 exchange on the clipboard: what was asked and what each task answered, without
 the tool calls in between.

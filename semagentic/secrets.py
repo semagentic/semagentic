@@ -60,6 +60,7 @@ SECRET_NAMES = {
     "BRAVE_SEARCH_API_KEY": "brave_search_api_key",
     "SERPAPI_API_KEY": "serpapi_api_key",
     "TELEGRAM_BOT_TOKEN": "telegram_bot_token",
+    "DISCORD_BOT_TOKEN": "discord_bot_token",
 }
 
 

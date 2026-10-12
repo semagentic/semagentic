@@ -80,6 +80,25 @@ def test_telegram_update_decodes_to_internal_message():
     )
 
 
+def _update(chat: dict) -> dict:
+    return {"update_id": 44, "message": {
+        "message_id": 9, "chat": chat, "from": {"id": 123, "username": "ada"}, "text": "hello",
+    }}
+
+
+def test_a_private_telegram_chat_is_labelled_with_its_sender():
+    message = telegram_message(_update({"id": 123, "type": "private"}))
+
+    assert message.conversation_label == "@ada"
+
+
+def test_a_telegram_group_is_labelled_with_its_title():
+    message = telegram_message(_update({"id": -1001, "type": "supergroup", "title": "Game Night"}))
+
+    assert message.conversation_label == "Game Night"
+    assert message.sender_label == "@ada"
+
+
 def test_telegram_update_ignores_unusable_payloads():
     assert telegram_message({"message": {"text": "missing ids"}}) is None
     assert telegram_message({"edited_message": {}}) is None
@@ -140,6 +159,8 @@ def _ctx(http) -> ChannelContext:
         deliver=lambda _message: None,
         checkpoint=lambda _cursor: None,
         http=http,
+        websocket=lambda *_args, **_kwargs: None,
+        report=lambda _state, _detail: None,
         stopping=threading.Event(),
         log=lambda _line: None,
     )
@@ -248,3 +269,26 @@ def test_relay_send_delegates_to_configured_plugin(monkeypatch):
 
     assert plugin.sent == [OutboundMessage("recording", "42", "hello", id="out-1")]
     assert emitted[-1] == {"type": "sent", "id": "out-1", "ok": True}
+
+
+def test_a_plugin_that_reports_its_own_state_starts_as_connecting(monkeypatch):
+    class ReportingPlugin(RecordingPlugin):
+        reports_state = True
+
+    plugin = ReportingPlugin()
+    emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
+    monkeypatch.setattr(relay_mod, "get_secret", lambda _name: "token")
+    relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
+
+    relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])
+    plugin.ctx.report("connected", "")
+    plugin.ctx.report("failed", "the provider rejected the bot token")
+
+    assert emitted == [
+        {"type": "channel_state", "channel": "recording", "state": "connecting"},
+        {"type": "ready"},
+        {"type": "channel_state", "channel": "recording", "state": "connected"},
+        {"type": "channel_state", "channel": "recording", "state": "failed",
+         "detail": "the provider rejected the bot token"},
+    ]
