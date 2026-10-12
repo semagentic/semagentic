@@ -6,7 +6,7 @@ import json
 import random
 import sys
 import threading
-from typing import List, Optional
+from typing import Callable, List, Optional
 from urllib.parse import urlsplit
 
 from ...runtime.errors import ProviderError, ProviderStatusError
@@ -21,10 +21,13 @@ GATEWAY_QUERY = "/?v=10&encoding=json"
 # Discord refuses REST requests that do not name a bot library this way.
 USER_AGENT = "DiscordBot (https://github.com/semagentic/semagentic, 0.1.0)"
 
-# Direct messages only. Discord delivers the text of a direct message without
-# the privileged MESSAGE_CONTENT intent, and a direct message channel has one
-# person in it, which is what one conversation is.
+# Direct messages, and messages in servers the bot is a member of. Neither is
+# privileged. Without the privileged MESSAGE_CONTENT intent Discord sends the
+# text of a direct message and of a server message that mentions the bot, and
+# those are the only two the bot answers.
+INTENT_GUILD_MESSAGES = 1 << 9
 INTENT_DIRECT_MESSAGES = 1 << 12
+INTENTS = INTENT_GUILD_MESSAGES | INTENT_DIRECT_MESSAGES
 
 # Discord's limit on one message's content.
 MAX_MESSAGE_CHARS = 2000
@@ -88,6 +91,9 @@ class DiscordChannel(ChannelPlugin):
         self._resume_url = ""
         self._seq: Optional[int] = None
         self._bot_id = ""
+        # The names of the server channels the bot has been mentioned in, by
+        # channel id.
+        self._channel_names: dict[str, str] = {}
         # Whether the current connection got as far as a live session.
         self._ready = False
         # Whether Discord has acknowledged the last heartbeat sent.
@@ -115,12 +121,17 @@ class DiscordChannel(ChannelPlugin):
         # A snowflake, checked because it becomes part of the request path.
         if not message.conversation.isdigit():
             raise ProviderError("Discord conversation id is not a channel id")
-        for chunk in discord_chunks(message.text):
+        for index, chunk in enumerate(discord_chunks(message.text)):
             body = {
                 "content": chunk,
                 # Nothing the model wrote may ping a person, a role or everyone.
                 "allowed_mentions": {"parse": []},
             }
+            if index == 0 and message.reply_to.isdigit():
+                # Shown as a reply to the message that asked, which in a server
+                # channel says who is being answered. Sent as an ordinary
+                # message if that one has been deleted since.
+                body["message_reference"] = {"message_id": message.reply_to, "fail_if_not_exists": False}
             self._post_message(f"/channels/{message.conversation}/messages", body)
 
     def _post_message(self, path: str, body: dict) -> None:
@@ -251,9 +262,34 @@ class DiscordChannel(ChannelPlugin):
             self._ready = True
             ctx.report("connected", "")
         elif event == "MESSAGE_CREATE":
-            message = discord_message(data, ctx.spec.channel, bot_id=self._bot_id)
+            message = discord_message(
+                data, ctx.spec.channel, bot_id=self._bot_id, channel_name=self._channel_name
+            )
             if message is not None:
                 ctx.deliver(message)
+
+    def _channel_name(self, channel_id: str) -> str:
+        """The name of a server channel, asked of Discord once and then remembered.
+
+        Empty when Discord does not give one. That is not remembered, so the
+        next message in the channel asks again.
+        """
+        name = self._channel_names.get(channel_id, "")
+        if name:
+            return name
+        ctx = self._require_context()
+        try:
+            # The gateway thread waits for this, and it is also the thread that
+            # reads heartbeat acknowledgements, so the wait is kept well under
+            # Discord's heartbeat interval.
+            channel = self._rest("GET", f"/channels/{channel_id}", None, timeout=10.0)
+        except ProviderError as e:
+            ctx.log(f"discord: could not read the name of channel {channel_id}: {e}")
+            return ""
+        name = str(channel.get("name") or "")
+        if name:
+            self._channel_names[channel_id] = name
+        return name
 
     def _heartbeat(self, sock: ChannelSocket, interval: float, stopped: threading.Event) -> None:
         ctx = self._require_context()
@@ -280,7 +316,7 @@ class DiscordChannel(ChannelPlugin):
             "op": _OP_IDENTIFY,
             "d": {
                 "token": ctx.credential,
-                "intents": INTENT_DIRECT_MESSAGES,
+                "intents": INTENTS,
                 "properties": {"os": sys.platform, "browser": "semagentic", "device": "semagentic"},
             },
         }
@@ -343,14 +379,31 @@ def _resume_url(value) -> str:
     return GATEWAY_URL
 
 
-def discord_message(data: dict, channel: str = "discord", *, bot_id: str = "") -> Optional[InboundMessage]:
+def discord_message(
+    data: dict,
+    channel: str = "discord",
+    *,
+    bot_id: str = "",
+    channel_name: Optional[Callable[[str], str]] = None,
+) -> Optional[InboundMessage]:
     """Convert one Discord MESSAGE_CREATE into a bounded Semagentic message.
 
-    ``None`` for anything that is not a person's direct message: a message in a
-    server, a system message, and anything a bot wrote. Discord sends the bot
-    its own messages too, and answering those would never end.
+    A person's direct message, or their message in a server channel that
+    mentions the bot. ``None`` for anything else: a server message that does
+    not mention the bot, a system message, and anything a bot wrote. Discord
+    sends the bot its own messages too, and answering those would never end.
+
+    A server channel is one conversation, whoever in it mentions the bot. Its
+    message carries ``reply_to``, so the answer is shown as a reply to it.
+
+    A direct message's conversation is labelled with its sender. A server
+    channel's is labelled with the channel's name, which ``channel_name`` gives
+    for a channel id, and is left unlabelled when it gives none.
     """
-    if not isinstance(data, dict) or data.get("guild_id") is not None:
+    if not isinstance(data, dict):
+        return None
+    in_server = data.get("guild_id") is not None
+    if in_server and not _mentions(data, bot_id):
         return None
     if data.get("type", 0) not in _TEXT_MESSAGE_TYPES:
         return None
@@ -363,14 +416,46 @@ def discord_message(data: dict, channel: str = "discord", *, bot_id: str = "") -
     if sender == bot_id:
         return None
     content = data.get("content")
+    sender_label = str(author.get("global_name") or author.get("username") or "")
+    conversation_label = sender_label
+    if in_server:
+        name = channel_name(conversation) if channel_name is not None else ""
+        conversation_label = "#" + name if name else ""
     return InboundMessage(
         channel=channel,
         conversation=conversation,
         sender=sender,
-        sender_label=str(author.get("global_name") or author.get("username") or ""),
+        sender_label=sender_label,
+        conversation_label=conversation_label,
         message_id=message_id,
-        text=content if isinstance(content, str) else "",
+        reply_to=message_id if in_server else "",
+        text=_without_mention(content if isinstance(content, str) else "", bot_id),
     )
+
+
+def _mentions(data: dict, bot_id: str) -> bool:
+    """Whether the message mentions the bot itself, by name or by replying to it.
+
+    Not a mention of everyone, or of a role the bot has: Discord sends the
+    text of neither.
+    """
+    mentions = data.get("mentions")
+    if not bot_id or not isinstance(mentions, list):
+        return False
+    return any(isinstance(user, dict) and user.get("id") == bot_id for user in mentions)
+
+
+def _without_mention(text: str, bot_id: str) -> str:
+    """``text`` with the bot's own mention taken out, so the workflow reads what was asked.
+
+    Discord writes a mention into the text as the bot's id, in a direct message
+    as in a server.
+    """
+    if not bot_id:
+        return text
+    for mention in (f"<@{bot_id}>", f"<@!{bot_id}>"):
+        text = text.replace(mention, "")
+    return text.strip()
 
 
 def discord_chunks(markdown: str, limit: int = MAX_MESSAGE_CHARS) -> List[str]:

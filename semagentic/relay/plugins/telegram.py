@@ -134,15 +134,24 @@ def telegram_message(update: dict, channel: str = "telegram") -> Optional[Inboun
     text = raw_message.get("text")
     if text is None:
         text = ""
+    sender_label = _sender_label(sender)
     return InboundMessage(
         channel=channel,
         conversation=str(chat.get("id")),
         sender=str(sender.get("id")),
-        sender_label=_sender_label(sender),
+        sender_label=sender_label,
+        conversation_label=_conversation_label(chat, sender_label),
         message_id=str(raw_message.get("message_id")),
         reply_to=str(raw_message.get("message_id")),
         text=str(text),
     )
+
+
+def _conversation_label(chat: dict, sender_label: str) -> str:
+    """What a chat is called: its one person if it is private, otherwise the title of the group."""
+    if chat.get("type") == "private":
+        return sender_label
+    return str(chat.get("title") or "").strip()
 
 
 def _sender_label(sender: dict) -> str:

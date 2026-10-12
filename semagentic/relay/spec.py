@@ -23,6 +23,21 @@ DEFAULT_SECRET_KEYS = {
     "discord": "DISCORD_BOT_TOKEN",
 }
 
+# Who may drive a workflow through a channel: only senders on its
+# ``allow_from`` list, or anyone who can message the bot.
+ADMIT_INVITED = "invited"
+ADMIT_ANYONE = "anyone"
+ADMISSIONS = (ADMIT_INVITED, ADMIT_ANYONE)
+
+# What each built-in channel admits until its operator chooses. Anyone who
+# learns a Telegram bot's username can message it. A Discord bot is reached
+# only through a server it was added to, and its owner decides in Discord who
+# may add it.
+DEFAULT_ADMISSION = {
+    "telegram": ADMIT_INVITED,
+    "discord": ADMIT_ANYONE,
+}
+
 
 @dataclass(frozen=True)
 class ChannelSpec:
@@ -32,6 +47,7 @@ class ChannelSpec:
     secret_key: str = ""
     allow_from: Tuple[str, ...] = ()
     provider_hosts: Tuple[str, ...] = ()
+    admission: str = ADMIT_INVITED
 
     @property
     def key(self) -> str:
@@ -53,11 +69,15 @@ class ChannelSpec:
         hosts = data.get("provider_hosts") or DEFAULT_PROVIDER_HOSTS.get(channel, ())
         if isinstance(hosts, str) or not isinstance(hosts, (list, tuple)):
             raise EigenError(f"channel {channel}: provider_hosts must be a list")
+        admission = data.get("admission") or DEFAULT_ADMISSION.get(channel, ADMIT_INVITED)
+        if admission not in ADMISSIONS:
+            raise EigenError(f"channel {channel}: admission must be one of {', '.join(ADMISSIONS)}")
         return cls(
             channel=channel,
             secret_key=secret_key,
             allow_from=tuple(str(v) for v in allow_from),
             provider_hosts=tuple(str(v).strip().lower() for v in hosts if str(v).strip()),
+            admission=admission,
         )
 
     def to_dict(self) -> dict:
@@ -66,6 +86,7 @@ class ChannelSpec:
             "secret_key": self.secret_key,
             "allow_from": list(self.allow_from),
             "provider_hosts": list(self.provider_hosts),
+            "admission": self.admission,
         }
 
 
@@ -74,7 +95,7 @@ def channel_key(channel: str) -> str:
 
 
 def default_channel_spec(channel: str) -> ChannelSpec:
-    """The spec a built-in channel starts with: its own secret and hosts, and nobody allowed."""
+    """The spec a built-in channel starts with: its own secret, hosts and admission, and nobody invited."""
     name = str(channel or "").strip().lower()
     if name not in DEFAULT_SECRET_KEYS:
         raise EigenError(f"unknown channel: {channel}")
@@ -82,4 +103,5 @@ def default_channel_spec(channel: str) -> ChannelSpec:
         channel=name,
         secret_key=DEFAULT_SECRET_KEYS[name],
         provider_hosts=DEFAULT_PROVIDER_HOSTS.get(name, ()),
+        admission=DEFAULT_ADMISSION.get(name, ADMIT_INVITED),
     )

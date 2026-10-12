@@ -18,6 +18,7 @@ from semagentic.relay.plugins import discord as discord_mod  # noqa: E402
 from semagentic.relay.plugins.discord import (  # noqa: E402
     GATEWAY_URL,
     INTENT_DIRECT_MESSAGES,
+    INTENT_GUILD_MESSAGES,
     MAX_MESSAGE_CHARS,
     DiscordChannel,
     _resume_url,
@@ -55,8 +56,83 @@ def test_a_direct_message_becomes_an_inbound_message():
     assert message.conversation == "777"
     assert message.sender == "123"
     assert message.sender_label == "Ada L"
+    assert message.conversation_label == "Ada L"
     assert message.message_id == "555"
     assert message.text == "hello"
+    assert message.reply_to == ""
+
+
+def _server_message(**overrides) -> dict:
+    data = {"guild_id": "42", "content": f"<@{BOT_ID}> what is the score?", "mentions": [{"id": BOT_ID}]}
+    data.update(overrides)
+    return _dm(**data)
+
+
+def test_a_server_message_that_mentions_the_bot_becomes_an_inbound_message():
+    message = discord_message(_server_message(), bot_id=BOT_ID)
+
+    assert message.conversation == "777"
+    assert message.sender == "123"
+    assert message.text == "what is the score?"
+    assert message.reply_to == "555"
+
+
+def test_a_server_channels_conversation_is_labelled_with_the_channels_name():
+    message = discord_message(_server_message(), bot_id=BOT_ID, channel_name={"777": "general"}.get)
+
+    assert message.conversation_label == "#general"
+    assert message.sender_label == "Ada L"
+
+
+@pytest.mark.parametrize("channel_name", [None, lambda _channel_id: ""])
+def test_a_server_channel_with_no_name_to_give_is_left_unlabelled(channel_name):
+    message = discord_message(_server_message(), bot_id=BOT_ID, channel_name=channel_name)
+
+    assert message.conversation_label == ""
+
+
+def test_a_direct_message_is_labelled_with_its_sender_without_asking_for_a_name():
+    asked = []
+
+    message = discord_message(_dm(), bot_id=BOT_ID, channel_name=asked.append)
+
+    assert message.conversation_label == "Ada L"
+    assert asked == []
+
+
+def test_a_reply_to_the_bot_counts_as_a_mention():
+    # Discord lists the author of the message replied to among the mentions.
+    data = _server_message(type=19, content="and the one before?")
+
+    assert discord_message(data, bot_id=BOT_ID).text == "and the one before?"
+
+
+def test_a_mention_is_taken_out_wherever_it_is_written():
+    data = _server_message(content=f"hey <@!{BOT_ID}>, ask <@123> too")
+
+    assert discord_message(data, bot_id=BOT_ID).text == "hey , ask <@123> too"
+
+
+def test_a_mention_is_taken_out_of_a_direct_message_too():
+    data = _dm(content=f"<@{BOT_ID}> is it winter yet?", mentions=[{"id": BOT_ID}])
+
+    assert discord_message(data, bot_id=BOT_ID).text == "is it winter yet?"
+
+
+@pytest.mark.parametrize("data", [
+    _dm(guild_id="42"),                                                    # no mention at all
+    _dm(guild_id="42", mentions=[{"id": "123"}]),                          # somebody else
+    _dm(guild_id="42", mention_everyone=True, mentions=[]),                # @everyone
+    _dm(guild_id="42", mention_roles=["900"], mentions=[]),                # a role, not the bot
+    _dm(guild_id="42", mentions="900"),
+    _server_message(author={"id": "321", "username": "other", "bot": True}),
+])
+def test_a_server_message_that_does_not_mention_the_bot_is_dropped(data):
+    assert discord_message(data, bot_id=BOT_ID) is None
+
+
+def test_no_server_message_is_taken_before_the_bot_knows_its_own_id():
+    assert discord_message(_server_message(), bot_id="") is None
 
 
 def test_the_username_labels_a_sender_with_no_display_name():
@@ -64,7 +140,6 @@ def test_the_username_labels_a_sender_with_no_display_name():
 
 
 @pytest.mark.parametrize("data", [
-    _dm(guild_id="42"),                                             # a server channel
     _dm(author={"id": "321", "username": "other", "bot": True}),    # another bot
     _dm(author={"id": BOT_ID, "username": "me"}),                   # this bot's own message
     _dm(type=6),                                                    # a system message
@@ -136,15 +211,16 @@ def test_a_code_block_on_one_line_does_not_open_a_fence():
 
 
 class FakeHttp:
-    def __init__(self, failures=()):
+    def __init__(self, failures=(), body='{"id": "1"}'):
         self.calls = []
         self._failures = list(failures)
+        self._body = body
 
     def __call__(self, **kwargs):
         self.calls.append(kwargs)
         if self._failures:
             raise self._failures.pop(0)
-        return HttpResponse(status=200, headers={}, body='{"id": "1"}')
+        return HttpResponse(status=200, headers={}, body=self._body)
 
 
 def _ctx(*, http=None, websocket=None, **overrides) -> SimpleNamespace:
@@ -182,6 +258,18 @@ def test_send_posts_to_the_channel_with_the_token_in_a_header():
     assert call["body"] == {"content": "hello @everyone", "allowed_mentions": {"parse": []}}
 
 
+def test_send_replies_to_the_message_that_asked_with_its_first_chunk_only():
+    http = FakeHttp()
+    channel = DiscordChannel()
+    channel._ctx = _ctx(http=http).ctx
+
+    channel.send(OutboundMessage("discord", "777", "x" * 2500, reply_to="555"))
+
+    assert http.calls[0]["body"]["message_reference"] == {"message_id": "555", "fail_if_not_exists": False}
+    assert http.calls[0]["body"]["allowed_mentions"] == {"parse": []}
+    assert "message_reference" not in http.calls[1]["body"]
+
+
 def test_send_refuses_a_conversation_that_is_not_a_channel_id():
     http = FakeHttp()
     channel = DiscordChannel()
@@ -215,6 +303,33 @@ def test_send_fails_rather_than_wait_or_retry(failure):
     with pytest.raises(ProviderStatusError):
         channel.send(OutboundMessage("discord", "777", "hello"))
     assert len(http.calls) == 1
+
+
+# -- a server channel's name -------------------------------------------------
+
+
+def test_a_server_channels_name_is_asked_of_discord_once():
+    http = FakeHttp(body='{"id": "888", "name": "general"}')
+    channel = DiscordChannel()
+    channel._ctx = _ctx(http=http).ctx
+
+    assert [channel._channel_name("888"), channel._channel_name("888")] == ["general", "general"]
+    assert [(call["method"], call["url"]) for call in http.calls] == [
+        ("GET", "https://discord.com/api/v10/channels/888"),
+    ]
+    assert http.calls[0]["headers"]["Authorization"] == f"Bot {TOKEN}"
+
+
+def test_a_name_discord_does_not_give_is_asked_for_again():
+    http = FakeHttp([ProviderStatusError("HTTP 403", status=403)], body='{"id": "888", "name": "general"}')
+    seen = _ctx(http=http)
+    channel = DiscordChannel()
+    channel._ctx = seen.ctx
+
+    assert [channel._channel_name("888"), channel._channel_name("888")] == ["", "general"]
+    assert len(http.calls) == 2
+    assert len(seen.logs) == 1 and "888" in seen.logs[0]
+    assert not any(TOKEN in line for line in seen.logs)
 
 
 # -- the gateway ------------------------------------------------------------
@@ -303,27 +418,32 @@ def _stop(channel: DiscordChannel, seen: SimpleNamespace) -> None:
     channel.stop()
 
 
-def test_the_bot_identifies_for_direct_messages_and_delivers_one(quiet_heartbeat):
+def test_the_bot_identifies_for_direct_and_server_messages_and_delivers_them(quiet_heartbeat):
     sock = FakeSocket()
     gateway = FakeGateway(sock)
-    seen = _ctx(websocket=gateway)
+    seen = _ctx(websocket=gateway, http=FakeHttp(body='{"id": "888", "name": "general"}'))
     sock.say(_hello())
     sock.say(_ready())
     sock.say({"op": 0, "t": "MESSAGE_CREATE", "s": 2, "d": _dm()})
     sock.say({"op": 0, "t": "MESSAGE_CREATE", "s": 3, "d": _dm(id="556", author={"id": BOT_ID})})
+    sock.say({"op": 0, "t": "MESSAGE_CREATE", "s": 4, "d": _dm(id="557", guild_id="42")})
+    sock.say({"op": 0, "t": "MESSAGE_CREATE", "s": 5, "d": _server_message(id="558", channel_id="888")})
 
     channel = _started(seen)
     try:
-        _until(lambda: channel._seq == 3)
+        _until(lambda: channel._seq == 5)
     finally:
         _stop(channel, seen)
 
     assert gateway.urls == [GATEWAY_URL + "/?v=10&encoding=json"]
     assert sock.sent[0]["op"] == 2
     assert sock.sent[0]["d"]["token"] == TOKEN
-    assert sock.sent[0]["d"]["intents"] == INTENT_DIRECT_MESSAGES
+    assert sock.sent[0]["d"]["intents"] == INTENT_DIRECT_MESSAGES | INTENT_GUILD_MESSAGES
     assert seen.reports == [("connected", "")]
-    assert [message.message_id for message in seen.delivered] == ["555"]
+    assert [(message.message_id, message.conversation) for message in seen.delivered] == [
+        ("555", "777"), ("558", "888"),
+    ]
+    assert [message.conversation_label for message in seen.delivered] == ["Ada L", "#general"]
     assert sock.closed_with == 1000
     assert not any(TOKEN in line for line in seen.logs)
 

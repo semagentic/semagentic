@@ -232,13 +232,28 @@ remain install-owned. The built-in channels are the keys of
 `DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
 each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
 hosts its proxy identity may reach. The editor's requests name the channel they
-are about (`get_channel`, `create_channel_invite`), and root refuses a name that
-is not in the table. The editor puts each channel's configuration under System >
+are about (`get_channel`, `create_channel_invite`, `set_channel_admission`), and
+root refuses a name that is not in the table. The editor puts each channel's configuration under System >
 Channels, separate from the workflow's input picker. Root creates the channel
 spec when the first invite is issued or a workflow bound to that channel starts, and
 keeps hashed invites and allowed senders in the channel store. A stored config
-does not start the relay for a Prompt workflow; an empty sender allowlist admits
-no ordinary messages. The channel spec has no manual enable switch.
+does not start the relay for a Prompt workflow. The channel spec has no manual
+enable switch.
+
+**Who a channel admits is the operator's choice, stored with the channel.**
+`ChannelSpec.admission` is `invited` or `anyone`. With `invited`, `admit()`
+refuses a sender who is not in `allow_from`, so an empty list admits no
+ordinary messages. With `anyone` it skips that one check; the duplicate, length
+and workflow-binding checks still apply. `DEFAULT_ADMISSION` gives each
+built-in channel its starting value, and a stored config with no `admission`
+key takes it: `invited` for Telegram, which anyone who learns the bot's
+username can message, and `anyone` for Discord, where the bot's owner decides
+in Discord who may add it to a server. The setting is in the channel's config
+and not in `workflow.yaml`, because a workflow file is shared and opening one
+must not open the bot. `ChannelDriver` reads the stored spec for each message
+of a channel it is armed for, so a change applies to the next message without
+reconfiguring the relay, which would drop a held connection. Open admission has
+no cap on how many conversations run at once.
 Only the raw invite response is sent without transcript or transport logging;
 the bot token is entered through the existing keychain secret dialog, never in
 the graph. Root asks the gateway whether the channel's token is stored
@@ -378,12 +393,43 @@ session afterwards does not cut a socket that is already open. What closes it is
 the plugin's `stop`, which `Relay.configure` calls on every plugin before it
 starts the new set. Root sends that `configure` before it ends the proxy grants.
 
-**The Discord plugin asks for direct messages only.** Its one gateway intent is
-`DIRECT_MESSAGES`. Discord delivers a direct message's text without the
-privileged `MESSAGE_CONTENT` intent, and a direct message channel holds one
-person, which is what a conversation is. `discord_message` also drops anything
-a bot wrote. Discord sends the bot its own messages, and a refusal answered
-with a refusal would not end.
+**The Discord plugin takes direct messages, and server messages that mention
+the bot.** Its gateway intents are `DIRECT_MESSAGES` and `GUILD_MESSAGES`, and
+neither is privileged. Without the privileged `MESSAGE_CONTENT` intent Discord
+sends the text of exactly those two kinds of message. With `GUILD_MESSAGES` the
+bot is sent every message in every channel it can read, so `discord_message`
+drops a server message unless the bot's own id is among its `mentions`. That
+drop is in the plugin, before admission, so root does not send a refusal for
+each message an uninvited member writes. A reply to the bot's message counts,
+because Discord lists the author replied to among the mentions. The bot's
+mention is taken out of the text, in a direct message as well as in a server.
+`discord_message` also drops anything a bot wrote. Discord sends the bot its
+own messages, and a refusal answered with a refusal would not end.
+
+**A Discord conversation is a channel.** The conversation id is Discord's
+channel id, for a direct message channel and a server channel alike. A direct
+message channel holds one person. A server channel is one conversation shared
+by everyone admitted who mentions the bot there. Admission is still by sender.
+A server message carries its own id as `reply_to`, and `send` puts it on the
+first chunk as a `message_reference`, so the answer is shown as a reply to the
+message that asked.
+
+**A plugin names its own conversations.** `InboundMessage.conversation_label`
+is what the plugin calls the conversation a message is in. Root and the page
+show it and never work a name out from the channel type, so a plugin chooses
+what suits its provider without regard to any other. Each built-in plugin names
+a one-person chat after the person, which is also the message's `sender_label`.
+Telegram names a group by the `title` in the message's `chat`. Discord names a
+server channel `#` and the channel's name. A `MESSAGE_CREATE` carries only the
+channel id, so `DiscordChannel._channel_name` asks `GET /channels/{id}` and
+remembers the answer for as long as the plugin runs. The gateway thread makes
+that request, and it is also the thread that reads heartbeat acknowledgements,
+so the request's timeout is kept well under the heartbeat interval. A name
+Discord does not give is not remembered, and that message goes out with an
+empty label. Root keeps the label a job already has when a message brings none.
+The page shows the latest sender for a job that has never had one. `jobLabel`
+in `app.js` writes the row: the name, then the latest message, with the sender
+in front of the message when the name is not the sender's.
 
 **Discord's session is kept in memory, not in a cursor.** The plugin keeps the
 session id, the last sequence number and the resume URL Discord named. A
@@ -414,8 +460,10 @@ fails the send otherwise, because the wait holds the relay's command loop.
 **The conversation list is root's, for every channel, the browser included.**
 `ConversationSupervisors` keeps one record per conversation, called a job in
 the code and the protocol, with its transcript, status, times and
-`last_active`. A job is listed by the message that started it; later messages
-are turns within it. Browser jobs and channel jobs follow one path. Every
+`last_active`. A browser job is listed by the message that started it; later
+messages are turns within it. A channel job is listed by its latest message,
+with that message's sender and the name the plugin gave the conversation.
+Browser jobs and channel jobs follow one path. Every
 change is sent as a `job` frame through `Dispatcher.send_job_event`, with a
 per-job `seq` the client uses to drop anything older than what it has, and a
 list-wide `revision` it compares against a `list_jobs` snapshot. Updates leave

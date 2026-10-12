@@ -2307,7 +2307,8 @@ const CHANNELS = {
     icon: "discord",
     secret: "DISCORD_BOT_TOKEN",
     create: "In the <strong>Discord Developer Portal</strong>, create an application, add a bot to it and " +
-      "copy the bot's token. Add the bot to a server your participants are in, so they can message it directly.",
+      "copy the bot's token. Add the bot to a server your participants are in. They can message it directly, " +
+      "or mention it in a channel there.",
   },
 };
 
@@ -2365,6 +2366,7 @@ function renderChannelsPanel(panel) {
 
 function renderChannelPanel(panel, channel) {
   const about = CHANNELS[channel];
+  const settings = channelInfo(channel).settings;
   panel.innerHTML = panelHeader(about.icon, about.label) +
     '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
     icon("arrow-left") + ' Channels</button>' +
@@ -2372,7 +2374,11 @@ function renderChannelPanel(panel, channel) {
     "<ol><li>" + about.create + "</li>" +
     '<li>Use <strong>Manage secrets</strong> below to store it as <code>' + about.secret + '</code>.</li>' +
     '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow input.</li>' +
-    '<li>Create an invite for each participant and have them send the <code>/start</code> command with the invite code to your bot.</li></ol>' +
+    (settings && settings.admission === "anyone"
+      ? '<li>Anyone who can message your bot can now use the workflow. To limit it to people you invite, ' +
+        'change <strong>Who can use this bot</strong> below.</li>'
+      : '<li>Create an invite for each participant and have them send the <code>/start</code> command ' +
+        'with the invite code to your bot.</li>') + "</ol>" +
     '<p>The relay connects when the ' + about.label + ' workflow runs. The token stays in the OS keychain, not in the workflow.</p></div>' +
     '<div class="panel-hdr">Channel settings</div>' +
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + '</div></div>';
@@ -2384,6 +2390,7 @@ function renderChannelSettings(channel) {
   const about = CHANNELS[channel];
   const { settings, error } = channelInfo(channel);
   const invite = channelInvite && channelInvite.channel === channel ? channelInvite : null;
+  const open = Boolean(settings) && settings.admission === "anyone";
   const senders = settings && settings.allow_from.length
     ? settings.allow_from.join(", ") : "No participants yet";
   return '<div class="settings-row channel-status"><span class="settings-key">' + icon(about.icon) +
@@ -2394,6 +2401,14 @@ function renderChannelSettings(channel) {
     '<span class="settings-val"><button class="btn" id="channelSecrets" type="button" ' +
     'title="Set ' + about.secret + '. Connection is checked when the ' + about.label + ' workflow runs.">' +
     'Manage secrets</button></span></div>' +
+    '<div class="settings-row"><span class="settings-key">Who can use this bot</span>' +
+    '<span class="settings-val"><select class="settings-input" id="channelAdmission" style="max-width:250px"' +
+    (settings ? "" : " disabled") + ">" +
+    '<option value="invited"' + (open ? "" : " selected") + ">Invited users only</option>" +
+    '<option value="anyone"' + (open ? " selected" : "") + ">Anyone who can message it</option></select>" +
+    (open ? '<span class="panel-note">Every message from anyone runs the workflow.</span>' : "") +
+    "</span></div>" +
+    (open ? "" :
     '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
     '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
     '<div class="settings-row channel-participants"><span class="settings-key">Invite a user</span>' +
@@ -2405,8 +2420,8 @@ function renderChannelSettings(channel) {
       esc(invite.code) + '</code> <button class="icon-btn" id="channelCopy" type="button" ' +
       'title="Copy invite command">' + icon("clipboard-text") + '</button><span class="panel-note">' +
       'Share this once. The recipient sends it to your bot in ' + about.label + '.</span></div>' : "") +
-    (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "") +
-    "</span></div>";
+    "</span></div>") +
+    (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }
 
 async function loadChannelSettings(channel) {
@@ -2447,7 +2462,17 @@ function wireChannelSettings(channel) {
     await manageSecrets();
     await loadChannelSettings(channel);
   };
-  document.getElementById("channelCreateInvite").onclick = async () => {
+  document.getElementById("channelAdmission").onchange = async (event) => {
+    try {
+      info.settings = await session.conn.request("set_channel_admission", { channel, admission: event.target.value });
+      info.error = "";
+    } catch (error) {
+      info.error = String(error.message || error);
+    }
+    render();
+  };
+  const createInvite = document.getElementById("channelCreateInvite");
+  if (createInvite) createInvite.onclick = async () => {
     const label = document.getElementById("channelLabel").value.trim();
     try {
       const invite = await session.conn.request("create_channel_invite", { channel, label });

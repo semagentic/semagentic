@@ -26,6 +26,7 @@ from semagentic.supervisor.channel_store import (  # noqa: E402
     read_channel_state,
     read_invites,
     redeem_invite,
+    set_channel_admission,
     write_channel_config,
     write_channel_state,
 )
@@ -185,3 +186,49 @@ def test_editor_commands_name_their_channel():
     for params in ({}, {"channel": "carrier-pigeon"}, {"channel": ["discord"]}):
         root._handle_channel({"rid": 4, "method": "get_channel", "params": params})
         assert "unknown channel" in responses[-1]["error"]
+
+
+def test_who_is_admitted_is_stored_and_survives_an_invite():
+    assert set_channel_admission("telegram", "anyone").admission == "anyone"
+    assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
+
+    add_allowed_sender("telegram", "123")
+    assert read_channel_config("telegram").admission == "anyone"
+    assert read_channel_config("telegram").allow_from == ("123",)
+
+    with pytest.raises(EigenError, match="admission must be one of"):
+        set_channel_admission("telegram", "everyone")
+    assert read_channel_config("telegram").admission == "anyone"
+
+
+def test_a_stored_admission_that_is_not_a_known_one_is_refused():
+    with pytest.raises(EigenError, match="admission must be one of"):
+        ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "admission": "everyone"})
+
+
+def test_the_editor_reads_and_sets_who_is_admitted():
+    responses = []
+    root = Root.__new__(Root)
+    root.gateway = SimpleNamespace(secret_present=lambda rid, name: True)
+    root.dispatcher = SimpleNamespace(
+        send_result=lambda rid, result: responses.append(result),
+        send_error=lambda rid, error: responses.append({"error": error}),
+    )
+
+    # Before anything is stored, each channel answers with its default.
+    root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "discord"}})
+    assert responses[-1]["admission"] == "anyone"
+    root._handle_channel({"rid": 2, "method": "get_channel", "params": {"channel": "telegram"}})
+    assert responses[-1]["admission"] == "invited"
+    assert read_channel_config("discord") is None
+
+    root._handle_channel({"rid": 3, "method": "set_channel_admission",
+                          "params": {"channel": "discord", "admission": "invited"}})
+    assert responses[-1]["admission"] == "invited"
+    assert read_channel_config("discord").admission == "invited"
+
+    for admission in ("everyone", None, ["anyone"]):
+        root._handle_channel({"rid": 4, "method": "set_channel_admission",
+                              "params": {"channel": "discord", "admission": admission}})
+        assert "admission must be" in responses[-1]["error"]
+    assert read_channel_config("discord").admission == "invited"

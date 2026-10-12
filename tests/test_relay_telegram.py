@@ -80,6 +80,25 @@ def test_telegram_update_decodes_to_internal_message():
     )
 
 
+def _update(chat: dict) -> dict:
+    return {"update_id": 44, "message": {
+        "message_id": 9, "chat": chat, "from": {"id": 123, "username": "ada"}, "text": "hello",
+    }}
+
+
+def test_a_private_telegram_chat_is_labelled_with_its_sender():
+    message = telegram_message(_update({"id": 123, "type": "private"}))
+
+    assert message.conversation_label == "@ada"
+
+
+def test_a_telegram_group_is_labelled_with_its_title():
+    message = telegram_message(_update({"id": -1001, "type": "supergroup", "title": "Game Night"}))
+
+    assert message.conversation_label == "Game Night"
+    assert message.sender_label == "@ada"
+
+
 def test_telegram_update_ignores_unusable_payloads():
     assert telegram_message({"message": {"text": "missing ids"}}) is None
     assert telegram_message({"edited_message": {}}) is None

@@ -8,14 +8,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
-from semagentic.relay.spec import ChannelSpec  # noqa: E402
+from semagentic.relay.spec import ChannelSpec, default_channel_spec  # noqa: E402
 from semagentic.supervisor.channel_driver import (  # noqa: E402
     Admission,
     ChannelDriver,
     SeenMessages,
     admit,
 )
-from semagentic.supervisor.channel_store import create_invite, read_channel_config, write_channel_config  # noqa: E402
+from semagentic.supervisor.channel_store import (  # noqa: E402
+    create_invite,
+    read_channel_config,
+    set_channel_admission,
+    write_channel_config,
+)
 from support import declare_graph  # noqa: E402
 
 
@@ -63,6 +68,28 @@ def test_empty_allowlist_does_not_admit_uninvited_sender():
     spec = ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN")
     result = admit(_message(), spec, SeenMessages(), workflow_input="telegram", channel_message_max_chars=8000)
     assert result.decision is Admission.REFUSE
+
+
+def test_a_channel_open_to_anyone_admits_a_sender_nobody_invited():
+    spec = ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", admission="anyone")
+    seen = SeenMessages()
+
+    def decide(message, workflow_input="telegram"):
+        return admit(message, spec, seen, workflow_input=workflow_input, channel_message_max_chars=8).decision
+
+    assert decide(_message(sender="999")) is Admission.ACCEPT
+    # Everything else about admission still applies.
+    assert decide(_message(sender="999")) is Admission.IGNORE
+    assert decide(_message(text="far too long", message_id="10")) is Admission.REFUSE
+    assert decide(_message(message_id="11"), workflow_input="Prompt") is Admission.REFUSE
+
+
+def test_discord_admits_anyone_and_telegram_only_the_invited_until_the_operator_chooses():
+    assert default_channel_spec("discord").admission == "anyone"
+    assert default_channel_spec("telegram").admission == "invited"
+    # A config stored before the setting existed takes its channel's default.
+    assert ChannelSpec.from_dict({"channel": "discord", "secret_key": "DISCORD_BOT_TOKEN"}).admission == "anyone"
+    assert ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}).admission == "invited"
 
 
 def test_admission_uses_the_global_message_size_limit():
@@ -137,3 +164,37 @@ def test_invalid_invite_is_refused_without_running_workflow():
 
     assert conversations.submitted == []
     assert relay.sent == [OutboundMessage("telegram", "42", "This invite is not valid.", reply_to="9")]
+
+
+def test_a_change_to_who_is_admitted_applies_to_the_next_message():
+    declare_graph({"operator": {"can_interact": True}}, input="telegram")
+    write_channel_config(ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN"))
+    conversations = FakeConversations()
+    relay = FakeRelay()
+    driver = _driver(conversations, relay, allow_from=())
+
+    driver.on_event(_message(message_id="1").to_wire())
+    assert conversations.submitted == []
+    assert relay.sent[-1].text == "sender is not allowed"
+
+    set_channel_admission("telegram", "anyone")
+    driver.on_event(_message(message_id="2").to_wire())
+    assert [message.message_id for message, _endpoint in conversations.submitted] == ["2"]
+
+    set_channel_admission("telegram", "invited")
+    driver.on_event(_message(message_id="3").to_wire())
+    assert len(conversations.submitted) == 1
+
+
+def test_a_channel_that_is_not_armed_admits_nobody_whatever_is_stored():
+    declare_graph({"operator": {"can_interact": True}}, input="telegram")
+    write_channel_config(ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN", admission="anyone"))
+    conversations = FakeConversations()
+    relay = FakeRelay()
+    driver = _driver(conversations, relay)
+    driver.specs = {}
+
+    driver.on_event(_message().to_wire())
+
+    assert conversations.submitted == []
+    assert relay.sent[-1].text == "This channel is not configured."

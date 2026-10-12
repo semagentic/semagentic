@@ -561,6 +561,7 @@ function updateJob(frame) {
   job.seq = frame.seq;
   job.revision = frame.revision;
   job.senderLabel = frame.sender_label || job.senderLabel;
+  job.conversationLabel = frame.conversation_label || job.conversationLabel;
   job.started = frame.started;
   job.ended = frame.ended;
   job.lastActive = frame.last_active;
@@ -568,9 +569,10 @@ function updateJob(frame) {
   if (statusChanged) showWorkflowState();
   const ev = frame.event;
   if (ev) {
-    // A job is labelled by the message that started it; later messages are
-    // turns within it, not a new subject.
-    if (ev.type === "workflow_prompt" && !job.run.prompt) job.run.prompt = ev.text;
+    // A Prompt job is labelled by the message that started it; later messages
+    // are turns within it, not a new subject. A channel job is labelled by its
+    // latest message.
+    if (ev.type === "workflow_prompt" && (job.channel || !job.run.prompt)) job.run.prompt = ev.text;
     job.run.events.push({ type: "event", event: ev });
     if (ev.type === "pass_complete") refreshRecentModels(session.conn);
   }
@@ -606,6 +608,7 @@ function restoreJobs(snapshot) {
     run.status = entry.status;
     run.events = entry.events.map((event) => ({ type: "event", event }));
     return { jobId: entry.job_id, channel: jobChannel(entry.channel), senderLabel: entry.sender_label,
+      conversationLabel: entry.conversation_label,
       seq: entry.seq, revision: entry.revision, started: entry.started, ended: entry.ended,
       lastActive: entry.last_active, run };
   }).filter(Boolean);
@@ -2592,12 +2595,29 @@ function paintJobState(job) {
   paintStatus(shown, jobStatus(job), "");
 }
 
-/** What a job's row in Conversations is labelled with. */
+/** What a channel job's conversation is called.
+ *
+ * The channel's plugin names it: the person in a one-to-one chat, the channel
+ * or group where several people write. A conversation saved without a name
+ * goes by its latest sender.
+ */
+function jobName(job) {
+  return job.conversationLabel || job.senderLabel || "chat";
+}
+
+/** What a job's row in Conversations is labelled with.
+ *
+ * A channel job's is its name and its latest message. Who sent the message is
+ * said where the conversation is not named after them, which is where more
+ * than one person writes.
+ */
 function jobLabel(job) {
   const run = job.run;
-  return job.channel
-    ? (job.senderLabel || "chat") + (run && run.prompt ? " · " + run.prompt : "")
-    : run ? run.prompt || "(no prompt yet)" : "New chat";
+  if (!job.channel) return run ? run.prompt || "(no prompt yet)" : "New chat";
+  const name = jobName(job);
+  if (!run || !run.prompt) return name;
+  const sender = job.senderLabel && job.senderLabel !== name ? job.senderLabel + ": " : "";
+  return name + " · " + sender + run.prompt;
 }
 
 /** When a saved job was last active, as its row says it; nothing for a running one. */
@@ -2702,7 +2722,7 @@ function renderWorkflowRun(panel, jobId) {
   const jobHeading = job?.channel
     ? '<span class="channel-job-heading"><span class="dt-title">' +
       esc(CHANNELS[job.channel] ? CHANNELS[job.channel].label : job.channel) + '</span>' +
-      '<span class="dt-node">' + esc(job.senderLabel || "chat") + '</span></span>'
+      '<span class="dt-node">' + esc(jobName(job)) + '</span></span>'
     : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
   const header =

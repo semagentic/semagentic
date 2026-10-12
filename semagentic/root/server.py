@@ -70,7 +70,7 @@ from ..supervisor.backends import (
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
     create_invite, ensure_channel, read_channel_config, read_channel_configs,
-    read_channel_state, write_channel_state,
+    read_channel_state, set_channel_admission, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.memory import load_system_settings
@@ -85,7 +85,7 @@ from .conversations import ConversationSupervisors
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from ..relay.message import InboundMessage
-from ..relay.spec import DEFAULT_SECRET_KEYS
+from ..relay.spec import DEFAULT_SECRET_KEYS, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -419,7 +419,7 @@ class Root:
         if request.get("method") == "list_jobs":
             self.dispatcher.send_result(request.get("rid"), self.jobs() if self.jobs else {"active": False, "jobs": []})
             return
-        if request.get("method") in {"get_channel", "create_channel_invite"}:
+        if request.get("method") in {"get_channel", "create_channel_invite", "set_channel_admission"}:
             self._handle_channel(request)
             return
         if request.get("method") == "reset_project":
@@ -461,10 +461,16 @@ class Root:
                     "result": {"code": code, "expires_at": invite.expires_at},
                 }, record=False)
                 return
+            if method == "set_channel_admission":
+                admission = params.get("admission")
+                if not isinstance(admission, str):
+                    raise EigenError("admission must be a string")
+                spec = set_channel_admission(channel, admission)
             state = read_channel_state(channel)
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
                 "token_present": self.gateway.secret_present(rid, DEFAULT_SECRET_KEYS[channel]),
+                "admission": (spec or default_channel_spec(channel)).admission,
                 "allow_from": list(spec.allow_from) if spec else [],
                 "running": self.channel_running(channel) if getattr(self, "channel_running", None) else False,
                 "state": state.get("last_state", ""),
