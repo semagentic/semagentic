@@ -824,8 +824,7 @@ async function enterApp() {
   session.jobVersions.clear();
   session.workflowActive = false;
   conn.onJob = updateJob;
-  telegramSettings = null;
-  telegramError = "";
+  forgetChannelSettings();
   conn.onWaiting = () => setState("working", "still connecting");
   conn.onDetached = (reason) => {
     session.conn = null;
@@ -2634,7 +2633,7 @@ function renderJobQueue(panel) {
   const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
   const rows = [...live, ...saved].map((job) => (
     '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
-    icon(job.channel === "telegram" ? "telegram" : "message-chatbot") +
+    icon(CHANNELS[job.channel] ? CHANNELS[job.channel].icon : "message-chatbot") +
     '<span class="label">' + esc(jobLabel(job)) + "</span>" +
     jobStatusHtml(jobStatus(job), jobWhen(job)) +
     "</div>"
@@ -2643,7 +2642,7 @@ function renderJobQueue(panel) {
     ? ""
     : '<div class="empty" style="padding:6px 14px">' +
       (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
-        workflow.input === "telegram" ? "No Telegram chats yet." :
+        CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
           "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
@@ -2701,7 +2700,8 @@ function renderWorkflowRun(panel, jobId) {
     'title="' + (clean ? "Show the full transcript" : "Show only the conversation") + '">' +
     icon(clean ? "list-tree" : "message-chatbot") + "</button>";
   const jobHeading = job?.channel
-    ? '<span class="channel-job-heading"><span class="dt-title">Telegram</span>' +
+    ? '<span class="channel-job-heading"><span class="dt-title">' +
+      esc(CHANNELS[job.channel] ? CHANNELS[job.channel].label : job.channel) + '</span>' +
       '<span class="dt-node">' + esc(job.senderLabel || "chat") + '</span></span>'
     : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
@@ -2827,7 +2827,7 @@ async function startWorkflow() {
     await session.conn.request("start_workflow", {});
     started = true;
     session.workflowActive = true;
-    if (workflow.input === "telegram") await loadTelegramSettings();
+    if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     view.panel = "jobs";
     showWorkflowState();
   } catch (e) {
@@ -2851,7 +2851,7 @@ async function stopWorkflow() {
     await session.conn.request("stop_workflow", {});
     await refreshRecentModels(session.conn);
     session.workflowActive = false;
-    if (workflow.input === "telegram") await loadTelegramSettings();
+    if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     view.panel = "task";
     setState("idle", "workflow stopped");
   } catch (e) {

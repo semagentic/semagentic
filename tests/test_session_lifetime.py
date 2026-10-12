@@ -346,7 +346,7 @@ def test_prompt_workflow_does_not_start_configured_telegram_channel(monkeypatch)
         tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
         assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
-        tab.send_json({"id": 2, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 2, "method": "get_channel", "params": {"channel": "telegram"}})
         assert tab.read_json()["result"]["running"] is False
         _close(tab)
     finally:
@@ -473,17 +473,17 @@ def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypat
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 0, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 0, "method": "get_channel", "params": {"channel": "telegram"}})
         assert tab.read_json()["result"]["running"] is False
         assert read_channel_config("telegram") is None
         tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         assert tab.read_json()["ok"] is True
         assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
         assert FakeRelayProcess.instances[0].configured[-1][0][0].channel == "telegram"
-        tab.send_json({"id": 2, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 2, "method": "get_channel", "params": {"channel": "telegram"}})
         assert tab.read_json()["result"]["running"] is True
 
-        tab.send_json({"id": 3, "method": "create_telegram_invite", "params": {"label": "Unit 4B"}})
+        tab.send_json({"id": 3, "method": "create_channel_invite", "params": {"channel": "telegram", "label": "Unit 4B"}})
         invite = tab.read_json()
         assert invite["unlogged"] is True
         assert invite["result"]["code"]
@@ -493,7 +493,7 @@ def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypat
         tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
         assert tab.read_json()["result"]["active"] is False
         assert FakeRelayProcess.instances[0].configured[-1][0] == []
-        tab.send_json({"id": 6, "method": "get_telegram_channel", "params": {}})
+        tab.send_json({"id": 6, "method": "get_channel", "params": {"channel": "telegram"}})
         assert tab.read_json()["result"]["running"] is False
         _close(tab)
     finally:

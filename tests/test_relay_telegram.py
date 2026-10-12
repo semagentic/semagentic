@@ -140,6 +140,8 @@ def _ctx(http) -> ChannelContext:
         deliver=lambda _message: None,
         checkpoint=lambda _cursor: None,
         http=http,
+        websocket=lambda *_args, **_kwargs: None,
+        report=lambda _state, _detail: None,
         stopping=threading.Event(),
         log=lambda _line: None,
     )
@@ -248,3 +250,26 @@ def test_relay_send_delegates_to_configured_plugin(monkeypatch):
 
     assert plugin.sent == [OutboundMessage("recording", "42", "hello", id="out-1")]
     assert emitted[-1] == {"type": "sent", "id": "out-1", "ok": True}
+
+
+def test_a_plugin_that_reports_its_own_state_starts_as_connecting(monkeypatch):
+    class ReportingPlugin(RecordingPlugin):
+        reports_state = True
+
+    plugin = ReportingPlugin()
+    emitted = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
+    monkeypatch.setattr(relay_mod, "get_secret", lambda _name: "token")
+    relay = Relay(RecordingRegistry(plugin), emitted.append, lambda _line: None)
+
+    relay.configure([ChannelSpec(channel="recording", secret_key="TELEGRAM_BOT_TOKEN")])
+    plugin.ctx.report("connected", "")
+    plugin.ctx.report("failed", "the provider rejected the bot token")
+
+    assert emitted == [
+        {"type": "channel_state", "channel": "recording", "state": "connecting"},
+        {"type": "ready"},
+        {"type": "channel_state", "channel": "recording", "state": "connected"},
+        {"type": "channel_state", "channel": "recording", "state": "failed",
+         "detail": "the provider rejected the bot token"},
+    ]

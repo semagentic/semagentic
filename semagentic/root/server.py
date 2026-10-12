@@ -69,7 +69,7 @@ from ..supervisor.backends import (
 )
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
-    create_invite, ensure_telegram_channel, read_channel_config, read_channel_configs,
+    create_invite, ensure_channel, read_channel_config, read_channel_configs,
     read_channel_state, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
@@ -85,6 +85,7 @@ from .conversations import ConversationSupervisors
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from ..relay.message import InboundMessage
+from ..relay.spec import DEFAULT_SECRET_KEYS
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -217,8 +218,8 @@ def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: 
     # per-channel proxy grants they reach a provider through are the
     # workflow's: inactive drops both rather than leaving them idle.
     channel = read_graph().settings.input if active else ""
-    if channel == "telegram":
-        ensure_telegram_channel()
+    if channel in DEFAULT_SECRET_KEYS:
+        ensure_channel(channel)
     specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
     if not specs:
         relay.configure([], cursors={}, proxies={})
@@ -267,7 +268,7 @@ def _new_served_session(
     workflow_starter: Optional[Callable[[], Optional[str]]] = None,
     workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
     project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
-    channel_running: Optional[Callable[[], bool]] = None,
+    channel_running: Optional[Callable[[str], bool]] = None,
     relay_keychain: Optional["_RelayKeychain"] = None,
     jobs: Optional[Callable[[], dict]] = None,
     project_reset_done: Optional[Callable[[], None]] = None,
@@ -332,7 +333,7 @@ class Root:
         workflow_starter: Optional[Callable[[], Optional[str]]] = None,
         workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
         project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
-        channel_running: Optional[Callable[[], bool]] = None,
+        channel_running: Optional[Callable[[str], bool]] = None,
         relay_keychain: Optional["_RelayKeychain"] = None,
         jobs: Optional[Callable[[], dict]] = None,
         project_reset_done: Optional[Callable[[], None]] = None,
@@ -418,8 +419,8 @@ class Root:
         if request.get("method") == "list_jobs":
             self.dispatcher.send_result(request.get("rid"), self.jobs() if self.jobs else {"active": False, "jobs": []})
             return
-        if request.get("method") in {"get_telegram_channel", "create_telegram_invite"}:
-            self._handle_telegram(request)
+        if request.get("method") in {"get_channel", "create_channel_invite"}:
+            self._handle_channel(request)
             return
         if request.get("method") == "reset_project":
             self._handle_reset_project(request)
@@ -438,31 +439,34 @@ class Root:
             return
         self.dispatcher.dispatch_request(request)
 
-    def _handle_telegram(self, request: dict) -> None:
+    def _handle_channel(self, request: dict) -> None:
         rid = request.get("rid")
         method = request.get("method")
         params = request.get("params") or {}
         try:
             if not isinstance(params, dict):
-                raise EigenError("Telegram settings must be an object")
-            spec = read_channel_config("telegram")
-            if method == "create_telegram_invite":
+                raise EigenError("channel settings must be an object")
+            channel = params.get("channel")
+            if not isinstance(channel, str) or channel not in DEFAULT_SECRET_KEYS:
+                raise EigenError(f"unknown channel: {channel}")
+            spec = read_channel_config(channel)
+            if method == "create_channel_invite":
                 label = params.get("label", "")
                 if not isinstance(label, str) or len(label) > 120:
                     raise EigenError("invite label must be at most 120 characters")
-                ensure_telegram_channel()
-                code, invite = create_invite("telegram", label=label.strip())
+                ensure_channel(channel)
+                code, invite = create_invite(channel, label=label.strip())
                 self.dispatcher._send({
                     "rid": rid, "type": "result", "ok": True, "unlogged": True,
                     "result": {"code": code, "expires_at": invite.expires_at},
                 }, record=False)
                 return
-            state = read_channel_state("telegram")
+            state = read_channel_state(channel)
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
-                "token_present": self.gateway.telegram_token_present(rid),
+                "token_present": self.gateway.secret_present(rid, DEFAULT_SECRET_KEYS[channel]),
                 "allow_from": list(spec.allow_from) if spec else [],
-                "running": self.channel_running() if getattr(self, "channel_running", None) else False,
+                "running": self.channel_running(channel) if getattr(self, "channel_running", None) else False,
                 "state": state.get("last_state", ""),
                 "detail": state.get("detail", ""),
             })
@@ -942,14 +946,14 @@ def serve_clients(address: str) -> int:
     conversations.relay = relay
     relay_keychain = _RelayKeychain(relay, lambda: configure_channels())
 
-    def channel_running() -> bool:
-        return bool(relay_channels) and relay.is_running()
+    def channel_running(channel: str) -> bool:
+        return any(spec.channel == channel for spec in relay_channels) and relay.is_running()
 
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
         channel = read_graph().settings.input if workflow_active else ""
-        if channel == "telegram":
-            ensure_telegram_channel()
+        if channel in DEFAULT_SECRET_KEYS:
+            ensure_channel(channel)
         specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
         if specs:
             if session is None:

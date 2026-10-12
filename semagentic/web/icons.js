@@ -1,21 +1,24 @@
 /* The icon set the page draws with, as one SVG sprite.
  *
  * Tabler Icons 3.6.0, outline set, MIT licensed (https://tabler.io/icons).
- * The Telegram brand symbol is from images/telegram.svg: Font Awesome Free
- * 7.3.1, Copyright 2026 Fonticons, Inc., CC BY 4.0
- * (https://creativecommons.org/licenses/by/4.0/). Source:
- * https://github.com/FortAwesome/Font-Awesome. Its original geometry is
- * embedded below as a sprite symbol; the original SVG retains its notice.
+ * The Telegram and Discord brand symbols are from images/telegram.svg and
+ * images/discord.svg: Font Awesome Free 7.3.1, Copyright 2026 Fonticons, Inc.,
+ * CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Source:
+ * https://github.com/FortAwesome/Font-Awesome. Their original geometry is
+ * embedded below as sprite symbols; the original SVGs retain their notice.
  * Only the icons this page names are here — the sprite is written out rather
  * than fetched, for the same reason the supervisor has no third-party
  * dependency: a page served from loopback must not need somebody else's CDN to
  * finish drawing itself.
  *
- * Tabler symbols use the stroke rules on `.ic` in `app.css`. The filled Telegram
- * symbol uses `.telegram-brand`; both take the colour of the surrounding text.
+ * Tabler symbols use the stroke rules on `.ic` in `app.css`. A filled brand
+ * symbol uses `.brand`; both take the colour of the surrounding text.
  */
 
 "use strict";
+
+/** The symbols that are filled brand marks rather than Tabler outlines. */
+const BRAND_ICONS = new Set(["telegram", "discord"]);
 
 const ICON_SYMBOLS = [
   '<symbol id="i-adjustments" viewBox="0 0 24 24"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M6 4v4"/><path d="M6 12v8"/><path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M12 4v10"/><path d="M12 18v2"/><path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M18 4v1"/><path d="M18 9v11"/></symbol>',
@@ -36,6 +39,7 @@ const ICON_SYMBOLS = [
   '<symbol id="i-clock" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M12 7v5l3 3"/></symbol>',
   '<symbol id="i-code" viewBox="0 0 24 24"><path d="M7 8l-4 4l4 4"/><path d="M17 8l4 4l-4 4"/><path d="M14 4l-4 16"/></symbol>',
   '<symbol id="i-cpu" viewBox="0 0 24 24"><path d="M5 5m0 1a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1z"/><path d="M9 9h6v6h-6z"/><path d="M3 10h2"/><path d="M3 14h2"/><path d="M10 3v2"/><path d="M14 3v2"/><path d="M21 10h-2"/><path d="M21 14h-2"/><path d="M14 21v-2"/><path d="M10 21v-2"/></symbol>',
+  '<symbol id="i-discord" viewBox="0 0 576 512"><path d="M492.5 69.8c-.2-.3-.4-.6-.8-.7-38.1-17.5-78.4-30-119.7-37.1-.4-.1-.8 0-1.1 .1s-.6 .4-.8 .8c-5.5 9.9-10.5 20.2-14.9 30.6-44.6-6.8-89.9-6.8-134.4 0-4.5-10.5-9.5-20.7-15.1-30.6-.2-.3-.5-.6-.8-.8s-.7-.2-1.1-.2c-41.3 7.1-81.6 19.6-119.7 37.1-.3 .1-.6 .4-.8 .7-76.2 113.8-97.1 224.9-86.9 334.5 0 .3 .1 .5 .2 .8s.3 .4 .5 .6c44.4 32.9 94 58 146.8 74.2 .4 .1 .8 .1 1.1 0s.7-.4 .9-.7c11.3-15.4 21.4-31.8 30-48.8 .1-.2 .2-.5 .2-.8s0-.5-.1-.8-.2-.5-.4-.6-.4-.3-.7-.4c-15.8-6.1-31.2-13.4-45.9-21.9-.3-.2-.5-.4-.7-.6s-.3-.6-.3-.9 0-.6 .2-.9 .3-.5 .6-.7c3.1-2.3 6.2-4.7 9.1-7.1 .3-.2 .6-.4 .9-.4s.7 0 1 .1c96.2 43.9 200.4 43.9 295.5 0 .3-.1 .7-.2 1-.2s.7 .2 .9 .4c2.9 2.4 6 4.9 9.1 7.2 .2 .2 .4 .4 .6 .7s.2 .6 .2 .9-.1 .6-.3 .9-.4 .5-.6 .6c-14.7 8.6-30 15.9-45.9 21.8-.2 .1-.5 .2-.7 .4s-.3 .4-.4 .7-.1 .5-.1 .8 .1 .5 .2 .8c8.8 17 18.8 33.3 30 48.8 .2 .3 .6 .6 .9 .7s.8 .1 1.1 0c52.9-16.2 102.6-41.3 147.1-74.2 .2-.2 .4-.4 .5-.6s.2-.5 .2-.8c12.3-126.8-20.5-236.9-86.9-334.5zm-302 267.7c-29 0-52.8-26.6-52.8-59.2s23.4-59.2 52.8-59.2c29.7 0 53.3 26.8 52.8 59.2 0 32.7-23.4 59.2-52.8 59.2zm195.4 0c-29 0-52.8-26.6-52.8-59.2s23.4-59.2 52.8-59.2c29.7 0 53.3 26.8 52.8 59.2 0 32.7-23.2 59.2-52.8 59.2z"/></symbol>',
   '<symbol id="i-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></symbol>',
   '<symbol id="i-eye-check" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M11.102 17.957c-3.204 -.307 -5.904 -2.294 -8.102 -5.957c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6a19.5 19.5 0 0 1 -.663 1.032"/><path d="M15 19l2 2l4 -4"/></symbol>',
   '<symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></symbol>',
@@ -103,7 +107,7 @@ function installIcons() {
  * must not take the panel it was going in with it.
  */
 function icon(name, cls) {
-  return '<svg class="ic ' + (name === "telegram" ? "telegram-brand " : "") + (cls || "") +
+  return '<svg class="ic ' + (BRAND_ICONS.has(name) ? "brand " : "") + (cls || "") +
     '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
 }
 

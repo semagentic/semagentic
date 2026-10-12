@@ -72,11 +72,15 @@ would start if one is wanted again.
 **Why a third one exists at all.** A browser cannot open a socket — page
 JavaScript reaches a server over HTTP or WebSocket and nothing else — so the
 line protocol that serves a terminal client is unreachable from the client the
-project is heading towards. `supervisor/websocket.py` is that wire and only
-that: the handshake, and a text-frame codec with the control frames a browser
-actually sends. It is written against the standard library because the
-supervisor has no third-party dependency, and the whole protocol is a SHA-1 of
-one header plus a length-prefixed frame with a four-byte mask.
+project is heading towards. `supervisor/httprequest.py` is the server's half of
+the handshake. `semagentic/websocket.py` is the frame codec: text frames, and
+the control frames a peer actually sends. The codec is outside the supervisor
+package because the relay uses it too, as the client of a chat service, and the
+relay may not import the supervisor. A connection is told which end it is,
+because a client masks every frame it sends and a server masks none. It is
+written against the standard library because the supervisor has no third-party
+dependency, and the whole protocol is a SHA-1 of one header plus a
+length-prefixed frame with a four-byte mask.
 
 **One port, and the first byte decides.** `SupervisorListener` peeks at a new
 connection: `G` begins the `GET` of an HTTP request and the connection is
@@ -223,19 +227,25 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
-Telegram selection is a workflow input binding; channel setup and admission
-remain install-owned. The editor puts Telegram configuration under System >
+Selecting a channel is a workflow input binding; channel setup and admission
+remain install-owned. The built-in channels are the keys of
+`DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
+each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
+hosts its proxy identity may reach. The editor's requests name the channel they
+are about (`get_channel`, `create_channel_invite`), and root refuses a name that
+is not in the table. The editor puts each channel's configuration under System >
 Channels, separate from the workflow's input picker. Root creates the channel
-spec when the first invite is issued or a Telegram-bound workflow starts, and
+spec when the first invite is issued or a workflow bound to that channel starts, and
 keeps hashed invites and allowed senders in the channel store. A stored config
 does not start the relay for a Prompt workflow; an empty sender allowlist admits
 no ordinary messages. The channel spec has no manual enable switch.
 Only the raw invite response is sent without transcript or transport logging;
 the bot token is entered through the existing keychain secret dialog, never in
-the graph. Root asks the gateway for a presence-only Telegram token status to
-inform the workflow input picker. The option is unavailable without a stored
-token, but an existing Telegram binding remains visible. The browser receives
-only a boolean, never the token value; this does not verify Telegram connectivity.
+the graph. Root asks the gateway whether the channel's token is stored
+(`secret_present`, which answers for a known secret name and no other) to
+inform the workflow input picker. A channel's option is unavailable without a stored
+token, but an existing binding remains visible. The browser receives
+only a boolean, never the token value; this does not verify that the service accepts the token.
 The relay process is server-lifetime, like the gateway: root starts it right
 after the gateway and the proxy, and on every accept, where `start` is
 idempotent. Its channels are workflow-lifetime. Run workflow configures the
@@ -357,6 +367,49 @@ text rather than in it, nothing needs escaping, so no character the model wrote
 can make Telegram refuse the message. The conversion is in the plugin because
 it is Telegram's format; root and the rest of the relay pass Markdown through
 unchanged.
+
+**A channel that pushes holds a socket open.** Telegram is polled, so each
+request is checked by the proxy. Discord pushes messages over a WebSocket the
+relay dials. `relay/channel_ws.py` opens it: a `CONNECT` through the channel's
+proxy URL with that channel's credentials, then TLS, then the upgrade request.
+A plugin reaches it as `ChannelContext.websocket`, beside `http`. The proxy
+checks the destination once, when the tunnel opens. Ending the channel's proxy
+session afterwards does not cut a socket that is already open. What closes it is
+the plugin's `stop`, which `Relay.configure` calls on every plugin before it
+starts the new set. Root sends that `configure` before it ends the proxy grants.
+
+**The Discord plugin asks for direct messages only.** Its one gateway intent is
+`DIRECT_MESSAGES`. Discord delivers a direct message's text without the
+privileged `MESSAGE_CONTENT` intent, and a direct message channel holds one
+person, which is what a conversation is. `discord_message` also drops anything
+a bot wrote. Discord sends the bot its own messages, and a refusal answered
+with a refusal would not end.
+
+**Discord's session is kept in memory, not in a cursor.** The plugin keeps the
+session id, the last sequence number and the resume URL Discord named. A
+dropped connection resumes with them, and Discord replays what was missed. The
+resume URL comes out of a payload and is then dialled, so `_resume_url` holds
+it to `*.discord.gg`, as the channel's allowlist does. Nothing is checkpointed.
+A message sent while the workflow is stopped is lost, where Telegram would hold
+it for the next poll.
+
+**A plugin can report its own connection state.** `ChannelContext.report`
+sends a `channel_state` event. A plugin that sets `reports_state` starts as
+`connecting`; one that does not is `connected` once `start` returns. The Discord
+plugin reports `connected` when Discord accepts the session, `degraded` while it
+retries, and `failed` when Discord closes with a code that retrying cannot fix:
+a rejected token, or intents the bot was not granted. It then stops. Discord
+resets a bot's token after a thousand identifies in a day, so the retry delay
+doubles to two minutes, which stays under that.
+
+**Sending to Discord.** Discord renders Markdown, so `discord_chunks` sends the
+text as written, split to 2000 characters at line breaks. A fenced code block
+that crosses a split is closed in one message and reopened in the next. Every
+message is sent with `allowed_mentions` empty, so nothing the model wrote can
+ping a person, a role or everyone. `ChannelHttp` raises `ProviderStatusError`
+for an HTTP error status, which carries the status and the `Retry-After`
+seconds. The plugin waits out a rate limit of ten seconds or less once, and
+fails the send otherwise, because the wait holds the relay's command loop.
 
 **The conversation list is root's, for every channel, the browser included.**
 `ConversationSupervisors` keeps one record per conversation, called a job in
@@ -2458,7 +2511,13 @@ semagentic/
     models.py       the curated model ids, and last_models.json: what this install ran
     workspace.py    the install's files, and the per-node workspaces
     transport.py    the client seam: a child's pipes, a socket, or a WebSocket
-    websocket.py    the handshake and frame codec a browser client needs
+    httprequest.py  the HTTP request a browser client opens with, and the answers to it
+  relay/            the channel plugins, and the process they run in
+    relay.py        the plugin contract, and the only reader of channel tokens
+    spec.py         ChannelSpec, and each built-in channel's secret and hosts
+    channel_http.py   a plugin's HTTPS calls, through its channel's proxy identity
+    channel_ws.py   a plugin's held-open WebSocket, through the same identity
+    plugins/        telegram, discord
   web/              the workflow editor, served on the supervisor's client port
     dashboard.py    the route table: which file a request path names
     workflow.js     the workflow being authored, its two-way map to a graph,
@@ -2488,6 +2547,7 @@ semagentic/
     providers/      anthropic, openai, ollama adapters over a common event set
     tools/          read, write, edit, ls, glob, grep, bash, todo, emit
   egress.py         the host matcher used by the managed egress proxy
+  websocket.py      the WebSocket frame codec, for the server end and the client end
   home.py           the project folder and its .semagentic state folder, standard library only
   keychain_flag.py  the --keychain flag naming which project's store a worker opens
   secrets.py        the Secret contract, the per-platform stores, one per project

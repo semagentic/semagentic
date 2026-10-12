@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from typing import Optional
 
-from ..relay.spec import ChannelSpec
+from ..relay.spec import ChannelSpec, default_channel_spec
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
 
@@ -79,13 +79,11 @@ def write_channel_config(spec: ChannelSpec) -> Path:
     return path
 
 
-def ensure_telegram_channel() -> ChannelSpec:
-    spec = read_channel_config("telegram")
+def ensure_channel(channel: str) -> ChannelSpec:
+    """The stored spec of a built-in channel, written with its defaults if there is none."""
+    spec = read_channel_config(channel)
     if spec is None:
-        spec = ChannelSpec(
-            channel="telegram", secret_key="TELEGRAM_BOT_TOKEN",
-            provider_hosts=("api.telegram.org",),
-        )
+        spec = default_channel_spec(channel)
         write_channel_config(spec)
     return spec
 

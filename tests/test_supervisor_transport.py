@@ -83,7 +83,7 @@ class FakeGateway:
         # so a suite run with one attached takes the same path as one without.
         return False
 
-    def telegram_token_present(self, rid: int) -> bool:
+    def secret_present(self, rid: int, name: str) -> bool:
         return False
 
     def secrets_status(self, rid: int) -> dict:

@@ -10,6 +10,17 @@ from ..runtime.errors import EigenError
 
 DEFAULT_PROVIDER_HOSTS = {
     "telegram": ("api.telegram.org",),
+    # The REST API, the gateway, and the regional gateway hosts Discord names
+    # for resuming a session.
+    "discord": ("discord.com", "gateway.discord.gg", "*.discord.gg"),
+}
+
+# The keychain entry each built-in channel's credential is stored under, by
+# the name a user sets it with. Its keys are the channels an install can
+# configure.
+DEFAULT_SECRET_KEYS = {
+    "telegram": "TELEGRAM_BOT_TOKEN",
+    "discord": "DISCORD_BOT_TOKEN",
 }
 
 
@@ -60,3 +71,15 @@ class ChannelSpec:
 
 def channel_key(channel: str) -> str:
     return channel
+
+
+def default_channel_spec(channel: str) -> ChannelSpec:
+    """The spec a built-in channel starts with: its own secret and hosts, and nobody allowed."""
+    name = str(channel or "").strip().lower()
+    if name not in DEFAULT_SECRET_KEYS:
+        raise EigenError(f"unknown channel: {channel}")
+    return ChannelSpec(
+        channel=name,
+        secret_key=DEFAULT_SECRET_KEYS[name],
+        provider_hosts=DEFAULT_PROVIDER_HOSTS.get(name, ()),
+    )

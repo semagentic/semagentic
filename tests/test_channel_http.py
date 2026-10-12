@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.relay.channel_http import ChannelHttp  # noqa: E402
-from semagentic.runtime.errors import ProviderError  # noqa: E402
+from semagentic.runtime.errors import ProviderError, ProviderStatusError  # noqa: E402
 
 
 def _server(answer) -> str:
@@ -60,3 +60,28 @@ def test_a_reply_cut_short_is_a_provider_error():
 
     with pytest.raises(ProviderError, match="connection to the channel provider failed"):
         ChannelHttp().request(method="POST", url=url, body={}, timeout=5.0)
+
+
+def test_an_error_status_keeps_its_status_and_how_long_to_wait():
+    url = _server(lambda connection: connection.sendall(
+        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1.5\r\nContent-Length: 4\r\n"
+        b"Connection: close\r\n\r\nslow"
+    ))
+
+    with pytest.raises(ProviderStatusError, match="HTTP 429 from channel provider: slow") as raised:
+        ChannelHttp().request(method="POST", url=url, body={}, timeout=5.0)
+
+    assert raised.value.status == 429
+    assert raised.value.retry_after == 1.5
+
+
+def test_an_error_status_with_no_retry_after_names_no_wait():
+    url = _server(lambda connection: connection.sendall(
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    ))
+
+    with pytest.raises(ProviderStatusError) as raised:
+        ChannelHttp().request(method="POST", url=url, body={}, timeout=5.0)
+
+    assert raised.value.status == 403
+    assert raised.value.retry_after is None

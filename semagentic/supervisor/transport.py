@@ -29,9 +29,9 @@ from typing import Callable, Dict, List, Optional, Tuple
 from ..logger import log_message
 from ..runtime.errors import EigenError, PeerGoneError, TransportError
 from ..web.dashboard import asset_for
-from .websocket import (
+from ..websocket import WebSocketConnection
+from .httprequest import (
     HttpRequest,
-    WebSocketConnection,
     WebSocketError,
     handshake_response,
     http_response,

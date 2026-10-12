@@ -1,6 +1,6 @@
 """The page the supervisor serves, so a browser can be a client of it.
 
-``supervisor/websocket.py`` is how a browser *talks* to the supervisor; this is
+``semagentic/websocket.py`` is how a browser *talks* to the supervisor; this is
 where the page that does the talking comes from. Serving it here rather than from any
 other web server is what makes the two checks at the handshake work: the page
 is opened from the URL the listener printed, so it has the token, and it is

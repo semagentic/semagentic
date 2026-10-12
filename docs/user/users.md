@@ -150,6 +150,7 @@ store:
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
+| `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord channel relay |
 
 WebSearch needs at least one of the four search keys. With none stored, every
 search fails with:
@@ -265,6 +266,9 @@ served at once never share a proxy, a network or a keychain store. A second
 
 Projects are separate from each other. A Telegram bot token can serve only one
 project at a time: Telegram answers a second poller of the same bot with a 409.
+Use a Discord bot token in one project at a time as well. Discord accepts a
+second connection for the same bot, and then both projects receive every
+message and both answer it.
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab
@@ -995,6 +999,35 @@ to see who has joined. Invite creation works before the workflow starts.
 Leaving the Telegram page clears the displayed code;
 it cannot be retrieved later. A person who already has a known numeric Telegram user
 ID can also be listed directly in the project's channel configuration.
+
+To use Discord, create an application in the Discord Developer Portal, add a
+bot to it and copy the bot's token. The bot needs no privileged intents. Add the
+bot to a server that your participants are in: Discord lets a person message a
+bot directly only when they share a server with it. In **System > Channels**,
+open **Discord** and use **Manage secrets** to set `DISCORD_BOT_TOKEN`. In
+**Workflow > Settings**, select **Discord** as Input and start the workflow. The
+workflow saves only `input: discord`.
+
+Discord works as Telegram does, with these differences:
+
+- **Direct messages only.** The bot answers a person who messages it directly.
+  It does not read or answer messages in a server's channels. Each person's
+  direct messages are one conversation.
+- **Invites.** The participant sends the `/start CODE` command to the bot as a
+  direct message. Redemption records their numeric Discord user ID.
+- **Status.** *Running* means Discord accepted the bot token. A token Discord
+  rejects shows `Discord rejected the bot token`, and the channel stays stopped
+  until you correct the token and start the workflow again. A connection that
+  drops shows the reason while the relay retries.
+- **Messages sent while the workflow is stopped are lost.** Discord does not
+  keep them for the bot. Telegram keeps a stopped bot's messages for about a
+  day and delivers them when the workflow runs again.
+- **Replies.** Discord renders the model's Markdown itself. A reply longer than
+  2000 characters is split into several messages, and a code block that crosses
+  a split is closed and reopened. A reply cannot mention `@everyone`, a role or
+  a person, whatever the model wrote.
+- **Egress.** The relay reaches `discord.com`, `gateway.discord.gg` and
+  `*.discord.gg`. An organization's proxy must allow them.
 
 **Conversations** holds every conversation, whether it came from **Begin chat**
 or from a channel. Running ones are listed first, marked *working* while a pass

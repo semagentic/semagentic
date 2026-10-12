@@ -199,10 +199,10 @@ class GatewayProcess:
             "has_stored": bool(result.get("has_stored")),
         }
 
-    def telegram_token_present(self, rid: int) -> bool:
-        """Ask the gateway whether the bot token is stored, without reading it."""
-        resp = self._call({"rid": rid, "method": "telegram_token_status"})
-        self._raise_for_status(resp, "gateway would not report the Telegram token status")
+    def secret_present(self, rid: int, name: str) -> bool:
+        """Ask the gateway whether the secret set as ``name`` is stored, without reading it."""
+        resp = self._call({"rid": rid, "method": "secret_present", "name": name})
+        self._raise_for_status(resp, f"gateway would not report whether {name} is stored")
         return bool((resp.get("result") or {}).get("present"))
 
     def get_secrets(self, rid: int) -> dict:

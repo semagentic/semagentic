@@ -50,6 +50,19 @@ class ProviderError(EigenError):
     recoverable = True
 
 
+class ProviderStatusError(ProviderError):
+    """A provider answered a request with an HTTP error status.
+
+    Carries the status, and the seconds the provider's ``Retry-After`` header
+    asked for when it sent one, for a caller that waits out a rate limit
+    rather than treating it like any other failure."""
+
+    def __init__(self, message: str, *, status: int, retry_after: float | None = None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
+
 class ToolError(EigenError):
     """A tool failed to execute. The message is surfaced back to the model
     as an ``is_error`` tool_result so it can recover."""

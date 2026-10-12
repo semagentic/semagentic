@@ -245,6 +245,21 @@ def test_a_session_allowlist_overrides_the_install_allowlist(sessions):
     assert session_acl.answer("relay/telegram api.example.com", reader) == "ERR"
 
 
+def test_the_discord_channel_reaches_discords_hosts_and_no_others(sessions):
+    from semagentic.relay.spec import default_channel_spec
+
+    reader, write = sessions
+    write({
+        "allow": ["api.example.com"],
+        "sessions": {"relay/discord": {"token": "tok", "allow": list(default_channel_spec("discord").provider_hosts)}},
+    })
+
+    for host in ("discord.com", "gateway.discord.gg", "gateway-us-east1-b.discord.gg"):
+        assert session_acl.answer(f"relay/discord {host}", reader) == "OK"
+    for host in ("api.telegram.org", "api.example.com", "discord.gg.evil.example", "cdn.discordapp.com"):
+        assert session_acl.answer(f"relay/discord {host}", reader) == "ERR"
+
+
 def test_a_proxy_session_can_name_a_channel_and_own_allowlist(tmp_path):
     proxy = EgressProxy(url="")
 
