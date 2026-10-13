@@ -1,0 +1,234 @@
+"""The project file: what ``semagentic init --from`` reads and ``semagentic export`` writes."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
+from semagentic.graph.workflow_config import load_workflow, write_workflow  # noqa: E402
+from semagentic.home import project_root, semagentic_home  # noqa: E402
+from semagentic.relay.spec import (  # noqa: E402
+    DEFAULT_ADMISSION,
+    DEFAULT_PROVIDER_HOSTS,
+    DEFAULT_SECRET_KEYS,
+)
+from semagentic.root import project, server  # noqa: E402
+from semagentic.root.project_file import (  # noqa: E402
+    ProjectFile,
+    dump_project_file,
+    load_project_file,
+    read_project,
+)
+from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.supervisor.channel_store import (  # noqa: E402
+    add_allowed_sender,
+    create_invite,
+    set_channel_admission,
+)
+from support import declare_graph, declare_one_node  # noqa: E402
+
+
+def _graph() -> GraphSpec:
+    return GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="You help.", can_interact=True)})
+
+
+def _project_file(tmp_path: Path, **channels) -> Path:
+    path = tmp_path / "gameday.yaml"
+    path.write_text(dump_project_file(ProjectFile(graph=_graph(), channels=channels)), encoding="utf-8")
+    return path
+
+
+def _stored_channel(root: Path, channel: str) -> dict:
+    return json.loads((root / ".semagentic" / "channels" / channel / "config.json").read_text())
+
+
+# -- the document -----------------------------------------------------------
+
+def test_what_is_written_is_what_is_read_back(tmp_path):
+    loaded = load_project_file(_project_file(tmp_path, telegram="anyone", discord="invited"))
+
+    assert loaded.graph.nodes["operator"].prompt == "You help."
+    assert loaded.channels == {"telegram": "anyone", "discord": "invited"}
+
+
+def test_a_section_this_build_does_not_know_is_refused(tmp_path):
+    """Skipping it would start a project without configuration its file declares."""
+    path = _project_file(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8") + "mcp_servers: {}\n", encoding="utf-8")
+
+    with pytest.raises(EigenError, match="does not know mcp_servers"):
+        load_project_file(path)
+
+
+@pytest.mark.parametrize(
+    "channels, problem",
+    [
+        ("channels:\n  carrier-pigeon:\n    admission: invited\n", "unknown channel"),
+        ("channels:\n  telegram:\n    admission: everyone\n", "admission must be one of"),
+        ("channels:\n  telegram:\n    admission: invited\n    secret_key: ANTHROPIC_API_KEY\n", "does not know secret_key"),
+        ("channels:\n  telegram:\n    admission: invited\n    allow_from: ['7']\n", "does not know allow_from"),
+        ("channels: [telegram]\n", "must be an object"),
+    ],
+)
+def test_a_channel_holds_an_admission_and_nothing_else(tmp_path, channels, problem):
+    """A file may not name the keychain entry a channel's token is read from."""
+    path = _project_file(tmp_path)
+    text = path.read_text(encoding="utf-8").replace("channels: {}\n", channels)
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(EigenError, match=problem):
+        load_project_file(path)
+
+
+def test_a_workflow_document_is_not_a_project_file(tmp_path):
+    path = tmp_path / "workflow.yaml"
+    write_workflow(_graph(), path)
+
+    with pytest.raises(EigenError, match="'format' must be 'semagentic.project'"):
+        load_project_file(path)
+
+
+# -- init --from ------------------------------------------------------------
+
+def test_init_stores_each_channel_with_the_files_admission_and_nobody_admitted(tmp_path):
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path, telegram="anyone"))
+
+    assert _stored_channel(root, "telegram") == {
+        "channel": "telegram",
+        "admission": "anyone",
+        "allow_from": [],
+        "secret_key": DEFAULT_SECRET_KEYS["telegram"],
+        "provider_hosts": list(DEFAULT_PROVIDER_HOSTS["telegram"]),
+    }
+    assert not (root / ".semagentic" / "channels" / "discord").exists()
+
+
+def test_init_from_a_file_that_does_not_load_writes_nothing(tmp_path):
+    path = _project_file(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8") + "mcp_servers: {}\n", encoding="utf-8")
+
+    with pytest.raises(EigenError):
+        project.init_project(tmp_path / "gameday", path)
+
+    assert not (tmp_path / "gameday").exists()
+
+
+def test_the_command_line_says_who_each_channel_admits(tmp_path, capsys):
+    source = _project_file(tmp_path, telegram="anyone", discord="invited")
+
+    assert server.main(["init", str(tmp_path / "gameday"), "--from", str(source)]) == 0
+
+    said = capsys.readouterr().err
+    assert "channel telegram admits anyone who can message the bot" in said
+    assert "channel discord admits invited senders only" in said
+
+
+# -- export -----------------------------------------------------------------
+
+def _declare_workflow_fed_by(channel: str) -> str:
+    """One interactive node, in a workflow whose input is ``channel``. Returns its name."""
+    declare_graph({"operator": {"can_interact": True}}, input=channel)
+    return "operator"
+
+
+def _export(target: Path) -> str:
+    """Run ``semagentic export`` on this test's project and return what it wrote."""
+    assert server.main(["export", str(project_root()), "--to", str(target)]) == 0
+    return target.read_text(encoding="utf-8")
+
+
+def test_the_command_line_says_where_it_wrote_the_file(tmp_path, capsys):
+    _export(tmp_path / "out.yaml")
+
+    assert f"to {tmp_path / 'out.yaml'}" in capsys.readouterr().err
+
+
+def test_an_export_replaces_the_file_that_is_there(tmp_path):
+    target = tmp_path / "out.yaml"
+    target.write_text("an older export\n", encoding="utf-8")
+
+    assert "an older export" not in _export(target)
+    assert load_project_file(target).channels == {}
+
+
+def test_an_export_of_a_folder_that_is_not_a_project_writes_nothing(tmp_path, capsys):
+    (tmp_path / "plain").mkdir()
+
+    assert server.main(["export", str(tmp_path / "plain"), "--to", str(tmp_path / "out.yaml")]) == 1
+
+    assert "is not a semagentic project" in capsys.readouterr().err
+    assert not (tmp_path / "out.yaml").exists()
+
+
+def test_an_export_to_a_path_that_cannot_be_written_says_so(tmp_path, capsys):
+    assert server.main(["export", str(project_root()), "--to", str(tmp_path / "missing" / "out.yaml")]) == 1
+
+    assert "could not write the project file" in capsys.readouterr().err
+
+
+def test_an_export_holds_the_workflow_and_its_input_channels_admission():
+    name = _declare_workflow_fed_by("telegram")
+    set_channel_admission("telegram", "anyone")
+
+    exported = read_project()
+
+    assert set(exported.graph.nodes) == {name}
+    assert exported.channels == {"telegram": "anyone"}
+
+
+def test_an_export_leaves_out_a_channel_the_workflow_no_longer_takes_input_from():
+    """Its settings are still in the store, and are not part of the project as it is now."""
+    set_channel_admission("telegram", "anyone")
+    _declare_workflow_fed_by("discord")
+    set_channel_admission("discord", "invited")
+
+    assert read_project().channels == {"discord": "invited"}
+
+
+def test_an_export_of_a_channel_nobody_has_configured_holds_its_default():
+    _declare_workflow_fed_by("discord")
+
+    assert read_project().channels == {"discord": DEFAULT_ADMISSION["discord"]}
+
+
+def test_an_export_of_a_workflow_fed_by_the_prompt_holds_no_channel():
+    declare_one_node()
+    set_channel_admission("telegram", "anyone")
+
+    assert read_project().channels == {}
+
+
+def test_an_export_names_nobody_the_install_admitted(tmp_path):
+    """Who was admitted, and who was invited, belong to the install they were admitted on."""
+    _declare_workflow_fed_by("telegram")
+    set_channel_admission("telegram", "invited")
+    add_allowed_sender("telegram", "8675309")
+    code, _ = create_invite("telegram", label="for a friend")
+
+    text = _export(tmp_path / "out.yaml")
+
+    assert "8675309" not in text
+    assert code not in text
+    assert "allow_from" not in text
+    assert "secret_key" not in text
+
+
+def test_an_export_makes_a_project_like_the_one_it_came_from(tmp_path):
+    name = _declare_workflow_fed_by("discord")
+    set_channel_admission("discord", "invited")
+    add_allowed_sender("discord", "8675309")
+    exported = tmp_path / "exported.yaml"
+    _export(exported)
+
+    root = project.init_project(tmp_path / "copy", exported)
+
+    assert set(load_workflow(root / "workflow.yaml").nodes) == {name}
+    assert _stored_channel(root, "discord")["admission"] == "invited"
+    assert _stored_channel(root, "discord")["allow_from"] == []
+    assert not (semagentic_home() / "channels" / "telegram").exists()

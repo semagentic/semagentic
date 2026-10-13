@@ -58,7 +58,7 @@ for source keychain setup and platform details.
 A workflow lives in a project folder. Make one, then serve it:
 
 ```bash
-semagentic init ~/bots/gameday       # or: --from some-workflow.yaml
+semagentic init ~/bots/gameday       # or add: --from some-project-file.yaml
 semagentic serve ~/bots/gameday
 ```
 

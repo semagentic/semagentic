@@ -1,7 +1,8 @@
 """The process boundaries this stage exists to create.
 
 The architecture puts each piece on one side of a line: *anything the model can
-influence goes inside the sandbox; anything that decides goes outside* (§1).
+influence goes inside the sandbox; anything that holds a secret or enforces
+policy goes outside* (§1).
 Right now every process still runs on one machine and the runtime still shares
 an address space with the supervisor — but the boundaries themselves are drawn,
 and these tests are what stop them being redrawn by accident before the

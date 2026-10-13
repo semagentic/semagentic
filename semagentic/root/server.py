@@ -82,10 +82,11 @@ from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # 
 from ..supervisor.workspace import read_graph, reset_project as clear_project
 from ..home import semagentic_home
 from .conversations import ConversationSupervisors
+from .project_file import load_project_file, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from ..relay.message import InboundMessage
-from ..relay.spec import DEFAULT_SECRET_KEYS, default_channel_spec
+from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -1172,7 +1173,8 @@ def main(argv=None) -> int:
             "folder for what each node runs, and a .semagentic/ folder for what "
             "running it produces. A DIR that is already a project is cleared "
             "first: its workflow, sources, settings and state are deleted, and "
-            "its stored secrets are kept."
+            "its stored secrets are kept. A project file is what semagentic "
+            "export writes: the workflow and each channel's settings."
         ),
     )
     init.add_argument("directory", metavar="DIR", help="the project folder; created if it does not exist")
@@ -1181,7 +1183,32 @@ def main(argv=None) -> int:
         dest="source",
         metavar="FILE",
         default=None,
-        help="start from the workflow document in FILE instead of an empty one",
+        help="start from the project file in FILE instead of an empty workflow",
+    )
+
+    export = commands.add_parser(
+        "export",
+        help="write a project's configuration to a project file",
+        description=(
+            "Write the project file of the project in DIR (default: the current "
+            "folder) to FILE: its workflow and each channel's settings, as "
+            "semagentic init --from reads them. FILE is replaced if it exists. "
+            "No secret is written, and nobody a channel has admitted."
+        ),
+    )
+    export.add_argument(
+        "directory",
+        metavar="DIR",
+        nargs="?",
+        default=".",
+        help="the project folder (default: the current folder)",
+    )
+    export.add_argument(
+        "--to",
+        dest="target",
+        metavar="FILE",
+        required=True,
+        help="where to write the project file",
     )
 
     serve = commands.add_parser(
@@ -1215,7 +1242,21 @@ def main(argv=None) -> int:
             root = init_project(args.directory, args.source)
             made = "cleared and re-created the" if existing else "created a"
             print(f"{made} semagentic project in {root}", file=sys.stderr)
+            # Said for every channel the file configured: admission decides who
+            # may drive the workflow, and it came from a file, not from a
+            # choice made on this install.
+            channels = load_project_file(os.path.expanduser(args.source)).channels if args.source else {}
+            for channel in sorted(channels):
+                anyone = channels[channel] == ADMIT_ANYONE
+                who = "anyone who can message the bot" if anyone else "invited senders only"
+                print(f"  channel {channel} admits {who}", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
+            return EXIT_OK
+
+        if args.command == "export":
+            root = open_project(args.directory)
+            target = write_project_file(read_project(), args.target)
+            print(f"exported the project in {root} to {target}", file=sys.stderr)
             return EXIT_OK
 
         # In this order, and before anything resolves a path or an interval.

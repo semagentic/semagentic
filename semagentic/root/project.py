@@ -33,16 +33,19 @@ import re
 import secrets
 import socket
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
 from ..constants import HOME_DIR_NAME
-from ..graph.spec import GraphSpec
-from ..graph.workflow_config import load_workflow, write_workflow
+from ..graph.workflow_config import write_workflow
 from ..home import INSTANCE_FILE, project_root, semagentic_home, set_project
+from ..relay.spec import default_channel_spec
 from ..runtime.errors import EigenError
+from ..supervisor.channel_store import write_channel_config
 from ..supervisor.transport import DEFAULT_SUPERVISOR_PORT
 from ..supervisor.workspace import LOCK_FILE, SOURCES_DIR, WORKFLOW_FILE, delete_project_files
+from .project_file import ProjectFile, load_project_file
 
 
 # Written into ``.semagentic/`` rather than the project's own ``.gitignore``:
@@ -68,15 +71,16 @@ def is_project(directory: Path) -> bool:
 
 
 def init_project(directory, source=None) -> Path:
-    """Make ``directory`` a project, from the workflow at ``source`` if given.
+    """Make ``directory`` a project, from the project file at ``source`` if given.
 
     The folder may already exist and hold other files — a git repository, say.
     Those are left as they are.
 
     A folder that is already a project is cleared and made again: its workflow,
-    sources, settings and state go, as in a reset, and the new workflow is
-    written in their place. Its instance id is kept, because the keychain store
-    is named by it and a new id would orphan every key stored for the project.
+    sources, settings and state go, as in a reset, and what the project file
+    holds is written in their place. Its instance id is kept, because the
+    keychain store is named by it and a new id would orphan every key stored
+    for the project.
     A project a server is running is refused instead, since that server is
     reading and writing the files this would delete.
 
@@ -86,6 +90,9 @@ def init_project(directory, source=None) -> Path:
 
     ``source`` is read before anything is deleted, so a file that is missing or
     does not load leaves the folder as it was.
+
+    Each channel the file configures is stored with this build's own keychain
+    entry and provider hosts, the file's admission, and nobody admitted.
     """
     root = Path(directory).expanduser().resolve()
     target = root / WORKFLOW_FILE
@@ -93,12 +100,13 @@ def init_project(directory, source=None) -> Path:
     if not existing and target.exists():
         raise EigenError(f"{target} already exists. Move it aside, or choose another folder")
 
-    graph = GraphSpec()
+    project_file = ProjectFile()
     if source is not None:
         source_path = Path(source).expanduser()
         if not source_path.is_file():
-            raise EigenError(f"there is no workflow at {source_path}")
-        graph = load_workflow(source_path)
+            raise EigenError(f"there is no project file at {source_path}")
+        project_file = load_project_file(source_path)
+    graph = project_file.graph
 
     if existing:
         if _being_served(root):
@@ -115,6 +123,9 @@ def init_project(directory, source=None) -> Path:
     except OSError as e:
         raise EigenError(f"could not create the project at {root}: {e}")
     write_workflow(graph, target)
+    for channel in sorted(project_file.channels):
+        spec = replace(default_channel_spec(channel), admission=project_file.channels[channel])
+        write_channel_config(spec, home=state)
     if not existing:
         _write_instance(state, {"id": new_instance_id(root), "port": None})
     return root

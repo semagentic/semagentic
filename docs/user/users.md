@@ -224,8 +224,9 @@ a project once, then serve it:
 
 ```bash
 semagentic init ~/bots/gameday                       # an empty workflow
-semagentic init ~/bots/gameday --from gameday.yaml   # or start from a workflow file
+semagentic init ~/bots/gameday --from gameday.yaml   # or start from a project file
 semagentic serve ~/bots/gameday                      # or: cd ~/bots/gameday && semagentic serve
+semagentic export ~/bots/gameday --to gameday.yaml   # write the project back out as a project file
 ```
 
 `python -m semagentic` is the same command. `serve` prints a tokenized URL —
@@ -235,7 +236,8 @@ open that, and the page is the client; see
 | Command | Meaning |
 | --- | --- |
 | `semagentic init DIR` | Make `DIR` a project, creating it if needed. It may already hold other files, such as a git repository, and they are left alone. A `DIR` that is already a project is cleared and made again; see below. A `DIR` that is not a project may not hold a `workflow.yaml`. |
-| `semagentic init DIR --from FILE` | The same, starting from the workflow document in `FILE`, which is checked first. A `sources/<name>/` folder is made for each of its nodes; copy any files the nodes need into them. |
+| `semagentic init DIR --from FILE` | The same, starting from the [project file](#the-project-file) `FILE`, which is checked first. A `sources/<name>/` folder is made for each of its nodes; copy any files the nodes need into them. |
+| `semagentic export [DIR] --to FILE` | Write the [project file](#the-project-file) of the project in `DIR`, or in the current folder, to `FILE`. `FILE` is replaced if it exists. |
 | `semagentic serve [DIR]` | Serve the project in `DIR`, or in the current folder. |
 | `semagentic serve [DIR] --listen ADDRESS` | Serve on `ADDRESS` instead of the project's remembered port. Loopback only: a client elsewhere reaches it through an SSH tunnel. |
 
@@ -253,6 +255,56 @@ project as it was. What stays:
 `init` prints `cleared and re-created the semagentic project in DIR` when it
 did this. A project that is being served is refused, with `DIR is being
 served. Stop its server before running init on it`: stop the server first.
+
+### The project file
+
+A project file is one YAML document that holds a project's configuration: the
+workflow, and the settings of each chat channel. `init --from` reads one to
+make a project, and `semagentic export` writes one from a project. The file can
+have any name.
+
+```yaml
+format: semagentic.project
+version: 0.1
+workflow:                 # the workflow document, as in the project's workflow.yaml
+  format: semagentic.workflow
+  version: 0.1
+  ...
+channels:
+  telegram:
+    admission: invited    # or: anyone
+```
+
+`channels` has an entry for the channel the workflow takes its input from,
+`telegram` or `discord`, and is empty when the input is **Prompt**. An export
+leaves out a channel the workflow used earlier and no longer does.
+`admission` is the only setting an entry holds: `invited` admits
+only senders on the channel's allowed list, and `anyone` admits whoever can
+message the bot. `init` prints who each channel admits, so check that line
+when the file came from someone else.
+
+A project file never holds:
+
+- **Secrets.** It names no API key or bot token. Store those with **Manage
+  secrets** after `init`.
+- **Who a channel has admitted.** The allowed senders and pending invites stay
+  with the project they were admitted on. A project made from the file admits
+  nobody until you invite them.
+- **System settings.** `system/settings.yaml` describes one machine.
+- **Files in `sources/`.** Copy any files the nodes need into the new project.
+
+A project's own `workflow.yaml` is not a project file, and `init --from`
+refuses it with `FILE: 'format' must be 'semagentic.project'`. Export the
+project instead.
+
+`export` runs on the machine that holds the project and writes `FILE` there. It
+works whether or not the project is being served. It writes what is saved on
+disk, so if an editor is open, wait for its `saved` line before you export: a
+change the editor has not saved yet is not in the file.
+
+`init` refuses a file with a top-level key it does not know, with `FILE: this
+version does not know KEY`. The file was written by a newer version, and
+running it without that section would leave out configuration it declares.
 
 **The port is remembered.** The first `serve` uses `127.0.0.1:8080` if it is
 free, otherwise a free port, and the project keeps using that port while it

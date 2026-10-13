@@ -2307,6 +2307,49 @@ the folder as an argument, because the `init` process is never pointed at a
 project the way `serve` is. A folder that is not a project and holds a
 `workflow.yaml` is still refused: nothing says semagentic wrote that file.
 
+**The project file is a format, not a file the project keeps.**
+`root/project_file.py` reads and writes it. It has one section for each kind of
+authored configuration: `workflow`, which is the workflow document unchanged,
+and `channels`. `init --from` stores each section where the project already
+keeps it, `workflow.yaml` and `.semagentic/channels/<channel>/config.json`, and
+`semagentic export` builds the file back from those. The layout of the project
+folder does not change. Five constraints hold:
+
+- **A channel section carries only `admission`**, the one setting an operator
+  makes in the editor. `init` builds the stored spec from
+  `default_channel_spec` and replaces the admission. The keychain entry name
+  and the provider hosts are never read from the file. A file that could set
+  `secret_key` could have the relay send another keychain entry to the chat
+  service as its bot token, and one that could set `provider_hosts` could widen
+  where the process holding that token connects.
+- **`allow_from`, invites and the cursor are never written.** They record who
+  was admitted on the exporting install. The exported text is built from named
+  fields, so a field added to `ChannelSpec` later is not exported until someone
+  adds it here.
+- **An export holds only the workflow's input channel**, the `input` in the
+  workflow's settings. The channel store keeps the settings of a channel the
+  workflow used earlier, and exporting those would describe a project other
+  than the one that runs. A channel with no stored settings yet is exported
+  with its defaults, which is what `ensure_channel` would store on the first
+  run.
+- **An unknown top-level key is refused, and so is an unknown key in a
+  channel.** A section added later, such as one for MCP servers, makes an older
+  build refuse the file instead of starting the project without it.
+- **`write_channel_config` takes the state folder as an argument for `init`**,
+  for the same reason `delete_project_files` takes the project folder.
+
+The admission in a file was chosen on another install, and `anyone` opens the
+workflow to every sender who finds the bot. `init` prints each imported
+channel's admission for that reason.
+
+**Export is a command, not a client request.** The file is written on the
+machine that holds the project, at a path given on that machine's command line.
+No client request names a path on the server, so there is none for writing this
+file either. The command only reads `workflow.yaml` and the channel files, so it
+takes no lock and runs whether or not the project is being served. It reads
+what is on disk: an edit an open editor has not yet autosaved is not in the
+file.
+
 **The listening port is remembered.** `instance.json` also records the port the
 project last served on, and `serve` uses it again while it is free, choosing and
 recording a free one otherwise. A stable port matters because the browser keeps
@@ -2547,6 +2590,7 @@ semagentic/
   root/             the server a user runs: the project, its clients and conversations
     project.py      semagentic init and serve: the project folder, its instance id,
                     the one-server lock, and the remembered port
+    project_file.py the project file: what init --from reads and export writes
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
