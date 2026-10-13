@@ -19,7 +19,7 @@ from ..secrets import (
 from .channel_http import ChannelHttp, HttpResponse
 from .channel_ws import ChannelSocket, ChannelWebSocket
 from .message import InboundMessage, OutboundMessage
-from .spec import ChannelSpec, channel_key
+from .spec import DEFAULT_SECRET_KEYS, ChannelSpec, channel_key
 
 
 @dataclass(frozen=True)
@@ -185,8 +185,9 @@ class Relay:
 def _channel_secret(credential: str) -> str:
     if secret_store_needs_passphrase():
         raise ReportedError("channel keychain is locked; unlock it in the browser before starting the workflow")
-    try:
-        secret_name = secret_name_from_env(credential)
-    except KeyError:
-        secret_name = credential
+    # Only a channel's own token. The store also holds the model keys and the
+    # user's custom secrets, and what this returns is sent to a chat service.
+    if credential not in DEFAULT_SECRET_KEYS.values():
+        raise ReportedError(f"{credential} is not a channel token")
+    secret_name = secret_name_from_env(credential)
     return get_secret(secret_name) or ""

@@ -100,12 +100,29 @@ place a key can come from.
 
 The practical way to put them there, or change them later, is the workflow
 editor's **Manage secrets** dialog, under System → Danger Zone. It has a field
-for each of the names below, and opening it may ask for the keychain passphrase
+for each of the names below, grouped under **Models**, **Tools** and
+**Channels**, with the secrets you add yourself under **Custom**. Opening it
+may ask for the keychain passphrase
 first — see [below](#the-keychain-passphrase-linux) — before showing you what is
 actually stored, one field per key. **Clear** blanks every field on screen
-without writing anything; **OK** writes the whole set, and a field left blank is
-removed rather than left alone, so blanking every field and pressing OK is how
-all of them are removed from the keychain.
+and removes every custom secret, without writing anything; **OK** writes the
+whole set, and a field left blank is removed rather than left alone, so
+blanking every field and pressing OK is how all of them are removed from the
+keychain.
+
+**Add secret** stores a secret under a name you choose, for a service that has
+no field of its own, such as a third-party tool server's API key. Each custom
+secret is a row with a name, a value and a remove button.
+
+- A name uses capital letters, digits and `_`, starts with a letter, and is at
+  most 48 characters. `ACME_API_KEY` is a name.
+- A name may not be one of the built-in names in the table below. Enter those
+  in their own fields.
+- A project stores at most 24 custom secrets.
+- A row needs a value. To delete a custom secret, remove its row and press OK.
+
+Nothing uses a custom secret yet. They are stored so that a tool server
+configured later can be given one.
 
 **A new project opens the dialog for you.** Each project has a keychain store of
 its own, and a new one is empty. The first time a browser attaches to a project
@@ -138,7 +155,7 @@ Copy `.secrets.local.example` to `.secrets.local` and fill in the keys you have
 first. Delete the values from `.secrets.local` afterwards; nothing reads that
 file again. It is in `.gitignore`, but the keychain is the store, not the file.
 
-The recognized names, and the keychain entry each becomes in the project's
+The built-in names, and the keychain entry each becomes in the project's
 store:
 
 | Field name | Keychain entry | Used for |
@@ -151,6 +168,13 @@ store:
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 | `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord channel relay |
+
+A custom secret named `ACME_API_KEY` becomes the keychain entry
+`custom_acme_api_key`. The store also keeps one entry of its own,
+`secret_index`, which lists the custom names.
+
+The import script writes the built-in names only. A custom secret is added in
+the dialog.
 
 WebSearch needs at least one of the four search keys. With none stored, every
 search fails with:

@@ -245,6 +245,19 @@ def test_relay_configure_reads_channel_secret_and_proxy(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("credential", ["ANTHROPIC_API_KEY", "anthropic_api_key", "custom_acme_api_key", "secret_index"])
+def test_the_relay_reads_a_channel_token_and_no_other_secret(monkeypatch, credential):
+    """What it reads is sent to a chat service, so a model key or a custom secret is refused."""
+    read = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
+    monkeypatch.setattr(relay_mod, "get_secret", lambda name: read.append(name) or "value")
+
+    with pytest.raises(relay_mod.ReportedError, match="is not a channel token"):
+        relay_mod._channel_secret(credential)
+
+    assert read == []
+
+
 def test_locked_relay_never_prompts_for_a_keychain_password(monkeypatch):
     emitted = []
     monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: True)

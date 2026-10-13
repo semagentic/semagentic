@@ -1824,20 +1824,40 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* -- the "Manage secrets" dialog ------------------------------------------ */
 
 /* Wider than an ordinary confirmation: this one holds a field per secret
-   rather than a single line to type. */
-.secrets-card { max-width: 480px; }
+   rather than a single line to type. It scrolls, because the custom secrets
+   make it as long as the user wants. */
+.secrets-card { max-width: 520px; max-height: 100%; overflow-y: auto; }
 
-.secrets-row { margin-bottom: 10px; }
+/* Smaller than the page's own text and one line per secret, so the dialog
+   stays short with a dozen secrets in it. */
+.secrets-card .confirm-body { font-size: 13px; margin-bottom: 4px; }
+.secrets-card .confirm-input { font-size: 13px; padding: 4px 8px; }
+.secrets-card .link-btn { font-size: 13px; }
 
-.secrets-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  color: var(--text-primary);
-  margin-bottom: 4px;
+.secrets-group {
+  margin: 12px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
 }
+
+.secrets-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.secrets-row .secrets-field { flex: 1; min-width: 0; }
+
+/* One width for a built-in secret's label and a custom secret's name, so the
+   value fields of every row line up. */
+.secrets-label,
+.secrets-row .secrets-name {
+  flex: none;
+  width: 172px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.secrets-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .secrets-error {
   font-size: 13px;

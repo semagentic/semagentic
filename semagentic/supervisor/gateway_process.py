@@ -194,7 +194,7 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway would not report the keychain status")
         result = resp.get("result") or {}
         return {
-            "fields": list(result.get("fields") or []),
+            "groups": list(result.get("groups") or []),
             "takes_passphrase": bool(result.get("takes_passphrase")),
             "has_stored": bool(result.get("has_stored")),
         }
@@ -206,7 +206,7 @@ class GatewayProcess:
         return bool((resp.get("result") or {}).get("present"))
 
     def get_secrets(self, rid: int) -> dict:
-        """Every known secret's current value, by env var name.
+        """Every secret's current value: built-in ones by env var name, custom ones by their own.
 
         Called only once the store is unlocked (or takes no passphrase at
         all): this process holds no secret itself, only the gateway that

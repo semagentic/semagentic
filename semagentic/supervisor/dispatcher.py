@@ -803,7 +803,7 @@ class Dispatcher:
                     "result": self.gateway.secrets_status(rid),
                 })
             elif method == "get_secrets":
-                # Every known secret's current value, so the dialog can show
+                # Every stored secret's current value, so the dialog can show
                 # what is actually stored rather than asking blind. Forwarded
                 # the same way: this process never holds one either.
                 self._send({

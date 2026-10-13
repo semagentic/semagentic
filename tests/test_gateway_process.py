@@ -418,7 +418,8 @@ def test_a_rejected_passphrase_is_answered_not_fatal(monkeypatch):
 @pytest.mark.parametrize("locked, present", [(False, True), (True, False)])
 def test_the_gateway_reports_secret_presence_without_reading_a_locked_store(monkeypatch, locked, present):
     """The "Manage secrets" dialog asks this before it draws anything."""
-    monkeypatch.setattr(worker_mod, "known_secret_env_names", lambda: ["ANTHROPIC_API_KEY"])
+    groups = [{"label": "Models", "fields": ["ANTHROPIC_API_KEY"]}]
+    monkeypatch.setattr(worker_mod, "known_secret_groups", lambda: groups)
     monkeypatch.setattr(worker_mod, "secret_store_takes_passphrase", lambda: True)
     monkeypatch.setattr(worker_mod, "secret_store_needs_passphrase", lambda: locked)
 
@@ -439,7 +440,7 @@ def test_the_gateway_reports_secret_presence_without_reading_a_locked_store(monk
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["ok"] is True
     assert reply["result"] == {
-        "fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True, "has_stored": present,
+        "groups": groups, "takes_passphrase": True, "has_stored": present,
     }
 
 

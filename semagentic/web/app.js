@@ -1869,7 +1869,7 @@ async function manageSecrets() {
     saveState("bad", "could not read the keychain status: " + (e.message || e));
     return;
   }
-  const names = status.fields || [];
+  const groups = status.groups || [];
   const takesPassphrase = !!status.takes_passphrase;
   let needsUnlock;
   try {
@@ -1889,7 +1889,7 @@ async function manageSecrets() {
     saveState("bad", "could not read the stored secrets: " + (e.message || e));
     return;
   }
-  await openSecretsDialog(names, values, takesPassphrase);
+  await openSecretsDialog(groups, values, takesPassphrase);
 }
 
 /** Ask for the keychain passphrase and unlock the store with it, retrying a
@@ -2032,36 +2032,55 @@ function askSecretsPassphrase({ title, body, action, error, confirm }) {
   });
 }
 
-/** The "Manage secrets" dialog itself: one field per known secret, already
- * unlocked and filled with what is actually stored. No passphrase field here
- * — reading them used whatever unlocked the store on the way in, and OK asks
- * for its own passphrase to commit with, which is the one this write leaves
- * the store keyed by. Typing the same one back is fine; typing a different
- * one rotates it — either way `set_secrets` starts the file fresh, so what it
- * was keyed with before this write does not have to be given again.
+/** What a custom secret may be called. The gateway is what decides; the same
+ * rule is applied here so a mistyped name is reported while the dialog is
+ * still open on it. */
+const CUSTOM_SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
+const CUSTOM_SECRET_NAME_MAX = 48;
+const CUSTOM_SECRETS_MAX = 24;
+
+/** The "Manage secrets" dialog itself: one field per built-in secret, under
+ * the heading of its group, then a row per custom one, already unlocked and
+ * filled with what is actually stored. A custom secret is one the user names,
+ * for a service this build does not know, such as a third-party tool server's
+ * API key. `groups` holds the built-in secrets, each group a `label` and its
+ * `fields`, and every other key of `values` is a custom secret.
+ *
+ * No passphrase field here — reading them used whatever unlocked the store on
+ * the way in, and OK asks for its own passphrase to commit with, which is the
+ * one this write leaves the store keyed by. Typing the same one back is fine;
+ * typing a different one rotates it — either way `set_secrets` starts the file
+ * fresh, so what it was keyed with before this write does not have to be given
+ * again.
  *
  * OK asks for that passphrase only when something on screen actually differs
  * from what the dialog opened with — an OK pressed on an unedited form has
  * nothing to commit, and asking to unlock the store for a write that changes
  * nothing would be asking for nothing.
  */
-function openSecretsDialog(names, values, takesPassphrase) {
+function openSecretsDialog(groups, values, takesPassphrase) {
   return new Promise((resolve) => {
     const scrim = document.createElement("div");
     scrim.className = "confirm";
-    const rows = names.map((name) =>
-      '<div class="secrets-row">' +
-      '<label class="secrets-label" for="secret_' + esc(name) + '">' + esc(name) + "</label>" +
-      secretField("secret_" + name, "", values[name] || "") +
-      "</div>"
+    const names = groups.flatMap((group) => group.fields);
+    const rows = groups.map((group) =>
+      '<div class="secrets-group">' + esc(group.label) + "</div>" +
+      group.fields.map((name) =>
+        '<div class="secrets-row">' +
+        '<label class="secrets-label" for="secret_' + esc(name) + '">' + esc(name) + "</label>" +
+        secretField("secret_" + name, "", values[name] || "") +
+        "</div>"
+      ).join("")
     ).join("");
     scrim.innerHTML =
       '<div class="confirm-card secrets-card" role="dialog" aria-modal="true">' +
       '<div class="confirm-title">Manage secrets</div>' +
-      '<p class="confirm-body">Secrets are stored in the OS keychain not in the workspace. ' +
-      "Clearing all fields requires a confirmation as it may result in loss of credentials " +
-      "needed for future service authentication.</p>" +
+      '<p class="confirm-body">Secrets are stored only in the OS keychain. ' +
+      "Clearing all fields still requires a confirmation as it may result in loss of credentials.</p>" +
       rows +
+      '<div class="secrets-group">Custom</div>' +
+      '<div id="secretsCustom"></div>' +
+      '<button class="link-btn" data-answer="add" type="button">' + icon("plus") + " Add secret</button>" +
       '<p class="secrets-error" id="secretsError" hidden></p>' +
       '<div class="confirm-actions">' +
       '<button class="btn" data-answer="clear" type="button">Clear</button>' +
@@ -2072,16 +2091,90 @@ function openSecretsDialog(names, values, takesPassphrase) {
 
     const errEl = () => scrim.querySelector("#secretsError");
     const okButton = scrim.querySelector('[data-answer="ok"]');
-    // Disabled until a field differs from what the dialog opened with, so
-    // there is nothing to press OK on until there is something to commit.
+    const customBox = scrim.querySelector("#secretsCustom");
+
+    /** What is on screen: each built-in field, then each custom row as a name
+     * and a value. A custom row with neither is an unused row and is left out. */
+    const readFields = () => {
+      const builtin = {};
+      names.forEach((name) => {
+        builtin[name] = scrim.querySelector("#secret_" + name).value;
+      });
+      const custom = [];
+      customBox.querySelectorAll("[data-custom]").forEach((row) => {
+        const name = row.querySelector("[data-name]").value.trim();
+        const value = row.querySelector(".secrets-field input").value;
+        if (name || value.trim()) custom.push([name, value]);
+      });
+      return { builtin, custom };
+    };
+
+    // Set once the stored secrets are drawn, and compared against from then on.
+    let opened = null;
+    // Disabled until what is on screen differs from what the dialog opened
+    // with, so there is nothing to press OK on until there is something to
+    // commit.
     const refreshOkState = () => {
-      okButton.disabled = names.every(
-        (name) => scrim.querySelector("#secret_" + name).value === (values[name] || "")
-      );
+      okButton.disabled = opened === null || JSON.stringify(readFields()) === opened;
     };
     names.forEach((name) => {
       scrim.querySelector("#secret_" + name).oninput = refreshOkState;
     });
+
+    let customRows = 0;
+    const addCustomRow = (name, value) => {
+      const id = "secret_custom_" + customRows++;
+      const row = document.createElement("div");
+      row.className = "secrets-row";
+      row.dataset.custom = "";
+      row.innerHTML =
+        '<input class="confirm-input secrets-name" data-name type="text" autocomplete="off" ' +
+        'spellcheck="false" maxlength="' + CUSTOM_SECRET_NAME_MAX + '" ' +
+        'placeholder="NAME_OF_SECRET" value="' + esc(name) + '">' +
+        secretField(id, "value", value) +
+        '<button class="icon-btn" data-remove type="button" title="Remove this secret">' +
+        icon("trash") + "</button>";
+      wireSecretToggles(row);
+      const nameField = row.querySelector("[data-name]");
+      nameField.oninput = () => {
+        // A name is stored in capitals, so it is shown that way as it is typed.
+        const caret = nameField.selectionStart;
+        nameField.value = nameField.value.toUpperCase();
+        nameField.setSelectionRange(caret, caret);
+        refreshOkState();
+      };
+      row.querySelector("#" + id).oninput = refreshOkState;
+      row.querySelector("[data-remove]").onclick = () => {
+        row.remove();
+        refreshOkState();
+      };
+      customBox.append(row);
+      return nameField;
+    };
+    Object.keys(values).filter((name) => !names.includes(name)).forEach((name) => {
+      addCustomRow(name, values[name]);
+    });
+    opened = JSON.stringify(readFields());
+
+    /** Why the custom rows cannot be saved as they stand, or "" when they can. */
+    const customProblem = (custom) => {
+      const seen = new Set();
+      for (const [name, value] of custom) {
+        if (!name) return "A custom secret needs a name.";
+        if (!CUSTOM_SECRET_NAME.test(name) || name.length > CUSTOM_SECRET_NAME_MAX) {
+          return name + " is not a secret name. Use capital letters, digits and _, starting with a letter.";
+        }
+        if (names.includes(name)) return name + " is a built-in secret. Enter it in its own field.";
+        if (seen.has(name)) return name + " is listed twice.";
+        if (!value.trim()) return name + " has no value. Enter one, or remove the row.";
+        seen.add(name);
+      }
+      if (custom.length > CUSTOM_SECRETS_MAX) {
+        return "At most " + CUSTOM_SECRETS_MAX + " custom secrets can be stored.";
+      }
+      return "";
+    };
+
     const close = () => {
       document.removeEventListener("keydown", onKey, true);
       scrim.remove();
@@ -2105,10 +2198,15 @@ function openSecretsDialog(names, values, takesPassphrase) {
         close();
         return;
       }
+      if (button.dataset.answer === "add") {
+        addCustomRow("", "").focus();
+        return;
+      }
       if (button.dataset.answer === "clear") {
         names.forEach((name) => {
           scrim.querySelector("#secret_" + name).value = "";
         });
+        customBox.replaceChildren();
         refreshOkState();
         return;
       }
@@ -2118,14 +2216,21 @@ function openSecretsDialog(names, values, takesPassphrase) {
       // and asking for a passphrase to write it would be asking for nothing.
       // The button is disabled in that case, but the check stays as the one
       // that actually decides — the button only reflects it.
-      const newValues = {};
-      names.forEach((name) => {
-        newValues[name] = scrim.querySelector("#secret_" + name).value;
-      });
-      if (names.every((name) => newValues[name] === (values[name] || ""))) {
+      const fields = readFields();
+      if (JSON.stringify(fields) === opened) {
         close();
         return;
       }
+      const problem = customProblem(fields.custom);
+      if (problem) {
+        errEl().textContent = problem;
+        errEl().hidden = false;
+        return;
+      }
+      const newValues = { ...fields.builtin };
+      fields.custom.forEach(([name, value]) => {
+        newValues[name] = value;
+      });
 
       let writePassphrase = "";
       if (takesPassphrase) {

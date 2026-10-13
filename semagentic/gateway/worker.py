@@ -43,7 +43,7 @@ from ..secrets import (
     get_secrets,
     has_secret,
     instance_secret_backend,
-    known_secret_env_names,
+    known_secret_groups,
     secret_name_from_env,
     secret_store_needs_passphrase,
     secret_store_takes_passphrase,
@@ -630,7 +630,7 @@ def main() -> int:
                     "rid": rid,
                     "ok": True,
                     "result": {
-                        "fields": known_secret_env_names(),
+                        "groups": known_secret_groups(),
                         "takes_passphrase": secret_store_takes_passphrase(),
                         "has_stored": not secret_store_needs_passphrase() and any(get_secrets().values()),
                     },

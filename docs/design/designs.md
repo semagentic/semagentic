@@ -1429,16 +1429,16 @@ already was, the one process that reads the store they land in or come from.
 **Opening the dialog is itself a sequence, not one request**, because what it
 has to do first depends on what is already true of the install:
 
-1. `secrets_status` answers the known env names, whether the backend takes a
-  passphrase, and whether any secret is present. The gateway does not read a
-  locked store to determine presence.
+1. `secrets_status` answers the built-in env names by group, whether the
+  backend takes a passphrase, and whether any secret is present. The gateway
+  does not read a locked store to determine presence.
 2. `needs_unlock` asks the gateway whether the store is locked. When it is, or
   when an already-unlocked passphrase store holds secrets, the client prompts
   and sends `unlock` before requesting any values. A rejected passphrase
   leaves the dialog unopened.
-3. `get_secrets` reads every known secret's actual value after that check,
-  including for an empty store. The dialog opens with those values rather
-  than asking the user to retype them.
+3. `get_secrets` reads every built-in secret's actual value after that check,
+  including for an empty store, and every custom secret the store holds. The
+  dialog opens with those values rather than asking the user to retype them.
 
 The passphrase collected in step 2 is spent there and nowhere else — it proves
 the user may see and change what is already stored, and the dialog that opens
@@ -1462,6 +1462,42 @@ project. A reset keeps `instance.json`, so it does not offer again.
 by env name, in one call. A blank value clears that secret rather than leaving
 it alone, which is what makes **Clear** (blanks every field on screen, a purely
 local edit) followed by **OK** the way to empty the keychain.
+
+**A custom secret is one the user names**, for a service this build does not
+know, such as a third-party tool server's API key. `set_secrets` treats every
+key of `values` that is not in `SECRET_NAMES` as one. Six constraints hold:
+
+- **A custom name may not be a built-in name.** Each name in `SECRET_NAMES` has
+  one reader in the code and one destination: the Anthropic key goes to
+  Anthropic's host, a channel token to its chat service. A custom secret is
+  stored under `custom_<name>`, so no built-in reader can be handed one, and
+  `check_custom_secret_name` refuses a built-in name outright.
+- **Every built-in name is in exactly one group of `SECRET_GROUPS`.** The
+  dialog draws the groups it is sent and writes back the fields it drew, and
+  `set_secrets` clears a built-in secret that is absent from the write. A name
+  left out of every group would be cleared by the next save.
+  `test_every_built_in_secret_is_in_exactly_one_group` holds this.
+- **The store keeps its own list of custom names**, in the entry
+  `secret_index`. `keyring` has no call that lists a store's entries, and
+  `set_secrets` rewrites the encrypted file from the names it knows, so a
+  custom secret without an index entry could be neither shown nor kept.
+  `secrets_status` still answers the built-in names only, because the index is
+  inside the store and that request is answered while the store is locked.
+  `get_secrets` returns the custom secrets after the unlock, and the dialog
+  takes every key that is not a built-in name as a custom row.
+- **The names are checked before the store is restarted.** The restart deletes
+  the encrypted file, so a name refused after it would have cost every secret.
+- **The name length and the count are bounded together** so the index entry
+  fits Windows Credential Manager's 2560-byte value, the smallest any backend
+  stores.
+- **The relay reads channel tokens and nothing else.** `_channel_secret`
+  refuses a credential name that is not in `DEFAULT_SECRET_KEYS`. The relay
+  opens the same store, and what it reads is sent to a chat service as a bot
+  token, so a channel spec naming a model key or a custom secret is refused
+  before the store is read.
+
+Nothing reads a custom secret yet. What ties one to the host it may be sent to
+is decided with the code that spends it.
 
 **OK always asks for its own passphrase before it sends that call, whenever the
 backend takes one at all** — a second prompt, separate from step 2's, on every
@@ -1488,8 +1524,9 @@ names the key for the complete replacement set.
 
 **Whether clearing "took"** is therefore no longer a question of whether an old
 passphrase happened to match — it always does, because the write no longer
-checks one. `set_secrets` returns whether any known secret is present *after*
-the write, and the supervisor persists that as `SystemSettings.secrets_stored`.
+checks one. `set_secrets` returns whether any secret, built-in or custom, is
+present *after* the write, and the supervisor persists that as
+`SystemSettings.secrets_stored`.
 Blanking every field and pressing OK, then typing any passphrase at that
 prompt, empties the keychain in full. A backend that takes no passphrase at all
 (`KeyringSecret`, `WindowsKeyringSecret`) clears unconditionally, the same as

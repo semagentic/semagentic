@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest  # noqa: E402
 
 import semagentic.secrets as secrets_mod  # noqa: E402
 from semagentic.config import AgentConfig  # noqa: E402
@@ -572,6 +575,135 @@ def test_set_secrets_clears_a_blank_field_and_reports_status():
             assert secrets_mod.get_secret("anthropic_api_key") is None
         finally:
             secrets_mod.configure_secret_backend(old)
+
+
+
+def test_every_built_in_secret_is_in_exactly_one_group():
+    """A dialog writes back the fields it drew, so a secret in no group would be cleared."""
+    grouped = [name for group in secrets_mod.known_secret_groups() for name in group["fields"]]
+
+    assert sorted(grouped) == sorted(secrets_mod.SECRET_NAMES)
+    assert [group["label"] for group in secrets_mod.known_secret_groups()] == ["Models", "Tools", "Channels"]
+
+
+# -- custom secrets ---------------------------------------------------------
+
+def _use_memory_backend():
+    """A store that takes no passphrase, as the macOS and Windows ones take none."""
+    old = secrets_mod.active_secret_backend()
+    backend = MemorySecret()
+    secrets_mod.configure_secret_backend(backend)
+    return old, backend
+
+
+def test_a_custom_secret_is_stored_beside_the_built_in_ones_and_read_back():
+    old, backend = _use_memory_backend()
+    try:
+        stored = secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-1", "ACME_API_KEY": " acme-1 "}, "")
+
+        assert stored is True
+        assert secrets_mod.custom_secret_names() == ["ACME_API_KEY"]
+        assert secrets_mod.get_secrets()["ANTHROPIC_API_KEY"] == "sk-1"
+        assert secrets_mod.get_secrets()["ACME_API_KEY"] == "acme-1"
+        # Under a name of its own, which no built-in secret's reader asks for.
+        assert backend.data["custom_acme_api_key"] == "acme-1"
+        assert not set(backend.data) & {"acme_api_key", "ACME_API_KEY"}
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_a_custom_secret_alone_counts_as_something_stored():
+    old, _ = _use_memory_backend()
+    try:
+        assert secrets_mod.set_secrets({"ACME_API_KEY": "acme-1"}, "") is True
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_a_custom_secret_left_out_of_the_next_save_is_deleted():
+    """The save is the whole of what the store should hold, custom secrets included."""
+    old, backend = _use_memory_backend()
+    try:
+        secrets_mod.set_secrets({"ACME_API_KEY": "acme-1", "OTHER_TOKEN": "other-1"}, "")
+
+        secrets_mod.set_secrets({"OTHER_TOKEN": "other-2"}, "")
+
+        assert secrets_mod.custom_secret_names() == ["OTHER_TOKEN"]
+        assert "custom_acme_api_key" not in backend.data
+        assert backend.data["custom_other_token"] == "other-2"
+
+        assert secrets_mod.set_secrets({"OTHER_TOKEN": ""}, "") is False
+        assert backend.data == {}
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+@pytest.mark.parametrize("name", ["acme_api_key", "ACME-KEY", "1ST_KEY", "_KEY", "ACME KEY", "A" * 49, ""])
+def test_a_custom_name_has_the_shape_of_an_environment_variable_name(name):
+    with pytest.raises(secrets_mod.SecretStoreError, match="is not a secret name"):
+        secrets_mod.check_custom_secret_name(name)
+
+
+def test_a_custom_secret_may_not_take_a_built_in_name():
+    """Each built-in name has one reader and one place it is sent."""
+    for name in secrets_mod.SECRET_NAMES:
+        with pytest.raises(secrets_mod.SecretStoreError, match="is a built-in secret"):
+            secrets_mod.check_custom_secret_name(name)
+
+
+def test_a_refused_custom_name_leaves_the_store_as_it_was():
+    """Checked before the encrypted file is started fresh, which deletes it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cryptfile_pass.cfg")
+        backend = RotatableEncryptedKeyring(path)
+        old = _use_encrypted_backend(backend)
+        try:
+            secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-1"}, "first-passphrase")
+
+            with pytest.raises(secrets_mod.SecretStoreError, match="is not a secret name"):
+                secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-2", "bad name": "x"}, "second-passphrase")
+
+            assert backend._file_passphrase == "first-passphrase"
+            assert secrets_mod.get_secret("anthropic_api_key") == "sk-1"
+        finally:
+            secrets_mod.configure_secret_backend(old)
+
+
+def test_a_blank_custom_secret_is_not_stored_and_its_name_is_not_checked():
+    old, backend = _use_memory_backend()
+    try:
+        assert secrets_mod.set_secrets({"not a name": "   "}, "") is False
+        assert backend.data == {}
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_more_custom_secrets_than_the_store_indexes_are_refused():
+    old, backend = _use_memory_backend()
+    try:
+        too_many = {f"KEY_{n}": "v" for n in range(secrets_mod.MAX_CUSTOM_SECRETS + 1)}
+        with pytest.raises(secrets_mod.SecretStoreError, match="at most"):
+            secrets_mod.set_secrets(too_many, "")
+        assert backend.data == {}
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+
+def test_the_largest_index_fits_the_smallest_store():
+    names = ["A" * secrets_mod.CUSTOM_NAME_MAX_CHARS] * secrets_mod.MAX_CUSTOM_SECRETS
+    assert len(json.dumps(names).encode("utf-16-le")) <= secrets_mod.WINDOWS_MAX_BLOB_BYTES
+
+
+def test_an_index_that_does_not_parse_lists_no_custom_secret():
+    old, backend = _use_memory_backend()
+    try:
+        backend.data[secrets_mod.CUSTOM_INDEX_NAME] = "not json"
+        assert secrets_mod.custom_secret_names() == []
+
+        backend.data[secrets_mod.CUSTOM_INDEX_NAME] = json.dumps(["ACME_API_KEY", "ANTHROPIC_API_KEY", "bad name", 7])
+        assert secrets_mod.custom_secret_names() == ["ACME_API_KEY"]
+    finally:
+        secrets_mod.configure_secret_backend(old)
 
 
 if __name__ == "__main__":
