@@ -35,10 +35,20 @@ from typing import IO, Callable, Dict, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
-from ..runtime.errors import EXIT_OK, EigenError, GatewaySessionError, ProviderError
+from ..runtime.errors import (
+    EXIT_OK,
+    EigenError,
+    GatewaySessionError,
+    ProviderError,
+    SecretStoreError,
+    ToolError,
+)
+from ..runtime.types import ToolResultContent
 from ..keychain_flag import keychain_from_argv
 from ..secrets import (
+    SECRET_NAMES,
     configure_secret_backend,
+    custom_stored_name,
     get_secret,
     get_secrets,
     has_secret,
@@ -53,6 +63,7 @@ from ..secrets import (
 from . import default as gateway_default
 from .bind import resolve_bind_host
 from .egress_opener import egress_as, urlopen as egress_urlopen
+from ..mcp.tools import SessionGrant
 from .request_preparer import GatewayRequest
 
 
@@ -65,7 +76,7 @@ _AGENT = "agent"
 # What the socket will answer to. Everything else — registering a session,
 # ending one, stopping this process — is the supervisor's, and reaches this
 # process only over the pipe it owns.
-_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream"}
+_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review"}
 
 # The conversation whose frame this thread is answering, stamped on the entries
 # this process streams to root. One gateway serves every conversation, and its
@@ -107,6 +118,22 @@ def _build_gateway_request() -> GatewayRequest:
         provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
 
     return GatewayRequest(provider_headers=provider_headers)
+
+
+def _read_custom_secret(name: str) -> str:
+    """The custom secret an MCP server's configuration names, or "" when none is stored.
+
+    Only a custom secret. The name comes from a server's configuration, and a
+    built-in name there would send a model key or a channel token to that
+    server.
+    """
+    try:
+        stored = custom_stored_name(name)
+    except SecretStoreError as e:
+        # A name no custom secret can have is a mistake in one server's
+        # configuration, not a keychain that cannot be read.
+        raise ToolError(str(e))
+    return get_secret(stored) or ""
 
 
 def _describe(registry: ToolRegistry) -> list[dict]:
@@ -290,10 +317,11 @@ class _Sessions:
     only its own: ``end`` is told which session ended, so the nodes still
     working keep theirs.
 
-    **What it decides, and what it does not.** A token proves *which* session is
-    calling, and no more than that: every registered session may call every
-    tool. Per-agent grants (architecture §1.5) would be a rule about what each
-    caller may do, applied to the identity this registry establishes.
+    **What a session may call.** A token proves *which* session is calling.
+    What that session may call is its :class:`~semagentic.mcp.tools.SessionGrant`, which
+    the supervisor sends with the registration: the tool names the node was
+    granted, and the approved tools of each MCP server among them. A session
+    registered with no grant may call every built-in tool and no MCP tool.
     """
 
     def __init__(self):
@@ -307,18 +335,24 @@ class _Sessions:
         # which session a frame belongs to, and a tool frame names its session
         # rather than its conversation.
         self._tags: Dict[str, Optional[str]] = {}
+        # What each session may call.
+        self._grants: Dict[str, SessionGrant] = {}
         # The pipe and every socket connection touch this from their own
         # threads, and a half-applied registration would authorize the wrong
         # caller.
         self._lock = threading.Lock()
 
-    def register(self, session_id, token, proxy: str = "", log_tag: Optional[str] = "") -> None:
+    def register(self, session_id, token, proxy: str = "", log_tag: Optional[str] = "", tools=None) -> None:
         if not isinstance(session_id, str) or not session_id:
             raise GatewaySessionError("register_session requires a session id")
         if not isinstance(token, str) or not token:
             raise GatewaySessionError("register_session requires a token")
+        # Parsed before anything is stored, so a grant that is refused leaves
+        # no session behind it.
+        grant = SessionGrant.from_wire(tools)
         with self._lock:
             self._tokens[session_id] = token
+            self._grants[session_id] = grant
             self._proxies[session_id] = proxy if isinstance(proxy, str) else ""
             self._tags[session_id] = log_tag if isinstance(log_tag, str) or log_tag is None else ""
 
@@ -329,6 +363,7 @@ class _Sessions:
             del self._tokens[session_id]
             self._proxies.pop(session_id, None)
             self._tags.pop(session_id, None)
+            self._grants.pop(session_id, None)
 
     def tag_for(self, session_id) -> Optional[str]:
         """The conversation this session runs for, or ``""`` if unregistered.
@@ -346,6 +381,12 @@ class _Sessions:
         """Whether ``session_id`` is still registered."""
         with self._lock:
             return isinstance(session_id, str) and session_id in self._tokens
+
+    def grant_for(self, session_id) -> SessionGrant:
+        """What this session may call. A session that has ended may call nothing."""
+        with self._lock:
+            grant = self._grants.get(session_id) if isinstance(session_id, str) else None
+        return grant if grant is not None else SessionGrant(allowed=frozenset())
 
     def proxy_for(self, session_id) -> str:
         """The egress address to make this session's requests through."""
@@ -409,14 +450,46 @@ def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[st
     # covers the whole of this frame's handling and nothing else's.
     session_id = req.get("session_id")
     with egress_as(sessions.proxy_for(session_id)):
-        _serve_tool_frame(registry, req, rid, method, writer, lambda: sessions.holds(session_id))
+        _serve_tool_frame(
+            registry, req, rid, method, writer, lambda: sessions.holds(session_id),
+            sessions.grant_for(session_id),
+        )
 
 
-def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str], live: Callable[[], bool]) -> None:
-    """The work of one authorized frame, with its caller's egress in force."""
+def _serve_tool_frame(
+    registry,
+    req: dict,
+    rid,
+    method,
+    writer: IO[str],
+    live: Callable[[], bool],
+    grant: Optional[SessionGrant] = None,
+) -> None:
+    """The work of one authorized frame, with its caller's egress in force.
+
+    ``grant`` is what the calling session may call. Every built-in tool is
+    described to every session, because the runtime refuses to start on an
+    empty catalog and those descriptions are this build's own. An MCP tool is
+    described only to a session granted it: its description is a third party's
+    text. What a session may *call* is checked for both kinds.
+    """
+    if grant is None:
+        grant = SessionGrant()
 
     if method == "describe":
-        _emit({"rid": rid, "ok": True, "tools": _describe(registry)}, _AGENT, writer)
+        _emit({"rid": rid, "ok": True, "tools": _describe(registry) + grant.describe()}, _AGENT, writer)
+        return
+
+    if method == "mcp_review":
+        try:
+            _emit({"rid": rid, "ok": True, "result": grant.review_tools(_read_custom_secret)}, _AGENT, writer)
+        except EigenError as e:
+            if e.recoverable:
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+            else:
+                _emit_fatal(rid, str(e), _AGENT, writer)
+        except Exception as e:
+            _emit({"rid": rid, "ok": False, "error": f"unknown: {e!r}"}, _AGENT, writer)
         return
 
     if method in ("proxy_http", "proxy_http_stream"):
@@ -447,13 +520,26 @@ def _serve_tool_frame(registry, req: dict, rid, method, writer: IO[str], live: C
     if not isinstance(input_dict, dict):
         input_dict = {}
 
+    # Checked here as well as in the runtime, which shares its sandbox with
+    # whatever the model makes ``Bash`` do and so can be skipped.
+    if not grant.permits(tool_name):
+        _emit(
+            {"rid": rid, "ok": False, "error": f"'{tool_name}' is not one of this node's tools"},
+            _AGENT,
+            writer,
+        )
+        return
+
     tool = registry.get(tool_name)
-    if tool is None:
+    if tool is None and tool_name not in grant.tools:
         _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}"}, _AGENT, writer)
         return
 
     try:
-        content = tool.call_multimodal(input_dict)
+        if tool is not None:
+            content = tool.call_multimodal(input_dict)
+        else:
+            content = ToolResultContent.text(grant.call(tool_name, input_dict, _read_custom_secret))
         _emit({"rid": rid, "ok": True, "content": content.to_wire()}, _AGENT, writer)
     except EigenError as e:
         if e.recoverable:
@@ -640,11 +726,13 @@ def main() -> int:
             continue
 
         if method == "secret_present":
-            # Whether one known secret is stored, and nothing about its value.
+            # Whether one secret is stored, built-in or custom, and nothing
+            # about its value.
+            name = str(req.get("name") or "")
             try:
-                stored = secret_name_from_env(str(req.get("name") or ""))
-            except KeyError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e.args[0])}, _SUPERVISOR)
+                stored = secret_name_from_env(name) if name in SECRET_NAMES else custom_stored_name(name)
+            except SecretStoreError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
                 continue
             _emit({"rid": rid, "ok": True, "result": {"present": has_secret(stored)}}, _SUPERVISOR)
             continue
@@ -688,6 +776,7 @@ def main() -> int:
                     req.get("token"),
                     req.get("proxy") or "",
                     _log_tag.get(),
+                    req.get("tools"),
                 )
                 _emit({"rid": rid, "ok": True, "result": "registered"}, _SUPERVISOR)
             except EigenError as e:

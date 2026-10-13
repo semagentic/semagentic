@@ -57,6 +57,12 @@ the tree belongs here first.
         state.json              cursor and last channel state.
         invites.json            pending participant invite hashes.
 
+    mcp/<server>/               ROOT-MANAGED MCP server configuration.
+
+        config.json             name, url, and the secret name and header sent.
+        tools.json              the tools the user approved, their fingerprint,
+                                and the url and secret they were approved for.
+
     conv/<id>/                  One conversation's private execution root.
                                 Root chooses an opaque id and copies its
                                 authored workflow to workflow.yaml here before

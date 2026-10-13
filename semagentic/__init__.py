@@ -4,7 +4,7 @@ A faithful, runnable re-implementation of the *core* of a native-Rust AI
 agent harness.
 
 Three providers — Anthropic, OpenAI, and a local one (Ollama, e.g. Qwen 3.5).
-Messenger bridges, cloud/SSO, KMS, skills/plugins and MCP are out of scope.
+Messenger bridges, cloud/SSO, KMS and skills/plugins are out of scope.
 
 The architecture mirrors the original engine:
 

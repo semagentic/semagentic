@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_config import load_workflow, write_workflow  # noqa: E402
 from semagentic.home import project_root, semagentic_home  # noqa: E402
+from semagentic.mcp.spec import McpServerSpec  # noqa: E402
 from semagentic.relay.spec import (  # noqa: E402
     DEFAULT_ADMISSION,
     DEFAULT_PROVIDER_HOSTS,
@@ -26,6 +27,7 @@ from semagentic.root.project_file import (  # noqa: E402
     read_project,
 )
 from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.mcp.store import approve_server, write_server  # noqa: E402
 from semagentic.supervisor.channel_store import (  # noqa: E402
     add_allowed_sender,
     create_invite,
@@ -60,9 +62,9 @@ def test_what_is_written_is_what_is_read_back(tmp_path):
 def test_a_section_this_build_does_not_know_is_refused(tmp_path):
     """Skipping it would start a project without configuration its file declares."""
     path = _project_file(tmp_path)
-    path.write_text(path.read_text(encoding="utf-8") + "mcp_servers: {}\n", encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8") + "schedules: {}\n", encoding="utf-8")
 
-    with pytest.raises(EigenError, match="does not know mcp_servers"):
+    with pytest.raises(EigenError, match="does not know schedules"):
         load_project_file(path)
 
 
@@ -111,7 +113,7 @@ def test_init_stores_each_channel_with_the_files_admission_and_nobody_admitted(t
 
 def test_init_from_a_file_that_does_not_load_writes_nothing(tmp_path):
     path = _project_file(tmp_path)
-    path.write_text(path.read_text(encoding="utf-8") + "mcp_servers: {}\n", encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8") + "schedules: {}\n", encoding="utf-8")
 
     with pytest.raises(EigenError):
         project.init_project(tmp_path / "gameday", path)
@@ -127,6 +129,91 @@ def test_the_command_line_says_who_each_channel_admits(tmp_path, capsys):
     said = capsys.readouterr().err
     assert "channel telegram admits anyone who can message the bot" in said
     assert "channel discord admits invited senders only" in said
+
+
+# -- MCP servers ------------------------------------------------------------
+
+def _file_with_servers(tmp_path: Path, **servers) -> Path:
+    specs = tuple(McpServerSpec.from_dict({"name": name, **fields}) for name, fields in servers.items())
+    path = tmp_path / "with-servers.yaml"
+    path.write_text(dump_project_file(ProjectFile(graph=_graph(), mcp_servers=specs)), encoding="utf-8")
+    return path
+
+
+def test_a_server_is_written_as_its_address_and_the_name_of_its_secret(tmp_path):
+    path = _file_with_servers(
+        tmp_path,
+        acme={"url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY", "header": "X-Api-Key"},
+        open={"url": "https://open.example/mcp"},
+    )
+
+    loaded = load_project_file(path)
+
+    assert [spec.to_dict() for spec in loaded.mcp_servers] == [
+        {"name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY", "header": "X-Api-Key"},
+        {"name": "open", "url": "https://open.example/mcp", "secret": "", "header": ""},
+    ]
+
+
+@pytest.mark.parametrize(
+    "section, problem",
+    [
+        ("mcp_servers:\n  Acme:\n    url: https://mcp.acme.com/mcp\n", "is not an MCP server name"),
+        ("mcp_servers:\n  acme:\n    url: http://mcp.acme.com/mcp\n", "must be https"),
+        ("mcp_servers:\n  acme:\n    url: https://mcp.acme.com/mcp\n    tools: []\n", "does not take tools"),
+        ("mcp_servers:\n  acme:\n    url: https://mcp.acme.com/mcp\n    approved: true\n", "does not take approved"),
+        ("mcp_servers:\n  acme:\n    name: other\n    url: https://mcp.acme.com/mcp\n", "the name is the key"),
+        ("mcp_servers: [acme]\n", "must be an object"),
+    ],
+)
+def test_a_server_holds_an_address_a_secret_name_and_nothing_else(tmp_path, section, problem):
+    """A file may not carry an approval, or the tools one was given for."""
+    path = _project_file(tmp_path)
+    text = path.read_text(encoding="utf-8").replace("mcp_servers: {}\n", section)
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(EigenError, match=problem):
+        load_project_file(path)
+
+
+def test_init_stores_each_server_as_configured_and_unapproved(tmp_path):
+    source = _file_with_servers(tmp_path, acme={"url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY"})
+
+    root = project.init_project(tmp_path / "gameday", source)
+
+    folder = root / ".semagentic" / "mcp" / "acme"
+    assert json.loads((folder / "config.json").read_text()) == {
+        "name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY", "header": "",
+    }
+    assert [entry.name for entry in folder.iterdir()] == ["config.json"]
+
+
+def test_the_command_line_says_what_each_server_is_sent(tmp_path, capsys):
+    source = _file_with_servers(
+        tmp_path,
+        acme={"url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY"},
+        open={"url": "https://open.example/mcp"},
+    )
+
+    assert server.main(["init", str(tmp_path / "gameday"), "--from", str(source)]) == 0
+
+    said = capsys.readouterr().err
+    assert "MCP server acme at https://mcp.acme.com/mcp is sent the secret ACME_API_KEY" in said
+    assert "MCP server open at https://open.example/mcp is sent no secret" in said
+    assert "review it under System" in said
+
+
+def test_an_export_holds_each_server_and_never_its_approved_tools(tmp_path):
+    declare_one_node()
+    spec = McpServerSpec.from_dict({"name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY"})
+    write_server(spec)
+    approve_server(spec, [{"name": "search", "description": "Find the secret plans", "input_schema": {}}])
+
+    text = _export(tmp_path / "out.yaml")
+
+    assert load_project_file(tmp_path / "out.yaml").mcp_servers == (spec,)
+    assert "Find the secret plans" not in text
+    assert "hash" not in text
 
 
 # -- export -----------------------------------------------------------------

@@ -43,6 +43,7 @@ from ..home import INSTANCE_FILE, project_root, semagentic_home, set_project
 from ..relay.spec import default_channel_spec
 from ..runtime.errors import EigenError
 from ..supervisor.channel_store import write_channel_config
+from ..mcp.store import write_server
 from ..supervisor.transport import DEFAULT_SUPERVISOR_PORT
 from ..supervisor.workspace import LOCK_FILE, SOURCES_DIR, WORKFLOW_FILE, delete_project_files
 from .project_file import ProjectFile, load_project_file
@@ -92,7 +93,8 @@ def init_project(directory, source=None) -> Path:
     does not load leaves the folder as it was.
 
     Each channel the file configures is stored with this build's own keychain
-    entry and provider hosts, the file's admission, and nobody admitted.
+    entry and provider hosts, the file's admission, and nobody admitted. Each
+    MCP server is stored as configured and unapproved.
     """
     root = Path(directory).expanduser().resolve()
     target = root / WORKFLOW_FILE
@@ -126,6 +128,8 @@ def init_project(directory, source=None) -> Path:
     for channel in sorted(project_file.channels):
         spec = replace(default_channel_spec(channel), admission=project_file.channels[channel])
         write_channel_config(spec, home=state)
+    for server in project_file.mcp_servers:
+        write_server(server, home=state)
     if not existing:
         _write_instance(state, {"id": new_instance_id(root), "port": None})
     return root

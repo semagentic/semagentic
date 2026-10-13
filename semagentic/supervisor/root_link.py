@@ -19,9 +19,18 @@ class RootLink:
         result = self._request("gateway_endpoint", {"rid": rid})
         return str(result["host"]), int(result["port"])
 
-    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
+    def register_session(
+        self,
+        session_id: str,
+        token: str,
+        rid: int,
+        proxy: str = "",
+        allowed_tools: Optional[list] = None,
+        disallowed_tools: Optional[list] = None,
+    ) -> None:
         self._request("register_gateway_session", {
             "session_id": session_id, "token": token, "rid": rid, "proxy": proxy,
+            "allowed_tools": allowed_tools, "disallowed_tools": disallowed_tools,
         })
 
     def end_session(self, session_id: str, rid: int) -> None:

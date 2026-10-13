@@ -55,20 +55,34 @@ def _is_loopback_url(url: str) -> bool:
         return False
 
 
-def opener(url: str = "") -> urllib.request.OpenerDirector:
-    """An opener bound to the caller this thread is serving."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Answer a redirect as the HTTP error it arrived as, instead of following it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def opener(url: str = "", follow_redirects: bool = True) -> urllib.request.OpenerDirector:
+    """An opener bound to the caller this thread is serving.
+
+    ``follow_redirects=False`` is for a request that carries a credential to a
+    host the user named. urllib resends a request's headers to wherever a
+    redirect points, so following one would hand that credential to a host the
+    server chose.
+    """
     proxy = current_proxy()
+    handlers = [] if follow_redirects else [_NoRedirect()]
     if not proxy or _is_loopback_url(url):
         # Explicitly no proxy, rather than urllib's default of reading the
         # environment. A gateway that fell back to a variable in its own
         # environment would egress as itself, which is the thing this module
         # exists to stop.
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy}), *handlers
     )
 
 
-def urlopen(req, timeout: float = 60.0):
+def urlopen(req, timeout: float = 60.0, follow_redirects: bool = True):
     """``urllib.request.urlopen``, as the caller this thread is serving."""
-    return opener(req.full_url).open(req, timeout=timeout)
+    return opener(req.full_url, follow_redirects).open(req, timeout=timeout)

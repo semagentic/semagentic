@@ -527,7 +527,10 @@ class GraphRunner:
         gateway_proxy = (
             self.proxy.gateway_proxy_url(session_id, proxy_token) if self.proxy is not None else ""
         )
-        self.gateway.register_session(session_id, token, rid, proxy=gateway_proxy)
+        self.gateway.register_session(
+            session_id, token, rid, proxy=gateway_proxy,
+            allowed_tools=cfg.allowed_tools, disallowed_tools=cfg.disallowed_tools,
+        )
         network = None
         try:
             if self.proxy is not None:

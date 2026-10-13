@@ -22,6 +22,24 @@
       "justMyCode": true
     },
     {
+      "name": "Root: init empty project",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic",
+      "args": [
+        "init",
+        "${input:projectDir}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
       "name": "Root: init project from current project file",
       "type": "debugpy",
       "request": "launch",

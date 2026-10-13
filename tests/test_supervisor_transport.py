@@ -89,7 +89,7 @@ class FakeGateway:
     def secrets_status(self, rid: int) -> dict:
         return {"takes_passphrase": False}
 
-    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "", **grant) -> None:
         self.sessions.append((session_id, token))
 
     def end_session(self, session_id, rid: int) -> None:

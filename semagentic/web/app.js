@@ -828,6 +828,7 @@ async function enterApp() {
   session.workflowActive = false;
   conn.onJob = updateJob;
   forgetChannelSettings();
+  forgetMcpServers();
   conn.onWaiting = () => setState("working", "still connecting");
   conn.onDetached = (reason) => {
     session.conn = null;

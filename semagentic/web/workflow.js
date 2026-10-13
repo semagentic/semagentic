@@ -168,20 +168,52 @@ const URL_ASK_NONE = "a URL, if this model is served here";
 const EMIT_TOOL = "Emit";
 
 const TOOLS = {
-  Bash:      { icon: "terminal-2",    bg: "#3c3489", fg: "#eeedfe" },
-  Read:      { icon: "file-search",   bg: "#633806", fg: "#faeeda" },
-  Write:     { icon: "file-pencil",   bg: "#6b1c0f", fg: "#fbe7e4" },
-  Edit:      { icon: "file-pencil",   bg: "#754229", fg: "#f2dcd2" },
-  Ls:        { icon: "folder",        bg: "#57550a", fg: "#fbfae2" },
-  Glob:      { icon: "file-search",   bg: "#735d21", fg: "#f9eccb" },
-  Grep:      { icon: "search",        bg: "#58692b", fg: "#eef3df" },
-  TodoWrite: { icon: "align-left",    bg: "#72243e", fg: "#fbeaf0" },
-  WebSearch: { icon: "world-search",  bg: "#0c447c", fg: "#e6f1fb" },
-  WebFetch:  { icon: "plug",          bg: "#246b7b", fg: "#d8f0f5" },
+  Bash:      { icon: "terminal-2",    bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
+  Read:      { icon: "file-search",   bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
+  Write:     { icon: "file-pencil",   bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
+  Edit:      { icon: "file-pencil",   bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
+  Ls:        { icon: "folder",        bg: "#57550a", fg: "#fbfae2", about: "List the contents of a folder." },
+  Glob:      { icon: "file-search",   bg: "#735d21", fg: "#f9eccb", about: "Find files by name pattern." },
+  Grep:      { icon: "search",        bg: "#58692b", fg: "#eef3df", about: "Search the contents of files for a pattern." },
+  TodoWrite: { icon: "align-left",    bg: "#72243e", fg: "#fbeaf0", about: "Keep a checklist for work with several steps." },
+  WebSearch: { icon: "world-search",  bg: "#0c447c", fg: "#e6f1fb", about: "Search the web for current information." },
+  WebFetch:  { icon: "plug",          bg: "#246b7b", fg: "#d8f0f5", about: "Fetch a web page and return its text." },
 };
 
 // What a new task is given to look like. Cycled rather than chosen, so two
 // tasks made in a row are told apart at a glance without anyone picking.
+// The longest tooltip a tool in the picker is given, so each one is a single line.
+const TOOL_TIP_MAX_CHARS = 80;
+
+/** A description as one plain line: its first sentence, with no markup, cut to length.
+ *
+ * For an MCP tool, whose description is whatever its server wrote: several
+ * paragraphs, a list, or text marked up for a model to read.
+ */
+function oneLine(text) {
+  const plain = String(text || "")
+    .replace(/[`*#>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentence = plain.match(/^.*?[.!?](?=\s|$)/);
+  const line = sentence ? sentence[0] : plain;
+  return line.length > TOOL_TIP_MAX_CHARS ? line.slice(0, TOOL_TIP_MAX_CHARS - 1).trimEnd() + "…" : line;
+}
+
+/** The tooltip for one built-in tool in the picker: one line saying what it does. */
+function toolDescription(name) {
+  return (TOOLS[name] || {}).about || "";
+}
+
+/** How every MCP server's tag is drawn, and the icon that stands for MCP wherever it appears.
+ *
+ * One look for all of them, where the built-in tools have one each: the tag
+ * already names the server, and what it has to say at a glance is that these
+ * tools are not built in. The hue is one no built-in tool uses.
+ */
+const MCP_ICON = "box";
+const MCP_TOOL = { icon: MCP_ICON, bg: "#1f5e36", fg: "#e1f3e6" };
+
 /** One tool's colours, the way round this theme wants them.
  *
  * A tag is a hue's deep end against its pale end either way; which is the
@@ -190,7 +222,7 @@ const TOOLS = {
  * and a tool that gained a colour in one would lose it in the other.
  */
 function toolSwatch(name) {
-  const tool = TOOLS[name];
+  const tool = isMcpTool(name) ? MCP_TOOL : TOOLS[name];
   if (!tool) return { icon: "tool", bg: "var(--surface-1)", fg: "var(--text-primary)" };
   return activeTheme() === "light"
     ? { icon: tool.icon, bg: tool.fg, fg: tool.bg }
@@ -257,8 +289,9 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "channels" | "channel"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "channels" | "channel" | "mcp" | "mcpServer"
   channel: null,     // which channel's settings, when panel is "channel"
+  mcpServer: null,   // which MCP server's page, when panel is "mcpServer"
   taskId: null,      // which task, when panel is "task"
   jobId: null,       // which job's chat, when panel is "run"
   tab: "agent",      // "agent" | "code" | "graph" | "test"
@@ -595,6 +628,7 @@ function selectPanel(panel) {
   view.panel = panel;
   render();
   if (panel === "settings" || panel === "channels" || panel === "channel") reloadChannelSettings();
+  if (panel === "mcp" || panel === "mcpServer") loadMcpServers();
 }
 
 function selectChannel(channel) {
@@ -726,8 +760,11 @@ function taskFromNode(node) {
       // strip every tool from a workflow authored before this field was written.
       // An absent one is filled in with what the task actually has today, which
       // puts the real grant in front of the author to prune.
+      // An MCP tool's name is kept whether or not its server is approved
+      // here: the grant is the author's, and dropping the name on load would
+      // delete it from the file on the next save.
       tools: config.allowed_tools
-        ? config.allowed_tools.filter((name) => name in TOOLS)
+        ? config.allowed_tools.filter((name) => name in TOOLS || isMcpTool(name))
         : Object.keys(TOOLS),
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
@@ -838,13 +875,21 @@ const MENU_MIN_HEIGHT = 160;
  * rather than something inside the choosing button, because a button inside a
  * button is not markup a browser will keep, and because removing is a different
  * act from choosing: it takes the row away and leaves the menu open.
+ *
+ * A choice with `checked`, a function answering whether it is ticked, is a box
+ * to tick rather than a thing to pick. Choosing it leaves the menu open and
+ * redraws every tick, so several can be set in one visit and one row can
+ * change what another shows.
+ *
+ * `wide` gives the menu a larger least width, for one whose rows are long
+ * names that should each stay on a line.
  */
-function openDropdown(anchor, choices, chosen, remove) {
+function openDropdown(anchor, choices, chosen, remove, wide) {
   closeDropdown();
   if (!choices.length) return;
   const box = anchor.getBoundingClientRect();
   const menu = document.createElement("div");
-  menu.className = "dropdown";
+  menu.className = "dropdown" + (wide ? " wide" : "");
   menu.style.left = box.left + "px";
   menu.style.top = box.bottom + 4 + "px";
   // As tall as the room under the anchor, and no taller. The menu opens
@@ -856,6 +901,7 @@ function openDropdown(anchor, choices, chosen, remove) {
   // it. Removable rows are what makes this worth tracking: a heading whose
   // last row has been dropped names a group of nothing.
   let section = null;
+  const ticks = [];
   for (const choice of choices) {
     // A section head names the rows under it and is not one of them, so it is
     // not a button: there is nothing there to choose.
@@ -875,11 +921,19 @@ function openDropdown(anchor, choices, chosen, remove) {
     row.className = "dropdown-row" + (choice.divider ? " divided" : "");
     const item = document.createElement("button");
     item.type = "button";
-    item.innerHTML = (choice.markup || "") + esc(choice.label);
+    const draw = () => {
+      // An unticked row keeps the tick's width, so the labels stay in a line.
+      const mark = choice.checked ? icon("check", choice.checked() ? "" : "unticked") : choice.markup || "";
+      item.innerHTML = mark + esc(choice.label);
+    };
+    draw();
+    if (choice.checked) ticks.push(draw);
+    if (choice.title) item.title = choice.title;
     item.onclick = (e) => {
       e.stopPropagation();
-      closeDropdown();
+      if (!choice.checked) closeDropdown();
       chosen(choice.value);
+      if (choice.checked) ticks.forEach((redraw) => redraw());
     };
     row.append(item);
     if (choice.removable && remove) {
@@ -916,7 +970,11 @@ const WORKFLOW_PANELS = [
 const SYSTEM_PANELS = [
   { panel: "system", label: "Settings", icon: "adjustments" },
   { panel: "channels", label: "Channels", icon: "message-chatbot" },
+  { panel: "mcp", label: "MCP servers", icon: MCP_ICON },
 ];
+
+// The page that opens from each of these, which keeps its sidebar row lit.
+const SYSTEM_SUBPANELS = { channels: "channel", mcp: "mcpServer" };
 
 function renderSidebar() {
   const list = document.getElementById("sbList");
@@ -968,7 +1026,7 @@ function renderSidebar() {
   for (const entry of SYSTEM_PANELS) {
     const row = document.createElement("div");
     row.className = "sb-settings" +
-      (view.panel === entry.panel || (entry.panel === "channels" && view.panel === "channel") ? " active" : "");
+      (view.panel === entry.panel || view.panel === SYSTEM_SUBPANELS[entry.panel] ? " active" : "");
     row.innerHTML = icon(entry.icon) + esc(entry.label);
     row.onclick = () => selectPanel(entry.panel);
     systemPanels.append(row);
@@ -1059,6 +1117,8 @@ function drawDetail() {
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
   if (view.panel === "channel") return renderChannelPanel(panel, view.channel);
+  if (view.panel === "mcp") return renderMcpPanel(panel);
+  if (view.panel === "mcpServer") return renderMcpServerPanel(panel, view.mcpServer);
 
   const task = currentTask();
   if (!task) return renderNoTaskPanel(panel);
@@ -1318,7 +1378,17 @@ function syncBaseUrl(task) {
 function renderAgentTab(task) {
   if (!task.authored) return renderExistingNodeTab(task);
 
+  loadMissingMcpServers();
+  // A built-in tool is one tag. A server's tools are one tag between them,
+  // drawn where the first of them is in the list.
+  const drawnServers = new Set();
   const toolTags = task.agent.tools.map((name) => {
+    if (isMcpTool(name)) {
+      const server = mcpToolServer(name);
+      if (drawnServers.has(server)) return "";
+      drawnServers.add(server);
+      return mcpServerTag(task, server);
+    }
     const tool = toolSwatch(name);
     return (
       '<span class="tool-tag" data-removable data-tool="' + esc(name) + '" title="Click to remove" ' +
@@ -1436,8 +1506,8 @@ function renderAgentTab(task) {
 
     '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
     '<div class="tool-list" id="toolList">' + toolTags +
-    (task.agent.tools.length ? "" : '<span class="empty">every tool the agent can use</span>') +
-    '<button class="add-dep-btn" id="addToolBtn" title="Hold this task to named tools">+</button></div></div>';
+    (task.agent.tools.length ? "" : '<span class="empty">none — this task can only answer</span>') +
+    '<button class="add-dep-btn" id="addToolBtn" title="Add a tool this task may call">+</button></div></div>';
 
   const modelBtn = document.getElementById("modelBtn");
   const custom = document.getElementById("modelCustom");
@@ -1652,9 +1722,11 @@ function renderAgentTab(task) {
   };
 
   document.getElementById("toolList").onclick = (e) => {
-    const tag = e.target.closest("[data-tool]");
+    const tag = e.target.closest("[data-tool], [data-mcp-server]");
     if (!tag) return;
-    task.agent.tools = task.agent.tools.filter((t) => t !== tag.dataset.tool);
+    const server = tag.dataset.mcpServer;
+    task.agent.tools = task.agent.tools.filter((t) =>
+      server ? !(isMcpTool(t) && mcpToolServer(t) === server) : t !== tag.dataset.tool);
     renderAgentTab(task);
   };
   document.getElementById("depList").onclick = (e) => {
@@ -1668,11 +1740,38 @@ function renderAgentTab(task) {
     e.stopPropagation();
     const choices = Object.keys(TOOLS)
       .filter((name) => !task.agent.tools.includes(name))
-      .map((name) => ({ value: name, label: name, markup: icon(TOOLS[name].icon) }));
+      .map((name) => ({ value: name, label: name, markup: icon(TOOLS[name].icon), title: toolDescription(name) }));
+    // Every configured server is one row of the menu. An approved one opens
+    // a second menu of its tools, to tick the ones this task may call. One
+    // that is not approved is the way to its page: its tools are not known
+    // until it has been reviewed.
+    const offered = (mcp.servers || []).filter((server) => server.approved && server.tools.length);
+    const unapproved = (mcp.servers || []).filter((server) => !server.approved);
+    if (offered.length || unapproved.length) choices.push({ heading: "MCP servers" });
+    offered.forEach((server) => choices.push({
+      value: MCP_SERVER_CHOICE + server.name,
+      label: server.name + " (" + mcpGrantCount(task, server) + ")",
+      markup: icon(MCP_ICON),
+      title: "Choose which of this server's tools the task may call.",
+    }));
+    unapproved.forEach((server) => choices.push({
+      value: MCP_REVIEW_CHOICE + server.name,
+      label: server.name + " — review to use its tools",
+      markup: icon(MCP_ICON),
+      title: "Review this server to see its tools.",
+    }));
     openDropdown(this, choices, (name) => {
+      if (name.startsWith(MCP_REVIEW_CHOICE)) {
+        selectMcpServer(name.slice(MCP_REVIEW_CHOICE.length));
+        return;
+      }
+      if (name.startsWith(MCP_SERVER_CHOICE)) {
+        openMcpToolMenu(this, task, mcpServer(name.slice(MCP_SERVER_CHOICE.length)));
+        return;
+      }
       task.agent.tools.push(name);
       renderAgentTab(task);
-    });
+    }, null, true);
   };
 
   // Naming the task is the first half of adding a dependency; naming the
@@ -2219,7 +2318,7 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
     'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
     esc(workflow.maxSavedConversations) + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Permission to change</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Tool's permission</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
     '<option value="ask">Ask — approval required</option>' +
     '<option value="auto">Auto — automatically approve</option>' +
@@ -2352,7 +2451,7 @@ function channelStatus(channel) {
 
 function renderChannelsPanel(panel) {
   panel.innerHTML = panelHeader("message-chatbot", "Channels") +
-    '<div class="dt-body"><div class="panel-hdr">Input channels</div>' +
+    '<div class="dt-body">' +
     Object.keys(CHANNELS).map((channel) =>
       '<button class="channel-row" data-open-channel="' + channel + '" type="button">' +
       icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + '</span><span class="channel-state">' +
@@ -2501,6 +2600,374 @@ function wireChannelSettings(channel) {
  * A list of boxes rather than one comma-separated box, so each host is added,
  * edited and removed on its own.
  */
+/* -- MCP servers ---------------------------------------------------------- */
+
+// What every MCP tool's name starts with, as `semagentic/mcp/spec.py` writes it.
+const MCP_TOOL_PREFIX = "mcp__";
+
+// The two rows a server can be in a task's tool menu: one that opens the menu
+// of the server's tools, and one that opens the server's page instead. No
+// tool's name can start with either: a tool's name has no colon.
+const MCP_SERVER_CHOICE = "server:";
+const MCP_REVIEW_CHOICE = "review:";
+
+/** What root last said about the MCP servers, or why it did not load.
+ *
+ * `review` is the last review of the server whose page is open: the tools it
+ * offers now, shown so the user can approve them. It is this page's only, and
+ * is dropped when another server's page is opened.
+ */
+const mcp = { servers: null, error: "", loading: false, review: null, problem: "", busy: "" };
+
+function forgetMcpServers() {
+  Object.assign(mcp, { servers: null, error: "", loading: false, review: null, problem: "", busy: "" });
+}
+
+function mcpServer(name) {
+  return (mcp.servers || []).find((server) => server.name === name) || null;
+}
+
+function isMcpTool(name) {
+  return String(name).startsWith(MCP_TOOL_PREFIX);
+}
+
+/** The server in an MCP tool's name: `acme` in `mcp__acme__search`. */
+function mcpToolServer(name) {
+  return String(name).slice(MCP_TOOL_PREFIX.length).split("__")[0];
+}
+
+/** The server's own name for an MCP tool: `search` in `mcp__acme__search`. */
+function mcpRemoteName(name) {
+  return String(name).slice(MCP_TOOL_PREFIX.length + mcpToolServer(name).length + 2);
+}
+
+function toolCount(count) {
+  return count + " tool" + (count === 1 ? "" : "s");
+}
+
+/** How many of `server`'s approved tools `task` has, as a row or a tag says it.
+ *
+ * "10 tools" when it has none of them, "3 of 10 tools", or "all 10 tools".
+ */
+function mcpGrantCount(task, server) {
+  const total = server.tools.length;
+  const granted = server.tools.filter((tool) => task.agent.tools.includes(tool.name)).length;
+  if (!granted) return toolCount(total);
+  return (granted < total ? granted + " of " : "all ") + toolCount(total);
+}
+
+/** The one tag a task's tools from the server `name` are drawn as. Clicking it removes them all.
+ *
+ * One tag however many of the server's tools the task has, with the number in
+ * it. Which ones is set in the server's menu, under the task's `+`.
+ */
+function mcpServerTag(task, name) {
+  const server = mcpServer(name);
+  const usable = server && server.approved && server.tools.some((tool) => task.agent.tools.includes(tool.name));
+  // Said only once the servers have loaded, so a tag is not marked while the
+  // answer is still on its way.
+  const unusable = mcp.servers && !usable;
+  const swatch = toolSwatch(MCP_TOOL_PREFIX);
+  return (
+    '<span class="tool-tag' + (unusable ? " tool-unapproved" : "") + '" data-removable data-mcp-server="' + esc(name) +
+    '" title="' + (unusable
+      ? "No approved MCP server offers these tools, so the task cannot call them. Click to remove"
+      : "Click to remove") + '" ' +
+    'style="background:' + swatch.bg + ";color:" + swatch.fg + '">' + icon(swatch.icon) +
+    esc(name + (usable ? " (" + mcpGrantCount(task, server) + ")" : "")) + "</span>"
+  );
+}
+
+/** The second menu of a task's tool picker: `server`'s approved tools, each a box to tick.
+ *
+ * A task is given the tools ticked here and no others, so its `allowed_tools`
+ * names only what it needs. The first row ticks or unticks all of them.
+ */
+function openMcpToolMenu(anchor, task, server) {
+  const names = server.tools.map((tool) => tool.name);
+  const has = (name) => task.agent.tools.includes(name);
+  // The first row's value. No tool has it: every tool's name starts with the prefix.
+  const everyTool = "";
+  const choices = [
+    { heading: server.name },
+    { value: everyTool, label: "All " + toolCount(names.length), checked: () => names.every(has) },
+    ...server.tools.map((tool, i) => ({
+      value: tool.name,
+      label: mcpRemoteName(tool.name),
+      title: oneLine(tool.description),
+      checked: () => has(tool.name),
+      divider: i === 0,
+    })),
+  ];
+  openDropdown(anchor, choices, (value) => {
+    const rows = value === everyTool ? names : [value];
+    if (rows.every(has)) {
+      task.agent.tools = task.agent.tools.filter((name) => !rows.includes(name));
+    } else {
+      task.agent.tools.push(...rows.filter((name) => !has(name)));
+    }
+    renderAgentTab(task);
+  }, null, true);
+}
+
+async function loadMcpServers() {
+  if (mcp.loading || !session.conn) return;
+  mcp.loading = true;
+  try {
+    mcp.servers = (await session.conn.request("list_mcp_servers", {})).servers || [];
+    mcp.error = "";
+  } catch (error) {
+    mcp.error = String(error.message || error);
+  } finally {
+    mcp.loading = false;
+    if (view.panel === "mcp" || view.panel === "mcpServer" || view.panel === "task") render();
+  }
+}
+
+/** Ask once. A list that failed to load is left alone until the page is opened again. */
+function loadMissingMcpServers() {
+  if (!mcp.servers && !mcp.error) loadMcpServers();
+}
+
+function selectMcpServer(name) {
+  if (view.mcpServer !== name) Object.assign(mcp, { review: null, problem: "" });
+  view.mcpServer = name;
+  selectPanel("mcpServer");
+}
+
+/** Send one MCP request, and show its refusal on the page it was made from. */
+async function mcpRequest(method, params, label) {
+  if (!session.conn || mcp.busy) return null;
+  mcp.busy = label;
+  mcp.problem = "";
+  render();
+  try {
+    return await session.conn.request(method, params);
+  } catch (error) {
+    mcp.problem = String(error.message || error);
+    return null;
+  } finally {
+    mcp.busy = "";
+    render();
+  }
+}
+
+function mcpStatus(server) {
+  return server.approved ? "Approved · " + toolCount(server.tools.length) : "Needs review";
+}
+
+/** A name to suggest for the server at `url`: `skiplagged` for mcp.skiplagged.com. Blank when the host suggests none. */
+function mcpNameFromUrl(url) {
+  let host = "";
+  try {
+    host = new URL(url).hostname;
+  } catch (error) {
+    return "";
+  }
+  // An IP address has no label that names the server.
+  if (!host || host.includes(":") || /^[\d.]+$/.test(host)) return "";
+  const labels = host.split(".").filter(Boolean);
+  const label = labels[Math.max(labels.length - 2, 0)] || "";
+  return label.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").slice(0, 24);
+}
+
+function renderMcpPanel(panel) {
+  const servers = mcp.servers || [];
+  panel.innerHTML = panelHeader(MCP_ICON, "MCP servers") +
+    '<div class="dt-body">' +
+    '<p class="panel-note">An MCP server is an external tool that can be used by an agent to complete a task. ' +
+    "Its approval depends on the Tool's permission options in the workflow settings.</p>" +
+    (mcp.error ? '<p class="secrets-error">' + esc(mcp.error) + "</p>" : "") +
+    (servers.length
+      ? servers.map((server) =>
+          '<button class="channel-row" data-open-mcp="' + esc(server.name) + '" type="button">' +
+          icon(MCP_ICON) + "<span>" + esc(server.name) + '</span><span class="panel-note mono" style="margin:0">' +
+          esc(server.host) + '</span><span class="channel-state' + (server.approved ? "" : " btn success") + '">' +
+          esc(mcpStatus(server)) + "</span>" +
+          icon("arrow-bar-right") + "</button>").join("")
+      : '<div class="empty" style="padding:8px">' + (mcp.servers ? "No servers yet." : "Loading…") + "</div>") +
+    '<div class="panel-card">' +
+    '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span><span class="settings-val">' +
+    '<input class="settings-input mono" id="mcpNewUrl" spellcheck="false" ' +
+    'placeholder="the server\'s HTTPS address"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + ' Name</span><span class="settings-val">' +
+    '<input class="settings-input mono" id="mcpNewName" spellcheck="false" maxlength="24" ' +
+    'placeholder="acme" style="max-width:240px">' +
+    '<span class="panel-note" style="margin:0 0 0 8px">Letters, digits and -. Saved in lowercase.</span></span></div>' +
+    '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
+    '<button class="btn" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">Add server</button>" +
+    "</span></div>" +
+    (mcp.problem ? '<p class="secrets-error">' + esc(mcp.problem) + "</p>" : "") +
+    "</div></div>";
+
+  panel.querySelectorAll("[data-open-mcp]").forEach((row) => {
+    row.onclick = () => selectMcpServer(row.dataset.openMcp);
+  });
+  // The name follows the URL until the user types one of their own, and again
+  // once they clear it.
+  const newName = document.getElementById("mcpNewName");
+  let suggestName = true;
+  newName.oninput = () => {
+    suggestName = newName.value === "";
+  };
+  document.getElementById("mcpNewUrl").oninput = (e) => {
+    if (suggestName) newName.value = mcpNameFromUrl(e.target.value.trim());
+  };
+  document.getElementById("mcpAdd").onclick = async () => {
+    const name = newName.value.trim();
+    const url = document.getElementById("mcpNewUrl").value.trim();
+    const saved = await mcpRequest("save_mcp_server", { name, url }, "saving");
+    if (!saved) return;
+    await loadMcpServers();
+    selectMcpServer(saved.name);
+  };
+  loadMissingMcpServers();
+}
+
+/** The names of a tool's arguments, as its schema lists them. */
+function mcpArguments(schema) {
+  const properties = schema && typeof schema.properties === "object" && schema.properties ? schema.properties : {};
+  const required = new Set(Array.isArray(schema && schema.required) ? schema.required : []);
+  return Object.keys(properties).map((name) => name + (required.has(name) ? "" : "?")).join(", ");
+}
+
+/** Tools as a server's page lists them: each one's name, its arguments, and the text a model reads. */
+function mcpToolRows(tools) {
+  return tools.map((tool) =>
+    '<div class="mcp-tool"><div class="mcp-tool-name">' + esc(tool.name) +
+    (mcpArguments(tool.input_schema) ? '<span class="mcp-tool-args">(' + esc(mcpArguments(tool.input_schema)) + ")</span>" : "") +
+    '</div><div class="mcp-tool-text">' + esc(tool.description || "No description.") + "</div></div>").join("");
+}
+
+/** The approved tools of `server`, shown whenever its page is open and no review is. */
+function renderMcpApproved(server) {
+  if (!server.approved) return "";
+  return '<div class="panel-hdr">Approved tools</div>' +
+    '<p class="panel-note">What a model is told about each tool, as you approved it. ' +
+    "<strong>Review tools</strong> shows what the server offers now.</p>" +
+    '<div class="panel-card">' + (mcpToolRows(server.tools) || '<div class="empty">This server offers no tools.</div>') +
+    "</div>";
+}
+
+function renderMcpReview(server) {
+  const review = mcp.review;
+  if (!review || review.name !== server.name) return renderMcpApproved(server);
+  const tools = mcpToolRows(review.tools);
+  const skipped = (review.skipped || []).map((item) =>
+    '<div class="mcp-tool"><div class="mcp-tool-name">' + esc(item.name) + "</div>" +
+    '<div class="mcp-tool-text">Left out: ' + esc(item.reason) + "</div></div>").join("");
+  return '<div class="panel-hdr">Tools this server offers now</div>' +
+    '<p class="panel-note">A model reads each description as part of its instructions. Approve them only if ' +
+    "every one says what you expect of this server.</p>" +
+    '<div class="panel-card">' + (tools || '<div class="empty">This server offers no tools.</div>') + skipped + "</div>" +
+    (review.approved
+      ? '<p class="panel-note" style="margin-top:8px">These are the tools you approved.</p>'
+      : '<button class="btn primary" id="mcpApprove" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+        "Approve these " + review.tools.length + " tool" + (review.tools.length === 1 ? "" : "s") + "</button>");
+}
+
+function renderMcpServerPanel(panel, name) {
+  const server = mcpServer(name);
+  if (!server) {
+    panel.innerHTML = panelHeader(MCP_ICON, name || "MCP server") +
+      '<div class="dt-body"><button class="link-btn" id="backToMcp" type="button">' + icon("arrow-left") +
+      " MCP servers</button>" +
+      '<div class="empty" style="padding:8px">' + esc(mcp.error || (mcp.servers ? "There is no such server." : "Loading…")) +
+      "</div></div>";
+    document.getElementById("backToMcp").onclick = () => selectPanel("mcp");
+    loadMissingMcpServers();
+    return;
+  }
+  const local = server.host === "localhost" || server.host === "127.0.0.1" || server.host === "::1";
+  const secretState = !server.secret ? ""
+    : server.secret_present ? "Stored in the keychain." : "Not stored yet. Add it under Custom in Manage secrets.";
+  panel.innerHTML = panelHeader(MCP_ICON, server.name) +
+    '<div class="dt-body"><button class="link-btn" id="backToMcp" type="button">' + icon("arrow-left") +
+    " MCP servers</button>" +
+    '<div class="channel-guide"><div class="channel-guide-title">Set up this server</div><ol>' +
+    "<li>If the server needs an API key, store it under <strong>Custom</strong> in <strong>Manage secrets</strong> " +
+    "and enter its name below.</li>" +
+    (local ? "" :
+      "<li>Add <code>" + esc(server.host) + "</code> to the allowed hosts in Workflow &gt; Settings. " +
+      "It is not added for you.</li>") +
+    "<li><strong>Review tools</strong>, read what the server offers, and approve it.</li>" +
+    "<li>Under a task's <strong>Tools</strong>, pick this server and tick the tools the task needs.</li></ol>" +
+    "<p>Every argument a task passes to one of these tools is sent to " + esc(server.host) + ".</p></div>" +
+    '<div class="panel-hdr">Server settings</div>' +
+    '<div class="panel-card">' +
+    '<div class="settings-row"><span class="settings-key">' + icon("check") + ' Status</span><span class="settings-val">' +
+    esc(mcpStatus(server)) + "</span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span>' +
+    '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
+    '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(server.url) + '">' +
+    '<button class="btn" id="mcpAllowedHosts" type="button" style="flex:none;white-space:nowrap" ' +
+    'title="Open the workflow\'s settings, where its allowed hosts are listed">Allowed hosts</button></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("lock") + ' Secret</span><span class="settings-val">' +
+    '<input class="settings-input mono" id="mcpSecret" spellcheck="false" maxlength="48" ' +
+    'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(server.secret) + '"> ' +
+    '<button class="btn" id="mcpSecrets" type="button">Manage secrets</button>' +
+    (secretState ? '<span class="panel-note" style="display:block;margin:5px 0 0">' + esc(secretState) + "</span>" : "") +
+    "</span></div>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-to-right") + ' Secret header</span><span class="settings-val">' +
+    '<input class="settings-input mono" id="mcpHeader" spellcheck="false" maxlength="64" ' +
+    'placeholder="Authorization: Bearer — or name another header" style="max-width:420px" value="' +
+    esc(server.header) + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
+    '<button class="btn" id="mcpSave" type="button"' + (mcp.busy ? " disabled" : "") + ">Save</button> " +
+    '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+    (mcp.busy === "reviewing" ? "Reviewing…" : "Review tools") + "</button> " +
+    '<button class="btn danger" id="mcpRemove" type="button"' + (mcp.busy ? " disabled" : "") + ">Remove server</button>" +
+    '<span class="panel-note" style="display:block;margin:5px 0 0">Changing the URL or the secret withdraws the ' +
+    "approval, and the server has to be reviewed again.</span>" +
+    "</span></div>" +
+    (mcp.problem ? '<p class="secrets-error">' + esc(mcp.problem) + "</p>" : "") +
+    "</div>" +
+    renderMcpReview(server) +
+    "</div>";
+
+  document.getElementById("backToMcp").onclick = () => selectPanel("mcp");
+  document.getElementById("mcpAllowedHosts").onclick = () => selectPanel("settings");
+  document.getElementById("mcpSecrets").onclick = async () => {
+    await manageSecrets();   // in app.js
+    loadMcpServers();
+  };
+  document.getElementById("mcpSave").onclick = async () => {
+    const saved = await mcpRequest("save_mcp_server", {
+      name: server.name,
+      url: document.getElementById("mcpUrl").value.trim(),
+      secret: document.getElementById("mcpSecret").value.trim(),
+      header: document.getElementById("mcpHeader").value.trim(),
+    }, "saving");
+    if (!saved) return;
+    mcp.review = null;
+    loadMcpServers();
+  };
+  document.getElementById("mcpReview").onclick = async () => {
+    const review = await mcpRequest("review_mcp_server", { name: server.name }, "reviewing");
+    if (!review) return;
+    mcp.review = review;
+    render();
+  };
+  document.getElementById("mcpRemove").onclick = async () => {
+    const removed = await mcpRequest("remove_mcp_server", { name: server.name }, "removing");
+    if (!removed) return;
+    mcp.review = null;
+    await loadMcpServers();
+    selectPanel("mcp");
+  };
+  const approve = document.getElementById("mcpApprove");
+  if (approve) {
+    approve.onclick = async () => {
+      const approved = await mcpRequest(
+        "approve_mcp_server", { name: server.name, hash: mcp.review.hash }, "approving"
+      );
+      if (!approved) return;
+      mcp.review = { ...mcp.review, approved: true };
+      loadMcpServers();
+    };
+  }
+}
+
 function renderAllowlistCard() {
   const rows = workflow.egressAllowlist.map(
     (host, i) =>

@@ -12,6 +12,10 @@ stored where the project already keeps that configuration::
     channels:              what the operator set for the workflow's input channel
       telegram:
         admission: invited
+    mcp_servers:           each MCP server as configured
+      acme:
+        url: https://mcp.acme.com/mcp
+        secret: ACME_API_KEY
 
 **An export holds the one channel the workflow takes its input from**, the
 ``input`` in the workflow's settings, and none when that is the editor's
@@ -29,6 +33,13 @@ invites and the channel cursor record who was admitted on the install that
 exported the file. An importing install admits nobody until its own operator
 does.
 
+**An MCP server carries its address and the name of its secret, and never its
+approval.** The approval of a server's tools is one install's, made by a person
+who read them there. A project made from a file starts with every server
+unapproved, so a file cannot put a server's tools in front of a model, or have
+a stored secret sent to an address, without somebody on that install agreeing
+to it. The secret's value is in no file.
+
 **A top-level key this build does not know is refused.** Skipping it would
 start a project without configuration its file declares.
 """
@@ -37,12 +48,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import yaml
 
 from ..graph.spec import GraphSpec
 from ..graph.workflow_config import document_from_graph, graph_from_document
+from ..mcp.spec import McpServerSpec
+from ..mcp.store import read_servers
 from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, default_channel_spec
 from ..runtime.errors import EigenError
 from ..supervisor.channel_store import read_channel_config
@@ -51,7 +64,7 @@ from ..supervisor.workspace import read_graph
 FORMAT = "semagentic.project"
 VERSION = 0.1
 
-_KEYS = ("format", "version", "workflow", "channels")
+_KEYS = ("format", "version", "workflow", "channels", "mcp_servers")
 _CHANNEL_KEYS = ("admission",)
 
 
@@ -62,6 +75,8 @@ class ProjectFile:
     graph: GraphSpec = field(default_factory=GraphSpec)
     # Channel name to its admission, for each channel the file configures.
     channels: Dict[str, str] = field(default_factory=dict)
+    # Each MCP server the file configures, by name.
+    mcp_servers: Tuple[McpServerSpec, ...] = ()
 
 
 def load_project_file(path) -> ProjectFile:
@@ -88,6 +103,7 @@ def load_project_file(path) -> ProjectFile:
     return ProjectFile(
         graph=graph_from_document(raw["workflow"], f"{where}: workflow"),
         channels=_channels_from_document(raw.get("channels", {}), where),
+        mcp_servers=_servers_from_document(raw.get("mcp_servers", {}), where),
     )
 
 
@@ -99,6 +115,10 @@ def dump_project_file(project: ProjectFile) -> str:
         "workflow": document_from_graph(project.graph),
         "channels": {
             channel: {"admission": project.channels[channel]} for channel in sorted(project.channels)
+        },
+        "mcp_servers": {
+            spec.name: {key: value for key, value in spec.to_dict().items() if key != "name" and value}
+            for spec in sorted(project.mcp_servers, key=lambda spec: spec.name)
         },
     }
     return yaml.safe_dump(document, sort_keys=False, allow_unicode=False, width=100)
@@ -114,7 +134,7 @@ def read_project() -> ProjectFile:
         # are what the file says.
         spec = read_channel_config(channel) or default_channel_spec(channel)
         channels[channel] = spec.admission
-    return ProjectFile(graph=graph, channels=channels)
+    return ProjectFile(graph=graph, channels=channels, mcp_servers=tuple(read_servers()))
 
 
 def write_project_file(project: ProjectFile, path) -> Path:
@@ -125,6 +145,22 @@ def write_project_file(project: ProjectFile, path) -> Path:
     except OSError as e:
         raise EigenError(f"could not write the project file at {destination}: {e}")
     return destination
+
+
+def _servers_from_document(raw: Any, where: str) -> Tuple[McpServerSpec, ...]:
+    if not isinstance(raw, dict):
+        raise EigenError(f"{where}: 'mcp_servers' must be an object keyed by server name")
+    servers = []
+    for name, settings in raw.items():
+        if not isinstance(settings, dict):
+            raise EigenError(f"{where}: MCP server {name} must be an object")
+        if "name" in settings:
+            raise EigenError(f"{where}: MCP server {name}: the name is the key it is listed under")
+        try:
+            servers.append(McpServerSpec.from_dict({"name": name, **settings}))
+        except EigenError as e:
+            raise EigenError(f"{where}: {e}")
+    return tuple(servers)
 
 
 def _channels_from_document(raw: Any, where: str) -> Dict[str, str]:

@@ -82,7 +82,8 @@ from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # 
 from ..supervisor.workspace import read_graph, reset_project as clear_project
 from ..home import semagentic_home
 from .conversations import ConversationSupervisors
-from .project_file import load_project_file, read_project, write_project_file
+from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
+from .project_file import ProjectFile, load_project_file, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from ..relay.message import InboundMessage
@@ -347,6 +348,7 @@ class Root:
         # ``None`` where there is nothing for one to enforce — see
         # :func:`egress_proxy_for`.
         self.proxy = proxy if proxy is not None else egress_proxy_for()
+        self.mcp = McpAdmin(self.gateway, self.proxy)
         # Whether starting and stopping the gateway is this process's to do.
         #
         # True for a supervisor that is the whole of its process's serving: the
@@ -423,6 +425,9 @@ class Root:
         if request.get("method") in {"get_channel", "create_channel_invite", "set_channel_admission"}:
             self._handle_channel(request)
             return
+        if request.get("method") in MCP_METHODS:
+            self._handle_mcp(request)
+            return
         if request.get("method") == "reset_project":
             self._handle_reset_project(request)
             return
@@ -479,6 +484,15 @@ class Root:
             })
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error))
+
+    def _handle_mcp(self, request: dict) -> None:
+        rid = request.get("rid")
+        try:
+            result = self.mcp.handle(request.get("method"), request.get("params") or {}, rid)
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error))
+            return
+        self.dispatcher.send_result(rid, result)
 
     def _handle_reset_project(self, request: dict) -> None:
         rid = request.get("rid")
@@ -1245,11 +1259,18 @@ def main(argv=None) -> int:
             # Said for every channel the file configured: admission decides who
             # may drive the workflow, and it came from a file, not from a
             # choice made on this install.
-            channels = load_project_file(os.path.expanduser(args.source)).channels if args.source else {}
+            imported = load_project_file(os.path.expanduser(args.source)) if args.source else ProjectFile()
+            channels = imported.channels
             for channel in sorted(channels):
                 anyone = channels[channel] == ADMIT_ANYONE
                 who = "anyone who can message the bot" if anyone else "invited senders only"
                 print(f"  channel {channel} admits {who}", file=sys.stderr)
+            # Said for every server the file configured, for the same reason:
+            # the address and the secret it names came from the file.
+            for server in imported.mcp_servers:
+                sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"
+                print(f"  MCP server {server.name} at {server.url} {sends}", file=sys.stderr)
+                print("    review it under System → MCP servers before a task can use it", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
             return EXIT_OK
 
