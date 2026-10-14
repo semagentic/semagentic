@@ -13,11 +13,11 @@
 <g fill="#ffffff" stroke="#9a958c">
 <rect x="32" y="46" width="168" height="60" rx="6"/>
 <rect x="260" y="46" width="424" height="44" rx="6"/>
-<rect x="268" y="116" width="132" height="68" rx="6"/>
-<rect x="264" y="112" width="132" height="68" rx="6"/>
-<rect x="260" y="108" width="132" height="68" rx="6"/>
-<rect x="406" y="108" width="132" height="68" rx="6"/>
-<rect x="552" y="108" width="132" height="68" rx="6"/>
+<rect x="268" y="116" width="114" height="68" rx="6"/>
+<rect x="264" y="112" width="114" height="68" rx="6"/>
+<rect x="260" y="108" width="114" height="68" rx="6"/>
+<rect x="388" y="108" width="168" height="68" rx="6"/>
+<rect x="570" y="108" width="114" height="68" rx="6"/>
 <rect x="260" y="196" width="424" height="52" rx="6"/>
 <rect x="276" y="304" width="172" height="60" rx="6"/>
 <rect x="496" y="304" width="172" height="60" rx="6"/>
@@ -32,9 +32,9 @@
 <g font-size="12" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
 <text x="116" y="66">browser</text>
 <text x="472" y="64">root</text>
-<text x="326" y="128">supervisor</text>
+<text x="317" y="128">supervisor</text>
 <text x="472" y="128">tool gateway</text>
-<text x="618" y="128">relay</text>
+<text x="627" y="128">relay</text>
 <text x="472" y="216">egress proxy — squid, in a container</text>
 <text x="362" y="326">agent runtime</text>
 <text x="582" y="326">agent runtime</text>
@@ -42,13 +42,13 @@
 <g font-size="10.5" fill="#767676" text-anchor="middle">
 <text x="116" y="82">the workflow editor</text>
 <text x="116" y="97">no keys · no tools · no Docker</text>
-<text x="472" y="80">accepts clients · owns the project · holds no secret</text>
-<text x="326" y="146">one per conversation</text>
-<text x="326" y="162">holds no secret</text>
-<text x="472" y="146">model + tool keys</text>
-<text x="472" y="162">credentialed tools</text>
-<text x="618" y="146">channel tokens</text>
-<text x="618" y="162">channel plugins</text>
+<text x="472" y="80">accepts clients · owns the project · approves MCP servers · holds no secret</text>
+<text x="317" y="146">one per conversation</text>
+<text x="317" y="162">holds no secret</text>
+<text x="472" y="146">model keys · tool keys</text>
+<text x="472" y="162">credentialed tools · MCP tools</text>
+<text x="627" y="146">channel tokens</text>
+<text x="627" y="162">channel plugins</text>
 <text x="472" y="234">allowlist · access log · holds no key · never terminates TLS</text>
 <text x="362" y="342">loop · providers</text>
 <text x="362" y="356">workspace tools</text>
@@ -70,23 +70,23 @@
 <text x="472" y="352" font-size="18" fill="#b4532a" text-anchor="middle">×</text>
 
 <rect x="240" y="480" width="464" height="40" rx="8" fill="none" stroke="#c9c5bd"/>
-<text x="472" y="505" font-size="11.5" fill="#1a1a1a" text-anchor="middle">LLM APIs · search APIs · chat services · the web</text>
+<text x="472" y="505" font-size="11.5" fill="#1a1a1a" text-anchor="middle">LLM APIs · search APIs · MCP servers · chat services · the web</text>
 
 <!-- flows -->
 <g stroke="#767676" stroke-width="1.4" fill="none">
 <path d="M 200 68 H 253"/>
-<path d="M 326 90 V 101"/><path d="M 472 90 V 101"/><path d="M 618 90 V 101"/>
+<path d="M 317 90 V 101"/><path d="M 472 90 V 101"/><path d="M 627 90 V 101"/>
 <path d="M 260 150 H 248 V 334 H 269"/>
 <path d="M 425 304 V 255"/><path d="M 645 304 V 255"/>
-<path d="M 472 176 V 189"/><path d="M 618 176 V 189"/>
+<path d="M 472 176 V 189"/><path d="M 627 176 V 189"/>
 <path d="M 684 222 H 696 V 473"/>
 </g>
 <g fill="#767676">
 <path d="M 253 64 L 253 72 L 260 68 Z"/>
-<path d="M 322 101 L 330 101 L 326 108 Z"/><path d="M 468 101 L 476 101 L 472 108 Z"/><path d="M 614 101 L 622 101 L 618 108 Z"/>
+<path d="M 313 101 L 321 101 L 317 108 Z"/><path d="M 468 101 L 476 101 L 472 108 Z"/><path d="M 623 101 L 631 101 L 627 108 Z"/>
 <path d="M 269 330 L 269 338 L 276 334 Z"/>
 <path d="M 421 255 L 429 255 L 425 248 Z"/><path d="M 641 255 L 649 255 L 645 248 Z"/>
-<path d="M 468 189 L 476 189 L 472 196 Z"/><path d="M 614 189 L 622 189 L 618 196 Z"/>
+<path d="M 468 189 L 476 189 L 472 196 Z"/><path d="M 623 189 L 631 189 L 627 196 Z"/>
 <path d="M 692 473 L 700 473 L 696 480 Z"/>
 </g>
 <g font-size="10" fill="#767676">

@@ -194,6 +194,7 @@ sends is not about a session at all**:
 | `needs_unlock`, `unlock`, `secrets_status`, `get_secrets`, `set_secrets` | the gateway's keychain | No — answered before any session exists |
 | `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
 | `reset_project` | the project itself | No — but it is refused while a session is running |
+| `list_mcp_servers`, `save_mcp_server`, `remove_mcp_server`, `review_mcp_server`, `approve_mcp_server` | the project's MCP servers | No — root keeps the configuration, and the gateway makes the one fetch a review needs |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
@@ -1429,16 +1430,16 @@ already was, the one process that reads the store they land in or come from.
 **Opening the dialog is itself a sequence, not one request**, because what it
 has to do first depends on what is already true of the install:
 
-1. `secrets_status` answers the known env names, whether the backend takes a
-  passphrase, and whether any secret is present. The gateway does not read a
-  locked store to determine presence.
+1. `secrets_status` answers the built-in env names by group, whether the
+  backend takes a passphrase, and whether any secret is present. The gateway
+  does not read a locked store to determine presence.
 2. `needs_unlock` asks the gateway whether the store is locked. When it is, or
   when an already-unlocked passphrase store holds secrets, the client prompts
   and sends `unlock` before requesting any values. A rejected passphrase
   leaves the dialog unopened.
-3. `get_secrets` reads every known secret's actual value after that check,
-  including for an empty store. The dialog opens with those values rather
-  than asking the user to retype them.
+3. `get_secrets` reads every built-in secret's actual value after that check,
+  including for an empty store, and every custom secret the store holds. The
+  dialog opens with those values rather than asking the user to retype them.
 
 The passphrase collected in step 2 is spent there and nowhere else — it proves
 the user may see and change what is already stored, and the dialog that opens
@@ -1462,6 +1463,42 @@ project. A reset keeps `instance.json`, so it does not offer again.
 by env name, in one call. A blank value clears that secret rather than leaving
 it alone, which is what makes **Clear** (blanks every field on screen, a purely
 local edit) followed by **OK** the way to empty the keychain.
+
+**A custom secret is one the user names**, for a service this build does not
+know, such as a third-party tool server's API key. `set_secrets` treats every
+key of `values` that is not in `SECRET_NAMES` as one. Six constraints hold:
+
+- **A custom name may not be a built-in name.** Each name in `SECRET_NAMES` has
+  one reader in the code and one destination: the Anthropic key goes to
+  Anthropic's host, a channel token to its chat service. A custom secret is
+  stored under `custom_<name>`, so no built-in reader can be handed one, and
+  `check_custom_secret_name` refuses a built-in name outright.
+- **Every built-in name is in exactly one group of `SECRET_GROUPS`.** The
+  dialog draws the groups it is sent and writes back the fields it drew, and
+  `set_secrets` clears a built-in secret that is absent from the write. A name
+  left out of every group would be cleared by the next save.
+  `test_every_built_in_secret_is_in_exactly_one_group` holds this.
+- **The store keeps its own list of custom names**, in the entry
+  `secret_index`. `keyring` has no call that lists a store's entries, and
+  `set_secrets` rewrites the encrypted file from the names it knows, so a
+  custom secret without an index entry could be neither shown nor kept.
+  `secrets_status` still answers the built-in names only, because the index is
+  inside the store and that request is answered while the store is locked.
+  `get_secrets` returns the custom secrets after the unlock, and the dialog
+  takes every key that is not a built-in name as a custom row.
+- **The names are checked before the store is restarted.** The restart deletes
+  the encrypted file, so a name refused after it would have cost every secret.
+- **The name length and the count are bounded together** so the index entry
+  fits Windows Credential Manager's 2560-byte value, the smallest any backend
+  stores.
+- **The relay reads channel tokens and nothing else.** `_channel_secret`
+  refuses a credential name that is not in `DEFAULT_SECRET_KEYS`. The relay
+  opens the same store, and what it reads is sent to a chat service as a bot
+  token, so a channel spec naming a model key or a custom secret is refused
+  before the store is read.
+
+An MCP server is what a custom secret is sent to. What ties one to the host it
+may be sent to is the server's approval; see [MCP servers](#mcp-servers).
 
 **OK always asks for its own passphrase before it sends that call, whenever the
 backend takes one at all** — a second prompt, separate from step 2's, on every
@@ -1488,8 +1525,9 @@ names the key for the complete replacement set.
 
 **Whether clearing "took"** is therefore no longer a question of whether an old
 passphrase happened to match — it always does, because the write no longer
-checks one. `set_secrets` returns whether any known secret is present *after*
-the write, and the supervisor persists that as `SystemSettings.secrets_stored`.
+checks one. `set_secrets` returns whether any secret, built-in or custom, is
+present *after* the write, and the supervisor persists that as
+`SystemSettings.secrets_stored`.
 Blanking every field and pressing OK, then typing any passphrase at that
 prompt, empties the keychain in full. A backend that takes no passphrase at all
 (`KeyringSecret`, `WindowsKeyringSecret`) clears unconditionally, the same as
@@ -1543,7 +1581,8 @@ uses it; a call that finds it busy opens a connection of its own for as long as
 the call takes. The gateway serves each connection on its own thread.
 
 **A node's grants are `allowed_tools` and `disallowed_tools`**, applied by
-`defs()` in both the registry and the catalog. `names()` is derived from `defs()`
+`defs()` in both the registry and the catalog, and again by the gateway on
+every `invoke` (see [MCP servers](#mcp-servers)). `names()` is derived from `defs()`
 in both, so the list a node is told it has in its system prompt is the list the
 provider was offered: a briefing naming a tool the model cannot call is an
 invitation to call it and a refusal it cannot interpret.
@@ -1579,6 +1618,194 @@ a conversation — and a defect in one tool does not put the gateway in a state 
 cannot describe. The streaming proxy path is the exception and stays fatal: it
 may already have written chunks, and the stream's contract is that exactly one
 frame closes it, which only the fatal frame is read as by a runtime mid-drain.
+
+## MCP servers
+
+An MCP server is a third party's tool server. Its tools are credentialed tools
+in the sense of §1.2: calling one reaches data beyond the workspace and usually
+spends a secret. So the client that talks to a server runs in the gateway, and
+an MCP tool reaches a node the way `WebSearch` does, as a descriptor it may
+`invoke`.
+
+The code is one package, `semagentic/mcp/`, whose modules run in different
+processes:
+
+| Piece | Module | Process |
+| --- | --- | --- |
+| What a server's configuration may say, tool naming, the tool-list fingerprint | `mcp/spec.py` | root, supervisors, gateway |
+| The protocol client | `mcp/client.py` | gateway |
+| A session's grant, and MCP calls made under it | `mcp/tools.py` | gateway |
+| Server configuration and approved tools on disk | `mcp/store.py` | root |
+| The client's requests: configure, review, approve | `mcp/admin.py` | root |
+
+The package's `__init__.py` imports none of them, and each process imports the
+modules that are its own. Importing the package must not bring the gateway's
+modules into root, or root's into the gateway. None of them imports the secret
+store: the gateway worker reads the one secret a call needs and hands the
+package a function for it, so the list of modules that can read the keychain
+is unchanged.
+
+### The client is in the gateway, and is ours
+
+The client holds a secret and enforces policy, so by §1's rule it goes outside
+the sandbox. In the sandbox its checks would share a container with `Bash`: a
+subverted node could skip the fingerprint check, and could send the server any
+request it liked with the credential attached.
+
+It is written against the standard library and nothing else. The gateway is
+the process that holds the keychain, and an SDK would bring its dependency
+tree into that process. Hostile bytes are not the reason: `WebFetch` already
+parses pages a model chose, in the same process.
+
+It implements `initialize`, `tools/list` and `tools/call` over the Streamable
+HTTP transport, and reads a reply as either a JSON document or an event stream.
+Several things it does not do are protections, and are absent as code rather
+than switched off:
+
+- **It declares no client capability and answers no server request.** A
+  sampling request is how a server would spend the user's model key. A request
+  a server sends on a reply stream is skipped.
+- **It never opens the server-initiated stream.**
+- **It does not follow a redirect.** `egress_opener.urlopen(...,
+  follow_redirects=False)` answers one as the HTTP error it arrived as. urllib
+  resends a request's headers to wherever a redirect points, which would hand
+  the server's credential to a host the server chose.
+- **Each reply is bounded** to 4 MB, 30 s of silence and 120 s in all, and each
+  field is checked for its type before use. A reply that is not what the
+  protocol says fails that one call, as a `ToolError`.
+
+It reads text blocks only. Any other block is named and left out, and a result
+is cut at 100 KB.
+
+### A tool's name carries its server
+
+A tool is offered to a model as `mcp__<server>__<tool>`. The prefix means a
+server cannot define a tool called `Emit` or `Bash`. A server's name may not
+contain `_`, so the first `__` after the prefix always ends it and the rest is
+the server's own name for the tool. A server's name is also its folder name
+under `.semagentic/mcp/`, so it is lowercase: two names differing only in case
+would be one folder on a filesystem that ignores case. `save_mcp_server`
+lowercases the name a client sends. A project file's server names are not
+lowercased, and one with a capital is refused. A tool whose full name the
+model providers would refuse, by length or by character, is left out of the
+list and shown at review with the reason.
+
+### A session's grant
+
+`register_session` carries a `tools` object: the node's `allowed_tools` and
+`disallowed_tools`, and for each MCP server the node may use, the server's
+configuration, its approved fingerprint and the approved tools the node may
+call. The gateway holds it as a `SessionGrant`.
+
+- **The grant arrives over the control pipe**, which only the supervisor
+  writes. A sandbox presents a session's token and can change nothing in it.
+- **`GatewayProcess.register_session` adds the MCP part**, from the project's
+  store. Every path that registers a session ends in that call, in root: a
+  `Session` in root calls it directly, and a child supervisor's `RootLink`
+  reaches it through `RootServices`. The child sends the node's two lists and
+  root adds the rest.
+- **A grant is a snapshot.** A server approved or removed while a conversation
+  runs changes nothing for the sessions already registered.
+- **`invoke` is checked against the node's lists for every gateway tool**,
+  built-in ones included. The runtime checks the same lists, but it shares its
+  sandbox with whatever the model makes `Bash` do. A missing `allowed_tools`
+  is no list, which is every tool. A session that has ended may call nothing.
+- **`describe` answers every built-in tool to every session, and an MCP tool
+  only to a session granted it.** The runtime refuses to start on an empty
+  catalog, so a node granted only `Emit` still has to be told about
+  `WebSearch`; those descriptions are this build's own. An MCP description is
+  a third party's text, and a node that may not call the tool is never sent
+  it. A server none of whose tools a node may call is left out of the grant
+  whole.
+- **The editor shows a server as one row and one tag, and the file names
+  each tool.** A server's row in a task's tool menu opens a second menu of its
+  approved tools, each a box to tick, and the task's tag counts the ticked
+  ones. Each ticked tool's name is written into `allowed_tools`, so the lists
+  stay literal and nothing above reads a server's name as a grant. A tool the
+  server adds in a later approval is in no task's list until it is ticked.
+
+Every MCP tool is described with `requires_approval` true, so the runtime
+applies the workflow's permission mode to it: asked under `ask`, refused under
+`plan`. Nothing in the protocol says reliably whether a tool changes anything;
+a server's own annotations are its claim.
+
+### Approval, and the fingerprint
+
+A tool's description and argument schema are text a model reads as
+instructions, so a model is offered the text a person approved and never what a
+server sends later.
+
+- **`tools.json` records what was approved and what it was approved for**: the
+  tools, and the server's URL, secret name and header at that time.
+  `approved_tools` answers `None` when the stored configuration differs from
+  that record, so editing the URL or the secret withdraws the approval with no
+  second file to keep in step.
+- **The fingerprint is a SHA-256 over every name, description and schema**, in
+  a canonical JSON form. It is recomputed from the stored tools whenever it is
+  read, so a hash edited by hand cannot vouch for tools it was not computed
+  over.
+- **Before a session's first call to a server, the gateway fetches the live
+  list and compares fingerprints.** A mismatch refuses every tool of that
+  server for the rest of the session, and is remembered so the server is asked
+  once. This is the check that would be skippable in a sandbox.
+- **Approving is two requests.** `review_mcp_server` answers the live tools and
+  their fingerprint. `approve_mcp_server` carries the fingerprint back, and
+  root stores the tools it showed for it. A server that changes between the
+  two is not approved by accident: what is stored is what was shown.
+- **An approval is one install's.** `semagentic export` writes a server's
+  configuration and never `tools.json`.
+
+That last point is also what binds a secret to a host. A server's
+configuration names the secret to send, and a project file can carry that
+configuration, so a file can ask for a stored secret to be sent to an address
+of its choosing. It cannot make that happen: the server is unapproved until a
+person on that install reviews it, and `init` prints each imported server's URL
+and secret name.
+
+### The secret
+
+A server is sent a custom secret, and only a custom one. The gateway resolves
+the name through `custom_stored_name`, which refuses a built-in name, so no
+configuration can send a model key or a channel token to a server. A name that
+is not a custom secret's fails that call as a `ToolError`. A keychain that
+cannot be read is still the fatal `SecretStoreError` it is for every other
+tool.
+
+The secret goes in `Authorization: Bearer`, or as the whole value of a header
+the configuration names. A header the client sets itself, or one that would
+change where the request goes, cannot be named. A URL must be `https` unless
+its host is this machine.
+
+### The review runs on the tool socket
+
+A review has the gateway fetch a server's tools with no node running. It is
+made on the gateway's tool socket and not on the control pipe. The pipe serves
+one call at a time, with a lock held across the write and the read, so a
+server that is slow to answer would hold up every node waiting to register.
+
+The tool socket is what a sandbox can reach, so the `mcp_review` method takes
+no server in its frame. Root first registers a session of its own over the
+pipe, with the server to review bound to it and an empty tool list, and then
+presents that session's token on the socket. A node's session has no server
+bound, so the method answers it with a refusal. A method that took a URL and a
+secret name from the frame would let a sandbox have any custom secret sent
+anywhere.
+
+### Egress
+
+A node's MCP calls leave through the proxy as that node, like every other
+gateway request, so the access log names the node. The server's host is not
+added to the allowlist: the user adds it to the workflow's `egress_allowlist`.
+The managed proxy's list is semagentic's own hosts plus the workflow's
+entries, so a server that is not listed is refused there, and the client turns
+the proxy's refusal into an error that names the setting.
+
+A review belongs to no node. Root registers a proxy session called
+`mcp/<server>` for it, allowed the one host, as the relay has `relay/<channel>`.
+Root first applies the same rule a node would meet, and refuses to review a
+host the workflow's allowlist does not cover.
+
+A server on this machine is reached directly, as a local model server is.
 
 ## Providers
 
@@ -2307,6 +2534,53 @@ the folder as an argument, because the `init` process is never pointed at a
 project the way `serve` is. A folder that is not a project and holds a
 `workflow.yaml` is still refused: nothing says semagentic wrote that file.
 
+**The project file is a format, not a file the project keeps.**
+`root/project_file.py` reads and writes it. It has one section for each kind of
+authored configuration: `workflow`, which is the workflow document unchanged,
+`channels`, and `mcp_servers`. `init --from` stores each section where the
+project already keeps it, `workflow.yaml`,
+`.semagentic/channels/<channel>/config.json` and
+`.semagentic/mcp/<server>/config.json`, and
+`semagentic export` builds the file back from those. The layout of the project
+folder does not change. Six constraints hold:
+
+- **A channel section carries only `admission`**, the one setting an operator
+  makes in the editor. `init` builds the stored spec from
+  `default_channel_spec` and replaces the admission. The keychain entry name
+  and the provider hosts are never read from the file. A file that could set
+  `secret_key` could have the relay send another keychain entry to the chat
+  service as its bot token, and one that could set `provider_hosts` could widen
+  where the process holding that token connects.
+- **`allow_from`, invites and the cursor are never written.** They record who
+  was admitted on the exporting install. The exported text is built from named
+  fields, so a field added to `ChannelSpec` later is not exported until someone
+  adds it here.
+- **An export holds only the workflow's input channel**, the `input` in the
+  workflow's settings. The channel store keeps the settings of a channel the
+  workflow used earlier, and exporting those would describe a project other
+  than the one that runs. A channel with no stored settings yet is exported
+  with its defaults, which is what `ensure_channel` would store on the first
+  run.
+- **An unknown top-level key is refused, and so is an unknown key in a
+  channel or an MCP server.** A section added later makes an older build
+  refuse the file instead of starting the project without it.
+- **An MCP server section carries its URL, secret name and header, and never
+  its approved tools.** See [MCP servers](#mcp-servers).
+- **`write_channel_config` takes the state folder as an argument for `init`**,
+  for the same reason `delete_project_files` takes the project folder.
+
+The admission in a file was chosen on another install, and `anyone` opens the
+workflow to every sender who finds the bot. `init` prints each imported
+channel's admission for that reason.
+
+**Export is a command, not a client request.** The file is written on the
+machine that holds the project, at a path given on that machine's command line.
+No client request names a path on the server, so there is none for writing this
+file either. The command only reads `workflow.yaml` and the channel files, so it
+takes no lock and runs whether or not the project is being served. It reads
+what is on disk: an edit an open editor has not yet autosaved is not in the
+file.
+
 **The listening port is remembered.** `instance.json` also records the port the
 project last served on, and `serve` uses it again while it is free, choosing and
 recording a free one otherwise. A stable port matters because the browser keeps
@@ -2535,6 +2809,9 @@ asserted in prose:
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
 | `tests/test_recent_models.py` | That the curated ids carry the provider that serves them, arrive grouped by it, and route to that provider, and that the engine names offered are prefixes the runtime routes; that the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |
 | `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same `Supervisor.serve` a browser is served by, driven by the line client in `tests/supervisor_client.py` — and that a listening supervisor refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn leaves its session running for the next client to attach to, and that a failure which is *not* the client's stops the server. |
+| `tests/test_mcp_client.py` | The MCP client against a server on loopback: the handshake, both reply forms, paging, a session the server ended, and each refusal — a redirect, an oversized or malformed reply, a protocol version it does not speak, a request the server makes of it. |
+| `tests/test_gateway_mcp.py` | That a session may call only what its grant names, built-in tools included; that an MCP tool is described only to a node granted it; that the live tools are compared with the approved fingerprint before the first call and a changed server is refused; that a built-in secret is never sent to a server; and that `mcp_review` serves only a session registered to review. |
+| `tests/test_mcp_store.py` | That editing a server's URL or secret withdraws its approval, that a hand-edited hash vouches for nothing, what a node's session is granted, the two-request approval, the review's proxy identity and allowlist rule, and the whole path through a real gateway process. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -2547,6 +2824,7 @@ semagentic/
   root/             the server a user runs: the project, its clients and conversations
     project.py      semagentic init and serve: the project folder, its instance id,
                     the one-server lock, and the remembered port
+    project_file.py the project file: what init --from reads and export writes
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
@@ -2578,6 +2856,13 @@ semagentic/
   gateway/          credentialed tools, provider key injection, the only keychain reader
     egress_opener.py  the opener a request is made with: the caller's, not this
                     process's, so the proxy log names the node that caused it
+  mcp/              MCP servers; each module names the process it runs in
+    spec.py         a server's configuration, tool naming and the tool-list
+                    fingerprint, shared by root, the supervisors and the gateway
+    client.py       the protocol client: initialize, tools/list, tools/call (gateway)
+    tools.py        what one session may call, and its MCP calls (gateway)
+    store.py        each server's configuration and approved tools (root)
+    admin.py        a client's MCP requests: configure, review, approve (root)
   proxy/            the egress proxy's side, copied whole into its image
     squid.conf.in   the config the supervisor renders per install
     sessions.py     the session file, and how a helper notices it changed

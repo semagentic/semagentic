@@ -25,12 +25,12 @@ def load_workflow(path: Path) -> GraphSpec:
         raise GraphError(f"could not read the workflow at {path}: {e}")
     except yaml.YAMLError as e:
         raise GraphError(f"{path} is not valid YAML ({e})")
-    return _graph_from_document(raw, str(path))
+    return graph_from_document(raw, str(path))
 
 
 def write_workflow(graph: GraphSpec, path: Path) -> Path:
     """Write a complete workflow document atomically and return its path."""
-    document = _document_from_graph(graph)
+    document = document_from_graph(graph)
     destination = Path(path)
     temporary = None
     try:
@@ -51,7 +51,8 @@ def write_workflow(graph: GraphSpec, path: Path) -> Path:
     return destination
 
 
-def _graph_from_document(raw: Any, where: str) -> GraphSpec:
+def graph_from_document(raw: Any, where: str) -> GraphSpec:
+    """The graph a parsed workflow document describes. ``where`` names it in an error."""
     if not isinstance(raw, dict):
         raise GraphError(f"{where} must hold a YAML object")
     if raw.get("format") != FORMAT:
@@ -98,7 +99,8 @@ def _graph_from_document(raw: Any, where: str) -> GraphSpec:
     ).derive_ports()
 
 
-def _document_from_graph(graph: GraphSpec) -> dict:
+def document_from_graph(graph: GraphSpec) -> dict:
+    """The workflow document for ``graph``, as plain data ready to be written as YAML."""
     problems = [
         problem
         for name in sorted(graph.nodes)

@@ -381,7 +381,10 @@ class Session:
             if self.proxy is not None
             else ""
         )
-        self.gateway.register_session(session_id, token, rid, proxy=gateway_proxy)
+        self.gateway.register_session(
+            session_id, token, rid, proxy=gateway_proxy,
+            allowed_tools=cfg.allowed_tools, disallowed_tools=cfg.disallowed_tools,
+        )
         self.session_id = session_id
         self._proxy_token = proxy_token
         network = None

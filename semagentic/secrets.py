@@ -19,7 +19,9 @@ adding a platform does not change any call site.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -64,6 +66,16 @@ SECRET_NAMES = {
 }
 
 
+# The built-in secrets by what spends them, in the order a "Manage secrets" UI
+# draws them. Every name in :data:`SECRET_NAMES` is in exactly one group: a UI
+# writes back the fields it drew, and a secret it did not draw is cleared.
+SECRET_GROUPS = {
+    "Models": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
+    "Tools": ("PARALLEL_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "SERPAPI_API_KEY"),
+    "Channels": ("TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN"),
+}
+
+
 def secret_name_from_env(env_name: str) -> str:
     try:
         return SECRET_NAMES[env_name]
@@ -76,6 +88,42 @@ def env_name_from_secret(secret_name: str) -> str:
         if stored_name == secret_name:
             return env_name
     raise KeyError(f"unknown secret name: {secret_name}")
+
+
+# A custom secret is one the user named, for a service this build does not
+# know: a third-party tool server's API key, say. It is stored beside the
+# secrets above and kept apart from them by name. Each name in
+# :data:`SECRET_NAMES` has one reader in the code and one place it is sent, and
+# a custom secret that could take one of those names would be sent there too.
+#
+# The keychain cannot be asked which entries it holds, so the store keeps the
+# list of custom names itself, in one entry of its own.
+CUSTOM_INDEX_NAME = "secret_index"
+_CUSTOM_STORED_PREFIX = "custom_"
+
+# What a custom name may be: the shape of an environment variable name. The
+# two limits together keep the index entry under the smallest value a backend
+# stores, :data:`WINDOWS_MAX_BLOB_BYTES`.
+CUSTOM_NAME_MAX_CHARS = 48
+MAX_CUSTOM_SECRETS = 24
+_CUSTOM_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def check_custom_secret_name(name: str) -> str:
+    """``name`` if a custom secret may be called that, or a :class:`SecretStoreError` saying why not."""
+    if not isinstance(name, str) or not _CUSTOM_NAME.match(name) or len(name) > CUSTOM_NAME_MAX_CHARS:
+        raise SecretStoreError(
+            f"{name!r} is not a secret name: use capital letters, digits and '_', starting "
+            f"with a letter, at most {CUSTOM_NAME_MAX_CHARS} characters"
+        )
+    if name in SECRET_NAMES:
+        raise SecretStoreError(f"{name} is a built-in secret and cannot be added as a custom one")
+    return name
+
+
+def custom_stored_name(name: str) -> str:
+    """The keychain entry a custom secret called ``name`` is stored under."""
+    return _CUSTOM_STORED_PREFIX + check_custom_secret_name(name).lower()
 
 
 class Secret(ABC):
@@ -482,23 +530,52 @@ def secret_status(secret_name: str) -> SecretStatus:
         return SecretStatus(name=secret_name, present=False)
 
 
-def known_secret_env_names() -> list:
-    """The env var names a caller may set through :func:`set_secrets`.
+def known_secret_groups() -> list:
+    """The built-in env var names a caller may set through :func:`set_secrets`, by group.
 
     Constants, so answering this costs no read of the store at all — it is
-    what fields a "Manage secrets" UI has to draw, not what is in any of them.
+    the fields a "Manage secrets" UI always draws, not what is in any of them.
+    The custom names are in the store, and :func:`get_secrets` returns them.
     """
-    return list(SECRET_NAMES.keys())
+    return [{"label": label, "fields": list(names)} for label, names in SECRET_GROUPS.items()]
+
+
+def custom_secret_names() -> list:
+    """The custom secret names this store holds, in the order they were saved.
+
+    Empty for a store that is locked or holds none. An index entry that does
+    not parse, or a name in it that could not have been saved, is left out:
+    the index is read back from a store the user can also edit by hand.
+    """
+    try:
+        raw = get_secret(CUSTOM_INDEX_NAME)
+    except SecretStoreError:
+        return []
+    try:
+        listed = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    names = []
+    for name in listed if isinstance(listed, list) else []:
+        try:
+            check_custom_secret_name(name)
+        except SecretStoreError:
+            continue
+        if name not in names:
+            names.append(name)
+    return names[:MAX_CUSTOM_SECRETS]
 
 
 def get_secrets() -> dict:
-    """Every known secret's current value, keyed by its env var name.
+    """Every secret's current value: the built-in ones, then the custom ones.
 
-    Blank for one that is not set. Reading a locked store also answers blank
-    rather than raising, the same as :func:`has_secret` does — a caller
-    populating a dialog with what is stored asks this only once the store is
-    already unlocked, so a locked read here is nothing being set rather than
-    the wrong question.
+    A built-in secret is keyed by its env var name and is blank when not set.
+    A custom secret is keyed by the name the user gave it and appears only
+    while it holds a value. Reading a locked store answers blank for every
+    built-in name and no custom one, the same as :func:`has_secret` does — a
+    caller populating a dialog with what is stored asks this only once the
+    store is already unlocked, so a locked read here is nothing being set
+    rather than the wrong question.
     """
     values = {}
     for env_name, secret_name in SECRET_NAMES.items():
@@ -506,7 +583,28 @@ def get_secrets() -> dict:
             values[env_name] = get_secret(secret_name) or ""
         except SecretStoreError:
             values[env_name] = ""
+    for name in custom_secret_names():
+        try:
+            value = get_secret(custom_stored_name(name)) or ""
+        except SecretStoreError:
+            value = ""
+        if value:
+            values[name] = value
     return values
+
+
+def _custom_values(values: dict) -> dict:
+    """The custom secrets in ``values``: every non-blank entry that is not a built-in name."""
+    custom = {}
+    for name, raw in values.items():
+        if name in SECRET_NAMES:
+            continue
+        value = str(raw or "").strip()
+        if value:
+            custom[check_custom_secret_name(name)] = value
+    if len(custom) > MAX_CUSTOM_SECRETS:
+        raise SecretStoreError(f"at most {MAX_CUSTOM_SECRETS} custom secrets can be stored")
+    return custom
 
 
 def _restart_encrypted_store(passphrase: str) -> None:
@@ -542,10 +640,14 @@ def _restart_encrypted_store(passphrase: str) -> None:
 def set_secrets(values: dict, passphrase: str) -> bool:
     """Apply a full set of secret values, and report whether any is now stored.
 
-    ``values`` maps env var names (:data:`SECRET_NAMES` keys) to what a caller
-    typed; a blank or absent value clears that secret rather than leaving it
+    ``values`` maps secret names to what a caller typed. A name in
+    :data:`SECRET_NAMES` is a built-in secret, and any other name is a custom
+    one. A blank or absent value clears that secret rather than leaving it
     alone, so blanking every field and calling this is how all of them are
-    removed.
+    removed, and a custom secret left out of ``values`` is deleted.
+
+    The custom names are checked before anything is written or deleted, so a
+    name that is refused leaves the store as it was.
 
     ``values`` is always the whole of what the store should hold afterwards,
     not an edit to what a passphrase would otherwise have to unlock first — so
@@ -556,6 +658,7 @@ def set_secrets(values: dict, passphrase: str) -> bool:
     blank passphrase still raises, since a store with no passphrase at all is
     not what "starting fresh" means here.
     """
+    custom = _custom_values(values)
     if secret_store_takes_passphrase():
         if not passphrase:
             raise SecretStoreError("a passphrase is required to store secrets in the OS keychain")
@@ -568,5 +671,19 @@ def set_secrets(values: dict, passphrase: str) -> bool:
         elif has_secret(secret_name):
             delete_secret(secret_name)
 
-    return any(has_secret(secret_name) for secret_name in SECRET_NAMES.values())
+    # Read before the index is rewritten: on a store that was not started
+    # fresh above, this is the only record of which entries to delete.
+    for name in custom_secret_names():
+        if name not in custom:
+            stored_name = custom_stored_name(name)
+            if has_secret(stored_name):
+                delete_secret(stored_name)
+    for name, value in custom.items():
+        set_secret(custom_stored_name(name), value)
+    if custom:
+        set_secret(CUSTOM_INDEX_NAME, json.dumps(list(custom)))
+    elif has_secret(CUSTOM_INDEX_NAME):
+        delete_secret(CUSTOM_INDEX_NAME)
+
+    return bool(custom) or any(has_secret(secret_name) for secret_name in SECRET_NAMES.values())
 

@@ -105,7 +105,7 @@ class StubGateway:
     def get_endpoint(self, rid: int):
         return ("127.0.0.1", 0)
 
-    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "") -> None:
+    def register_session(self, session_id: str, token: str, rid: int, proxy: str = "", **grant) -> None:
         return None
 
     def end_session(self, session_id: str, rid: int) -> None:

@@ -22,7 +22,25 @@
       "justMyCode": true
     },
     {
-      "name": "Root: init project from current workflow file",
+      "name": "Root: init empty project",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic",
+      "args": [
+        "init",
+        "${input:projectDir}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Root: init project from current project file",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
@@ -32,6 +50,26 @@
         "${input:projectDir}",
         "--from",
         "${file}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Root: export project to a project file",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic",
+      "args": [
+        "export",
+        "${input:projectDir}",
+        "--to",
+        "${input:projectFile}"
       ],
       "cwd": "${workspaceFolder}",
       "env": {
@@ -129,6 +167,12 @@
       "type": "promptString",
       "description": "Semagentic project folder",
       "default": "~/semagentic-projects/gameday"
+    },
+    {
+      "id": "projectFile",
+      "type": "promptString",
+      "description": "Project file to write; replaced if it exists",
+      "default": "playbook/gameday.yaml"
     }
   ]
 }

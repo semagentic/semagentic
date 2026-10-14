@@ -10,6 +10,7 @@ itself, [semagentic-architecture.md](../design/semagentic-architecture.md).
 - [Where secrets are stored](#where-secrets-are-stored)
 - [Running](#running)
 - [The graph](#the-graph)
+- [MCP servers](#mcp-servers)
 - [Models and providers](#models-and-providers)
 - [Permissions and the workspace](#permissions-and-the-workspace)
 - [Settings](#settings)
@@ -100,12 +101,29 @@ place a key can come from.
 
 The practical way to put them there, or change them later, is the workflow
 editor's **Manage secrets** dialog, under System → Danger Zone. It has a field
-for each of the names below, and opening it may ask for the keychain passphrase
+for each of the names below, grouped under **Models**, **Tools** and
+**Channels**, with the secrets you add yourself under **Custom**. Opening it
+may ask for the keychain passphrase
 first — see [below](#the-keychain-passphrase-linux) — before showing you what is
 actually stored, one field per key. **Clear** blanks every field on screen
-without writing anything; **OK** writes the whole set, and a field left blank is
-removed rather than left alone, so blanking every field and pressing OK is how
-all of them are removed from the keychain.
+and removes every custom secret, without writing anything; **OK** writes the
+whole set, and a field left blank is removed rather than left alone, so
+blanking every field and pressing OK is how all of them are removed from the
+keychain.
+
+**Add secret** stores a secret under a name you choose, for a service that has
+no field of its own, such as a third-party tool server's API key. Each custom
+secret is a row with a name, a value and a remove button.
+
+- A name uses capital letters, digits and `_`, starts with a letter, and is at
+  most 48 characters. `ACME_API_KEY` is a name.
+- A name may not be one of the built-in names in the table below. Enter those
+  in their own fields.
+- A project stores at most 24 custom secrets.
+- A row needs a value. To delete a custom secret, remove its row and press OK.
+
+A custom secret is what an [MCP server](#mcp-servers) is sent. Nothing else
+reads one.
 
 **A new project opens the dialog for you.** Each project has a keychain store of
 its own, and a new one is empty. The first time a browser attaches to a project
@@ -138,7 +156,7 @@ Copy `.secrets.local.example` to `.secrets.local` and fill in the keys you have
 first. Delete the values from `.secrets.local` afterwards; nothing reads that
 file again. It is in `.gitignore`, but the keychain is the store, not the file.
 
-The recognized names, and the keychain entry each becomes in the project's
+The built-in names, and the keychain entry each becomes in the project's
 store:
 
 | Field name | Keychain entry | Used for |
@@ -151,6 +169,13 @@ store:
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 | `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord channel relay |
+
+A custom secret named `ACME_API_KEY` becomes the keychain entry
+`custom_acme_api_key`. The store also keeps one entry of its own,
+`secret_index`, which lists the custom names.
+
+The import script writes the built-in names only. A custom secret is added in
+the dialog.
 
 WebSearch needs at least one of the four search keys. With none stored, every
 search fails with:
@@ -224,8 +249,9 @@ a project once, then serve it:
 
 ```bash
 semagentic init ~/bots/gameday                       # an empty workflow
-semagentic init ~/bots/gameday --from gameday.yaml   # or start from a workflow file
+semagentic init ~/bots/gameday --from gameday.yaml   # or start from a project file
 semagentic serve ~/bots/gameday                      # or: cd ~/bots/gameday && semagentic serve
+semagentic export ~/bots/gameday --to gameday.yaml   # write the project back out as a project file
 ```
 
 `python -m semagentic` is the same command. `serve` prints a tokenized URL —
@@ -235,7 +261,8 @@ open that, and the page is the client; see
 | Command | Meaning |
 | --- | --- |
 | `semagentic init DIR` | Make `DIR` a project, creating it if needed. It may already hold other files, such as a git repository, and they are left alone. A `DIR` that is already a project is cleared and made again; see below. A `DIR` that is not a project may not hold a `workflow.yaml`. |
-| `semagentic init DIR --from FILE` | The same, starting from the workflow document in `FILE`, which is checked first. A `sources/<name>/` folder is made for each of its nodes; copy any files the nodes need into them. |
+| `semagentic init DIR --from FILE` | The same, starting from the [project file](#the-project-file) `FILE`, which is checked first. A `sources/<name>/` folder is made for each of its nodes; copy any files the nodes need into them. |
+| `semagentic export [DIR] --to FILE` | Write the [project file](#the-project-file) of the project in `DIR`, or in the current folder, to `FILE`. `FILE` is replaced if it exists. |
 | `semagentic serve [DIR]` | Serve the project in `DIR`, or in the current folder. |
 | `semagentic serve [DIR] --listen ADDRESS` | Serve on `ADDRESS` instead of the project's remembered port. Loopback only: a client elsewhere reaches it through an SSH tunnel. |
 
@@ -253,6 +280,69 @@ project as it was. What stays:
 `init` prints `cleared and re-created the semagentic project in DIR` when it
 did this. A project that is being served is refused, with `DIR is being
 served. Stop its server before running init on it`: stop the server first.
+
+### The project file
+
+A project file is one YAML document that holds a project's configuration: the
+workflow, and the settings of each chat channel. `init --from` reads one to
+make a project, and `semagentic export` writes one from a project. The file can
+have any name.
+
+```yaml
+format: semagentic.project
+version: 0.1
+workflow:                 # the workflow document, as in the project's workflow.yaml
+  format: semagentic.workflow
+  version: 0.1
+  ...
+channels:
+  telegram:
+    admission: invited    # or: anyone
+mcp_servers:
+  acme:
+    url: https://mcp.acme.com/mcp
+    secret: ACME_API_KEY  # the name of a custom secret; leave out to send none
+    header: X-Api-Key     # leave out to send Authorization: Bearer <secret>
+```
+
+`channels` has an entry for the channel the workflow takes its input from,
+`telegram` or `discord`, and is empty when the input is **Prompt**. An export
+leaves out a channel the workflow used earlier and no longer does.
+`admission` is the only setting an entry holds: `invited` admits
+only senders on the channel's allowed list, and `anyone` admits whoever can
+message the bot. `init` prints who each channel admits, so check that line
+when the file came from someone else.
+
+`mcp_servers` has an entry for each [MCP server](#mcp-servers) the project
+configures: its URL, and optionally the name of the secret it is sent and the
+header that carries it. `init` prints each server's URL and the secret it is
+sent, for the same reason. An entry holds nothing else. A file cannot carry a
+server's tools or its approval.
+
+A project file never holds:
+
+- **Secrets.** It names no API key or bot token. Store those with **Manage
+  secrets** after `init`.
+- **Who a channel has admitted.** The allowed senders and pending invites stay
+  with the project they were admitted on. A project made from the file admits
+  nobody until you invite them.
+- **System settings.** `system/settings.yaml` describes one machine.
+- **An MCP server's approval.** The approved tools stay with the project they
+  were approved on. Review each server in the new project.
+- **Files in `sources/`.** Copy any files the nodes need into the new project.
+
+A project's own `workflow.yaml` is not a project file, and `init --from`
+refuses it with `FILE: 'format' must be 'semagentic.project'`. Export the
+project instead.
+
+`export` runs on the machine that holds the project and writes `FILE` there. It
+works whether or not the project is being served. It writes what is saved on
+disk, so if an editor is open, wait for its `saved` line before you export: a
+change the editor has not saved yet is not in the file.
+
+`init` refuses a file with a top-level key it does not know, with `FILE: this
+version does not know KEY`. The file was written by a newer version, and
+running it without that section would leave out configuration it declares.
 
 **The port is remembered.** The first `serve` uses `127.0.0.1:8080` if it is
 free, otherwise a free port, and the project keeps using that port while it
@@ -615,6 +705,9 @@ Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
 
+The tools of an [MCP server](#mcp-servers) run there too. Each is named
+`mcp__<server>__<tool>`.
+
 `WebFetch` returns an HTML page as its readable text: the title, headings,
 paragraphs, list items and table rows, without scripts, styles, markup or link
 addresses. Other content types are returned as they arrive. The `max_bytes`
@@ -870,8 +963,11 @@ outgrows the model's window: `compaction` summarises the oldest turns and keeps
 the recent ones, which is also what lets an overflow be retried, and `default`
 sends the history as it stands and leaves the outcome to the provider.
 
-**Tools** left empty is every tool the runtime has; naming any holds the task to
-those, which is `allowed_tools` in the node's spec. **Depends on** is authored by
+**Tools** left empty gives the task no tool but `Emit`, so it can answer and do
+nothing else. Each tool you add is one more it may call. The editor always
+writes the list, as `allowed_tools` in the node's spec. Hover a tool in the `+`
+menu for one line on what it does. The menu's **MCP servers** group lists the
+approved tools of each [MCP server](#mcp-servers), drawn with a box icon. **Depends on** is authored by
 picking a task from the `+` menu and cleared by clicking a tag.
 
 **Interactive** is `can_interact` in the node's spec, and it makes this task the
@@ -921,9 +1017,9 @@ with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
 **Settings** has the workflow's name, input channel, **Timeouts** (**Idle**
-and **Suspended**, side by side), **Saved conversations**, the permission
-mode every session starts with (`ask`, `auto` or `plan`, the same three as
-`--permissions`), and the egress allowlist. The two timeouts and Saved conversations
+and **Suspended**, side by side), **Saved conversations**, **Tool's
+permission** — the permission mode every session starts with (`ask`, `auto` or
+`plan`, the same three as `--permissions`) — and the egress allowlist. The two timeouts and Saved conversations
 take whole numbers only, each in its own range: Idle from 1 to 60, Suspended
 from 60 to 300, and Saved conversations from 1 to 256. A fraction or anything
 outside the range puts back the value that was there. A pass ends when no task has anything left to do. Nothing else
@@ -1128,7 +1224,9 @@ whole run, and turning it back off brings the working back as it was.
 
 The **System** section below it holds what is not this workflow's: **Channels**
 lists install-level input services, with each channel's configuration and
-participants on its own page. **Settings**
+participants on its own page. **MCP servers** lists the tool servers the
+project is configured with, each with its own page for its settings and for
+reviewing its tools; see [MCP servers](#mcp-servers). **Settings**
 has the history policy, the egress proxy URL, where the log goes and the
 autosave interval — all of them written to
 `<project>/system/settings.yaml` as you change them. One row in it stays
@@ -1294,6 +1392,105 @@ Closing the tab is not ending anything — that session keeps running, and the
 next page to open attaches to it. Ending it is the stop button in the chat, and
 the supervisor stops serving once it has answered.
 
+## MCP servers
+
+An MCP server is an external tool that can be used by an agent to complete a
+task, reached over HTTPS. Adding one
+gives your tasks the tools it offers, such as searching a vendor's catalog or
+reading a ticket. Set them up under **System → MCP servers** in the editor.
+
+Only remote servers over the protocol's Streamable HTTP transport are
+supported. A server that runs as a local program, the older two-endpoint HTTP
+transport, and OAuth sign-in are not.
+
+### Adding a server
+
+1. **Add the server.** Give it its URL and a name. The URL must be `https`.
+   Plain `http` is accepted only for a server on this machine. The name is
+   filled in from the URL as you type it, such as `skiplagged` for
+   `https://mcp.skiplagged.com/mcp`, and you can change it. It uses letters,
+   digits and `-`, at most 24 characters. It is saved in lowercase and becomes
+   part of every tool's name.
+2. **Store its API key, if it needs one.** Add the key under **Custom** in
+   **Manage secrets**, then enter the secret's name on the server's page. By
+   default the key is sent as `Authorization: Bearer <key>`. To send it in a
+   different header, enter the header's name under **Secret header**, and the
+   key is sent as that header's whole value. A built-in secret, such as
+   `ANTHROPIC_API_KEY`, cannot be sent to an MCP server.
+3. **Allow its host.** Add the server's host to the egress allowlist in
+   **Workflow → Settings**. It is not added for you. **Allowed hosts**, beside
+   the URL on the server's page, opens those settings. A server on this
+   machine needs no entry.
+4. **Review and approve its tools.** **Review tools** fetches what the server
+   offers and shows each tool's name, arguments and description. A model reads
+   each description as part of its instructions, so read them. **Approve**
+   records them. The server's page lists the approved tools from then on, with
+   the same names, arguments and descriptions, under **Approved tools**.
+5. **Give each task the tools it needs.** Open the task and click `+` under
+   **Tools**. Each approved server is one row under **MCP servers**, such as
+   `acme (10 tools)`. Picking it opens a second menu of the server's tools.
+   Tick the ones the task needs, or **All 10 tools** for every one. Hovering a
+   tool shows the first sentence of the description you approved. The menu
+   stays open until you click outside it. The task shows one tag for the
+   server, such as `acme (3 of 10 tools)`, and clicking the tag removes all of
+   them. A server you have not reviewed yet is listed in the `+` menu too, as
+   a row that opens its page.
+
+### What approval covers
+
+An approval is for three things together: the server's URL, the secret sent to
+it, and the text of every tool it offered when you reviewed it.
+
+- **Change the URL or the secret** and the approval is withdrawn. Review the
+  server again.
+- **The server changes its tools** and every call to it is refused, with
+  `MCP server NAME no longer offers the tools that were approved`. Review the
+  server again. The check is made before a conversation's first call to the
+  server.
+- **A model is shown the text you approved**, not what the server sends later.
+
+An approval belongs to one project on one machine. A project file carries a
+server's URL and the name of its secret, and never its approval, so a project
+made from a file starts with every server unapproved.
+
+### What a task can do with a server
+
+- **A task is offered only the MCP tools in its `allowed_tools`.** Ticking a
+  tool in the editor writes it there, as `mcp__<server>__<tool>`. Give a task
+  only the tools it needs: a tool it does not have is never described to its
+  model and cannot be called by it. A task that names none of a server's tools
+  is told nothing about that server. A hand-written task with no
+  `allowed_tools` at all has every tool, which includes every approved MCP
+  tool.
+- **A tool the server adds later is not given to any task.** If you approve the
+  server again with more tools, a task keeps the ones it had, and its tag
+  reads `acme (10 of 11 tools)`. Tick the new tool to give it to the task.
+- **Every call follows [Tool's permission](#permissions-and-the-workspace).**
+  Under `ask` each call pauses for your approval, under `auto` it runs, and
+  under `plan` it is refused. Nothing says whether another party's tool changes
+  something, so each one is treated as if it does.
+- **Only text comes back.** An image, audio or a link in a result is replaced
+  with a note that it was left out. A result is cut at 100 KB.
+
+**Everything a task passes to an MCP tool is sent to that server.** A task
+that has been misled by something it read can be told to pass along what it can
+see. Give MCP tools to a task that has nothing private in its `sources/`, and
+send it only what it needs over an edge.
+
+### When a call fails
+
+| Message | What to do |
+| --- | --- |
+| `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **Tools**. |
+| `the secret ACME_API_KEY for MCP server acme is not stored` | Add it under **Custom** in **Manage secrets**. |
+| `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header. |
+| `cannot reach MCP server acme: the egress proxy refused its host` | Add the host to the egress allowlist in **Workflow → Settings**. |
+| `mcp.acme.com is not in the workflow's egress allowlist` | The same, shown when you review a server before allowing its host. |
+| `MCP server acme answered with a redirect` | A redirect is never followed. Enter the URL the server is served from. |
+| `MCP server acme no longer offers the tools that were approved` | Review the server again and approve what it offers now. |
+| `MCP server acme has changed since it was reviewed` | The server or its settings changed between **Review tools** and **Approve**. Review it again. |
+| `MCP server acme speaks protocol version …` | The server is too old or too new for this version. |
+
 ## Models and providers
 
 A model id routes to a provider by prefix:
@@ -1379,9 +1576,9 @@ clearing them out is yours to do.
 
 | Mode | Behavior |
 | --- | --- |
-| `ask` (default) | Mutating tools — `Write`, `Edit`, `Bash` — pause for approval. Shell commands that look destructive are flagged in the prompt. |
+| `ask` (default) | Mutating tools — `Write`, `Edit`, `Bash`, and every MCP tool — pause for approval. Shell commands that look destructive are flagged in the prompt. |
 | `auto` | Approve everything. |
-| `plan` | Read-only; mutations are refused. |
+| `plan` | Read-only; mutations are refused, and so is every MCP tool. |
 
 ## Settings
 
@@ -1389,7 +1586,7 @@ These are one node's settings — the model, its limits, the tools it may use.
 They are resolved in this order, highest first:
 
 1. What the client asked for, for that session or run — the editor's
-   **Permissions** picker sends exactly this
+   **Tool's permission** picker sends exactly this
 2. `config` in that node's entry in the project's `workflow.yaml` — where the
    editor's **Model**, **Temperature** and **Tools** are written, because those
    are the node's own rather than the run's
@@ -1483,7 +1680,7 @@ panel.
 
 | Setting | Meaning |
 | --- | --- |
-| Name, Input, Permissions | What the whole workflow runs with. |
+| Name, Input, Tool's permission | What the whole workflow runs with. |
 | Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
 
 ### Notes

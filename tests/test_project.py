@@ -14,8 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic import home as home_mod  # noqa: E402
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
-from semagentic.graph.workflow_config import load_workflow, write_workflow  # noqa: E402
+from semagentic.graph.workflow_config import load_workflow  # noqa: E402
 from semagentic.root import project, server  # noqa: E402
+from semagentic.root.project_file import ProjectFile, dump_project_file  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     authored_graph_file,
@@ -24,19 +25,22 @@ from semagentic.supervisor.workspace import (  # noqa: E402
 )
 
 
-def _workflow_file(tmp_path: Path) -> Path:
-    source = tmp_path / "gameday.yaml"
-    write_workflow(
+def _write_project_file(path: Path, graph: GraphSpec) -> Path:
+    path.write_text(dump_project_file(ProjectFile(graph=graph)), encoding="utf-8")
+    return path
+
+
+def _project_file(tmp_path: Path) -> Path:
+    return _write_project_file(
+        tmp_path / "gameday.yaml",
         GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="You help.", can_interact=True)}),
-        source,
     )
-    return source
 
 
 # -- init -------------------------------------------------------------------
 
 def test_init_from_a_file_makes_a_project_of_the_folder(tmp_path):
-    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
 
     assert load_workflow(root / "workflow.yaml").nodes["operator"].prompt == "You help."
     assert (root / "sources" / "operator").is_dir()
@@ -51,18 +55,20 @@ def test_init_with_no_file_starts_an_empty_workflow(tmp_path):
 
 
 def test_the_command_line_init_is_the_same_act(tmp_path):
-    assert server.main(["init", str(tmp_path / "gameday"), "--from", str(_workflow_file(tmp_path))]) == 0
+    assert server.main(["init", str(tmp_path / "gameday"), "--from", str(_project_file(tmp_path))]) == 0
     assert project.is_project(tmp_path / "gameday")
 
 
 def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
-    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     (root / "sources" / "operator" / "data.csv").write_text("1\n", encoding="utf-8")
     (root / ".semagentic" / "mount").mkdir()
     (root / "system").mkdir()
     (root / "system" / "settings.yaml").write_text("audit_mode: true\n", encoding="utf-8")
-    other = tmp_path / "other.yaml"
-    write_workflow(GraphSpec(nodes={"scout": NodeSpec(name="scout", prompt="You look.")}), other)
+    other = _write_project_file(
+        tmp_path / "other.yaml",
+        GraphSpec(nodes={"scout": NodeSpec(name="scout", prompt="You look.")}),
+    )
 
     assert project.init_project(root, other) == root
 
@@ -93,9 +99,9 @@ def test_init_on_a_project_leaves_files_semagentic_did_not_create(tmp_path):
 
 
 def test_init_on_a_project_reads_the_new_workflow_before_deleting_the_old(tmp_path):
-    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
 
-    with pytest.raises(EigenError, match="there is no workflow"):
+    with pytest.raises(EigenError, match="there is no project file"):
         project.init_project(root, tmp_path / "missing.yaml")
 
     assert set(load_workflow(root / "workflow.yaml").nodes) == {"operator"}
@@ -103,7 +109,7 @@ def test_init_on_a_project_reads_the_new_workflow_before_deleting_the_old(tmp_pa
 
 def test_init_refuses_a_project_that_is_being_served(tmp_path):
     """That server is reading and writing the files init would delete."""
-    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     project.open_project(root)
     project.lock_project()
     held = project._lock_handle
@@ -164,7 +170,7 @@ def test_serve_refuses_a_folder_that_is_not_a_project(tmp_path, capsys):
 
 
 def test_serve_opens_the_project_it_is_given(monkeypatch, tmp_path):
-    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     served = []
     monkeypatch.setattr(project, "lock_project", lambda: None)
     monkeypatch.setattr(server, "lock_project", lambda: None)
@@ -231,7 +237,7 @@ def test_an_address_asked_for_wins_and_is_not_remembered(tmp_path):
 # -- reset ------------------------------------------------------------------
 
 def test_a_reset_leaves_the_project_as_init_makes_one_and_keeps_who_it_is(tmp_path):
-    root = project.init_project(tmp_path / "gameday", _workflow_file(tmp_path))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     project.open_project(root)
     identity = (root / ".semagentic" / "instance.json").read_text()
     (root / ".semagentic" / "logs").mkdir()

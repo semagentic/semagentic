@@ -84,7 +84,7 @@ So the system is split into separate processes, behind three different kinds of
 boundary. Each piece is placed by a single rule:
 
 > **Anything the model can influence goes inside the sandbox.
-> Anything that decides goes outside.**
+> Anything that holds a secret or enforces policy goes outside.**
 
 Assembling a prompt and streaming tokens is not privileged, so the agent loop and the
 provider adapters run inside. Spending a credential, reaching outside the workspace,

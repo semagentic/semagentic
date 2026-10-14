@@ -6,6 +6,15 @@ from ..conversation_log import write_conversation_entry
 from ..runtime.errors import EigenError
 
 
+def _tool_list(value):
+    """A node's tool list as a child supervisor sent it. ``None`` is no list, which is every tool."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise EigenError("a tool list must be a list of names")
+    return value
+
+
 class RootServices:
     """The only process with live gateway and proxy lifecycle handles."""
 
@@ -31,6 +40,8 @@ class RootServices:
             self.gateway.register_session(
                 str(params.get("session_id") or ""), str(params.get("token") or ""),
                 params.get("rid"), proxy=str(params.get("proxy") or ""),
+                allowed_tools=_tool_list(params.get("allowed_tools")),
+                disallowed_tools=_tool_list(params.get("disallowed_tools")),
             )
             return {}
         if method == "end_gateway_session":

@@ -73,8 +73,16 @@ def read_channel_config(channel: str) -> Optional[ChannelSpec]:
     return ChannelSpec.from_dict(data)
 
 
-def write_channel_config(spec: ChannelSpec) -> Path:
-    path = channel_config_path(spec.channel)
+def write_channel_config(spec: ChannelSpec, home: Optional[Path] = None) -> Path:
+    """Store ``spec`` in this project, or in the project whose state folder is ``home``.
+
+    ``home`` is for ``semagentic init``, which writes a project this process
+    was never pointed at.
+    """
+    if home is None:
+        path = channel_config_path(spec.channel)
+    else:
+        path = Path(home) / CHANNELS_DIR / _channel_name(spec.channel) / CONFIG_FILE
     _write_json(path, spec.to_dict())
     return path
 

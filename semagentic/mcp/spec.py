@@ -1,0 +1,195 @@
+"""MCP server configuration, shared by root, the supervisor and the gateway.
+
+An MCP server is a third party's tool server, reached over HTTP. Root keeps
+each server's configuration and the copy of its tools the user approved; the
+gateway holds the client that talks to it. Both need the same answers to three
+questions, so the answers live here: what a server's configuration may say,
+what a tool is called once it is offered to a model, and what fingerprint
+identifies a server's tool list.
+
+Standard library only, apart from the error types. Root and the supervisors
+import this, and they may not import the secret store, so nothing here reads a
+secret. A server's configuration names the secret to send; only the gateway
+resolves that name.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, List, Optional, Tuple
+from urllib.parse import urlsplit
+
+from ..runtime.errors import EigenError
+
+# What every MCP tool's name starts with once it is offered to a model, so a
+# server cannot define a tool called ``Emit`` or ``Bash``.
+TOOL_PREFIX = "mcp__"
+_SEPARATOR = "__"
+
+# The longest tool name the model providers accept, and the characters they
+# accept in one.
+TOOL_NAME_MAX_CHARS = 64
+_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# No underscore, so the first ``__`` after the prefix always ends the server's
+# name.
+_SERVER_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
+
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+# Headers the client sets itself, or that would change where a request goes.
+_RESERVED_HEADERS = frozenset({
+    "accept", "connection", "content-length", "content-type", "host",
+    "mcp-protocol-version", "mcp-session-id", "proxy-authorization",
+    "transfer-encoding", "user-agent",
+})
+
+URL_MAX_CHARS = 2048
+MAX_TOOLS = 256
+DESCRIPTION_MAX_CHARS = 4096
+SCHEMA_MAX_CHARS = 16 * 1024
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_server_name(name: Any) -> str:
+    """``name`` if a server may be called that. It is also a folder name and part of every tool's name."""
+    if not isinstance(name, str) or not _SERVER_NAME.match(name):
+        raise EigenError(
+            f"{name!r} is not an MCP server name: use lowercase letters, digits and '-', "
+            "starting with a letter or digit, at most 24 characters"
+        )
+    return name
+
+
+@dataclass(frozen=True)
+class McpServerSpec:
+    """One configured MCP server."""
+
+    name: str
+    url: str
+    # The custom secret sent to the server on every request. Blank sends none.
+    secret: str = ""
+    # The header the secret is sent in, as its whole value. Blank sends it as
+    # ``Authorization: Bearer <secret>``.
+    header: str = ""
+
+    @property
+    def host(self) -> str:
+        return (urlsplit(self.url).hostname or "").lower()
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "McpServerSpec":
+        if not isinstance(data, dict):
+            raise EigenError("an MCP server must be an object")
+        unknown = sorted(str(key) for key in data if key not in ("name", "url", "secret", "header"))
+        if unknown:
+            raise EigenError(f"an MCP server does not take {', '.join(unknown)}")
+        name = check_server_name(data.get("name"))
+        secret = data.get("secret") or ""
+        header = data.get("header") or ""
+        if not isinstance(secret, str) or not isinstance(header, str):
+            raise EigenError(f"MCP server {name}: 'secret' and 'header' must be text")
+        secret, header = secret.strip(), header.strip()
+        if header and not secret:
+            raise EigenError(f"MCP server {name}: a header needs a secret to send in it")
+        if header and (not _HEADER_NAME.match(header) or header.lower() in _RESERVED_HEADERS):
+            raise EigenError(f"MCP server {name}: {header!r} cannot be used as the secret's header")
+        return cls(name=name, url=_checked_url(name, data.get("url"), bool(secret)), secret=secret, header=header)
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "url": self.url, "secret": self.secret, "header": self.header}
+
+
+def _checked_url(name: str, url: Any, sends_secret: bool) -> str:
+    if not isinstance(url, str) or not url.strip():
+        raise EigenError(f"MCP server {name} needs a url")
+    url = url.strip()
+    if len(url) > URL_MAX_CHARS or not url.isascii():
+        raise EigenError(f"MCP server {name}: the url must be ASCII and at most {URL_MAX_CHARS} characters")
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme not in ("http", "https") or not host:
+        raise EigenError(f"MCP server {name}: the url must be an http or https address")
+    if parts.username or parts.password:
+        raise EigenError(f"MCP server {name}: the url may not carry a user name or password")
+    if parts.fragment:
+        raise EigenError(f"MCP server {name}: the url may not carry a fragment")
+    # A secret in a header is readable by anything on the path of a plain http
+    # request. A server on this machine has no path to be read on.
+    if parts.scheme == "http" and not _is_loopback(host):
+        what = "a secret is sent to it" if sends_secret else "it is not on this machine"
+        raise EigenError(f"MCP server {name}: the url must be https, because {what}")
+    return url
+
+
+def tool_name(server: str, tool: str) -> str:
+    """What a model calls ``tool`` of ``server``."""
+    return f"{TOOL_PREFIX}{server}{_SEPARATOR}{tool}"
+
+
+def split_tool_name(name: Any) -> Optional[Tuple[str, str]]:
+    """The server and the server's own tool name in ``name``, or ``None`` if it is not an MCP tool's."""
+    if not isinstance(name, str) or not name.startswith(TOOL_PREFIX):
+        return None
+    server, separator, tool = name[len(TOOL_PREFIX):].partition(_SEPARATOR)
+    if not separator or not server or not tool:
+        return None
+    return server, tool
+
+
+def normalize_tools(server: str, listed: Any) -> Tuple[List[dict], List[dict]]:
+    """A server's tool list as it is reviewed, stored and offered, and what was left out.
+
+    Each kept tool is ``name``, ``description`` and ``input_schema``, sorted by
+    name. A tool is left out, with a reason, when no model could be offered it.
+    Everything a server sends is checked for its type, because the server chose
+    every byte of it.
+    """
+    if not isinstance(listed, list):
+        raise EigenError(f"MCP server {server}: the tool list is not a list")
+    if len(listed) > MAX_TOOLS:
+        raise EigenError(f"MCP server {server}: more than {MAX_TOOLS} tools")
+    kept, skipped, seen = [], [], set()
+    for item in listed:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+            raise EigenError(f"MCP server {server}: a tool has no name")
+        name = item["name"]
+        if name in seen:
+            raise EigenError(f"MCP server {server}: tool {name!r} is listed twice")
+        seen.add(name)
+        description = item.get("description")
+        description = description if isinstance(description, str) else ""
+        schema = item.get("inputSchema")
+        schema = schema if isinstance(schema, dict) else {"type": "object", "properties": {}}
+        offered = tool_name(server, name)
+        if not _TOOL_NAME.match(name) or len(offered) > TOOL_NAME_MAX_CHARS:
+            skipped.append({"name": name[:200], "reason": (
+                f"its name cannot be offered to a model: {offered[:200]!r} must be letters, digits, "
+                f"'_' and '-', at most {TOOL_NAME_MAX_CHARS} characters"
+            )})
+        elif len(description) > DESCRIPTION_MAX_CHARS:
+            skipped.append({"name": name, "reason": f"its description is over {DESCRIPTION_MAX_CHARS} characters"})
+        elif len(json.dumps(schema)) > SCHEMA_MAX_CHARS:
+            skipped.append({"name": name, "reason": f"its argument schema is over {SCHEMA_MAX_CHARS} characters"})
+        else:
+            kept.append({"name": name, "description": description, "input_schema": schema})
+    return sorted(kept, key=lambda tool: tool["name"]), skipped
+
+
+def tools_hash(tools: List[dict]) -> str:
+    """The fingerprint of a normalized tool list: every name, description and schema in it."""
+    canonical = json.dumps(
+        sorted(tools, key=lambda tool: tool["name"]), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()

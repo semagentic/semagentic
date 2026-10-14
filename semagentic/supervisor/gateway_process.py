@@ -16,6 +16,8 @@ exist, so anything able to ask for one could issue itself a grant.
 from __future__ import annotations
 
 import json
+import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -27,8 +29,14 @@ from ..keychain_flag import keychain_argv
 
 from ..conversation_log import audited, current_tag
 from ..logger import log_message, message_entry, write_entry
+from ..mcp.spec import McpServerSpec
+from ..mcp.store import session_grant
 from ..runtime.errors import FatalError, GatewayClientError
 from .log_drain import LogDrain
+
+# How long a review waits for the gateway's answer. Longer than the gateway
+# gives the server, so the gateway's own error is the one that is reported.
+_REVIEW_TIMEOUT_SECONDS = 300.0
 
 # The labels ``logger`` uses for these hops, so one log reads end to end:
 # cli -> super -> gate, with agent -> gate alongside on the other route.
@@ -194,7 +202,7 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway would not report the keychain status")
         result = resp.get("result") or {}
         return {
-            "fields": list(result.get("fields") or []),
+            "groups": list(result.get("groups") or []),
             "takes_passphrase": bool(result.get("takes_passphrase")),
             "has_stored": bool(result.get("has_stored")),
         }
@@ -206,7 +214,7 @@ class GatewayProcess:
         return bool((resp.get("result") or {}).get("present"))
 
     def get_secrets(self, rid: int) -> dict:
-        """Every known secret's current value, by env var name.
+        """Every secret's current value: built-in ones by env var name, custom ones by their own.
 
         Called only once the store is unlocked (or takes no passphrase at
         all): this process holds no secret itself, only the gateway that
@@ -227,8 +235,21 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway could not store the secrets")
         return bool((resp.get("result") or {}).get("secrets_stored"))
 
-    def register_session(self, session_id: str, token: str, rid: Optional[int], proxy: str = "") -> None:
-        """Tell the gateway a session exists, and what will prove it.
+    def register_session(
+        self,
+        session_id: str,
+        token: str,
+        rid: Optional[int],
+        proxy: str = "",
+        allowed_tools: Optional[list] = None,
+        disallowed_tools: Optional[list] = None,
+    ) -> None:
+        """Tell the gateway a session exists, what will prove it, and what it may call.
+
+        ``allowed_tools`` and ``disallowed_tools`` are the node's own lists.
+        The approved tools of each MCP server the node may use are added here,
+        from the project's store: every path that registers a session ends in
+        this call, in root, which is the process that keeps that store.
 
         Called before the runtime can make its first call. The token is the
         gateway's whole answer to "who is asking" once a sandbox is calling it
@@ -249,10 +270,57 @@ class GatewayProcess:
                 # makes them as the caller, so the proxy's access log names the
                 # node that caused the request.
                 "proxy": proxy,
+                "tools": session_grant(allowed_tools, disallowed_tools),
             },
         )
         self._raise_for_status(resp, "gateway refused the session registration")
         self._sessions.add(session_id)
+
+    def review_mcp_server(self, spec: McpServerSpec, rid: Optional[int], proxy: str = "") -> dict:
+        """The live tools of ``spec``, fetched by the gateway: ``tools``, ``skipped`` and ``hash``.
+
+        The fetch runs on the gateway's tool socket, not on the control pipe.
+        The pipe serves one call at a time, and a server that is slow to answer
+        would hold up every node waiting to register. The socket serves each
+        connection on its own thread.
+
+        The server is bound to a session of its own over the pipe, and the
+        socket frame names no server. That is what keeps the socket's method
+        from being a way for a sandbox to have a secret sent to a URL it chose.
+        """
+        session_id = "mcp-review/" + secrets.token_hex(8)
+        token = secrets.token_urlsafe(32)
+        resp = self._call({
+            "rid": rid,
+            "method": "register_session",
+            "session_id": session_id,
+            "token": token,
+            "proxy": proxy,
+            "tools": {"allowed": [], "review": spec.to_dict()},
+        })
+        self._raise_for_status(resp, "gateway refused to start the review")
+        self._sessions.add(session_id)
+        try:
+            host, port = self.get_endpoint(rid)
+            frame = {"rid": rid, "method": "mcp_review", "session_id": session_id, "token": token}
+            try:
+                with socket.create_connection((host, port), timeout=_REVIEW_TIMEOUT_SECONDS) as conn:
+                    conn.sendall((json.dumps(frame, ensure_ascii=True) + "\n").encode("utf-8"))
+                    with conn.makefile("r", encoding="utf-8") as reader:
+                        line = reader.readline()
+            except OSError as e:
+                raise GatewayClientError(f"could not reach the tool gateway to review {spec.name}: {e}")
+        finally:
+            self.end_session(session_id, rid)
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            raise GatewayClientError("the tool gateway returned an invalid review")
+        self._raise_for_status(reply, f"could not list the tools of MCP server {spec.name}")
+        result = reply.get("result")
+        if not isinstance(result, dict):
+            raise GatewayClientError("the tool gateway returned an invalid review")
+        return result
 
     def end_session(self, session_id: Optional[str], rid: Optional[int]) -> None:
         """Revoke one session's grant, naming which.

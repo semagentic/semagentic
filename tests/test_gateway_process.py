@@ -418,7 +418,8 @@ def test_a_rejected_passphrase_is_answered_not_fatal(monkeypatch):
 @pytest.mark.parametrize("locked, present", [(False, True), (True, False)])
 def test_the_gateway_reports_secret_presence_without_reading_a_locked_store(monkeypatch, locked, present):
     """The "Manage secrets" dialog asks this before it draws anything."""
-    monkeypatch.setattr(worker_mod, "known_secret_env_names", lambda: ["ANTHROPIC_API_KEY"])
+    groups = [{"label": "Models", "fields": ["ANTHROPIC_API_KEY"]}]
+    monkeypatch.setattr(worker_mod, "known_secret_groups", lambda: groups)
     monkeypatch.setattr(worker_mod, "secret_store_takes_passphrase", lambda: True)
     monkeypatch.setattr(worker_mod, "secret_store_needs_passphrase", lambda: locked)
 
@@ -439,7 +440,7 @@ def test_the_gateway_reports_secret_presence_without_reading_a_locked_store(monk
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["ok"] is True
     assert reply["result"] == {
-        "fields": ["ANTHROPIC_API_KEY"], "takes_passphrase": True, "has_stored": present,
+        "groups": groups, "takes_passphrase": True, "has_stored": present,
     }
 
 
@@ -462,10 +463,10 @@ def test_secret_present_reports_presence_without_the_value(monkeypatch, present)
     assert reply["result"] == {"present": present}
 
 
-def test_secret_present_refuses_a_name_that_is_not_a_known_secret(monkeypatch):
+def test_secret_present_refuses_a_name_no_secret_can_have(monkeypatch):
     monkeypatch.setattr(worker_mod, "has_secret", lambda name: pytest.fail("the store was asked"))
     monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
-    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secret_present", "name": "HOME"}) + "\n")
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secret_present", "name": "home dir"}) + "\n")
     fake_out = io.StringIO()
     monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
     monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
@@ -474,7 +475,22 @@ def test_secret_present_refuses_a_name_that_is_not_a_known_secret(monkeypatch):
 
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["ok"] is False
-    assert "HOME" in reply["error"]
+    assert "home dir" in reply["error"]
+
+
+def test_secret_present_reports_a_custom_secret_by_the_entry_it_is_stored_under(monkeypatch):
+    asked = []
+    monkeypatch.setattr(worker_mod, "has_secret", lambda name: asked.append(name) or True)
+    monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
+    fake_in = io.StringIO(json.dumps({"rid": 1, "method": "secret_present", "name": "ACME_API_KEY"}) + "\n")
+    fake_out = io.StringIO()
+    monkeypatch.setattr(worker_mod.sys, "stdin", fake_in)
+    monkeypatch.setattr(worker_mod.sys, "stdout", fake_out)
+
+    worker_mod.main()
+
+    assert json.loads(fake_out.getvalue().strip())["result"] == {"present": True}
+    assert asked == ["custom_acme_api_key"]
 
 
 def test_the_gateway_reads_back_every_known_secrets_value(monkeypatch):
