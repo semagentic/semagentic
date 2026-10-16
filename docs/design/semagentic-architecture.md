@@ -63,6 +63,7 @@ says *not built*, and §9.1 lists every such piece in one place.
     - [7.4 Agent runtime — dispatching a tool call](#74-agent-runtime--dispatching-a-tool-call)
     - [7.5 Tool gateway](#75-tool-gateway)
     - [7.6 Egress proxy — configuration only](#76-egress-proxy--configuration-only)
+    - [7.7 Images in a conversation](#77-images-in-a-conversation)
 - [8. Testing the boundaries](#8-testing-the-boundaries)
     - [8.1 Testing strategy](#81-testing-strategy)
     - [8.2 The security suite](#82-the-security-suite)
@@ -347,6 +348,10 @@ The available responses are:
   arbitrary content — *not built*
 - require approval the first time a message crosses a given edge — *not built*
 
+**Files cross as data too.** An image a node makes travels with its message the same
+way, carried by the supervisor and never fetched by the consumer. §7.7 describes how,
+and how one image is stored once however many edges it crosses.
+
 Choose deliberately, because the user's mental model will otherwise be "these agents
 are isolated", which an edge quietly makes untrue.
 
@@ -501,6 +506,13 @@ So the path check is a guardrail against accidents, and the container is the bou
 What `Bash` can reach is decided by the mounts and the network the sandbox was started
 with (§7.3). `tests/test_bash_escapes_workspace.py` asserts that `Bash` does escape the
 path check when it runs uncontained, so the difference between the two stays visible.
+
+**The mount is also a way back into the host.** The container stops `Bash` from reaching
+a host path. It does not stop `Bash` from leaving a symlink to one inside its own mount.
+The supervisor is not contained, and it reads and writes that mount: it writes the spec
+copy and the inbox, and it reads the outbox. If it followed such a link, a node could
+read any file the user can read, or overwrite any file the user can write. So the
+supervisor follows no link inside a mount, and opens only regular files there.
 
 ---
 
@@ -1229,6 +1241,78 @@ did not start, no Semagentic proxy runs and no Semagentic allowlist applies. The
 organisation's policy decides what is reachable, and the user guide says so rather than
 implying a boundary Semagentic does not control.
 
+### 7.7 Images in a conversation
+
+*Designed, not built.*
+
+A trip planner draws maps. A report has charts. An image is made in one node, often
+passed through others, and shown to the user. It has to cross the same boundaries a
+message does, and it is too large to copy at every step.
+
+**Where an image comes from.** There are two sources.
+
+- **A node makes it** in its own workspace, with `Bash` or a script in `/src`. It is a
+  file the node wrote.
+- **A credentialed tool returns it**, such as an MCP server's static-map tool. The
+  gateway holds no workspace, so it does not write the file. It returns the image over
+  the tool socket. The runtime, inside the sandbox, saves it under `/workspace/media/`
+  and tells the model the path. The model does not see the pixels unless it calls
+  `Read` on the file.
+
+**A message names its images.** `Emit` takes an `attachments` list next to the text.
+Each entry is a path in the node's workspace. The text refers to each image in markdown,
+as `![Day 1 route](media/day1.png)`. The list is what the supervisor carries, and a path
+the text mentions but the list does not name is not carried.
+
+**One copy per conversation.** When the supervisor collects the message, it reads each
+attachment from the producer's workspace. It follows no link, and accepts only a regular
+file that is a PNG, JPEG, WebP or GIF by its first bytes, under a size limit. It stores
+the file once, named by its SHA-256, in the conversation's folder outside every mount:
+
+```
+conv/<id>/media/<sha256>.<ext>
+```
+
+The envelope then carries the hash, and the text's paths are rewritten to `media:<sha256>`.
+From here on, only the reference moves. Fan-out to three consumers is three envelopes
+naming one file. A node that passes the image along passes the reference. The
+transcript names the same file. The producer's own copy in its workspace is the only
+other one.
+
+**A node forwards a reference only to an image it was given.** A consumer is told each
+attachment's reference, type, size and alt text, not its bytes. It may name that
+reference in the attachments of its own `Emit`. The supervisor records which references
+each node has been delivered in this conversation, and refuses any other. Without that
+check, a hash would be a way to name an image the node was never sent, which would make
+an edge a read primitive (§1.6).
+
+**A node that must look at an image gets a copy.** A reviewer checking a map needs the
+pixels. That needs a copy in the reviewer's inbox, so it is the exception: the edge, or
+the consuming node, has to ask for it. The default carries the reference only, because
+most nodes on the path just pass an image along.
+
+**Leaving the graph.** An open output names its attachments in the `output` event, as
+`{id, content_type, size, alt}`. The browser asks for each one with a request on the
+WebSocket, `get_media`, naming the conversation and the id. Root answers only for an id
+that one of that conversation's outputs named, and the page turns the bytes into a
+`Blob` URL for an `<img>`. Two choices follow from what the page is:
+
+- **No HTTP route serves media.** The page's static files are served without the token,
+  because they carry no authority. A conversation's images do carry it. Putting the
+  token in an image URL would leave it in the browser's history.
+- **The page draws only images the message listed.** The markdown renderer shows an
+  image for a `media:` reference on that message, and leaves any other image URL as a
+  link. A remote image would be a request the model chose, to a host the model chose,
+  carrying whatever the URL encodes. SVG is not accepted at all, because it can carry
+  script.
+
+**Channels.** The relay sends an output's attachments as photos: `sendPhoto` on
+Telegram, a file upload on Discord. Root reads the bytes from the conversation's folder
+and hands them to the relay with the message, so the relay holds no conversation folder.
+
+**Lifetime.** The media folder belongs to the conversation, so it is deleted when the
+conversation is, past the workflow's saved-conversations limit.
+
 ---
 
 ## 8. Testing the boundaries
@@ -1268,6 +1352,7 @@ deployment shape, the abstraction leaked. Fix the abstraction, not the test.
 | a session is registered before its runtime starts | `test_process_boundaries.py` |
 | no passphrase or session token reaches a log | `test_process_logging.py` |
 | uncontained, `Bash` escapes the path check — the reason §2.2 exists | `test_bash_escapes_workspace.py` |
+| the supervisor follows no link a node leaves in its mount, reading or writing | `test_workspace_links.py` |
 
 The container tests skip without a container runtime. That is not the same as passing.
 
@@ -1289,6 +1374,7 @@ refactor. It widens a secret's blast radius by one process.
 | Per-node credential grants and minting | §4.2, §4.5 | needed before any SaaS tool |
 | Constrained edges, and approval on first use | §1.6 | narrows the confused-deputy channel |
 | Dynamic delegation | §1.6 | agents choosing collaborators at run time |
+| Images in a conversation | §1.6, §7.7 | a node can show the user a map or a chart, stored once and carried by reference |
 | Container limits | §1.5 | bounds CPU, memory and wall-clock per node |
 | Docker socket proxy | §3.4 | narrows the most privileged access in the design |
 | TLS transport with a configured token | §3.3, §5.1 | remote access without an SSH tunnel |

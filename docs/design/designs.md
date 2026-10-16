@@ -2166,6 +2166,22 @@ and nothing a consumer does can affect what its siblings read.
 Envelopes are written temp-then-rename. A reader listing a directory mid-write
 would otherwise pick up a truncated JSON file and treat a delivery as corrupt.
 
+**The supervisor never follows a link inside a mount.** The supervisor is not
+sandboxed, and a node can put a symlink anywhere in its own mount, `Bash`
+included. The host resolves that link for whoever follows it. A link in an
+outbox, followed, would read any file the user can read and carry it along an
+edge or out to the chat. A link at `spec/node.json`, followed, would overwrite
+any file the user can write. So every read and write the supervisor makes below
+a mount goes through `graph/confined.py`. It opens each path component from the
+workspace root with `O_NOFOLLOW`, reads a file only if it is a regular file, and
+writes to a fresh `O_EXCL` temporary name that is then renamed into place. A
+link in an outbox carries nothing. A link where a spec file goes is replaced. A
+mailbox that is a link is removed and made again. A FIFO is not opened, because
+opening one waits for a writer. `state/` is the one name the supervisor leaves
+alone, because it never writes inside it. Without `dir_fd` support (Windows),
+each component is checked with `lstat` instead, which refuses the same links but
+leaves a window between the check and the use.
+
 **Producing output has two routes on purpose.** `Emit` is the structured one: it
 validates the port against the node's spec, so a wrong port name is a tool error
 the model reads and corrects rather than a message that goes nowhere. Anything
@@ -2822,6 +2838,7 @@ asserted in prose:
 | `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
+| `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
@@ -2897,6 +2914,7 @@ semagentic/
     spec.py         Node, Port, Edge, Graph — what makes one runnable, and
                     the reading and writing of the files they are authored in
     envelope.py     one message on one port, written whole or not at all
+    confined.py     file access below a root that follows no link
     mailbox.py      an inbox, an outbox, and the copy that crosses an edge
     layout.py       what is inside a node's workspace
   runtime/          the agent loop, providers, workspace tools — the sandboxed half

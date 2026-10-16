@@ -166,8 +166,8 @@ def _inbox_text(workspace) -> str:
         return ""
     said = []
     for port in sorted(p.name for p in (inbox_dir(workspace).iterdir() if inbox_dir(workspace).is_dir() else [])):
-        for envelope in read_envelopes(inbox_dir(workspace, port)):
-            said.append(envelope.read_text(inbox_dir(workspace, port)))
+        for envelope in read_envelopes(inbox_dir(workspace, port), root=workspace):
+            said.append(envelope.read_text(inbox_dir(workspace, port), workspace))
     return "\n".join(said)
 
 

@@ -84,25 +84,29 @@ def _clear_queue() -> None:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _enqueue(node: str, port: str, envelope: Envelope, source: Optional[Path]) -> None:
+def _enqueue(
+    node: str, port: str, envelope: Envelope, source: Optional[Path] = None, source_root: Optional[Path] = None
+) -> None:
     """Park one message where ``node`` will pick it up on ``port``.
+
+    ``source`` is the producer's outbox directory, and ``source_root`` the
+    producer's workspace: the payload is read below it without following a link,
+    because the producer can put one there. A message the run itself supplies
+    has no source.
 
     The payload is copied now rather than referenced where it lies. The producer
     may fire again before its consumer does, and preparing it for that empties
     the outbox any reference would have pointed into.
     """
-    directory = node_queue(node, port)
-    payload = None
-    if source is not None:
-        path = envelope.payload_path(Path(source))
-        if path is not None:
-            try:
-                payload = path.read_bytes()
-            except OSError as e:
-                raise GraphError(
-                    f"could not read the payload of envelope {envelope.id} at {path}: {e}"
-                )
-    write_envelope(directory, envelope, payload=payload)
+    payload = envelope.read_payload(source, source_root) if source is not None and source_root is not None else None
+    # The queue is the supervisor's own folder, outside every mount, so it is
+    # created here; what is below it is written as anything else is.
+    root = queue_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise GraphError(f"could not create the message queue at {root}: {e}")
+    write_envelope(node_queue(node, port), envelope, payload=payload, root=root)
 
 
 def _payload_beside(path: Path, envelope: Envelope) -> Optional[Path]:
@@ -309,7 +313,7 @@ class GraphRunner:
                 # Attributed to the pass rather than to a node, because that is
                 # what it is: a consumer reading two envelopes on one port can
                 # tell which came from upstream and which the pass supplied.
-                _enqueue(name, port, Envelope.new(node="run", port=port, seq=seq, text=value), None)
+                _enqueue(name, port, Envelope.new(node="run", port=port, seq=seq, text=value))
 
     def _schedule(self, rid: int) -> None:
         """Fire nodes as their messages arrive, several at a time.
@@ -415,9 +419,9 @@ class GraphRunner:
             if not waiting:
                 continue
             path = waiting[0]
-            envelope = read_envelope(path)
+            envelope = read_envelope(path, root=queue_root())
             payload = _payload_beside(path, envelope)
-            mailbox.deliver(envelope, port, path.parent)
+            mailbox.deliver(envelope, port, envelope.read_payload(path.parent, queue_root()))
             taken.setdefault(port, []).append(envelope)
             path.unlink(missing_ok=True)
             if payload is not None:
@@ -473,6 +477,7 @@ class GraphRunner:
                     edge.name,
                     envelope,
                     outbox_dir(source_workspace, edge.name),
+                    source_workspace,
                 )
 
 
@@ -582,7 +587,7 @@ class GraphRunner:
                     "port": port,
                     "id": envelope.id,
                     "content_type": envelope.content_type,
-                    "text": envelope.read_text(outbox_dir(source_workspace, port)),
+                    "text": envelope.read_text(outbox_dir(source_workspace, port), source_workspace),
                 }
                 self.produced_outputs.append(message)
                 self.send(name, {"type": "output", "output": message})

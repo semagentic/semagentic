@@ -103,9 +103,9 @@ def test_preparing_again_clears_the_mailboxes_and_keeps_the_rest(tmp_path):
 
 def test_an_envelope_round_trips(tmp_path):
     envelope = Envelope.new("researcher", "draft", 1, text="the answer", content_type="text/markdown")
-    write_envelope(tmp_path, envelope)
+    write_envelope(tmp_path, envelope, root=tmp_path)
 
-    (read_back,) = read_envelopes(tmp_path)
+    (read_back,) = read_envelopes(tmp_path, root=tmp_path)
 
     assert read_back.text == "the answer"
     assert (read_back.node, read_back.port) == ("researcher", "draft")
@@ -115,31 +115,31 @@ def test_an_envelope_round_trips(tmp_path):
 
 def test_envelopes_are_read_in_the_order_they_were_produced(tmp_path):
     for seq in (1, 2, 3):
-        write_envelope(tmp_path, Envelope.new("researcher", "draft", seq, text=str(seq)))
+        write_envelope(tmp_path, Envelope.new("researcher", "draft", seq, text=str(seq)), root=tmp_path)
 
-    assert [e.text for e in read_envelopes(tmp_path)] == ["1", "2", "3"]
+    assert [e.text for e in read_envelopes(tmp_path, root=tmp_path)] == ["1", "2", "3"]
 
 
 def test_a_file_that_is_not_an_envelope_is_not_read_as_one(tmp_path):
     (tmp_path / "notes.json").write_text(json.dumps({"id": "x"}), encoding="utf-8")
 
-    assert read_envelopes(tmp_path) == []
+    assert read_envelopes(tmp_path, root=tmp_path) == []
 
 
 def test_nothing_half_written_is_ever_visible(tmp_path):
     """A reader listing a directory mid-write must not find a truncated envelope."""
-    write_envelope(tmp_path, Envelope.new("researcher", "draft", 1, text="x" * 100_000))
+    write_envelope(tmp_path, Envelope.new("researcher", "draft", 1, text="x" * 100_000), root=tmp_path)
 
     leftovers = [p.name for p in tmp_path.iterdir() if p.name.startswith(".")]
     assert leftovers == []
-    assert read_envelopes(tmp_path)[0].text == "x" * 100_000
+    assert read_envelopes(tmp_path, root=tmp_path)[0].text == "x" * 100_000
 
 
 def test_a_payload_too_big_to_inline_travels_beside_its_envelope(tmp_path):
     envelope = Envelope.new("researcher", "draft", 1, content_type="image/png")
-    write_envelope(tmp_path, envelope, payload=b"\x89PNG binary")
+    write_envelope(tmp_path, envelope, payload=b"\x89PNG binary", root=tmp_path)
 
-    (read_back,) = read_envelopes(tmp_path)
+    (read_back,) = read_envelopes(tmp_path, root=tmp_path)
 
     assert read_back.payload_path(tmp_path).read_bytes() == b"\x89PNG binary"
 
@@ -154,11 +154,11 @@ def test_a_payload_name_cannot_climb_out_of_the_mailbox(tmp_path):
 # -- delivery ---------------------------------------------------------------
 
 def test_delivery_copies_so_the_producer_keeps_its_record(tmp_path):
-    source_ws, source = _node(tmp_path, "researcher", outputs=["draft"])
+    _, source = _node(tmp_path, "researcher", outputs=["draft"])
     _, target = _node(tmp_path, "critic", inputs=["draft"])
 
     envelope = source.emit("draft", "the draft")
-    target.deliver(envelope, "draft", outbox_dir(source_ws, "draft"))
+    target.deliver(envelope, "draft")
 
     assert [e.text for e in source.outbox("draft")] == ["the draft"]
     assert [e.text for e in target.inbox("draft")] == ["the draft"]
@@ -166,13 +166,13 @@ def test_delivery_copies_so_the_producer_keeps_its_record(tmp_path):
 
 def test_fan_out_gives_each_consumer_a_copy_of_its_own(tmp_path):
     """One node handing N others the same thing to work on."""
-    source_ws, source = _node(tmp_path, "researcher", outputs=["draft"])
+    _, source = _node(tmp_path, "researcher", outputs=["draft"])
     _, first = _node(tmp_path, "critic", inputs=["draft"])
     _, second = _node(tmp_path, "scorer", inputs=["draft"])
 
     envelope = source.emit("draft", "compete over this")
     for consumer in (first, second):
-        consumer.deliver(envelope, "draft", outbox_dir(source_ws, "draft"))
+        consumer.deliver(envelope, "draft")
 
     # The same message, and neither copy can be reached by the other's node.
     assert [e.id for e in first.inbox("draft")] == [envelope.id]
@@ -182,12 +182,12 @@ def test_fan_out_gives_each_consumer_a_copy_of_its_own(tmp_path):
 
 def test_a_delivery_keeps_where_it_came_from(tmp_path):
     """A consumer with two producers on one port has to tell whose work it reads."""
-    first_ws, first = _node(tmp_path, "alpha", outputs=["draft"])
-    second_ws, second = _node(tmp_path, "beta", outputs=["draft"])
+    _, first = _node(tmp_path, "alpha", outputs=["draft"])
+    _, second = _node(tmp_path, "beta", outputs=["draft"])
     _, target = _node(tmp_path, "critic", inputs=["draft"])
 
-    target.deliver(first.emit("draft", "from alpha"), "draft", outbox_dir(first_ws, "draft"))
-    target.deliver(second.emit("draft", "from beta"), "draft", outbox_dir(second_ws, "draft"))
+    target.deliver(first.emit("draft", "from alpha"), "draft")
+    target.deliver(second.emit("draft", "from beta"), "draft")
 
     assert {e.node for e in target.inbox("draft")} == {"alpha", "beta"}
 
@@ -197,9 +197,9 @@ def test_a_delivered_payload_file_comes_with_it(tmp_path):
     _, target = _node(tmp_path, "critic", inputs=["draft"])
 
     envelope = Envelope.new("researcher", "draft", 1, content_type="image/png")
-    write_envelope(outbox_dir(source_ws, "draft"), envelope, payload=b"pixels")
+    write_envelope(outbox_dir(source_ws, "draft"), envelope, payload=b"pixels", root=source_ws)
 
-    target.deliver(envelope, "draft", outbox_dir(source_ws, "draft"))
+    target.deliver(envelope, "draft", envelope.read_payload(outbox_dir(source_ws, "draft"), source_ws))
 
     (delivered,) = target.inbox("draft")
     assert delivered.payload_path(inbox_dir(target.workspace, "draft")).read_bytes() == b"pixels"
@@ -207,11 +207,11 @@ def test_a_delivered_payload_file_comes_with_it(tmp_path):
 
 def test_a_delivery_is_read_on_the_port_it_arrived_on_not_the_one_it_left(tmp_path):
     """An edge exists to join two differently named ports."""
-    source_ws, source = _node(tmp_path, "researcher", outputs=["draft"])
+    _, source = _node(tmp_path, "researcher", outputs=["draft"])
     _, target = _node(tmp_path, "critic", inputs=["under_review"])
 
     envelope = source.emit("draft", "the draft")
-    target.deliver(envelope, "under_review", outbox_dir(source_ws, "draft"))
+    target.deliver(envelope, "under_review")
 
     (arrived,) = target.inbox("under_review")
     assert arrived.port == "draft"                              # where it was produced
@@ -259,7 +259,7 @@ def test_harvesting_twice_does_not_produce_the_message_twice(tmp_path):
 def test_an_emitted_envelopes_own_payload_is_not_harvested_as_a_message(tmp_path):
     workspace, mailbox = _node(tmp_path, "researcher", outputs=["draft"])
     envelope = Envelope.new("researcher", "draft", 1, content_type="image/png")
-    write_envelope(outbox_dir(workspace, "draft"), envelope, payload=b"pixels")
+    write_envelope(outbox_dir(workspace, "draft"), envelope, payload=b"pixels", root=workspace)
 
     assert len(mailbox.harvest(["draft"])["draft"]) == 1
 
@@ -287,7 +287,7 @@ def test_what_a_node_produced_is_still_there_after_it_finishes(tmp_path):
 def test_reading_a_payload_that_is_gone_says_which_envelope(tmp_path):
     workspace, mailbox = _node(tmp_path, "researcher", outputs=["draft"])
     envelope = Envelope.new("researcher", "draft", 1, file="vanished.bin")
-    write_envelope(outbox_dir(workspace, "draft"), envelope)
+    write_envelope(outbox_dir(workspace, "draft"), envelope, root=workspace)
 
     with pytest.raises(GraphError) as excinfo:
         mailbox.text_of(envelope, "draft", box=outbox_dir)

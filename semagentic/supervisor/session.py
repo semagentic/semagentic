@@ -240,7 +240,7 @@ class Session:
                     "port": port,
                     "id": envelope.id,
                     "content_type": envelope.content_type,
-                    "text": envelope.read_text(outbox_dir(workspace, port)),
+                    "text": envelope.read_text(outbox_dir(workspace, port), workspace),
                 }
                 if port not in open_outputs:
                     message["unreachable"] = True
