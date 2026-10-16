@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -25,7 +26,8 @@ from semagentic.egress import (  # noqa: E402
     host_allowed,
     host_matches,
 )
-from semagentic.graph.workflow_settings import normalized_allowlist  # noqa: E402
+from semagentic.graph.workflow_settings import WorkflowSettings, normalized_allowlist  # noqa: E402
+from semagentic.runtime.errors import GraphError  # noqa: E402
 from semagentic.proxy import session_acl, session_auth  # noqa: E402
 from semagentic.proxy.sessions import SessionFile  # noqa: E402
 from semagentic.supervisor.proxy_process import EgressProxy, sessions_path  # noqa: E402
@@ -71,6 +73,37 @@ def test_a_workflow_allowlist_is_lowercased_and_blank_entries_dropped():
         "api.example.com",
         "*.wikipedia.org",
     ]
+
+
+@pytest.mark.parametrize("typed", [
+    "https://mcp.liteapi.travel/api/mcp?apiKey=x",
+    "mcp.liteapi.travel/api/mcp",
+    "MCP.liteapi.travel:443",
+    "http://mcp.liteapi.travel",
+])
+def test_an_entry_typed_as_a_url_is_cut_back_to_its_host(typed):
+    """The proxy matches hosts only, so a path left on an entry would match nothing."""
+    assert normalized_allowlist([typed]) == ["mcp.liteapi.travel"]
+
+
+@pytest.mark.parametrize("typed, problem", [
+    ("mcp liteapi.travel", "contains ' '"),
+    ("mcp.liteapi..travel", "empty part between dots"),
+    ("mcp.liteapi.travel.", "empty part between dots"),
+    ("mcp_lite.travel", "contains '_'"),
+    ("[ab].example.com", "contains '[' ']'"),
+    ("-mcp.example.com", "starts or ends with '-'"),
+    ("a" * 64 + ".com", "longer than 63"),
+    ("api.ex\u00e4mple.com", "contains"),
+])
+def test_an_entry_that_is_not_a_host_name_is_refused_with_why(typed, problem):
+    with pytest.raises(GraphError, match="is not a host name: it .*" + re.escape(problem)):
+        WorkflowSettings.from_data({"egress_allowlist": [typed]}, "workflow.yaml")
+
+
+@pytest.mark.parametrize("typed", ["*.example.com", "api?.example.com", "localhost", "10.0.0.5", "*"])
+def test_wildcards_bare_names_and_addresses_are_host_patterns(typed):
+    assert WorkflowSettings.from_data({"egress_allowlist": [typed]}, "workflow.yaml").egress_allowlist == (typed,)
 
 
 def test_a_workflow_with_no_allowlist_narrows_nothing():

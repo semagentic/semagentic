@@ -3,7 +3,8 @@
 Each server has a folder of its own under the project's state folder::
 
     <project>/.semagentic/mcp/<server>/
-        config.json     the server as configured: name, url, secret name, header
+        config.json     the server as configured: name, url, secret name, and the
+                        header or query parameter the secret is sent in
         tools.json      the tools the user approved, and what they approved them for
 
 **An approval covers three things together**: the server's address, the secret

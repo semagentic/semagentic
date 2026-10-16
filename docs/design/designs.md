@@ -1064,6 +1064,8 @@ is untrusted, since it can carry whatever was on a page the agent fetched, and
 a renderer that never builds markup from a string cannot be injected by one.
 The subset is what answers are written in; anything unrecognised stays the
 literal text it was, because an answer is readable prose before it is Markdown.
+An MCP tool's description, shown on its server's page, is drawn by the same
+renderer: it is a third party's text and often written in Markdown.
 
 Rendering re-runs over the whole answer on each chunk rather than appending to
 it, because Markdown is not decidable a chunk at a time — whether a line is a
@@ -1736,7 +1738,10 @@ instructions, so a model is offered the text a person approved and never what a
 server sends later.
 
 - **`tools.json` records what was approved and what it was approved for**: the
-  tools, and the server's URL, secret name and header at that time.
+  tools, and the server's URL, secret name, and the header or query parameter
+  the secret is sent in, at that time. A server with no query parameter is
+  recorded without a `query` key, so the record is the same four keys either
+  way.
   `approved_tools` answers `None` when the stored configuration differs from
   that record, so editing the URL or the secret withdraws the approval with no
   second file to keep in step.
@@ -1753,7 +1758,8 @@ server sends later.
   root stores the tools it showed for it. A server that changes between the
   two is not approved by accident: what is stored is what was shown.
 - **An approval is one install's.** `semagentic export` writes a server's
-  configuration and never `tools.json`.
+  configuration and never `tools.json`, so every server in a project made from
+  a file is reviewed and approved again there.
 
 That last point is also what binds a secret to a host. A server's
 configuration names the secret to send, and a project file can carry that
@@ -1771,10 +1777,19 @@ is not a custom secret's fails that call as a `ToolError`. A keychain that
 cannot be read is still the fatal `SecretStoreError` it is for every other
 tool.
 
-The secret goes in `Authorization: Bearer`, or as the whole value of a header
-the configuration names. A header the client sets itself, or one that would
-change where the request goes, cannot be named. A URL must be `https` unless
-its host is this machine.
+The secret goes in `Authorization: Bearer`, as the whole value of a header the
+configuration names, or in a URL query parameter it names instead. A header
+the client sets itself, or one that would change where the request goes,
+cannot be named. A URL must be `https` unless its host is this machine.
+
+A query parameter is for a server that takes its key in the address. The
+stored URL never holds the key: `server_endpoint` adds the parameter, encoded,
+when the gateway builds a client, and only that client holds the result. A
+configured URL that already carries the parameter is refused, because the only
+way to fill it would be to store the key in it. `McpClient` names a server in
+its messages by the name it was given, or by the host when it was given none,
+never by the URL. Through the proxy the query is inside TLS, so the access log
+has the host and not the key.
 
 ### The review runs on the tool socket
 
@@ -1914,6 +1929,15 @@ built-in search-backend hosts. The running workflow's `egress_allowlist` entries
 extend that baseline rather than replacing it. A session also adds its configured
 non-loopback model endpoint, which comes from supervisor-resolved configuration
 and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
+
+An `egress_allowlist` entry is a host pattern, because the proxy matches hosts
+only. `normalized_allowlist` cuts an entry typed as a URL back to its host, and
+`host_pattern_problem` refuses what remains unless it is a host name: labels of
+letters, digits and `-`, with `*` and `?` as wildcards. `?` starts a query only
+after a scheme, so the wildcard survives. A refusal fails the workflow's parse
+with the reason, rather than leaving an entry that matches nothing. The editor
+holds the same rule in `allowlistProblem` to mark an entry as it is typed; the
+parse is what a saved workflow is held to.
 
 ### Squid, and what it is allowed to see
 
@@ -2564,8 +2588,8 @@ folder does not change. Six constraints hold:
 - **An unknown top-level key is refused, and so is an unknown key in a
   channel or an MCP server.** A section added later makes an older build
   refuse the file instead of starting the project without it.
-- **An MCP server section carries its URL, secret name and header, and never
-  its approved tools.** See [MCP servers](#mcp-servers).
+- **An MCP server section carries its URL, secret name, and the header or
+  query parameter, and never its approved tools.** See [MCP servers](#mcp-servers).
 - **`write_channel_config` takes the state folder as an argument for `init`**,
   for the same reason `delete_project_files` takes the project folder.
 
@@ -2802,7 +2826,7 @@ asserted in prose:
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
-| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased, cut back to their host, with blanks dropped, and refused with the reason when what remains is not a host name. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, that a second caller cannot interleave on one link, and that a stream whose gateway session ends stops reading upstream. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
@@ -2850,7 +2874,8 @@ semagentic/
                     and the panels that draw it
     theme.js        which of the two themes is drawn, decided before first paint
     app.js          the connection, the gate, and the tab with a session behind it
-    markdown.js     answers rendered to DOM nodes, never to HTML text
+    markdown.js     answers and MCP tool descriptions, rendered to DOM nodes
+                    and never to HTML text
     icons.js        the icon sprite, written out rather than fetched
     index.html      the page and its stylesheet — no build step, no CDN
   gateway/          credentialed tools, provider key injection, the only keychain reader

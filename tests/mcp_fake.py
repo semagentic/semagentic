@@ -6,6 +6,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
+from urllib.parse import parse_qsl, urlsplit
 
 WEATHER = {
     "name": "get_weather",
@@ -38,6 +39,8 @@ class FakeMcpServer:
         self.ended = set()
         # A header the server requires, as ``(name, value)``.
         self.requires: Optional[tuple] = None
+        # A query parameter the server requires in its URL, as ``(name, value)``.
+        self.requires_query: Optional[tuple] = None
         self.protocol_version = "2025-06-18"
         self.page_size = 0
         # Set to an ``(status, headers, body)`` tuple to answer every POST with it.
@@ -60,6 +63,9 @@ class FakeMcpServer:
                     status, headers, body = fake.canned
                     return self._send(status, headers, body)
                 if fake.requires and self.headers.get(fake.requires[0]) != fake.requires[1]:
+                    return self._send(401, {}, b"no")
+                query = dict(parse_qsl(urlsplit(self.path).query))
+                if fake.requires_query and query.get(fake.requires_query[0]) != fake.requires_query[1]:
                     return self._send(401, {}, b"no")
                 sent_session = self.headers.get("Mcp-Session-Id")
                 if sent_session in fake.ended:

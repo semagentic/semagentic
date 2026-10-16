@@ -1,0 +1,41 @@
+format: semagentic.project
+version: 0.1
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  defaults: {}
+  settings:
+    name: Trip Planner
+    max_parallel: 4
+    input: Prompt
+    idle_timeout_minutes: 5
+    suspended_timeout_minutes: 90
+    max_saved_conversations: 64
+    egress_allowlist:
+    - '*.skiplagged.com'
+    - mcp.maqami.co
+    - mcp.liteapi.travel
+  nodes:
+  - kind: agent
+    description: Task 1
+    entrypoint: ''
+    config:
+      model: gpt-5.6-luna
+      max_tokens: 8192
+      context_management: compaction
+      allowed_tools:
+      - Emit
+    can_interact: true
+    name: task-1
+    prompt: ''
+  edges: []
+channels: {}
+mcp_servers:
+  liteapi:
+    url: https://mcp.liteapi.travel/api/mcp
+    secret: LITE_API_KEY
+    query: apiKey
+  maqami:
+    url: https://mcp.maqami.co/
+  skiplagged:
+    url: https://mcp.skiplagged.com/mcp

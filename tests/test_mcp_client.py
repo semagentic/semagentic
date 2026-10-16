@@ -256,7 +256,7 @@ def test_a_server_that_is_not_there_is_a_tool_error():
 def test_the_proxys_refusal_names_the_allowlist():
     client = McpClient("https://mcp.example.com/mcp", name="acme")
 
-    assert "egress allowlist" in client._unreachable(OSError("Tunnel connection failed: 403 Forbidden"))
+    assert "host allowed list" in client._unreachable(OSError("Tunnel connection failed: 403 Forbidden"))
 
 
 def test_the_listed_tools_come_back_as_the_server_sent_them(server):

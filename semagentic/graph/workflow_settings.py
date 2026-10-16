@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
@@ -141,13 +142,53 @@ def normalized_allowlist(entries) -> List[str]:
     """Allowlist entries as the proxy is given them.
 
     Case is dropped because host matching ignores it, and a blank entry is
-    dropped because it names no host. Order is kept, so an allowlist reads back
-    the way it was authored.
+    dropped because it names no host. An entry typed as a URL, or as a host
+    with a path or a port, is cut back to its host, because the proxy matches
+    hosts only: `https://mcp.example.com/api/mcp` is `mcp.example.com`. Order
+    is kept, so an allowlist reads back the way it was authored.
 
     Here rather than beside the matcher in :mod:`semagentic.egress`, because
     this package is copied into the sandbox image and that module is not.
     """
-    return [entry.strip().lower() for entry in (entries or ()) if str(entry).strip()]
+    hosts = (_host_pattern(str(entry)) for entry in (entries or ()))
+    return [host for host in hosts if host]
+
+
+# One label of a host pattern: letters, digits and '-', not starting or ending
+# with '-', at most 63 characters, where '*' and '?' may stand for characters.
+# A pattern is matched with fnmatch, so '[' is not allowed: it would start a
+# character class that nobody meant.
+_HOST_LABEL = re.compile(r"^[a-z0-9*?](?:[a-z0-9*?-]{0,61}[a-z0-9*?])?$")
+_HOST_MAX_CHARS = 253
+
+
+def host_pattern_problem(host: str) -> str:
+    """Why ``host`` is not an allowlist entry, or "" when it is one.
+
+    The editor holds the same rule in ``allowlistProblem``, to say so as an
+    entry is typed. This one is what a saved workflow is held to.
+    """
+    if len(host) > _HOST_MAX_CHARS:
+        return f"is longer than {_HOST_MAX_CHARS} characters"
+    if any(not label for label in host.split(".")):
+        return "has an empty part between dots"
+    bad = sorted({ch for ch in host if not (ch.isascii() and (ch.isalnum() or ch in ".-*?"))})
+    if bad:
+        return "contains " + " ".join(repr(ch) for ch in bad)
+    if not all(_HOST_LABEL.match(label) for label in host.split(".")):
+        return "has a part that starts or ends with '-', or is longer than 63 characters"
+    return ""
+
+
+def _host_pattern(entry: str) -> str:
+    """The host an allowlist entry names, with any scheme, path, query or port taken off."""
+    text = entry.strip().lower()
+    # '?' is a wildcard in a host pattern, so it starts a query only in a URL.
+    ends = r"[/#]"
+    if "://" in text:
+        text, ends = text.split("://", 1)[1], r"[/?#]"
+    text = re.split(ends, text, maxsplit=1)[0]
+    return re.sub(r":\d*$", "", text)
 
 
 def _egress_allowlist(raw, where: str) -> Tuple[str, ...]:
@@ -164,5 +205,12 @@ def _egress_allowlist(raw, where: str) -> Tuple[str, ...]:
     for entry in raw:
         if not isinstance(entry, str):
             raise GraphError(f"{where}: every 'egress_allowlist' entry must be a host pattern")
+        host = _host_pattern(entry)
+        problem = host_pattern_problem(host) if host else ""
+        if problem:
+            raise GraphError(
+                f"{where}: egress_allowlist entry {entry.strip()!r} is not a host name: it {problem}. "
+                "An entry is a host such as mcp.example.com, with * and ? as wildcards"
+            )
         entries.append(entry)
     return tuple(normalized_allowlist(entries))

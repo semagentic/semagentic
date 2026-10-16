@@ -121,7 +121,7 @@ class McpAdmin:
         }
 
     def _save(self, params: dict, rid) -> dict:
-        fields = {key: params.get(key) for key in ("name", "url", "secret", "header") if params.get(key) is not None}
+        fields = {key: params.get(key) for key in ("name", "url", "secret", "header", "query") if params.get(key) is not None}
         if isinstance(fields.get("name"), str):
             # A name is a folder name, and on a filesystem that ignores case
             # two names differing only in case are one folder. So a name is
@@ -194,6 +194,6 @@ class McpAdmin:
             return
         if not host_allowed(spec.host, effective_allowlist(read_graph().settings.egress_allowlist)):
             raise EigenError(
-                f"{spec.host} is not in the workflow's egress allowlist, so no task could reach MCP server "
+                f"{spec.host} is not in the workflow's host allowed list, so no task could reach MCP server "
                 f"{spec.name}. Add {spec.host} under Workflow → Settings, then review the server"
             )

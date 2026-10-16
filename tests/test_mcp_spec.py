@@ -64,6 +64,33 @@ def test_the_secrets_header_may_not_be_one_the_client_sets(header):
         _spec(secret="ACME_API_KEY", header=header)
 
 
+def test_a_secret_may_be_sent_in_a_query_parameter_instead_of_a_header():
+    spec = _spec(secret="ACME_API_KEY", query="apiKey")
+
+    assert spec.to_dict()["query"] == "apiKey"
+    assert McpServerSpec.from_dict(spec.to_dict()) == spec
+
+
+def test_a_server_with_no_query_parameter_is_described_by_four_keys():
+    """An approval records the dictionary, so one made without a query parameter stays valid."""
+    assert set(_spec(secret="ACME_API_KEY").to_dict()) == {"name", "url", "secret", "header"}
+
+
+@pytest.mark.parametrize(
+    "fields, refusal",
+    [
+        ({"query": "apiKey"}, "a query parameter needs a secret"),
+        ({"secret": "ACME_API_KEY", "query": "apiKey", "header": "X-Api-Key"}, "not both"),
+        ({"secret": "ACME_API_KEY", "query": "api key"}, "cannot be used as the secret's query parameter"),
+        ({"secret": "ACME_API_KEY", "query": "apiKey", "url": "https://mcp.acme.com/mcp?apiKey=abc"},
+         "take apiKey out of the url"),
+    ],
+)
+def test_a_query_parameter_is_refused_where_it_could_not_carry_the_secret(fields, refusal):
+    with pytest.raises(EigenError, match=refusal):
+        _spec(**fields)
+
+
 def test_a_header_with_no_secret_is_refused():
     with pytest.raises(EigenError, match="needs a secret"):
         _spec(header="X-Api-Key")

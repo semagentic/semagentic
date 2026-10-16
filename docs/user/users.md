@@ -303,6 +303,7 @@ mcp_servers:
     url: https://mcp.acme.com/mcp
     secret: ACME_API_KEY  # the name of a custom secret; leave out to send none
     header: X-Api-Key     # leave out to send Authorization: Bearer <secret>
+    # query: apiKey       # instead of a header: send it as ?apiKey=<secret> in the URL
 ```
 
 `channels` has an entry for the channel the workflow takes its input from,
@@ -315,9 +316,10 @@ when the file came from someone else.
 
 `mcp_servers` has an entry for each [MCP server](#mcp-servers) the project
 configures: its URL, and optionally the name of the secret it is sent and the
-header that carries it. `init` prints each server's URL and the secret it is
-sent, for the same reason. An entry holds nothing else. A file cannot carry a
-server's tools or its approval.
+header or URL query parameter that carries it. `init` prints each server's URL
+and the secret it is sent, for the same reason. An entry holds nothing else. A
+file cannot carry a server's tools or its approval: every server in a project
+made from a file is reviewed and approved again there.
 
 A project file never holds:
 
@@ -1415,17 +1417,27 @@ transport, and OAuth sign-in are not.
    **Manage secrets**, then enter the secret's name on the server's page. By
    default the key is sent as `Authorization: Bearer <key>`. To send it in a
    different header, enter the header's name under **Secret header**, and the
-   key is sent as that header's whole value. A built-in secret, such as
-   `ANTHROPIC_API_KEY`, cannot be sent to an MCP server.
+   key is sent as that header's whole value. For a server that takes its key in
+   the URL, such as `https://mcp.liteapi.travel/api/mcp?apiKey=YOUR_API_KEY`,
+   enter the URL without the key and the parameter's name, `apiKey`, under
+   **Secret parameter**. The key is added to the URL on each request and is
+   never stored in it. A URL that already carries that parameter is refused.
+   A built-in secret, such as `ANTHROPIC_API_KEY`, cannot be sent to an MCP
+   server.
 3. **Allow its host.** Add the server's host to the egress allowlist in
    **Workflow → Settings**. It is not added for you. **Allowed hosts**, beside
    the URL on the server's page, opens those settings. A server on this
    machine needs no entry.
 4. **Review and approve its tools.** **Review tools** fetches what the server
-   offers and shows each tool's name, arguments and description. A model reads
-   each description as part of its instructions, so read them. **Approve**
-   records them. The server's page lists the approved tools from then on, with
+   offers and shows each tool's name, arguments and description, with any
+   Markdown in the description formatted. Settings changed on the page are
+   saved first, and a review is refused if they cannot be. A review, and any
+   setting typed and not yet saved, stay on the server's page when you leave
+   it, until you approve the tools or save the server. A model reads each description as
+   part of its instructions, so read them. **Approve** records them. The server's page lists the approved tools from then on, with
    the same names, arguments and descriptions, under **Approved tools**.
+   While any server waits to be reviewed, the **MCP servers** row in the
+   sidebar shows an eye icon.
 5. **Give each task the tools it needs.** Open the task and click `+` under
    **Tools**. Each approved server is one row under **MCP servers**, such as
    `acme (10 tools)`. Picking it opens a second menu of the server's tools.
@@ -1450,8 +1462,8 @@ it, and the text of every tool it offered when you reviewed it.
 - **A model is shown the text you approved**, not what the server sends later.
 
 An approval belongs to one project on one machine. A project file carries a
-server's URL and the name of its secret, and never its approval, so a project
-made from a file starts with every server unapproved.
+server's URL and the name of its secret, and never its tools or its approval,
+so a project made from a file starts with every server unapproved.
 
 ### What a task can do with a server
 
@@ -1483,9 +1495,9 @@ send it only what it needs over an edge.
 | --- | --- |
 | `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **Tools**. |
 | `the secret ACME_API_KEY for MCP server acme is not stored` | Add it under **Custom** in **Manage secrets**. |
-| `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header. |
-| `cannot reach MCP server acme: the egress proxy refused its host` | Add the host to the egress allowlist in **Workflow → Settings**. |
-| `mcp.acme.com is not in the workflow's egress allowlist` | The same, shown when you review a server before allowing its host. |
+| `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header or in a query parameter. |
+| `cannot reach MCP server acme: the proxy refused its host` | Add the host under **Allowed hosts** in **Workflow → Settings**. |
+| `mcp.acme.com is not in the workflow's host allowed list` | The same, shown when you review a server before allowing its host. |
 | `MCP server acme answered with a redirect` | A redirect is never followed. Enter the URL the server is served from. |
 | `MCP server acme no longer offers the tools that were approved` | Review the server again and approve what it offers now. |
 | `MCP server acme has changed since it was reviewed` | The server or its settings changed between **Review tools** and **Approve**. Review it again. |
@@ -1681,7 +1693,7 @@ panel.
 | Setting | Meaning |
 | --- | --- |
 | Name, Input, Tool's permission | What the whole workflow runs with. |
-| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
+| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. An entry is a host: one typed as a URL, or with a path or port, is saved as its host, so `https://mcp.example.com/api/mcp` becomes `mcp.example.com`. What remains must be a host name: letters, digits, `-` and dots, with `*` and `?` as wildcards. Anything else, such as a space, an `_`, or two dots in a row, is marked under the entry when you leave it, and the workflow is not saved until it is fixed. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
 
 ### Notes
 

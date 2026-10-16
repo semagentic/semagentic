@@ -891,6 +891,9 @@ async function enterApp() {
     session.project = caughtUp.project || "";
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
+    // Not waited for: the sidebar marks a server waiting for review once the
+    // list is in, and nothing else here depends on it.
+    loadMcpServers();   // in workflow.js
 
     if (caughtUp.started) {
       session.status = await conn.request("status", {});
@@ -2603,6 +2606,11 @@ async function copyTranscript(run, button) {
     setState("error", "this run has nothing to copy");
     return;
   }
+  await copyText(text, button);
+}
+
+/** Put `text` on the clipboard, and show a tick on `button` for a moment. */
+async function copyText(text, button) {
   try {
     await navigator.clipboard.writeText(text);
   } catch (e) {
@@ -3059,6 +3067,18 @@ async function applyPermissions() {
 
 window.addEventListener("pagehide", () => {
   if (session.conn) session.conn.sayGoodbye();
+});
+
+// The browser's own menu on a right-click is for web pages, and none of its
+// entries does anything for a button or a row of this app. It is kept where it
+// has a use: in a text field, for cut and paste, and over selected text, for
+// copy.
+document.addEventListener("contextmenu", (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  if (target && target.closest("input, textarea, [contenteditable]")) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && String(selection).trim()) return;
+  e.preventDefault();
 });
 
 render();

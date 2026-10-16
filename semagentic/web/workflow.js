@@ -192,6 +192,7 @@ const TOOL_TIP_MAX_CHARS = 80;
  */
 function oneLine(text) {
   const plain = String(text || "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[`*#>]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -1027,7 +1028,7 @@ function renderSidebar() {
     const row = document.createElement("div");
     row.className = "sb-settings" +
       (view.panel === entry.panel || view.panel === SYSTEM_SUBPANELS[entry.panel] ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label);
+    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
     row.onclick = () => selectPanel(entry.panel);
     systemPanels.append(row);
   }
@@ -1704,8 +1705,17 @@ function renderAgentTab(task) {
   };
   const promptInput = document.getElementById("promptInput");
   const resizePrompt = () => {
+    // The box is sized border-box. scrollHeight leaves out the border, and
+    // whether it counts the bottom padding differs between browsers, so the
+    // text is measured with that padding off and both are added back.
+    // Without them the text overflows the box and is scrolled out of view.
     promptInput.style.height = "auto";
-    promptInput.style.height = promptInput.scrollHeight + "px";
+    promptInput.style.paddingBottom = "0";
+    const text = promptInput.scrollHeight;
+    promptInput.style.paddingBottom = "";
+    const padding = parseFloat(getComputedStyle(promptInput).paddingBottom) || 0;
+    const border = promptInput.offsetHeight - promptInput.clientHeight;
+    promptInput.style.height = text + padding + border + "px";
   };
   promptInput.oninput = (e) => {
     task.agent.prompt = e.target.value;
@@ -2613,14 +2623,20 @@ const MCP_REVIEW_CHOICE = "review:";
 
 /** What root last said about the MCP servers, or why it did not load.
  *
- * `review` is the last review of the server whose page is open: the tools it
- * offers now, shown so the user can approve them. It is this page's only, and
- * is dropped when another server's page is opened.
+ * Each server's page keeps its own state, by server name, for as long as this
+ * tab is attached to the project. Leaving the page and coming back shows it as
+ * it was left.
+ *
+ * `reviews` holds each server's last review: the tools it offers now, shown so
+ * the user can approve them. `drafts` holds each server page's fields as typed
+ * and not yet saved, and the page is drawn from them rather than from what is
+ * stored. Saving a server drops both of its own, because the review was of the
+ * settings it had before.
  */
-const mcp = { servers: null, error: "", loading: false, review: null, problem: "", busy: "" };
+const mcp = { servers: null, error: "", loading: false, problem: "", busy: "", reviews: {}, drafts: {} };
 
 function forgetMcpServers() {
-  Object.assign(mcp, { servers: null, error: "", loading: false, review: null, problem: "", busy: "" });
+  Object.assign(mcp, { servers: null, error: "", loading: false, problem: "", busy: "", reviews: {}, drafts: {} });
 }
 
 function mcpServer(name) {
@@ -2659,7 +2675,8 @@ function mcpGrantCount(task, server) {
 /** The one tag a task's tools from the server `name` are drawn as. Clicking it removes them all.
  *
  * One tag however many of the server's tools the task has, with the number in
- * it. Which ones is set in the server's menu, under the task's `+`.
+ * it and their names in its tooltip. Which ones is set in the server's menu,
+ * under the task's `+`.
  */
 function mcpServerTag(task, name) {
   const server = mcpServer(name);
@@ -2668,11 +2685,17 @@ function mcpServerTag(task, name) {
   // answer is still on its way.
   const unusable = mcp.servers && !usable;
   const swatch = toolSwatch(MCP_TOOL_PREFIX);
+  // The tooltip names the tools the task has, one to a line, by the server's
+  // own names for them: the tag shows only how many.
+  const granted = usable
+    ? server.tools.filter((tool) => task.agent.tools.includes(tool.name)).map((tool) => mcpRemoteName(tool.name))
+    : [];
+  const title = unusable
+    ? "No approved MCP server offers these tools, so the task cannot call them. Click to remove"
+    : granted.join("\n") + (granted.length ? "\n\n" : "") + "Click to remove";
   return (
     '<span class="tool-tag' + (unusable ? " tool-unapproved" : "") + '" data-removable data-mcp-server="' + esc(name) +
-    '" title="' + (unusable
-      ? "No approved MCP server offers these tools, so the task cannot call them. Click to remove"
-      : "Click to remove") + '" ' +
+    '" title="' + esc(title) + '" ' +
     'style="background:' + swatch.bg + ";color:" + swatch.fg + '">' + icon(swatch.icon) +
     esc(name + (usable ? " (" + mcpGrantCount(task, server) + ")" : "")) + "</span>"
   );
@@ -2720,7 +2743,10 @@ async function loadMcpServers() {
     mcp.error = String(error.message || error);
   } finally {
     mcp.loading = false;
+    // The sidebar marks a server waiting for review, so it is redrawn whatever
+    // page is open.
     if (view.panel === "mcp" || view.panel === "mcpServer" || view.panel === "task") render();
+    else renderSidebar();
   }
 }
 
@@ -2730,7 +2756,7 @@ function loadMissingMcpServers() {
 }
 
 function selectMcpServer(name) {
-  if (view.mcpServer !== name) Object.assign(mcp, { review: null, problem: "" });
+  if (view.mcpServer !== name) mcp.problem = "";
   view.mcpServer = name;
   selectPanel("mcpServer");
 }
@@ -2750,6 +2776,14 @@ async function mcpRequest(method, params, label) {
     mcp.busy = "";
     render();
   }
+}
+
+/** The mark on the sidebar's MCP servers row while a server waits to be reviewed, or "". */
+function mcpReviewFlag() {
+  const waiting = (mcp.servers || []).filter((server) => !server.approved).length;
+  if (!waiting) return "";
+  const title = waiting === 1 ? "1 MCP server needs review" : waiting + " MCP servers need review";
+  return '<span class="sb-flag" title="' + title + '">' + icon("eye") + "</span>";
 }
 
 function mcpStatus(server) {
@@ -2775,8 +2809,8 @@ function renderMcpPanel(panel) {
   const servers = mcp.servers || [];
   panel.innerHTML = panelHeader(MCP_ICON, "MCP servers") +
     '<div class="dt-body">' +
-    '<p class="panel-note">An MCP server is an external tool that can be used by an agent to complete a task. ' +
-    "Its approval depends on the Tool's permission options in the workflow settings.</p>" +
+    '<p class="panel-note">An MCP server hosts external tools that can be used by an agent to complete a task. ' +
+    "Tools exposed by the server must be reviewed and approved before use.</p>" +
     (mcp.error ? '<p class="secrets-error">' + esc(mcp.error) + "</p>" : "") +
     (servers.length
       ? servers.map((server) =>
@@ -2784,7 +2818,7 @@ function renderMcpPanel(panel) {
           icon(MCP_ICON) + "<span>" + esc(server.name) + '</span><span class="panel-note mono" style="margin:0">' +
           esc(server.host) + '</span><span class="channel-state' + (server.approved ? "" : " btn success") + '">' +
           esc(mcpStatus(server)) + "</span>" +
-          icon("arrow-bar-right") + "</button>").join("")
+          (server.approved ? icon("check", "approved") : icon("arrow-bar-right")) + "</button>").join("")
       : '<div class="empty" style="padding:8px">' + (mcp.servers ? "No servers yet." : "Loading…") + "</div>") +
     '<div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span><span class="settings-val">' +
@@ -2831,12 +2865,46 @@ function mcpArguments(schema) {
   return Object.keys(properties).map((name) => name + (required.has(name) ? "" : "?")).join(", ");
 }
 
-/** Tools as a server's page lists them: each one's name, its arguments, and the text a model reads. */
+/** Tools as a server's page lists them: each one's name, its arguments, and the text a model reads.
+ *
+ * The text is left empty here and filled by `fillMcpToolTexts` once the rows
+ * are in the page, because it is drawn as DOM nodes rather than as markup.
+ */
 function mcpToolRows(tools) {
-  return tools.map((tool) =>
-    '<div class="mcp-tool"><div class="mcp-tool-name">' + esc(tool.name) +
+  return tools.map((tool, i) =>
+    '<div class="mcp-tool"><button class="icon-btn mcp-tool-copy" data-copy-tool="' + i + '" type="button" ' +
+    'title="Copy this tool\'s name, arguments and description">' + icon("clipboard-text") + "</button>" +
+    '<div class="mcp-tool-name">' + esc(tool.name) +
     (mcpArguments(tool.input_schema) ? '<span class="mcp-tool-args">(' + esc(mcpArguments(tool.input_schema)) + ")</span>" : "") +
-    '</div><div class="mcp-tool-text">' + esc(tool.description || "No description.") + "</div></div>").join("");
+    '</div><div class="mcp-tool-text markdown" data-tool-text="' + i + '"></div></div>').join("");
+}
+
+/** The tools a server's page lists: the review on screen, or else the approved ones. */
+function mcpShownTools(server) {
+  if (mcp.reviews[server.name]) return mcp.reviews[server.name].tools;
+  return server.approved ? server.tools : [];
+}
+
+/** Draw each listed tool's description into its row.
+ *
+ * A server writes its descriptions for a model, often in markdown. They are
+ * drawn by `renderMarkdown`, which builds DOM nodes and never markup from the
+ * text, so a description cannot put HTML or script into the page.
+ */
+function fillMcpToolTexts(panel, tools) {
+  panel.querySelectorAll("[data-tool-text]").forEach((box) => {
+    const tool = tools[Number(box.dataset.toolText)];
+    box.append(tool && tool.description ? renderMarkdown(tool.description) : document.createTextNode("No description."));
+  });
+  // What is copied is the description as the server wrote it, under the
+  // tool's name and arguments, so it pastes as the text a model is given.
+  panel.querySelectorAll("[data-copy-tool]").forEach((button) => {
+    const tool = tools[Number(button.dataset.copyTool)];
+    if (!tool) return;
+    const args = mcpArguments(tool.input_schema);
+    button.onclick = () =>
+      copyText(tool.name + (args ? "(" + args + ")" : "") + "\n\n" + (tool.description || ""), button);   // in app.js
+  });
 }
 
 /** The approved tools of `server`, shown whenever its page is open and no review is. */
@@ -2850,8 +2918,8 @@ function renderMcpApproved(server) {
 }
 
 function renderMcpReview(server) {
-  const review = mcp.review;
-  if (!review || review.name !== server.name) return renderMcpApproved(server);
+  const review = mcp.reviews[server.name];
+  if (!review) return renderMcpApproved(server);
   const tools = mcpToolRows(review.tools);
   const skipped = (review.skipped || []).map((item) =>
     '<div class="mcp-tool"><div class="mcp-tool-name">' + esc(item.name) + "</div>" +
@@ -2879,6 +2947,7 @@ function renderMcpServerPanel(panel, name) {
     return;
   }
   const local = server.host === "localhost" || server.host === "127.0.0.1" || server.host === "::1";
+  const shown = mcp.drafts[server.name] || server;
   const secretState = !server.secret ? ""
     : server.secret_present ? "Stored in the keychain." : "Not stored yet. Add it under Custom in Manage secrets.";
   panel.innerHTML = panelHeader(MCP_ICON, server.name) +
@@ -2899,19 +2968,25 @@ function renderMcpServerPanel(panel, name) {
     esc(mcpStatus(server)) + "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span>' +
     '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
-    '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(server.url) + '">' +
+    '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(shown.url) + '">' +
     '<button class="btn" id="mcpAllowedHosts" type="button" style="flex:none;white-space:nowrap" ' +
     'title="Open the workflow\'s settings, where its allowed hosts are listed">Allowed hosts</button></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("lock") + ' Secret</span><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpSecret" spellcheck="false" maxlength="48" ' +
-    'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(server.secret) + '"> ' +
+    'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(shown.secret) + '"> ' +
     '<button class="btn" id="mcpSecrets" type="button">Manage secrets</button>' +
     (secretState ? '<span class="panel-note" style="display:block;margin:5px 0 0">' + esc(secretState) + "</span>" : "") +
     "</span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-to-right") + ' Secret header</span><span class="settings-val">' +
+    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-to-right") + ' Header</span><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpHeader" spellcheck="false" maxlength="64" ' +
     'placeholder="Authorization: Bearer — or name another header" style="max-width:420px" value="' +
-    esc(server.header) + '"></span></div>' +
+    esc(shown.header) + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("code") + ' Query parameter</span><span class="settings-val">' +
+    '<input class="settings-input mono" id="mcpQuery" spellcheck="false" maxlength="64" ' +
+    'placeholder="none — or a URL query parameter, such as apiKey" style="max-width:420px" value="' +
+    esc(shown.query || "") + '">' +
+    '<span class="panel-note" style="display:block;margin:5px 0 0">For a server that takes its API key in the URL, ' +
+    "the key is added as a URL query parameter.</span></span></div>" +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
     '<button class="btn" id="mcpSave" type="button"' + (mcp.busy ? " disabled" : "") + ">Save</button> " +
     '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
@@ -2925,33 +3000,51 @@ function renderMcpServerPanel(panel, name) {
     renderMcpReview(server) +
     "</div>";
 
+  fillMcpToolTexts(panel, mcpShownTools(server));
   document.getElementById("backToMcp").onclick = () => selectPanel("mcp");
   document.getElementById("mcpAllowedHosts").onclick = () => selectPanel("settings");
   document.getElementById("mcpSecrets").onclick = async () => {
     await manageSecrets();   // in app.js
     loadMcpServers();
   };
-  document.getElementById("mcpSave").onclick = async () => {
-    const saved = await mcpRequest("save_mcp_server", {
-      name: server.name,
-      url: document.getElementById("mcpUrl").value.trim(),
-      secret: document.getElementById("mcpSecret").value.trim(),
-      header: document.getElementById("mcpHeader").value.trim(),
-    }, "saving");
-    if (!saved) return;
-    mcp.review = null;
-    loadMcpServers();
+  const fields = () => ({
+    name: server.name,
+    url: document.getElementById("mcpUrl").value.trim(),
+    secret: document.getElementById("mcpSecret").value.trim(),
+    header: document.getElementById("mcpHeader").value.trim(),
+    query: document.getElementById("mcpQuery").value.trim(),
+  });
+  ["mcpUrl", "mcpSecret", "mcpHeader", "mcpQuery"].forEach((id) => {
+    document.getElementById(id).oninput = () => {
+      mcp.drafts[server.name] = fields();
+    };
+  });
+  const save = async () => {
+    mcp.drafts[server.name] = fields();
+    const saved = await mcpRequest("save_mcp_server", mcp.drafts[server.name], "saving");
+    if (!saved) return false;
+    delete mcp.drafts[server.name];
+    delete mcp.reviews[server.name];
+    await loadMcpServers();
+    return true;
   };
+  document.getElementById("mcpSave").onclick = save;
   document.getElementById("mcpReview").onclick = async () => {
+    // A review is of the saved settings, so settings changed on screen are
+    // saved first, and a refused save is shown instead of a review.
+    const typed = fields();
+    const changed = ["url", "secret", "header", "query"].some((key) => typed[key] !== (server[key] || ""));
+    if (changed && !(await save())) return;
     const review = await mcpRequest("review_mcp_server", { name: server.name }, "reviewing");
     if (!review) return;
-    mcp.review = review;
+    mcp.reviews[server.name] = review;
     render();
   };
   document.getElementById("mcpRemove").onclick = async () => {
     const removed = await mcpRequest("remove_mcp_server", { name: server.name }, "removing");
     if (!removed) return;
-    mcp.review = null;
+    delete mcp.drafts[server.name];
+    delete mcp.reviews[server.name];
     await loadMcpServers();
     selectPanel("mcp");
   };
@@ -2959,26 +3052,37 @@ function renderMcpServerPanel(panel, name) {
   if (approve) {
     approve.onclick = async () => {
       const approved = await mcpRequest(
-        "approve_mcp_server", { name: server.name, hash: mcp.review.hash }, "approving"
+        "approve_mcp_server", { name: server.name, hash: mcp.reviews[server.name].hash }, "approving"
       );
       if (!approved) return;
-      mcp.review = { ...mcp.review, approved: true };
+      mcp.reviews[server.name] = { ...mcp.reviews[server.name], approved: true };
       loadMcpServers();
     };
   }
 }
 
+/** What is wrong with an allowlist entry as typed, as a sentence, or "" when nothing is. */
+function allowlistNote(entry) {
+  const host = allowlistHost(entry);
+  const problem = host ? allowlistProblem(host) : "";
+  return problem ? "Not a host name: it " + problem + ". Enter a host such as mcp.example.com." : "";
+}
+
 function renderAllowlistCard() {
-  const rows = workflow.egressAllowlist.map(
-    (host, i) =>
+  const rows = workflow.egressAllowlist.map((host, i) => {
+    const note = allowlistNote(host);
+    return (
       '<div class="settings-row"><span class="settings-key">' + icon("world-search") +
       " Host</span>" +
-      '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
+      '<span class="settings-val"><span style="display:flex;gap:6px;align-items:center">' +
       '<input class="settings-input mono" data-allow="' + i + '" spellcheck="false" ' +
-      'placeholder="docs.example.com" value="' + esc(host) + '">' +
+      'placeholder="docs.example.com" value="' + esc(host) + '"' + (note ? ' aria-invalid="true"' : "") + ">" +
       '<button class="icon-btn" data-allow-remove="' + i + '" type="button" ' +
-      'title="Remove this host">' + icon("trash") + "</button></span></div>"
-  ).join("");
+      'title="Remove this host">' + icon("trash") + "</button></span>" +
+      '<span class="secrets-error" data-allow-note="' + i + '" style="display:block;margin:5px 0 0"' +
+      (note ? "" : " hidden") + ">" + esc(note) + "</span></span></div>"
+    );
+  }).join("");
 
   return (
     '<div class="panel-hdr">' + icon("world-search") + " Allowed hosts</div>" +
@@ -2992,10 +3096,54 @@ function renderAllowlistCard() {
   );
 }
 
+/** The host an allowlist entry names, as `normalized_allowlist` in `graph/workflow_settings.py` saves it. */
+function allowlistHost(entry) {
+  let text = String(entry).trim().toLowerCase();
+  // '?' is a wildcard in a host pattern, so it starts a query only in a URL.
+  let ends = /[/#]/;
+  if (text.includes("://")) {
+    text = text.split("://").slice(1).join("://");
+    ends = /[/?#]/;
+  }
+  return text.split(ends)[0].replace(/:\d*$/, "");
+}
+
+/** Why `host` is not an allowlist entry, or "" when it is one.
+ *
+ * The rule `host_pattern_problem` in `graph/workflow_settings.py` holds a
+ * saved workflow to, said here as an entry is typed.
+ */
+function allowlistProblem(host) {
+  if (host.length > 253) return "is longer than 253 characters";
+  const labels = host.split(".");
+  if (labels.some((label) => !label)) return "has an empty part between dots";
+  const bad = [...new Set([...host].filter((ch) => !/^[a-z0-9.*?-]$/.test(ch)))].sort();
+  if (bad.length) return "contains " + bad.map((ch) => "'" + ch + "'").join(" ");
+  if (!labels.every((label) => /^[a-z0-9*?](?:[a-z0-9*?-]{0,61}[a-z0-9*?])?$/.test(label))) {
+    return "has a part that starts or ends with '-', or is longer than 63 characters";
+  }
+  return "";
+}
+
 function wireAllowlistCard() {
   document.querySelectorAll("[data-allow]").forEach((input) => {
     input.oninput = () => {
       workflow.egressAllowlist[Number(input.dataset.allow)] = input.value;
+    };
+    // Shown as the host it will be saved as once the box is left: a URL or a
+    // path typed here is cut back to its host, which is all the proxy matches.
+    // A problem is said under the entry as soon as it is left, rather than
+    // when the workflow is saved and root refuses the whole of it.
+    input.onchange = () => {
+      const i = Number(input.dataset.allow);
+      const note = allowlistNote(input.value);
+      if (!note) input.value = workflow.egressAllowlist[i] = allowlistHost(input.value);
+      input.toggleAttribute("aria-invalid", Boolean(note));
+      const shown = document.querySelector('[data-allow-note="' + i + '"]');
+      if (shown) {
+        shown.textContent = note;
+        shown.hidden = !note;
+      }
     };
   });
   document.querySelectorAll("[data-allow-remove]").forEach((button) => {

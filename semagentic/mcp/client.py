@@ -26,6 +26,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from typing import Any, Callable, List, Mapping, Optional
 
 from ..gateway.egress_opener import urlopen as egress_urlopen
@@ -68,7 +69,8 @@ class McpClient:
         opener: Optional[Callable[..., Any]] = None,
     ):
         self.url = url
-        self.name = name or url
+        # The host and not the URL, which can carry a secret in its query.
+        self.name = name or urlsplit(url).hostname or "server"
         self._headers = dict(headers or {})
         self._open = opener or (lambda req, timeout: egress_urlopen(req, timeout=timeout, follow_redirects=False))
         self._session_id: Optional[str] = None
@@ -229,8 +231,8 @@ class McpClient:
         # What the proxy answers a CONNECT with when the host is not allowed.
         if "403" in text and "unnel" in text:
             return (
-                f"cannot reach MCP server {self.name}: the egress proxy refused its host. "
-                "Add the host to the workflow's egress allowlist"
+                f"cannot reach MCP server {self.name}: the proxy refused its host. "
+                "Add the host to the workflow's host allowed list."
             )
         return f"cannot reach MCP server {self.name}: {text[:300]}"
 

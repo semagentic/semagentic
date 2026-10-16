@@ -304,6 +304,9 @@ body {
 }
 
 .sb-settings .ic { font-size: 17px; }
+/* Something on the row's page waits for the user, in the colour of the
+   "Needs review" button it leads to. */
+.sb-settings .sb-flag { margin-left: auto; display: flex; color: var(--text-success); }
 
 .link-btn {
   background: none;
@@ -597,6 +600,10 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .field-textarea:focus { outline: none; border-color: var(--text-accent); }
+
+/* A line of room under the system prompt's last line, so the text does not
+   end against the border. */
+#promptInput { padding-bottom: 1.5em; }
 
 /* -- property cards ------------------------------------------------------ */
 
@@ -1130,9 +1137,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 /* One tool of an MCP server, as it is reviewed: its name, then the text a
    model would read. */
-.mcp-tool { padding: 8px 0; border-bottom: 0.5px solid var(--border); }
+.mcp-tool { position: relative; padding: 8px 0; border-bottom: 0.5px solid var(--border); }
+/* In the row's top-right corner, clear of the name, which leaves it room. */
+.mcp-tool-copy { position: absolute; top: 4px; right: 0; font-size: 16px; }
+.mcp-tool-copy:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
 .mcp-tool:last-child { border-bottom: none; }
-.mcp-tool-name { font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
+.mcp-tool-name { font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); padding-right: 32px; }
 .mcp-tool-args { color: var(--text-muted); margin-left: 4px; }
 .mcp-tool-text {
   margin-top: 3px;
@@ -1143,9 +1153,66 @@ option { background: var(--surface-2); color: var(--text-primary); }
   overflow-wrap: anywhere;
 }
 
+/* A description drawn from markdown. Its block elements carry the spacing,
+   and its headings stay at the size of the text around them: they divide one
+   tool's description, in a list of many. */
+.mcp-tool-text.markdown { white-space: normal; }
+.mcp-tool-text.markdown > :first-child { margin-top: 0; }
+.mcp-tool-text.markdown > :last-child { margin-bottom: 0; }
+.mcp-tool-text.markdown p { margin: 0 0 6px; }
+
+.mcp-tool-text.markdown h1,
+.mcp-tool-text.markdown h2,
+.mcp-tool-text.markdown h3,
+.mcp-tool-text.markdown h4,
+.mcp-tool-text.markdown h5,
+.mcp-tool-text.markdown h6 {
+  margin: 10px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcp-tool-text.markdown ul,
+.mcp-tool-text.markdown ol { margin: 0 0 6px; padding-left: 20px; }
+.mcp-tool-text.markdown li { margin: 2px 0; }
+.mcp-tool-text.markdown strong { font-weight: 600; color: var(--text-primary); }
+.mcp-tool-text.markdown a { color: var(--text-accent); }
+
+.mcp-tool-text.markdown code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.mcp-tool-text.markdown pre {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 0.5px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+.mcp-tool-text.markdown pre code { background: none; border: none; padding: 0; white-space: pre; }
+
+.mcp-tool-text.markdown blockquote {
+  margin: 0 0 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.mcp-tool-text.markdown table { border-collapse: collapse; font-size: 13px; }
+.mcp-tool-text.markdown th,
+.mcp-tool-text.markdown td { border: 0.5px solid var(--border); padding: 3px 8px; text-align: left; vertical-align: top; }
+
 /* An MCP tool a task names that no approved server offers. */
 .tool-unapproved { border: 0.5px dashed var(--text-warning); }
 .channel-row .ic { flex: none; }
+.channel-row .ic.approved { color: var(--text-success); }
 .channel-state { margin-left: auto; color: var(--text-secondary); font-size: 13px; }
 
 @media (max-width: 560px) {
@@ -1884,6 +1951,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .secrets-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.settings-input[aria-invalid="true"] { border-color: var(--text-danger); }
 
 .secrets-error {
   font-size: 13px;
