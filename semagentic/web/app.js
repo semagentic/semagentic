@@ -646,7 +646,7 @@ const session = {
 // The live chat's own nodes, set when it is drawn and cleared when it is not.
 // The transcript belongs to whichever chat is on screen, so nothing appends to
 // a panel that has been replaced.
-const chat = { msgs: null, input: null, send: null, generation: 0 };
+const chat = { msgs: null, input: null, send: null, generation: 0, replaying: false };
 
 /** The project folder this supervisor serves. Read by the Settings panel. */
 function projectFolder() {
@@ -1016,8 +1016,27 @@ function socketUrl() {
 /* -- the transcript ------------------------------------------------------ */
 
 function atBottom() {
+  if (chat.replaying) return false;
   const box = chat.msgs;
   return !box || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+}
+
+/** Draw recorded events into the chat with `draw`, laying the chat out once.
+ *
+ * Drawing an event live reads the chat's layout: whether it is scrolled to the
+ * bottom, and whether a thinking block has grown past one line. Each read makes
+ * the browser lay out the whole chat again, and a saved conversation has
+ * thousands of events. While `draw` runs, `atBottom` answers no without reading,
+ * and a thinking block stays hidden until its turn moves on to something else.
+ * The caller scrolls once when the drawing is done.
+ */
+function replaying(draw) {
+  chat.replaying = true;
+  try {
+    return draw();
+  } finally {
+    chat.replaying = false;
+  }
 }
 
 function append(node) {
@@ -1232,6 +1251,7 @@ class TurnView {
     if (!this[slot]) this[slot] = say("", kind + " pending", this._label("thinking"));
     const body = messageBody(this[slot]);
     body.textContent += text;
+    if (chat.replaying) return;
     const range = document.createRange();
     range.selectNodeContents(body);
     if (range.getClientRects().length > 1) this[slot].classList.remove("pending");
@@ -1428,14 +1448,16 @@ class WorkflowView {
 function replayInto(frames) {
   let view = null;
   let rid = null;
-  for (const frame of frames) {
-    if (!frame || frame.type !== "event") continue;
-    if (view === null || frame.rid !== rid) {
-      view = new TurnView();
-      rid = frame.rid;
+  replaying(() => {
+    for (const frame of frames) {
+      if (!frame || frame.type !== "event") continue;
+      if (view === null || frame.rid !== rid) {
+        view = new TurnView();
+        rid = frame.rid;
+      }
+      view.handle(frame.event || {});
     }
-    view.handle(frame.event || {});
-  }
+  });
   return { view, rid };
 }
 
@@ -2857,9 +2879,11 @@ function renderWorkflowRun(panel, jobId) {
   // Replay the client mirror of the server transcript after rebuilding the panel.
   session.workflowView = new WorkflowView(job?.channel || "");
   if (run) {
-    for (const frame of run.events || []) {
-      if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
-    }
+    replaying(() => {
+      for (const frame of run.events || []) {
+        if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
+      }
+    });
     // The failure that ended a run is not one of its events: a run refused
     // before it starts — a graph whose required inputs are not all fed — never
     // streams one, and a run that dies part-way stops streaming at that point.
