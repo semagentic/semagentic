@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
 from ..config import CONTEXT_COMPACTION, context_mode
+from ..graph.spec import EMIT_TOOL
 from .context_manager import DEFAULT_HISTORY_CHARS, ContextManager
 from .errors import EigenError, GatewayClientError, GatewayLinkError, ProviderError
 from .providers import (
@@ -100,6 +101,11 @@ class Notice(AgentEvent):
     text: str
 
 
+# The stop reason of a turn that ended without an answer sent with Emit, after
+# the model was reminded once to send one.
+SENT_NOTHING = "sent_nothing"
+
+
 # Approval callback: (request_id, tool_name, input_dict) -> bool.
 # Return False to deny.
 Approver = Callable[[int, str, dict], bool]
@@ -111,7 +117,7 @@ class Agent:
     registry: ToolRegistry
     system: str
     model: str
-    max_tokens: int = 8192
+    max_tokens: int = 32768
     thinking_budget: Optional[int] = None
     temperature: Optional[float] = None
     max_iterations: int = 200
@@ -198,6 +204,8 @@ class Agent:
         repeat_count = 0
         effective_max = self.max_iterations if self.max_iterations > 0 else 10**9
         overflow_retries = 0
+        # Whether this turn has already reminded the model to answer with Emit.
+        asked_to_emit = False
 
         for _ in range(effective_max):
             budget_notice = self._maybe_adapt_context_budget_from_model_metadata(rid)
@@ -255,6 +263,23 @@ class Agent:
 
             tool_uses = [b for b in assistant_content if isinstance(b, ToolUse)]
             if not tool_uses:
+                ports = self._emit_ports()
+                if ports and not asked_to_emit:
+                    # A node answers every message it is given, and only an
+                    # Emit is an answer: text written as a reply reaches nobody,
+                    # however clearly the model was told. It is reminded once,
+                    # which a server that caches the prompt answers without
+                    # reading the conversation again.
+                    asked_to_emit = True
+                    self.history.append(Message.user(_unanswered_prompt(ports)))
+                    yield Notice("The response did not call Emit, so nothing was sent. "
+                                 "Reminding the model to answer with Emit.")
+                    continue
+                if ports:
+                    yield Notice("Finished without answering: the response after the reminder "
+                                 "did not call Emit either.")
+                    yield TurnDone(stop_reason=SENT_NOTHING, usage=cumulative)
+                    return
                 yield TurnDone(stop_reason=stop_reason, usage=cumulative)
                 return
 
@@ -410,6 +435,17 @@ class Agent:
 
     # -- tool dispatch --------------------------------------------------
 
+    def _emit_ports(self) -> List[str]:
+        """The output ports this agent answers on with Emit.
+
+        Empty when it cannot call Emit, which is a node with no output ports:
+        there, a reply is all there is.
+        """
+        emit = self.registry.get(EMIT_TOOL)
+        if emit is None or EMIT_TOOL not in {tool.name for tool in self._tool_defs()}:
+            return []
+        return list(emit.spec.output_names())
+
     def _tool_defs(self) -> List[ToolDef]:
         defs = self.registry.defs(self.allowed_tools, self.disallowed_tools)
         if self.gateway_catalog is not None:
@@ -503,10 +539,12 @@ class Agent:
         # tools resolve to a descriptor with no ``call`` on it — there is no
         # branch here that could execute one locally.
         workspace_tool = self.registry.get(tu.name)
+        preapproved = False
         if workspace_tool is not None:
             needs_approval = workspace_tool.requires_approval(input_dict)
         elif self.gateway_catalog is not None and self.gateway_catalog.has(tu.name):
             needs_approval = self.gateway_catalog.requires_approval(tu.name, input_dict)
+            preapproved = self.gateway_catalog.preapproved(tu.name)
         else:
             return ToolResultContent.text(f"unknown tool: {tu.name}"), True
 
@@ -518,7 +556,7 @@ class Agent:
                 ),
                 True,
             )
-        if self.permissions == "ask" and needs_approval:
+        if self.permissions == "ask" and needs_approval and not preapproved:
             approved = self.approver(rid, tu.name, input_dict) if self.approver else False
             if not approved:
                 return ToolResultContent.text(f"User denied running '{tu.name}'."), True
@@ -545,3 +583,14 @@ class Agent:
     # There is deliberately no ``close``. The agent owns no process: the
     # gateway belongs to the supervisor, and the registry's tools are ordinary
     # objects. Session teardown is the runtime server's job, not the loop's.
+
+
+def _unanswered_prompt(ports: List[str]) -> str:
+    """What the model is told when a response of its called no tool, Emit included."""
+    names = ", ".join(f"`{name}`" for name in ports)
+    return (
+        "Nothing you wrote has been sent: only a message passed to Emit is delivered. Every "
+        "message you are given needs an answer, even when the answer is that you have nothing "
+        f"to add. Call Emit with one of your output ports ({names}) as `port` and your whole "
+        "answer as `content`."
+    )

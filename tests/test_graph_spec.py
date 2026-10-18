@@ -321,6 +321,22 @@ def test_an_edge_names_the_port_at_both_of_its_ends():
     assert graph.problems() == []
 
 
+@pytest.mark.parametrize("name", ["plan budget", "Plan-Budget", "a/b", "../../x", "-draft", "x" * 65])
+def test_an_edge_name_that_is_not_a_port_name_is_refused(name):
+    """The name is a folder in each end's inbox, outbox and queue, so it has a node name's rule."""
+    graph = _graph([_node("researcher", can_interact=True), _node("critic")],
+                   [Edge(name, "researcher", "critic")])
+
+    assert any("is not a connection name" in p for p in graph.problems())
+
+
+def test_a_hyphenated_edge_name_is_a_port_name():
+    graph = _graph([_node("researcher", can_interact=True), _node("critic")],
+                   [Edge("plan-budget", "researcher", "critic")])
+
+    assert graph.problems() == []
+
+
 def test_an_edge_naming_a_node_that_is_not_in_the_graph_is_refused():
     graph = _graph([_node("researcher")], [Edge("draft", "researcher", "nobody")])
 

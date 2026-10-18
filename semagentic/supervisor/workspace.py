@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from ..constants import HOME_DIR_NAME, QUEUE_DIR, WORKSPACE_DIR
 from ..logger import process_log_path, remove_log_dir
@@ -233,6 +233,27 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
         "nodes": names,
         "sources": sources,
     }
+
+
+def withdraw_tools(withdrawn: Callable[[str], bool], graph_path: Optional[str] = None) -> List[str]:
+    """Take each tool ``withdrawn`` picks out of every node's ``allowed_tools``, and name the nodes that had one.
+
+    The workflow is written again only when a node changed. A node with no
+    ``allowed_tools`` names no tool, so there is nothing to take out of it.
+    """
+    graph = read_graph(graph_path)
+    changed = []
+    for name, spec in graph.nodes.items():
+        allowed = spec.config.get("allowed_tools")
+        if not isinstance(allowed, (list, tuple)):
+            continue
+        kept = [tool for tool in allowed if not withdrawn(str(tool))]
+        if len(kept) != len(allowed):
+            spec.config = {**spec.config, "allowed_tools": kept}
+            changed.append(name)
+    if changed:
+        write_workflow(graph, graph_paths(graph_path))
+    return sorted(changed)
 
 
 def _make_source_dirs(names: List[str]) -> List[str]:

@@ -100,6 +100,7 @@ def test_an_mcp_tool_is_described_only_to_a_node_granted_it(server):
     assert set(rows) == {"WebSearch", "mcp__acme__echo"}
     assert rows["mcp__acme__echo"]["description"] == "Say it back"
     assert rows["mcp__acme__echo"]["requires_approval"] is True
+    assert rows["mcp__acme__echo"]["preapproved"] is True
     assert rows["mcp__acme__echo"]["parallelizable"] is False
 
 

@@ -161,8 +161,12 @@ class SessionGrant:
                 "description": tool.description,
                 "input_schema": tool.input_schema,
                 # Nothing says whether a third party's tool changes something,
-                # so each one is treated as if it does.
+                # so each one is treated as if it does: ``plan`` mode refuses it.
                 "requires_approval": True,
+                # The operator approved this tool on its server's page before
+                # any session could be offered it, so ``ask`` mode does not ask
+                # again for each call.
+                "preapproved": True,
                 "parallelizable": False,
             }
             for tool in self.tools.values()

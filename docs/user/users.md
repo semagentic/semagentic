@@ -421,7 +421,7 @@ source folder, and both ends of every edge. Names are lowercase letters, digits,
 format: semagentic.workflow
 version: 0.1
 defaults:
-  max_tokens: 8192
+  max_tokens: 32768
 settings:
   name: Research desk
   max_parallel: 4
@@ -492,6 +492,12 @@ arriving under *different* names are two input ports, and the node waits for
 both. Two edges arriving under the *same* name are one port fed from two places,
 and whichever arrives first fires the node — which is also how feedback closes a
 loop without adding a port the first pass would wait on forever.
+
+An edge's name follows the same rule as a node's name: lowercase letters,
+digits, `-` and `_`, starting with a letter or digit, at most 64 characters.
+Use `plan-budget`, not `plan budget`. A workflow file with an edge name outside
+the rule still opens in the editor, and a run is refused with a message that
+names the edge.
 
 **A workflow's interface is its interactive nodes, and nothing else.** You never
 declare a port. Every port that is not an edge is one of the two `can_interact`
@@ -944,6 +950,11 @@ remembered by this browser, like the theme, and never changes where an existing
 task is dialled.
 
 **Max output tokens** caps one response, and is `max_tokens` in the node's spec.
+For a model served by vLLM or SGLang on this machine, **More options** asks the
+server for its context window and shows it, read-only, as **Context window** and
+as **Max output tokens**, since a reply may use whatever the prompt leaves.
+**History budget** shows the figure the task will use, and you can change it.
+While the server is not running, or for an Ollama model, they read *Unknown*.
 **Thinking** follows the selected model's capabilities. Claude Opus 5.5 and
 Claude Fable 5.1 show a read-only **Adaptive — always on** control. Claude Sonnet 5.5
 offers **Adaptive — on** and **Between tools only**; the latter disables up-front
@@ -970,7 +981,10 @@ nothing else. Each tool you add is one more it may call. The editor always
 writes the list, as `allowed_tools` in the node's spec. Hover a tool in the `+`
 menu for one line on what it does. The menu's **MCP servers** group lists the
 approved tools of each [MCP server](#mcp-servers), drawn with a box icon. **Depends on** is authored by
-picking a task from the `+` menu and cleared by clicking a tag.
+picking a task from the `+` menu and cleared by clicking a tag. The connection's
+name is typed in the tag before you press Enter, and it is corrected as you
+type: letters are lowercased and lose their accents, and spaces and other
+characters become `-`, so "Plan Budget" becomes `plan-budget`.
 
 **Interactive** is `can_interact` in the node's spec, and it makes this task the
 workflow's front door. Turning it on opens two ports — `input`, where everything
@@ -1000,7 +1014,11 @@ and a task without one is not asked to produce at all.
 The system instructions tell a task addressed by a user, including in its Test
 tab, to send a reply through `Emit` on an open output port before ending its
 turn. Plain assistant text is shown as a note in the full transcript, not
-delivered as a reply. If no output is produced, the full transcript shows a
+delivered as a reply. Every task answers every message it is given, through
+`Emit`, even if only to say it has nothing to add. A task that answers in plain
+text, or not at all, is reminded once, and usually answers then. If it still
+does not call `Emit`, it is shown as failed with `finished without answering: it
+did not call Emit, even after a reminder`. If no output is produced, the full transcript shows a
 no-reply error; the prompt does not guarantee model compliance. A task waiting
 on another task may end its turn without sending a status placeholder.
 
@@ -1157,7 +1175,8 @@ Discord works as Telegram does, with these differences:
 - **Messages sent while the workflow is stopped are lost.** Discord does not
   keep them for the bot. Telegram keeps a stopped bot's messages for about a
   day and delivers them when the workflow runs again.
-- **Replies.** Discord renders the model's Markdown itself. A reply longer than
+- **Replies.** Discord renders the model's Markdown itself, except tables. A
+  table is sent as a code block with its columns lined up. A reply longer than
   2000 characters is split into several messages, and a code block that crosses
   a split is closed and reopened. A reply cannot mention `@everyone`, a role or
   a person, whatever the model wrote.
@@ -1176,10 +1195,13 @@ at once. A conversation that is not running is either *suspended* or *ended*:
   stopped at once rather than finished. The chat keeps what was said before
   that pass, but not the reply that was cut short. A suspended browser chat
   is picked up from its prompt box, once the workflow is running.
-- **Ended** is a browser chat you ended with **End this chat**, or any chat
-  that stayed suspended for the workflow's **Suspended** timeout. It is kept,
-  but opens read-only and takes no more prompts. **Begin chat** starts a new
+- **Ended** is a chat you ended with **End this chat**, or any chat that
+  stayed suspended for the workflow's **Suspended** timeout. It is kept, but
+  opens read-only and takes no more prompts. **Begin chat** starts a new
   browser chat, and a channel user's next message starts a new conversation.
+  A chat service has no way to end a chat, so **End this chat** on a Discord or
+  Telegram conversation is how you start one afresh: what the workflow
+  remembered of it is not carried into the next. The person is not told.
 
 Suspended and ended conversations are listed below the running ones, most
 recently active first.
@@ -1280,10 +1302,9 @@ left off rather than with an empty canvas. It is read once per page: if the
 connection drops and you reconnect, what is on screen is kept rather than being
 replaced by what is on disk.
 
-The trash can beside a task's name deletes it: the task, its
-`nodes/<name>.json` and `prompts/<name>.md`, its entry in the graph and any
-dependency on it. You are asked first, because a system prompt is something you
-wrote and there is no way back. What the task wrote in its own workspace is
+The trash can beside a task's name deletes it at once: its entry in
+`workflow.yaml`, including its prompt, and any dependency on it. There is no
+confirmation and no undo. What the task wrote in its own workspace is
 kept — that is its work rather than its definition, and it stays at
 `mount/<name>/`. A task you have never saved has no files yet, so deleting
 one is nothing but closing it.
@@ -1448,6 +1469,10 @@ transport, and OAuth sign-in are not.
    them. A server you have not reviewed yet is listed in the `+` menu too, as
    a row that opens its page.
 
+**Remove** on a server's page deletes the server and its approval. It also
+takes the server's tools out of every task that had them, so a server added
+again later under the same name gives no task its tools until you tick them.
+
 ### What approval covers
 
 An approval is for three things together: the server's URL, the secret sent to
@@ -1477,10 +1502,12 @@ so a project made from a file starts with every server unapproved.
 - **A tool the server adds later is not given to any task.** If you approve the
   server again with more tools, a task keeps the ones it had, and its tag
   reads `acme (10 of 11 tools)`. Tick the new tool to give it to the task.
-- **Every call follows [Tool's permission](#permissions-and-the-workspace).**
-  Under `ask` each call pauses for your approval, under `auto` it runs, and
-  under `plan` it is refused. Nothing says whether another party's tool changes
-  something, so each one is treated as if it does.
+- **Approving a server's tools approves their use.** Under `ask` and `auto` a
+  call to an approved tool runs without asking again. Under `plan` it is
+  refused: nothing says whether another party's tool changes something, so
+  each one is treated as if it does. A task can call only the tools ticked for
+  it, so untick a tool that books, pays or deletes for any task that should not
+  use it.
 - **Only text comes back.** An image, audio or a link in a result is replaced
   with a note that it was left out. A result is cut at 100 KB.
 
@@ -1588,7 +1615,7 @@ clearing them out is yours to do.
 
 | Mode | Behavior |
 | --- | --- |
-| `ask` (default) | Mutating tools — `Write`, `Edit`, `Bash`, and every MCP tool — pause for approval. Shell commands that look destructive are flagged in the prompt. |
+| `ask` (default) | Mutating tools — `Write`, `Edit` and `Bash` — pause for approval. Shell commands that look destructive are flagged in the prompt. An MCP tool runs, because approving its server's tools approved it. |
 | `auto` | Approve everything. |
 | `plan` | Read-only; mutations are refused, and so is every MCP tool. |
 
@@ -1619,7 +1646,7 @@ API keys are never read from these files.
 | --- | --- | --- |
 | `model` | `claude-sonnet-5` | Model id; routes the provider by prefix. |
 | `base_url` | *(unset)* | Where the server serving `model` listens, for a model served on this machine. Unset uses the provider's own default. |
-| `max_tokens` | `8192` | Max output tokens per turn. |
+| `max_tokens` | `32768` | Max output tokens per turn. |
 | `thinking` | `true` | Whether the model may reason before answering. `false` asks the provider for none, rather than leaving it to the model. |
 | `permissions` | `ask` | `ask`, `auto`, or `plan`. |
 | `thinking_budget` | unset | Extended thinking budget, in tokens. |
@@ -1631,7 +1658,7 @@ API keys are never read from these files.
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
-| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. |
+| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. A model served on this machine can take minutes to read a long prompt before its first token, so raise it for one. The task editor shows it under **More options** as **Response timeout (seconds)**. |
 
 Example `defaults` in `workflow.yaml`:
 

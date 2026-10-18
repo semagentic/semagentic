@@ -234,6 +234,14 @@ def test_a_stream_over_the_size_limit_is_refused(server, monkeypatch):
         McpClient(server.url).list_tools()
 
 
+def test_a_reply_over_the_size_limit_says_how_to_get_one_under_it(server, monkeypatch):
+    monkeypatch.setattr(mcp_client, "MAX_REPLY_BYTES", 1024 * 1024)
+    server.canned = (200, {"Content-Type": "application/json"}, b"[" + b" " * (1024 * 1024) + b"]")
+
+    with pytest.raises(ToolError, match=r"a reply over 1 MiB.*fewer results"):
+        McpClient(server.url).list_tools()
+
+
 def test_a_stream_that_ends_without_the_reply_is_a_tool_error(server):
     server.canned = (200, {"Content-Type": "text/event-stream"}, b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":77,\"result\":{}}\n\n")
 

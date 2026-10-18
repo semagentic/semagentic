@@ -1676,18 +1676,9 @@ async function forgetModel(id) {
  * leaves that node's files where they are, deliberately, because a client
  * holding half a graph must not delete the other half. `delete_node` is how a
  * client says it.
- *
- * Asked first, and the prompt is why: a system prompt is something the user
- * wrote, and this is the one control on the page that throws away work with no
- * way back.
  */
 async function deleteTask(task) {
   if (task.saved && task.authored) {
-    const sure = window.confirm(
-      `Delete "${task.name}"?\n\nIts node entry in workflow.yaml is deleted, and any dependency on it is dropped. ` +
-      `Anything the task wrote in its workspace is kept.`
-    );
-    if (!sure) return;
     if (session.conn) {
       try {
         const gone = await session.conn.request("delete_node", { name: task.node });
@@ -2848,7 +2839,9 @@ function renderWorkflowRun(panel, jobId) {
   // The same status, in the same words, as this job's row in Conversations.
   const footer =
     '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
-    (ended || job?.channel ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>') +
+    // A channel's chat has no end of its own, so this is where one is ended:
+    // the sender's next message starts a new conversation.
+    (ended ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>') +
     '</div>';
 
   panel.innerHTML =

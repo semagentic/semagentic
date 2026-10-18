@@ -30,6 +30,11 @@ class GatewayToolDescriptor:
     input_schema: Dict[str, Any] = field(default_factory=dict)
     requires_approval: bool = False
     parallelizable: bool = False
+    # Whether the operator approved this tool before any session was offered
+    # it, so ``ask`` mode runs it without asking again. ``plan`` mode still
+    # refuses it when ``requires_approval`` is set: the approval was to use the
+    # tool, not to let it change things while nothing may change.
+    preapproved: bool = False
 
     @staticmethod
     def from_wire(row: Any) -> "GatewayToolDescriptor":
@@ -56,6 +61,7 @@ class GatewayToolDescriptor:
             input_schema=input_schema,
             requires_approval=bool(row.get("requires_approval", False)),
             parallelizable=bool(row.get("parallelizable", False)),
+            preapproved=bool(row.get("preapproved", False)),
         )
 
     def to_def(self) -> ToolDef:
@@ -143,6 +149,11 @@ class GatewayToolCatalog:
                 continue
             out.append(descriptor.to_def())
         return out
+
+    def preapproved(self, name: str) -> bool:
+        """Whether ``name`` was approved before the session, so ``ask`` mode does not ask."""
+        descriptor = self._tools.get(name)
+        return bool(descriptor is not None and descriptor.preapproved)
 
     def requires_approval(self, name: str, input: dict) -> bool:
         """Whether ``name`` needs user approval under ``ask`` mode.

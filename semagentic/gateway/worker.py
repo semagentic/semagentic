@@ -23,6 +23,7 @@ the way one a sender declares about itself can.
 from __future__ import annotations
 
 import hmac
+import http.client
 import json
 import os
 import socket
@@ -181,6 +182,8 @@ def _handle_http_request(payload: dict) -> dict:
         raise ProviderError(f"cannot reach {url}: {e.reason}") from e
     except TimeoutError as e:
         raise ProviderError(_silent(url, timeout)) from e
+    except (OSError, http.client.HTTPException) as e:
+        raise ProviderError(_dropped(url, e)) from e
 
 
 def _silent(url: str, timeout: float) -> str:
@@ -219,6 +222,17 @@ def _open_upstream(payload: dict):
     for k, v in prepared.headers.items():
         req.add_header(k, v)
     return req, timeout, url
+
+
+def _dropped(url: str, error: Exception) -> str:
+    """What a connection that failed after the request was sent is reported as.
+
+    ``urllib`` wraps a failure to send the request in ``URLError``, but not one
+    that happens while waiting for or reading the reply. A model server that
+    accepts the connection and then closes it raises one of those, as Docker's
+    port forwarding does while the server in its container is still starting.
+    """
+    return f"the connection to {url} failed: {error!r}"
 
 
 def _stream_http_request(payload: dict, rid, writer: IO[str], live: Callable[[], bool]) -> None:
@@ -269,6 +283,8 @@ def _stream_http_request(payload: dict, rid, writer: IO[str], live: Callable[[],
         error = f"cannot reach {url}: {e.reason}"
     except TimeoutError:
         error = _silent(url, timeout)
+    except (OSError, http.client.HTTPException) as e:
+        error = _dropped(url, e)
     # Anything else is left to the fatal boundary in _serve_tool_frame. The
     # frame it emits carries no chunk, so a runtime part-way through this stream
     # reads it as the one that ends it, which is what the drain is looking for.

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import sys
 import threading
+import unicodedata
 from typing import Callable, List, Optional
 from urllib.parse import urlsplit
 
@@ -121,7 +123,7 @@ class DiscordChannel(ChannelPlugin):
         # A snowflake, checked because it becomes part of the request path.
         if not message.conversation.isdigit():
             raise ProviderError("Discord conversation id is not a channel id")
-        for index, chunk in enumerate(discord_chunks(message.text)):
+        for index, chunk in enumerate(discord_chunks(discord_markdown(message.text))):
             body = {
                 "content": chunk,
                 # Nothing the model wrote may ping a person, a role or everyone.
@@ -456,6 +458,108 @@ def _without_mention(text: str, bot_id: str) -> str:
     for mention in (f"<@{bot_id}>", f"<@!{bot_id}>"):
         text = text.replace(mention, "")
     return text.strip()
+
+
+def discord_markdown(markdown: str) -> str:
+    """The model's Markdown with its tables rewritten as code blocks.
+
+    Discord renders no tables, and shows a table's pipes and dashes as they
+    were written. A code block is shown in a monospace font, so a table becomes
+    one, its columns padded to line up and its header ruled off. A table inside
+    a code block is left as it is. Everything else is returned as written.
+    """
+    lines = str(markdown or "").split("\n")
+    out: List[str] = []
+    in_code = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if in_code:
+            in_code = not _closes_fence(line)
+        elif _opens_fence(line):
+            in_code = True
+        elif index + 1 < len(lines) and _table_alignments(line, lines[index + 1]) is not None:
+            alignments = _table_alignments(line, lines[index + 1])
+            rows = [_table_cells(line)]
+            index += 2
+            while index < len(lines) and "|" in lines[index] and lines[index].strip():
+                rows.append(_table_cells(lines[index]))
+                index += 1
+            out.extend(_table_block(rows, alignments))
+            continue
+        out.append(line)
+        index += 1
+    return "\n".join(out)
+
+
+def _table_alignments(header: str, delimiter: str) -> Optional[List[str]]:
+    """Each column's alignment, if ``header`` and ``delimiter`` open a table. ``None`` if they do not.
+
+    A table opens with a row of cells and then a row of dashes, one per cell,
+    each of which may carry a colon at either end to say how its column is
+    aligned.
+    """
+    if "|" not in header or "|" not in delimiter:
+        return None
+    marks = _table_cells(delimiter)
+    if len(marks) != len(_table_cells(header)):
+        return None
+    if not all(re.fullmatch(r":?-+:?", mark) for mark in marks):
+        return None
+    return [
+        "center" if mark.startswith(":") and mark.endswith(":") else "right" if mark.endswith(":") else "left"
+        for mark in marks
+    ]
+
+
+def _table_cells(line: str) -> List[str]:
+    """One table row's cells, without the pipes around them or the bold and code marks in them.
+
+    Those marks are not rendered inside a code block, so they are taken out.
+    A single ``*`` is kept, because it is as often a footnote mark as emphasis.
+    A pipe escaped as ``\\|`` is part of its cell.
+    """
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|") and not text.endswith("\\|"):
+        text = text[:-1]
+    cells = re.split(r"(?<!\\)\|", text)
+    return [re.sub(r"\*\*|__|`", "", cell).replace("\\|", "|").strip() for cell in cells]
+
+
+def _table_block(rows: List[List[str]], alignments: List[str]) -> List[str]:
+    """A table's rows as the lines of a code block, the first row ruled off as its header."""
+    count = len(alignments)
+    # A row with too few cells is filled out, and one with too many is cut, so
+    # every row has the header's columns.
+    rows = [(row + [""] * count)[:count] for row in rows]
+    widths = [max(_display_width(row[column]) for row in rows) for column in range(count)]
+
+    def line(cells: List[str]) -> str:
+        padded = []
+        for cell, width, alignment in zip(cells, widths, alignments):
+            room = width - _display_width(cell)
+            if alignment == "right":
+                padded.append(" " * room + cell)
+            elif alignment == "center":
+                padded.append(" " * (room // 2) + cell + " " * (room - room // 2))
+            else:
+                padded.append(cell + " " * room)
+        return "  ".join(padded).rstrip()
+
+    rule = "  ".join("-" * width for width in widths)
+    return [_FENCE, line(rows[0]), rule, *(line(row) for row in rows[1:]), _FENCE]
+
+
+def _display_width(text: str) -> int:
+    """How many columns ``text`` takes in a monospace font: two for a wide character, none for a combining one."""
+    width = 0
+    for char in text:
+        if unicodedata.combining(char):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return width
 
 
 def discord_chunks(markdown: str, limit: int = MAX_MESSAGE_CHARS) -> List[str]:

@@ -196,6 +196,7 @@ sends is not about a session at all**:
 | `reset_project` | the project itself | No — but it is refused while a session is running |
 | `list_mcp_servers`, `save_mcp_server`, `remove_mcp_server`, `review_mcp_server`, `approve_mcp_server` | the project's MCP servers | No — root keeps the configuration, and the gateway makes the one fetch a review needs |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
+| `local_model_info` | what the server of a model on this machine reports | No — root asks, and the gateway makes the one fetch |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
 | `attach` | this connection's catching-up | No — the record is the seam's |
@@ -296,9 +297,13 @@ would carry its whole history forever, and the model would slow down as it
 grew. Freezing arms a second timer, for the workflow's
 `suspended_timeout_minutes`, read from the same snapshot as the idle timeout
 and held to whole minutes from 60 to 300 the same way.
-When it fires, the conversation is ended like *End this chat* ends a browser
-one: its folder is kept, and a channel user's next message starts a new
-conversation in a new folder. A message that thaws the conversation first
+When it fires, the conversation is ended as *End this chat* ends one: its
+folder is kept, and a channel user's next message starts a new conversation in
+a new folder. *End this chat* is offered on a channel conversation too, because
+a chat service has no end-of-chat of its own. The page sends `end_workflow` with
+the job id, and `ConversationSupervisors.end_job` looks up the channel and chat
+that id names, since a channel job is named after its folder rather than its
+chat. A message that thaws the conversation first
 cancels it, under `_idle_lock` like the idle timer. The countdown runs from when
 the conversation froze, which `conversation.json` records as `suspended`, so a
 server restart re-arms it with only the time left, and ends at once a
@@ -449,8 +454,13 @@ a rejected token, or intents the bot was not granted. It then stops. Discord
 resets a bot's token after a thousand identifies in a day, so the retry delay
 doubles to two minutes, which stays under that.
 
-**Sending to Discord.** Discord renders Markdown, so `discord_chunks` sends the
-text as written, split to 2000 characters at line breaks. A fenced code block
+**Sending to Discord.** Discord renders Markdown, but not tables. So
+`discord_markdown` first rewrites each table outside a code block as a code
+block, with its columns padded to line up in a monospace font. It strips `**`,
+`__` and backticks from the cells, because a code block does not render them,
+and keeps a single `*`, which is as often a footnote mark. Then
+`discord_chunks` sends the text as written, split to 2000 characters at line
+breaks. A fenced code block
 that crosses a split is closed in one message and reopened in the next. Every
 message is sent with `allowed_mentions` empty, so nothing the model wrote can
 ping a person, a role or everyone. `ChannelHttp` raises `ProviderStatusError`
@@ -830,6 +840,20 @@ the runtime does not raise it from metadata, so a user can dial it down.
 `list_known_models` carries the table's figure as an editable `history_chars`
 descriptor, which the task editor shows. The page writes `max_history_chars`
 only when the author changes it, so a saved task keeps following its model.
+
+**A local model's limits come from its server.** `local_model_info` takes a
+local model id, its address and the task's output tokens. `models.local_model_info`
+has the gateway fetch the server's `/models`, through `GatewayProcess.model_listing`,
+a session of its own with no tools. A server on this machine is reached
+directly; one elsewhere through a proxy identity allowed only its host, as an
+MCP review is. `max_context_from_models` reads the window, the same parse the
+runtime's `OpenAIProvider.get_model_max_context` uses. The answer is that
+window, the same figure as the output limit, since a reply may use what the
+prompt leaves of it, and the history budget the runtime will work out from the
+window and the output tokens. The page asks when it shows a local model's task,
+and again when its address or output tokens change, and shows the window and
+the output limit read-only. An Ollama model, or a server that is not running,
+leaves them unknown.
 
 **Local models are curated nowhere, so what is offered is the engines.** What a
 machine serves is whatever was pulled or loaded on it, which is thousands of
@@ -1560,9 +1584,10 @@ design draws (§1.2, §4.2).
 
 What the runtime holds instead is
 `GatewayToolCatalog` — `GatewayToolDescriptor` records of name, description, JSON
-schema, and the `requires_approval` / `parallelizable` flags. A descriptor has no
-`call` to reach by accident. The runtime advertises those tools to the model and
-gates them under `ask` mode exactly like its own, but an invocation travels to the
+schema, and the `requires_approval`, `parallelizable` and `preapproved` flags. A
+descriptor has no `call` to reach by accident. The runtime advertises those tools
+to the model and gates them by permission mode like its own, except that `ask`
+does not ask before a `preapproved` one. An invocation travels to the
 gateway over the same JSON-lines protocol as everything else, carrying the session
 token.
 
@@ -1672,12 +1697,15 @@ than switched off:
   follow_redirects=False)` answers one as the HTTP error it arrived as. urllib
   resends a request's headers to wherever a redirect points, which would hand
   the server's credential to a host the server chose.
-- **Each reply is bounded** to 4 MB, 30 s of silence and 120 s in all, and each
+- **Each reply is bounded** to 16 MiB, 30 s of silence and 120 s in all, and each
   field is checked for its type before use. A reply that is not what the
   protocol says fails that one call, as a `ToolError`.
 
 It reads text blocks only. Any other block is named and left out, and a result
-is cut at 100 KB.
+is cut at 100 KB. The 16 MiB bound is far above that because a reply is parsed
+whole before it is cut: a search that returns every match it finds, such as a
+flight search with no way to ask for fewer, passes 4 MiB. Over the bound, the
+call fails with a message telling the model to ask for fewer results.
 
 ### A tool's name carries its server
 
@@ -1708,6 +1736,12 @@ call. The gateway holds it as a `SessionGrant`.
   root adds the rest.
 - **A grant is a snapshot.** A server approved or removed while a conversation
   runs changes nothing for the sessions already registered.
+- **Removing a server takes its tools out of every task.** `McpAdmin` calls
+  `withdraw_tools` before it deletes the server, and it rewrites the workflow
+  only if a task named one of them. A task left naming them would be granted
+  them again by a server added later under the same name, though nobody had
+  ticked them for it. The page takes them out of the tasks it holds as well,
+  so its next save does not write them back.
 - **`invoke` is checked against the node's lists for every gateway tool**,
   built-in ones included. The runtime checks the same lists, but it shares its
   sandbox with whatever the model makes `Bash` do. A missing `allowed_tools`
@@ -1726,10 +1760,15 @@ call. The gateway holds it as a `SessionGrant`.
   stay literal and nothing above reads a server's name as a grant. A tool the
   server adds in a later approval is in no task's list until it is ticked.
 
-Every MCP tool is described with `requires_approval` true, so the runtime
-applies the workflow's permission mode to it: asked under `ask`, refused under
-`plan`. Nothing in the protocol says reliably whether a tool changes anything;
-a server's own annotations are its claim.
+Every MCP tool is described with `requires_approval` and `preapproved` both
+true. Nothing in the protocol says reliably whether a tool changes anything; a
+server's own annotations are its claim. So `plan` refuses every MCP tool, as it
+refuses any tool that requires approval. `preapproved` says the operator
+approved the tool on its server's page before any session was offered it, so
+`ask` runs it without asking again. A session with nobody attached is then
+not refused an MCP call it could never get approved, which is every channel
+conversation. What limits a task's MCP calls under `ask` is the list of tools
+ticked for it.
 
 ### Approval, and the fingerprint
 
@@ -1914,7 +1953,13 @@ a request open behind a runtime that has stopped listening. urllib raises a
 timeout while it waits for the status line or reads the body as a bare
 `TimeoutError`, not a `URLError`. The worker catches it by name and turns it
 into a recoverable `ProviderError`. Otherwise it would reach the fatal boundary,
-and one silent request would be reported as a gateway failure.
+and one silent request would be reported as a gateway failure. A connection
+that fails after the request was sent is the same case: urllib raises it as a
+bare `OSError` or `http.client.HTTPException`, such as `RemoteDisconnected` from
+a model server that accepted the connection and closed it. Docker's port
+forwarding does that while the server in its container is still starting. The
+worker turns these into a recoverable `ProviderError` too, so the turn fails and
+the runtime lives.
 
 ## Egress
 
@@ -2228,23 +2273,37 @@ as another task's test.
 The system prompt's node communication section (`_node_communication`) is the
 same mechanism for every node, stated from the node's side: messages on its
 input ports arrive as a new user message; Emit on an output port is the only way
-to send one; calling Emit finishes its work on what it was given, and it
+to send one; every message needs an answer sent with Emit, even one saying there
+is nothing to add; calling Emit finishes its work on what it was given, and it
 receives nothing more until new messages arrive. It lists the node's ports,
 says which lead outside the workflow, and tells a node with none that it only
 talks to other nodes. It says nothing about the node's role — whom to answer,
 when to hand off, what to tell whom. That is the author's prompt, which comes
-first. The runtime does not retry, convert assistant text into an output, or
-guarantee the model follows the section: only a successful `Emit` call
-delivers a message. A successful
-pass that produces nothing on any port gets a no-reply notice in the full
-transcript.
+first. Only a successful `Emit` call delivers a message: the runtime never
+turns assistant text into an output.
+
+**A node answers every message it is given.** Silence leaves the node that sent
+the message waiting, and through it the user. A model does not always follow
+the section, though: it writes its answer as a reply, or writes nothing. So when
+a node that can call Emit ends a response with no tool call, `Agent.run` reminds
+it once, as a user message, that nothing was sent and that every message needs
+an answer, and names its output ports. A server that caches the prompt answers
+that without reading the conversation again. If the next response calls no tool
+either, the turn ends with the stop reason `sent_nothing`, and `GraphRunner`
+reports the node failed. A node with no output ports cannot call Emit, and its
+reply is all it produces. A successful pass that produces nothing on any port
+gets a no-reply notice in the full transcript.
 
 the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
 runtime lazily on its first firing and retains it until the workflow ends, so a
 task carries its in-memory conversation through later user messages and graph
 deliveries. The supervisor still writes `memory.json` after each turn, so a
-workflow restart or later resource-driven runtime eviction can restore it.
+workflow restart or later resource-driven runtime eviction can restore it. A
+runtime that has ended, after a fatal error or a crash, is not given another
+turn. `GraphRunner._run_node` asks the backend whether it has `ended()`, and if
+so releases it and starts a new one, which reads the node's `memory.json` and
+carries on its conversation.
 
 So a firing loads `memory.json` from its own workspace before it runs and writes
 it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
@@ -2331,15 +2390,22 @@ firing it was given rather than that one and everything before it. A producer ma
 fire again before its consumer does, so a message left in the producer's outbox
 would be erased by the producer itself — the supervisor copies the payload out at
 produce time and parks it under `queue/<node>/<port>/`, which no sandbox can see.
+The queue belongs to the conversation, not to one pass. A message still waiting
+when a pass ends is the next pass's input too: a plan that reached the front
+door after its turn failed is read with the user's next message instead of
+being lost. `Session.end_workflow` empties the queue when the conversation ends.
+A frozen conversation keeps it, with what its tasks remember.
 
 **Each reached node owns one session for the workflow.** Its id, token and grant
 are registered before its first firing and revoked when the workflow ends. The
 same live runtime receives later firings, while distinct nodes retain distinct
 sessions and grants.
 
-**A failed node stops firing; nothing is skipped.** What made it fail is still
-true, so it is not offered again and a second firing would be the same failure at
-a later moment. Its consumers are not marked anything at all: they were never
+**A failed node fires again only on a new message; nothing is skipped.** A
+failure is often a moment's, such as a dropped connection, so a message that
+reaches the node afterwards fires it again. Each firing takes the messages it
+was given, so a node that keeps failing uses them up rather than looping. Its
+consumers are not marked anything at all: they were never
 scheduled, and a node waiting for a message that never came is the ordinary state
 of a node with nothing to do rather than a fault to report. An error nobody
 declared is deliberately not caught there — it happened in the supervisor rather

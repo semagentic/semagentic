@@ -64,7 +64,12 @@ const DEFAULT_MODEL = "gpt-5.6-luna";
 // repeated here because a new task has to show a number and a blank box is not
 // one — every provider is told this, so it is the user's cap rather than the
 // provider's.
-const DEFAULT_MAX_TOKENS = 8192;
+const DEFAULT_MAX_TOKENS = 32768;
+
+// How long a task waits for each piece of a model's reply, the first included,
+// in seconds. `AgentConfig.stream_chunk_timeout_secs`'s own default, repeated
+// here so the field can show what a task left unset waits.
+const DEFAULT_RESPONSE_TIMEOUT_SECS = 120;
 
 // What is done with a conversation that outgrows the model's context window.
 // `AgentConfig.context_management`'s two values, labelled as they read.
@@ -282,6 +287,11 @@ const workflow = {
   // gave them. Empty until a connection answers, and empty is a picker with
   // fewer rows rather than one that fails.
   knownModels: [],
+  // What the server of each model served on this machine says about it, by
+  // model id, in the shape of a known model's capabilities. `key` is the
+  // address and output tokens it was asked with, since the history budget
+  // depends on both. See `ensureLocalModelInfo`.
+  localModels: {},
   // The local engine names a model id may be prefixed with, as the supervisor
   // routes them. What a machine serves cannot be listed, so this is the part
   // of a local id that can be offered.
@@ -341,6 +351,26 @@ function slugify(text, fallback) {
   return /^[a-z0-9]/.test(slug) ? slug : fallback;
 }
 
+/** A connection name from what was typed: what `graph.spec.valid_port_name` allows.
+ *
+ * Letters are lowercased and lose their accents, and every run of anything
+ * that is not a letter, digit, `-` or `_` becomes one `-`, so "Plan Budget"
+ * becomes `plan-budget` and "Hôtel" becomes `hotel`.
+ * While the box is still being typed in, a trailing `-` is kept, because the
+ * next word has not been typed yet; `typing` false drops it.
+ */
+function portName(text, typing) {
+  let name = String(text)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[^a-z0-9]+/, "");
+  if (!typing) name = name.replace(/[-_]+$/, "");
+  return name.slice(0, 64);
+}
+
 function addTask() {
   const n = nextTaskNumber++;
   const name = `Task ${n}`;
@@ -358,6 +388,9 @@ function addTask() {
       // Characters of history kept before compaction. `null` follows the
       // model: see `historyChars`.
       historyChars: null,
+      // Seconds to wait for each piece of the model's reply. `null` is the
+      // runtime's default, `DEFAULT_RESPONSE_TIMEOUT_SECS`.
+      responseTimeout: null,
       thinking: true,
       thinkingBudget: undefined,
       context: DEFAULT_CONTEXT,
@@ -600,7 +633,7 @@ function addDep(task, node, label) {
   if (task.node === node) return;
   const up = taskByNode(node);
   if (!up) return;
-  const name = String(label || "").trim() || defaultEdgeLabel(task, node);
+  const name = portName(label || "", false) || defaultEdgeLabel(task, node);
   if (task.deps.some((d) => d.node === node && d.label === name)) return;
   task.deps.push({ node: node, label: name });
 }
@@ -666,6 +699,8 @@ function nodeSpec(task) {
   // Only a budget the author chose. Left out, the supervisor sizes it from the
   // model's context window, so the default keeps following the model.
   if (task.agent.historyChars > 0) config.max_history_chars = task.agent.historyChars;
+  // Only a timeout the author chose. Left out, the runtime waits its default.
+  if (task.agent.responseTimeout > 0) config.stream_chunk_timeout_secs = task.agent.responseTimeout;
   // Thinking is one field, not two: `thinking_budget` unset leaves it to the
   // model's own default, `0` asks for none, and a positive number is a budget
   // to think within. Off has to be *said* as zero — saying nothing leaves the
@@ -745,6 +780,7 @@ function taskFromNode(node) {
       baseUrl: config.base_url || "",
       maxTokens: config.max_tokens || DEFAULT_MAX_TOKENS,
       historyChars: config.max_history_chars > 0 ? config.max_history_chars : null,
+      responseTimeout: config.stream_chunk_timeout_secs > 0 ? config.stream_chunk_timeout_secs : null,
       // Off is only ever an explicit zero. Absent means the model's own
       // default, which is thinking — so a node written before anyone thought
       // about this thinks, as it did then.
@@ -1261,7 +1297,41 @@ function modelCapabilities(model) {
   const known = workflow.knownModels.find((entry) =>
     typeof entry === "string" ? entry === model : entry.model === model
   );
-  return known && typeof known === "object" ? known : null;
+  if (known && typeof known === "object") return known;
+  return workflow.localModels[model]?.capabilities || null;
+}
+
+/** Ask the server of a task's local model for its limits, once per address and output tokens.
+ *
+ * A hosted model's limits are in the table this page is given. A local one's
+ * are what its server reports, so they are asked for when its task is shown,
+ * and the task is drawn again when they arrive. Unanswered, the boxes stay
+ * Unknown, as they are when the server is not running.
+ */
+function ensureLocalModelInfo(task) {
+  const model = task.agent.model;
+  if (splitModelId(model).engine === NO_ENGINE || !session.conn) return;
+  const key = task.agent.baseUrl + "|" + task.agent.maxTokens;
+  const held = workflow.localModels[model];
+  if (held && held.key === key) return;
+  workflow.localModels[model] = { key, capabilities: held?.capabilities || null };
+  session.conn.request("local_model_info", {
+    model, base_url: task.agent.baseUrl, max_tokens: task.agent.maxTokens,
+  }).then((info) => {
+    const entry = workflow.localModels[model];
+    if (!entry || entry.key !== key) return;
+    // The window and the output limit are the server's, so they are shown and
+    // not edited. The history budget is a starting point, as a known model's is.
+    entry.capabilities = {
+      context_window: { value: info.context_window, editable: false },
+      max_output_tokens: { value: info.max_output_tokens, editable: false },
+      history_chars: { value: info.history_chars, editable: true },
+    };
+    if (view.panel === "task" && view.tab === "agent" && taskByNode(view.taskId) === task) renderAgentTab(task);
+  }, () => {
+    // Left as asked, so the same question is not sent again until the address
+    // or the output tokens change.
+  });
 }
 
 function modelCapabilityValue(model, field) {
@@ -1335,8 +1405,19 @@ function historyChars(task) {
   return modelCapabilityValue(task.agent.model, "history_chars") || null;
 }
 
+/** A whole number with the reader's digit grouping, as every count on this page is shown. Blank for none. */
+function formatCount(value) {
+  return Number.isInteger(value) ? value.toLocaleString() : "";
+}
+
+/** What a count box holds, as a number. Digit grouping is ignored; anything else is `NaN`. */
+function parseCount(text) {
+  const digits = String(text ?? "").replace(/[\s,.'\u00a0\u202f]/g, "");
+  return /^\d+$/.test(digits) ? parseInt(digits, 10) : NaN;
+}
+
 function formatTokenLimit(value) {
-  return Number.isInteger(value) && value > 0 ? value.toLocaleString() + " tokens" : "Unknown";
+  return Number.isInteger(value) && value > 0 ? formatCount(value) + " tokens" : "Unknown";
 }
 
 /** Split a model id into the local engine that serves it and the bare name.
@@ -1380,6 +1461,7 @@ function renderAgentTab(task) {
   if (!task.authored) return renderExistingNodeTab(task);
 
   loadMissingMcpServers();
+  ensureLocalModelInfo(task);
   // A built-in tool is one tag. A server's tools are one tag between them,
   // drawn where the first of them is in the list.
   const drawnServers = new Set();
@@ -1469,12 +1551,11 @@ function renderAgentTab(task) {
     '<span id="moreIcon">▶</span> More options</div>' +
     '<div class="prop-grid" id="moreSection" hidden>' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Default output tokens</div>" +
-    '<input class="prop-input" id="maxTokensInput" type="number" min="1" step="256" ' +
-    (modelCapabilityValue(task.agent.model, "max_output_tokens")
-      ? 'max="' + modelCapabilityValue(task.agent.model, "max_output_tokens") + '" '
-      : "") +
-    'value="' + esc(task.agent.maxTokens) + '"></div>' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
+    '<input class="prop-input" id="maxTokensInput" type="text" inputmode="numeric" ' +
+    'value="' + esc(formatCount(task.agent.maxTokens)) + '"></div>' +
+    '<div class="prop-card"' + (workflow.localModels[task.agent.model]?.capabilities
+      ? ' title="Reported by the model server. A reply may use what the prompt leaves of the context window."'
+      : "") + '><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
     '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "max_output_tokens"))) + '"></div>' +
@@ -1483,8 +1564,14 @@ function renderAgentTab(task) {
     (modelCapabilityEditable(task.agent.model, "context_window") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " History budget (characters)</div>" +
-    '<input class="prop-input" id="historyCharsInput" type="number" min="4000" step="1000" ' +
-    'placeholder="automatic" value="' + esc(historyChars(task) ?? "") + '"></div>' +
+    '<input class="prop-input" id="historyCharsInput" type="text" inputmode="numeric" ' +
+    'placeholder="automatic" value="' + esc(formatCount(historyChars(task))) + '"></div>' +
+    '<div class="prop-card" title="How long to wait for each part of the model\'s reply, the first included. ' +
+    'A model served on this machine can take minutes to read a long prompt before it answers.">' +
+    '<div class="prop-card-label">' + icon("clock") + " Response timeout (seconds)</div>" +
+    '<input class="prop-input" id="responseTimeoutInput" type="text" inputmode="numeric" ' +
+    'placeholder="' + formatCount(DEFAULT_RESPONSE_TIMEOUT_SECS) + '" value="' +
+    esc(formatCount(task.agent.responseTimeout)) + '"></div>' +
     "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
@@ -1678,23 +1765,35 @@ function renderAgentTab(task) {
     // Held to a whole number above zero here rather than only at the far end:
     // an empty box is not "the provider's default" for this setting, it is a
     // request the supervisor would refuse.
-    const asked = parseInt(maxTokens.value, 10);
+    const asked = parseCount(maxTokens.value);
     const modelLimit = modelCapabilityValue(task.agent.model, "max_output_tokens");
     task.agent.maxTokens = Number.isFinite(asked) && asked > 0
       ? Math.min(asked, modelLimit || asked)
       : DEFAULT_MAX_TOKENS;
-    maxTokens.value = task.agent.maxTokens;
+    maxTokens.value = formatCount(task.agent.maxTokens);
+    // A local model's history budget is worked out from the output tokens, so
+    // it is asked for again.
+    ensureLocalModelInfo(task);
   };
   const historyInput = document.getElementById("historyCharsInput");
   historyInput.onchange = () => {
     // Blank, or the model's own figure, follows the model. Anything else is the
     // author's, held to the floor compaction works with.
-    const asked = parseInt(historyInput.value, 10);
+    const asked = parseCount(historyInput.value);
     const known = modelCapabilityValue(task.agent.model, "history_chars");
     task.agent.historyChars = Number.isFinite(asked) && asked > 0 && asked !== known
       ? Math.max(asked, 4000)
       : null;
-    historyInput.value = historyChars(task) ?? "";
+    historyInput.value = formatCount(historyChars(task));
+  };
+  const timeoutInput = document.getElementById("responseTimeoutInput");
+  timeoutInput.onchange = () => {
+    // Blank, or the default itself, leaves the task on the runtime's default.
+    const asked = parseCount(timeoutInput.value);
+    task.agent.responseTimeout = Number.isFinite(asked) && asked > 0 && asked !== DEFAULT_RESPONSE_TIMEOUT_SECS
+      ? asked
+      : null;
+    timeoutInput.value = formatCount(task.agent.responseTimeout);
   };
   refreshThinkingControls(task);
   document.getElementById("acceptUserSelect").onchange = (e) => {
@@ -1834,8 +1933,17 @@ function renderAgentTab(task) {
         renderAgentTab(task);
       }
     };
+    // Corrected as it is typed, so what the box shows is the name the
+    // connection gets. The caret stays after the same character it followed.
     labelInput.oninput = () => {
-      if (pendingDep) pendingDep.label = labelInput.value;
+      const typed = labelInput.value;
+      const corrected = portName(typed, true);
+      if (corrected !== typed) {
+        const caret = portName(typed.slice(0, labelInput.selectionStart), true).length;
+        labelInput.value = corrected;
+        labelInput.setSelectionRange(caret, caret);
+      }
+      if (pendingDep) pendingDep.label = corrected;
     };
   }
 }
@@ -2311,23 +2419,23 @@ function renderSettingsPanel(panel) {
     '<button type="button" data-workflow-input="Prompt">Prompt</button>' +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     "</div></details></span></div>" +
-    // One row for both, because the second picks up where the first leaves
-    // off: idle suspends a chat, and suspended for long enough ends it.
-    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
-    '<span class="settings-val timeout-pair">' +
-    '<label class="timeout-field" for="wfIdleTimeout">Idle ' +
-    '<input class="settings-input" id="wfIdleTimeout" type="number" min="' + IDLE_TIMEOUT_MINUTES_RANGE[0] +
-    '" max="' + IDLE_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
-    esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
-    '<label class="timeout-field" for="wfSuspendedTimeout">Suspended ' +
-    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="' +
-    SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
-    esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
-    "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
     'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
     esc(workflow.maxSavedConversations) + '"></span></div>' +
+    // One row for both, because the second picks up where the first leaves
+    // off: idle suspends a chat, and suspended for long enough ends it.
+    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
+    '<span class="settings-val timeout-pair">' +
+    '<label class="timeout-field" for="wfIdleTimeout">Conversation suspended in ' +
+    '<input class="settings-input" id="wfIdleTimeout" type="number" min="' + IDLE_TIMEOUT_MINUTES_RANGE[0] +
+    '" max="' + IDLE_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
+    esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes,</span></label>' +
+    '<label class="timeout-field" for="wfSuspendedTimeout">ended in ' +
+    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="' +
+    SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
+    esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
+    "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Tool's permission</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
     '<option value="ask">Ask — approval required</option>' +
@@ -3043,6 +3151,11 @@ function renderMcpServerPanel(panel, name) {
   document.getElementById("mcpRemove").onclick = async () => {
     const removed = await mcpRequest("remove_mcp_server", { name: server.name }, "removing");
     if (!removed) return;
+    // Root has taken the server's tools out of every task on disk. Taken out
+    // here too, so saving this page does not write them back.
+    for (const task of workflow.tasks) {
+      task.agent.tools = task.agent.tools.filter((name) => !isMcpTool(name) || mcpToolServer(name) !== server.name);
+    }
     delete mcp.drafts[server.name];
     delete mcp.reviews[server.name];
     await loadMcpServers();

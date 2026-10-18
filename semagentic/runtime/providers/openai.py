@@ -294,24 +294,28 @@ class OpenAIProvider(Provider):
         vLLM commonly exposes `max_model_len`; other providers may expose
         alternative keys or none at all.
         """
-        target = strip_prefix(model)
         data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
+        return max_context_from_models(data, model)
 
-        for row in data.get("data", []):
-            rid = row.get("id")
-            if rid not in (target, model):
-                continue
+
+def max_context_from_models(data, model: str) -> int | None:
+    """The context length a server's `/models` listing gives for ``model``, if it gives one.
+
+    vLLM names it `max_model_len`; other servers use other keys or none.
+    """
+    target = strip_prefix(model)
+    rows = data.get("data") if isinstance(data, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("id") not in (target, model):
+            continue
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        for source in (row, meta):
             for key in ("max_model_len", "max_context_length", "context_length"):
-                val = row.get(key)
-                if isinstance(val, int) and val > 0:
+                val = source.get(key)
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
                     return val
-            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-            for key in ("max_model_len", "max_context_length", "context_length"):
-                val = meta.get(key)
-                if isinstance(val, int) and val > 0:
-                    return val
-            return None
         return None
+    return None
 
 
 def _responses_error_text(error: dict) -> str:

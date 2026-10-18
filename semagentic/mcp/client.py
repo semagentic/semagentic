@@ -44,7 +44,11 @@ _USER_AGENT = "semagentic/0.1"
 # from ever running out.
 READ_TIMEOUT_SECONDS = 30.0
 REQUEST_DEADLINE_SECONDS = 120.0
-MAX_REPLY_BYTES = 4 * 1024 * 1024
+# The most of one reply that is read. A reply is parsed whole, so this bounds
+# the gateway's memory, not what a model reads: a result is cut to
+# ``MCP_RESULT_MAX_BYTES`` after it is parsed. A search that returns every match
+# it finds, with no way to ask for fewer, can pass 4 MiB.
+MAX_REPLY_BYTES = 16 * 1024 * 1024
 MAX_LIST_PAGES = 20
 _SESSION_ID_MAX_CHARS = 512
 
@@ -236,10 +240,19 @@ class McpClient:
             )
         return f"cannot reach MCP server {self.name}: {text[:300]}"
 
+    def _too_large(self) -> ToolError:
+        """The failure of a reply over ``MAX_REPLY_BYTES``, saying how to get one under it."""
+        mib = 1024 * 1024
+        size = f"{MAX_REPLY_BYTES // mib} MiB" if MAX_REPLY_BYTES % mib == 0 else f"{MAX_REPLY_BYTES} bytes"
+        return ToolError(
+            f"MCP server {self.name} sent a reply over {size}, which is more than can be read. "
+            "Asking it for fewer results, for example with narrower filters, keeps a reply under that."
+        )
+
     def _reply_from_document(self, response, request_id: int) -> Optional[dict]:
         raw = response.read(MAX_REPLY_BYTES + 1)
         if len(raw) > MAX_REPLY_BYTES:
-            raise ToolError(f"MCP server {self.name} sent a reply over {MAX_REPLY_BYTES} bytes")
+            raise self._too_large()
         return self._matching(self._parse(raw), request_id)
 
     def _reply_from_stream(self, response, request_id: int, deadline: float) -> Optional[dict]:
@@ -249,7 +262,7 @@ class McpClient:
         for line in response:
             received += len(line)
             if received > MAX_REPLY_BYTES:
-                raise ToolError(f"MCP server {self.name} sent a reply over {MAX_REPLY_BYTES} bytes")
+                raise self._too_large()
             if time.monotonic() > deadline:
                 raise ToolError(f"MCP server {self.name} took over {REQUEST_DEADLINE_SECONDS:g} s to answer")
             line = line.rstrip(b"\r\n")

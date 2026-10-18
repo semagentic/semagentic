@@ -22,8 +22,8 @@ from typing import Dict, Optional, Tuple
 from ..egress import effective_allowlist, host_allowed
 from ..runtime.errors import EigenError
 from ..supervisor.runner import mint_session_token
-from ..supervisor.workspace import read_graph
-from .spec import McpServerSpec, tool_name
+from ..supervisor.workspace import read_graph, withdraw_tools
+from .spec import McpServerSpec, split_tool_name, tool_name
 from .store import (
     approve_server,
     approved_tools,
@@ -82,10 +82,14 @@ class McpAdmin:
         if spec is None:
             raise EigenError(f"there is no MCP server called {name!r}")
         if method == "remove_mcp_server":
+            # Taken out of every task first. A task that still named the
+            # server's tools would be given them again by a server added later
+            # under the same name, without anyone ticking them.
+            nodes = withdraw_tools(lambda tool: (split_tool_name(tool) or ("",))[0] == spec.name)
             remove_server(spec.name)
             with _lock:
                 _reviewed.pop(spec.name, None)
-            return {"removed": spec.name}
+            return {"removed": spec.name, "nodes": nodes}
         if method == "review_mcp_server":
             return self._review(spec, rid)
         if method == "approve_mcp_server":

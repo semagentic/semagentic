@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.runtime.agent import Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.runtime.agent import SENT_NOTHING, Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
 from semagentic.config import (  # noqa: E402
     CONTEXT_COMPACTION,
     CONTEXT_DEFAULT,
@@ -409,7 +409,7 @@ def test_the_new_model_options_are_settable_from_a_spec():
     """
     cfg = AgentConfig()
     assert (cfg.thinking_budget, cfg.max_tokens, cfg.context_management) == (
-        None, 8192, CONTEXT_COMPACTION,
+        None, 32768, CONTEXT_COMPACTION,
     )
 
     cfg.apply_overrides({"max_tokens": 2048, "thinking_budget": 0, "context_management": "default"})
@@ -419,3 +419,83 @@ def test_the_new_model_options_are_settable_from_a_spec():
     # off has to be said or the model falls back to its own default.
     assert cfg.thinking_budget == 0
     assert cfg.context_management == CONTEXT_DEFAULT
+
+
+def _reply(text: str) -> list:
+    return [MessageStart(model="fake"), TextDelta(text=text), MessageStop(stop_reason="end_turn", usage=Usage())]
+
+
+def _emit(port: str, content: str) -> list:
+    return [
+        MessageStart(model="fake"),
+        ToolUseStart(id="emit-1", name="Emit"),
+        ToolUseDelta(partial_json='{"port": "%s", "content": "%s"}' % (port, content)),
+        ContentBlockStop(),
+        MessageStop(stop_reason="tool_use", usage=Usage()),
+    ]
+
+
+def _planner(d: str, turns: list) -> Agent:
+    """A task whose one output port leads to another task, as a trip planner's `plan` does."""
+    WorkspacePath.set_root(d)
+    spec = NodeSpec(name="planner", outputs=(Port("plan"),))
+    registry = ToolRegistry.default()
+    registry.register(EmitTool(spec, Mailbox(Path(d), "planner")))
+    return Agent(provider=ScriptedProvider(turns), registry=registry, system="test", model="fake",
+                 permissions="auto")
+
+
+def test_a_reply_written_outside_emit_is_asked_for_once_and_then_sent():
+    with tempfile.TemporaryDirectory() as d:
+        agent = _planner(d, [_reply("# The balanced plan"), _emit("plan", "# The balanced plan")])
+
+        events = list(agent.run(1, "plan a trip"))
+
+        notices = [e.text for e in events if isinstance(e, Notice)]
+        assert any("nothing was sent" in text for text in notices)
+        asked = agent.history[2]
+        assert asked.role.value == "user" and "`plan`" in asked.content[0].text
+        assert "needs an answer" in asked.content[0].text
+        assert [e.name for e in events if isinstance(e, ToolResultEvent)] == ["Emit"]
+        assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == ["end_turn"]
+
+
+def test_a_reply_written_outside_emit_twice_ends_the_turn_as_sent_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        agent = _planner(d, [_reply("# The plan"), _reply("Here it is again: # The plan")])
+
+        events = list(agent.run(1, "plan a trip"))
+
+        assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == [SENT_NOTHING]
+        assert any("without answering" in e.text for e in events if isinstance(e, Notice))
+
+
+def test_a_response_with_nothing_in_it_is_reminded_to_answer_too():
+    with tempfile.TemporaryDirectory() as d:
+        agent = _planner(d, [_reply(""), _emit("plan", "Nothing to add to the plan.")])
+
+        events = list(agent.run(1, "anything new?"))
+
+        assert [e.name for e in events if isinstance(e, ToolResultEvent)] == ["Emit"]
+        assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == ["end_turn"]
+
+
+def test_saying_nothing_after_the_reminder_is_finishing_without_an_answer():
+    with tempfile.TemporaryDirectory() as d:
+        agent = _planner(d, [_reply("Nothing new to report."), _reply("")])
+
+        events = list(agent.run(1, "anything?"))
+
+        assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == [SENT_NOTHING]
+
+
+def test_a_task_with_no_output_ports_is_not_asked_to_emit():
+    with tempfile.TemporaryDirectory() as d:
+        WorkspacePath.set_root(d)
+        agent = Agent(provider=ScriptedProvider([_reply("All done.")]), registry=ToolRegistry.default(),
+                      system="test", model="fake", permissions="auto")
+
+        events = list(agent.run(1, "hi"))
+
+        assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == ["end_turn"]
+        assert not [e for e in events if isinstance(e, Notice)]

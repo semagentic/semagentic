@@ -26,12 +26,18 @@ client is offered instead is the engine names, and it builds
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import secrets
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 from ..runtime.context_manager import history_chars_for
-from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES
+from ..runtime.errors import EigenError
+from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model
+from ..runtime.providers.openai import max_context_from_models
 from .memory import system_dir
 
 MODELS_FILE = "last_models.json"
@@ -43,13 +49,13 @@ MODELS_FILE = "last_models.json"
 # here — so an id going stale costs a user one typed name rather than a failed
 # run.
 KNOWN_MODELS = (
-    ("OpenAI", "gpt-5.6-luna", 1_050_000, 128_000, 8_192),
-    ("OpenAI", "gpt-5.6-terra", 1_050_000, 128_000, 8_192),
-    ("OpenAI", "gpt-5.6-sol", 1_050_000, 128_000, 8_192),
-    ("Anthropic", "claude-fable-5-1", 1_000_000, 128_000, 8_192),
-    ("Anthropic", "claude-opus-5-5", 1_000_000, 128_000, 8_192),
-    ("Anthropic", "claude-sonnet-5-5", 1_000_000, 128_000, 8_192),
-    ("Anthropic", "claude-haiku-4-5-20251001", 200_000, 64_000, 8_192),
+    ("OpenAI", "gpt-5.6-luna", 1_050_000, 128_000, 32_768),
+    ("OpenAI", "gpt-5.6-terra", 1_050_000, 128_000, 32_768),
+    ("OpenAI", "gpt-5.6-sol", 1_050_000, 128_000, 32_768),
+    ("Anthropic", "claude-fable-5-1", 1_000_000, 128_000, 32_768),
+    ("Anthropic", "claude-opus-5-5", 1_000_000, 128_000, 32_768),
+    ("Anthropic", "claude-sonnet-5-5", 1_000_000, 128_000, 32_768),
+    ("Anthropic", "claude-haiku-4-5-20251001", 200_000, 64_000, 32_768),
 )
 
 # How many ids are kept. A picker is a convenience, and a list longer than this
@@ -101,6 +107,58 @@ def known_models() -> dict:
         ],
         "engines": list(LOCAL_ENGINES),
     }
+
+
+def local_model_info(gateway, proxy, model: str, base_url: str, max_tokens: int, rid) -> dict:
+    """What the server of a model served on this machine says about it, for the editor.
+
+    The editor's table holds only the hosted models this build knows, so a
+    local model's limits come from its server instead: the context window its
+    ``/models`` reports. A reply may use whatever of that window the prompt
+    leaves, so that is its output limit too. The history budget is the one the
+    runtime works out from the same window when the task runs. ``None`` for
+    each one the server does not report.
+    """
+    model = str(model or "").strip()
+    engine = model.split("/", 1)[0] if "/" in model else ""
+    if engine not in LOCAL_ENGINES:
+        raise EigenError(f"{model!r} is not a model served on this machine")
+    provider = build_provider(model, SimpleNamespace(base_url=str(base_url or "")))
+    window = None
+    if kind_from_model(model) is ProviderKind.OPENAI:
+        window = max_context_from_models(_listing(gateway, proxy, provider.base_url + "/models", rid), model)
+    reply_tokens = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 0
+    return {
+        "model": model,
+        "context_window": window,
+        "max_output_tokens": window,
+        "history_chars": history_chars_for(window, reply_tokens) if window else None,
+    }
+
+
+def _listing(gateway, proxy, url: str, rid) -> dict:
+    """``url``'s answer, fetched by the gateway. Through the proxy unless the server is on this machine."""
+    host = urlsplit(url).hostname or ""
+    if proxy is None or _is_loopback(host):
+        return gateway.model_listing(url, rid)
+    # This fetch belongs to no node, so it has a proxy identity of its own,
+    # allowed the one host being asked.
+    session_id = "model-listing/" + secrets.token_hex(8)
+    token = secrets.token_urlsafe(32)
+    proxy.register_session(session_id, token, allowlist=[host])
+    try:
+        return gateway.model_listing(url, rid, proxy=proxy.gateway_proxy_url(session_id, token))
+    finally:
+        proxy.end_session(session_id)
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def recent_models() -> dict:

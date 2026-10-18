@@ -26,6 +26,7 @@ from semagentic.mcp.store import (  # noqa: E402
     write_server,
 )
 from support import declare_graph  # noqa: E402
+from semagentic.supervisor.workspace import graph_file, read_graph  # noqa: E402
 from test_supervisor_transport import FakeBackend, FakeGateway, ScriptedTransport  # noqa: E402
 
 TOOLS, _ = normalize_tools("acme", [
@@ -225,6 +226,38 @@ def test_a_server_may_not_be_saved_with_a_built_in_secret():
         _admin().handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ANTHROPIC_API_KEY"}, 1)
 
     assert read_servers() == []
+
+
+def test_removing_a_server_takes_its_tools_out_of_every_task():
+    declare_graph({
+        "planner": {"config": {"allowed_tools": ["Emit", "mcp__acme__search", "mcp__acme__order", "mcp__other__find"]}},
+        "writer": {"config": {"allowed_tools": ["Emit", "mcp__acme__search"]}},
+        "reader": {"config": {"allowed_tools": ["Emit", "mcp__acmex__search"]}},
+        "open": {},
+    })
+    admin = _admin()
+    admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
+
+    removed = admin.handle("remove_mcp_server", {"name": "acme"}, 2)
+
+    assert removed == {"removed": "acme", "nodes": ["planner", "writer"]}
+    nodes = read_graph().nodes
+    assert nodes["planner"].config["allowed_tools"] == ["Emit", "mcp__other__find"]
+    assert nodes["writer"].config["allowed_tools"] == ["Emit"]
+    assert nodes["reader"].config["allowed_tools"] == ["Emit", "mcp__acmex__search"]
+    assert "allowed_tools" not in nodes["open"].config
+    assert read_servers() == []
+
+
+def test_removing_a_server_no_task_uses_leaves_the_workflow_unwritten():
+    declare_graph({"planner": {"config": {"allowed_tools": ["Emit"]}}})
+    workflow = graph_file()
+    before = workflow.stat().st_mtime_ns
+    admin = _admin()
+    admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
+
+    assert admin.handle("remove_mcp_server", {"name": "acme"}, 2)["nodes"] == []
+    assert workflow.stat().st_mtime_ns == before
 
 
 def test_a_review_shows_the_live_tools_under_the_names_a_task_is_granted():
