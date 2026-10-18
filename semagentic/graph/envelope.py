@@ -16,12 +16,16 @@ exists, and the only process that touches both is the one outside them both.
 same directory and is then renamed, which is atomic on the platforms this runs
 on. A reader that listed a directory mid-write would otherwise pick up a
 truncated JSON file and treat a delivery as corrupt.
+
+**Never through a link.** Every read and write goes through
+:mod:`semagentic.graph.confined`, below a ``root`` the caller names. A mailbox
+is inside a node's mount, which the node can fill with symlinks, and the
+supervisor that reads one is not sandboxed.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -29,6 +33,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from ..runtime.errors import GraphError
+from . import confined
 
 # What marks a file in a mailbox as an envelope rather than something a node
 # wrote there itself. Harvesting reads the difference (see ``Mailbox.harvest``),
@@ -139,21 +144,30 @@ class Envelope:
             return None
         return directory / Path(self.file).name
 
-    def read_text(self, directory: Path) -> str:
+    def read_payload(self, directory: Path, root: Path) -> Optional[bytes]:
+        """The bytes of this envelope's payload file in ``directory``, or ``None`` without one.
+
+        ``root`` is the folder the caller trusts above ``directory``: no link
+        between the two, nor the payload itself, is followed.
+        """
+        path = self.payload_path(directory)
+        if path is None:
+            return None
+        try:
+            return confined.read_bytes(root, path)
+        except OSError as e:
+            raise GraphError(f"could not read the payload of envelope {self.id} at {path}: {e}")
+
+    def read_text(self, directory: Path, root: Path) -> str:
         """This envelope's content as text, from wherever it is held."""
         if self.text is not None:
             return self.text
-        path = self.payload_path(directory)
-        if path is None:
-            return ""
-        try:
-            return path.read_text(encoding="utf-8", errors="replace")
-        except OSError as e:
-            raise GraphError(f"could not read the payload of envelope {self.id}: {e}")
+        payload = self.read_payload(directory, root)
+        return "" if payload is None else payload.decode("utf-8", errors="replace")
 
-    def summary(self, directory: Path, limit: int = 400) -> str:
+    def summary(self, directory: Path, root: Path, limit: int = 400) -> str:
         """A short rendering, for telling a node what is waiting for it."""
-        body = self.read_text(directory).strip()
+        body = self.read_text(directory, root).strip()
         if len(body) <= limit:
             return body
         return body[:limit] + f"… (+{len(body) - limit} more characters)"
@@ -162,40 +176,31 @@ class Envelope:
 # -- files -----------------------------------------------------------------
 
 
-def write_envelope(directory: Path, envelope: Envelope, payload: Optional[bytes] = None) -> Path:
-    """Write an envelope, and its payload file when there is one.
+def write_envelope(directory: Path, envelope: Envelope, payload: Optional[bytes] = None, *, root: Path) -> Path:
+    """Write an envelope, and its payload file when there is one, below ``root``.
 
     The payload is written first: an envelope naming a file that is not there
     yet is a delivery a reader can see and cannot open.
     """
     try:
-        directory.mkdir(parents=True, exist_ok=True)
         if payload is not None:
             name = envelope.file or (envelope.basename() + ".bin")
             envelope.file = Path(name).name
-            _atomic_write(directory / envelope.file, payload)
-        _atomic_write(
+            confined.write_bytes(root, directory / envelope.file, payload)
+        confined.write_text(
+            root,
             directory / (envelope.basename() + ".json"),
-            (json.dumps(envelope.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8"),
+            json.dumps(envelope.to_dict(), indent=2, sort_keys=True) + "\n",
         )
     except OSError as e:
         raise GraphError(f"could not write envelope {envelope.id} to {directory}: {e}")
     return directory / (envelope.basename() + ".json")
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
-
-
-def read_envelope(path: Path) -> Envelope:
-    """Read one envelope. Raises :class:`GraphError` if the file is not one."""
+def read_envelope(path: Path, *, root: Path) -> Envelope:
+    """Read one envelope below ``root``. Raises :class:`GraphError` if the file is not one."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(confined.read_text(root, path))
     except OSError as e:
         raise GraphError(f"could not read {path}: {e}")
     except json.JSONDecodeError:
@@ -203,7 +208,7 @@ def read_envelope(path: Path) -> Envelope:
     return Envelope.from_dict(data)
 
 
-def read_envelopes(directory: Path) -> List[Envelope]:
+def read_envelopes(directory: Path, *, root: Path) -> List[Envelope]:
     """Every envelope in a directory, in the order they were produced.
 
     Names carry the sequence number first, so sorting by name is sorting by
@@ -211,12 +216,12 @@ def read_envelopes(directory: Path) -> List[Envelope]:
     is free to write in its own outbox, and ``Mailbox.harvest`` is what decides
     whether such a file becomes a message.
     """
-    if not directory.is_dir():
-        return []
     found = []
-    for path in sorted(directory.glob("*.json")):
+    for name in confined.regular_files(root, directory):
+        if not name.endswith(".json"):
+            continue
         try:
-            found.append(read_envelope(path))
+            found.append(read_envelope(directory / name, root=root))
         except GraphError:
             continue
     return found

@@ -79,7 +79,7 @@ class AgentConfig:
     base_url: Optional[str] = None
     # The cap on one response. Every provider is told it, so a model that would
     # ramble is stopped at a length the user chose rather than at the provider's.
-    max_tokens: int = 8192
+    max_tokens: int = 32768
     permissions: str = PERMISSION_ASK
     # Whether the model may reason before it answers, and how much, in one
     # field because they are one question. Three states, and there is no fourth:

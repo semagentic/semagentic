@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.gateway import worker as worker_mod  # noqa: E402
 from semagentic.mcp.spec import McpServerSpec, normalize_tools, tools_hash  # noqa: E402
-from semagentic.mcp.tools import SessionGrant, auth_headers  # noqa: E402
+from semagentic.mcp.tools import SessionGrant, server_endpoint  # noqa: E402
 from semagentic.runtime.errors import GatewaySessionError, ToolError  # noqa: E402
 from semagentic.runtime.tools import Tool, ToolRegistry  # noqa: E402
 from mcp_fake import ECHO, WEATHER, FakeMcpServer  # noqa: E402
@@ -100,6 +100,7 @@ def test_an_mcp_tool_is_described_only_to_a_node_granted_it(server):
     assert set(rows) == {"WebSearch", "mcp__acme__echo"}
     assert rows["mcp__acme__echo"]["description"] == "Say it back"
     assert rows["mcp__acme__echo"]["requires_approval"] is True
+    assert rows["mcp__acme__echo"]["preapproved"] is True
     assert rows["mcp__acme__echo"]["parallelizable"] is False
 
 
@@ -214,6 +215,23 @@ def test_the_secret_is_sent_whole_in_a_named_header(server):
     assert _frame(grant, tool="mcp__acme__echo", input={})["ok"] is True
 
 
+def test_the_secret_is_sent_in_a_named_query_parameter_and_not_in_a_header(server, monkeypatch):
+    monkeypatch.setattr(worker_mod, "get_secret", lambda stored: "key 1&admin=1")
+    server.requires_query = ("apiKey", "key 1&admin=1")
+    grant = SessionGrant.from_wire(_grant_wire(server, allowed=None, secret="ACME_API_KEY", query="apiKey"))
+
+    assert _frame(grant, tool="mcp__acme__echo", input={})["ok"] is True
+    assert all("Authorization" not in headers for headers, _ in server.requests)
+
+
+def test_a_query_parameter_is_added_after_the_ones_the_url_has():
+    spec = McpServerSpec.from_dict(
+        {"name": "acme", "url": "https://mcp.acme.com/mcp?region=eu", "secret": "ACME_API_KEY", "query": "apiKey"}
+    )
+
+    assert server_endpoint(spec, lambda name: "k/1") == ("https://mcp.acme.com/mcp?region=eu&apiKey=k%2F1", {})
+
+
 def test_a_secret_that_is_not_stored_says_where_to_add_it(server):
     grant = SessionGrant.from_wire(_grant_wire(server, allowed=None, secret="OTHER_KEY"))
 
@@ -240,7 +258,7 @@ def test_a_secret_with_a_line_break_is_not_sent():
     spec = McpServerSpec.from_dict({"name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ACME_API_KEY"})
 
     with pytest.raises(ToolError, match="contains a line break"):
-        auth_headers(spec, lambda name: "key\r\nX-Injected: 1")
+        server_endpoint(spec, lambda name: "key\r\nX-Injected: 1")
 
 
 # -- reviewing a server -----------------------------------------------------

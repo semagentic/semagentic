@@ -23,6 +23,7 @@ from semagentic.relay.plugins.discord import (  # noqa: E402
     DiscordChannel,
     _resume_url,
     discord_chunks,
+    discord_markdown,
     discord_message,
 )
 from semagentic.relay.registry import default_registry  # noqa: E402
@@ -154,6 +155,71 @@ def test_what_is_not_a_persons_direct_message_is_dropped(data):
 
 def test_a_message_with_no_text_is_delivered_empty():
     assert discord_message(_dm(content=None)).text == ""
+
+
+# -- tables -----------------------------------------------------------------
+
+
+def test_a_table_becomes_a_code_block_with_its_columns_lined_up():
+    table = "\n".join([
+        "Costs:",
+        "| Category | 2 travelers |",
+        "|---|---:|",
+        "| Flights | $2,400 |",
+        "| **Planning total** | **$12,100** |",
+        "",
+        "Prices are estimates.",
+    ])
+
+    assert discord_markdown(table) == "\n".join([
+        "Costs:",
+        "```",
+        "Category        2 travelers",
+        "--------------  -----------",
+        "Flights              $2,400",
+        "Planning total      $12,100",
+        "```",
+        "",
+        "Prices are estimates.",
+    ])
+
+
+def test_a_table_cell_keeps_a_footnote_star_and_an_escaped_pipe():
+    table = "| a | b |\n|:-:|---|\n| x\\|y | $6,300* |"
+
+    assert discord_markdown(table).split("\n")[1:4] == [" a   b", "---  -------", "x|y  $6,300*"]
+
+
+def test_a_row_with_too_few_cells_is_filled_out():
+    table = "| a | b |\n|---|---|\n| only |"
+
+    assert discord_markdown(table).split("\n")[3] == "only"
+
+
+def test_a_wide_character_counts_as_two_columns():
+    table = "| city | n |\n|---|---|\n| 東京 | 1 |\n| Oslo | 2 |"
+
+    assert discord_markdown(table).split("\n")[3:5] == ["東京  1", "Oslo  2"]
+
+
+@pytest.mark.parametrize("markdown", [
+    "```\n| a | b |\n|---|---|\n```",          # already in a code block
+    "a | b\n---",                              # a heading underline, not a table
+    "| a | b |\n|---|\n| x | y |",            # a delimiter row for another table
+    "plain text\nwith | a pipe",
+])
+def test_what_is_not_a_table_is_sent_as_written(markdown):
+    assert discord_markdown(markdown) == markdown
+
+
+def test_send_posts_a_table_as_a_code_block():
+    http = FakeHttp()
+    channel = DiscordChannel()
+    channel._ctx = _ctx(http=http).ctx
+
+    channel.send(OutboundMessage("discord", "777", "| a | b |\n|---|---|\n| 1 | 2 |"))
+
+    assert http.calls[0]["body"]["content"] == "```\na  b\n-  -\n1  2\n```"
 
 
 # -- splitting a reply ------------------------------------------------------

@@ -186,14 +186,14 @@ def _node_communication(spec: NodeSpec) -> str:
         "workflow.",
         "",
         "Messages that arrive on your input ports are given to you as a new user message. "
-        "To send a message, call the Emit tool with one of your output ports as `port` and "
-        "the complete message as `content`. Text you write outside an Emit call is not sent "
-        "anywhere.",
+        "The port list below says which ports come from another node and which from outside "
+        "this workflow. To send a message, call the Emit tool with one of your output ports "
+        "as `port` and the complete message as `content`. Text you write outside an Emit "
+        "call is not sent anywhere.",
         "",
-        "Calling Emit finishes your work on the messages you were given. What you emitted "
-        "is sent after this response, and you receive nothing more until new messages "
-        "arrive on your input ports. So put every Emit you need into one response. If you "
-        "have nothing to send, respond without calling a tool.",
+        "You must answer every message you receive. Every message you are given needs an "
+        "answer sent with the Emit tool, even when the answer is that you have nothing else to add. "
+        "Calling Emit finishes your work on the messages you were given.",
         "",
     ]
     if spec.inputs:

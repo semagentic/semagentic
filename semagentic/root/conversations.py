@@ -430,6 +430,18 @@ class ConversationSupervisors:
             self._end_job(key)
             self._trim()
 
+    def end_job(self, job_id: str, rid: Optional[int] = None) -> None:
+        """End the conversation ``job_id`` names, from the browser or a channel.
+
+        A chat service has no notion of a chat that ends, so this is how one of
+        its conversations is ended: the sender's next message starts a new one.
+        A browser job is named after its conversation. A channel job is named
+        after its folder, so its conversation is looked up.
+        """
+        with self._jobs_lock:
+            key = next((key for key, held in self._job_of.items() if held == job_id), ("browser", job_id))
+        self.end(*key, rid=rid)
+
     def _freeze(self, key: tuple[str, str], rid: Optional[int] = None) -> None:
         """Stop a channel conversation's child, and keep its folder for the user's next message.
 

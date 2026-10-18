@@ -9,7 +9,7 @@ docker run -it --gpus all -p 8000:8000 \
   --gpu-memory-utilization 0.45 \
   --max-model-len 262144 \
   --max-num-seqs 4 \
-  --max-num-batched-tokens 8192 \
+  --max-num-batched-tokens 32768 \
   --enable-chunked-prefill \
   --enable-prefix-caching \
   --reasoning-parser qwen3 \

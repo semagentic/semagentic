@@ -22,8 +22,8 @@ from typing import Dict, Optional, Tuple
 from ..egress import effective_allowlist, host_allowed
 from ..runtime.errors import EigenError
 from ..supervisor.runner import mint_session_token
-from ..supervisor.workspace import read_graph
-from .spec import McpServerSpec, tool_name
+from ..supervisor.workspace import read_graph, withdraw_tools
+from .spec import McpServerSpec, split_tool_name, tool_name
 from .store import (
     approve_server,
     approved_tools,
@@ -82,10 +82,14 @@ class McpAdmin:
         if spec is None:
             raise EigenError(f"there is no MCP server called {name!r}")
         if method == "remove_mcp_server":
+            # Taken out of every task first. A task that still named the
+            # server's tools would be given them again by a server added later
+            # under the same name, without anyone ticking them.
+            nodes = withdraw_tools(lambda tool: (split_tool_name(tool) or ("",))[0] == spec.name)
             remove_server(spec.name)
             with _lock:
                 _reviewed.pop(spec.name, None)
-            return {"removed": spec.name}
+            return {"removed": spec.name, "nodes": nodes}
         if method == "review_mcp_server":
             return self._review(spec, rid)
         if method == "approve_mcp_server":
@@ -121,7 +125,7 @@ class McpAdmin:
         }
 
     def _save(self, params: dict, rid) -> dict:
-        fields = {key: params.get(key) for key in ("name", "url", "secret", "header") if params.get(key) is not None}
+        fields = {key: params.get(key) for key in ("name", "url", "secret", "header", "query") if params.get(key) is not None}
         if isinstance(fields.get("name"), str):
             # A name is a folder name, and on a filesystem that ignores case
             # two names differing only in case are one folder. So a name is
@@ -194,6 +198,6 @@ class McpAdmin:
             return
         if not host_allowed(spec.host, effective_allowlist(read_graph().settings.egress_allowlist)):
             raise EigenError(
-                f"{spec.host} is not in the workflow's egress allowlist, so no task could reach MCP server "
+                f"{spec.host} is not in the workflow's host allowed list, so no task could reach MCP server "
                 f"{spec.name}. Add {spec.host} under Workflow → Settings, then review the server"
             )

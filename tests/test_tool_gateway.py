@@ -161,6 +161,7 @@ def test_catalog_fetch_round_trips_wire_rows():
     catalog = GatewayToolCatalog.fetch(client, rid=7)
     assert catalog.names() == ["WebSearch"]
     assert catalog.requires_approval("WebSearch", {}) is True
+    assert catalog.preapproved("WebSearch") is False
     assert catalog.get("WebSearch").parallelizable is True
     # The turn that asked is carried down to the gateway, not invented there.
     assert client.calls == [(7, "describe", {})]
@@ -229,6 +230,67 @@ def test_agent_dispatches_gateway_tool_when_workspace_registry_does_not_own_it()
         assert not tool_results[0].is_error
         assert stub_client.calls == [(1, "GatewayEcho", {"message": "hello"})]
         assert done[0].stop_reason == "end_turn"
+
+
+def _gated_agent(permissions: str, *, preapproved: bool, asked: list) -> tuple[Agent, StubGatewayLink]:
+    """An agent with one gateway tool that needs approval, and an approver that says no."""
+    catalog = GatewayToolCatalog([
+        GatewayToolDescriptor(
+            name="GatewayEcho", description="d", input_schema={"type": "object"},
+            requires_approval=True, preapproved=preapproved,
+        )
+    ])
+    turns = [
+        [MessageStart(model="fake"), ToolUseStart(id="t1", name="GatewayEcho"),
+         ToolUseDelta(partial_json='{"message": "hello"}'), ContentBlockStop(),
+         MessageStop(stop_reason="tool_use", usage=Usage())],
+        [MessageStart(model="fake"), TextDelta(text="done"), MessageStop(stop_reason="end_turn", usage=Usage())],
+    ]
+    link = StubGatewayLink()
+    agent = Agent(
+        provider=ScriptedProvider(turns),
+        registry=ToolRegistry.default(),
+        gateway_catalog=catalog,
+        gateway_link=link,
+        system="test",
+        model="fake",
+        permissions=permissions,
+        approver=lambda _rid, name, _input: asked.append(name) or False,
+    )
+    return agent, link
+
+
+def test_ask_mode_runs_a_preapproved_tool_without_asking():
+    asked = []
+    agent, link = _gated_agent("ask", preapproved=True, asked=asked)
+
+    _, tool_results, _ = _collect(agent, "go")
+
+    assert not tool_results[0].is_error
+    assert link.calls == [(1, "GatewayEcho", {"message": "hello"})]
+    assert asked == []
+
+
+def test_ask_mode_asks_before_a_tool_that_was_not_preapproved():
+    asked = []
+    agent, link = _gated_agent("ask", preapproved=False, asked=asked)
+
+    _, tool_results, _ = _collect(agent, "go")
+
+    assert tool_results[0].is_error
+    assert link.calls == []
+    assert asked == ["GatewayEcho"]
+
+
+def test_plan_mode_refuses_a_preapproved_tool_that_may_change_things():
+    asked = []
+    agent, link = _gated_agent("plan", preapproved=True, asked=asked)
+
+    _, tool_results, _ = _collect(agent, "go")
+
+    assert tool_results[0].is_error
+    assert "plan mode" in tool_results[0].output
+    assert link.calls == []
 
 
 def test_overlap_safe_calls_in_one_response_run_together():

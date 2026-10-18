@@ -13,6 +13,7 @@ costs a user one retyped id.
 
 from __future__ import annotations
 
+import pytest
 import json
 import sys
 from pathlib import Path
@@ -258,9 +259,110 @@ def test_a_node_on_a_known_model_is_given_a_history_budget_to_match():
     def budget(config: dict):
         return session._cfg_for(NodeSpec.from_dict("n", {"config": config}), {}).max_history_chars
 
-    assert budget({"model": "gpt-5.6-sol"}) == history_chars_for(1_050_000, 8192)
+    assert budget({"model": "gpt-5.6-sol"}) == history_chars_for(1_050_000, 32768)
     assert budget({"model": "gpt-5.6-sol", "max_history_chars": 50_000}) == 50_000
     assert budget({"model": "vllm/some-local-model"}) is None
 
     offered = {entry["model"]: entry["history_chars"] for entry in known_models()["models"]}
-    assert offered["gpt-5.6-sol"] == {"value": history_chars_for(1_050_000, 8192), "editable": True}
+    assert offered["gpt-5.6-sol"] == {"value": history_chars_for(1_050_000, 32768), "editable": True}
+
+
+# -- a model served on this machine -----------------------------------------
+
+
+class _ListingGateway:
+    """Answers a model server's `/models` the way vLLM does, and records how it was asked."""
+
+    def __init__(self, listing):
+        self.listing = listing
+        self.asked = []
+
+    def model_listing(self, url, rid, proxy=""):
+        self.asked.append((url, proxy))
+        return self.listing
+
+
+class _ListingProxy:
+    def __init__(self):
+        self.sessions = {}
+        self.ended = []
+
+    def register_session(self, session_id, token, allowlist=()):
+        self.sessions[session_id] = list(allowlist)
+
+    def gateway_proxy_url(self, session_id, token):
+        return f"http://{session_id}@proxy"
+
+    def end_session(self, session_id):
+        self.ended.append(session_id)
+
+
+_VLLM_LISTING = {"data": [{"id": "nvidia/Qwen3.6-35B-A3B-NVFP4", "max_model_len": 262_144}]}
+
+
+def test_a_local_models_limits_are_what_its_server_reports():
+    from semagentic.runtime.context_manager import history_chars_for
+    from semagentic.supervisor.models import local_model_info
+
+    gateway = _ListingGateway(_VLLM_LISTING)
+
+    info = local_model_info(gateway, None, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "http://localhost:8000/v1", 8192, 1)
+
+    assert info == {
+        "model": "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
+        "context_window": 262_144,
+        "max_output_tokens": 262_144,
+        "history_chars": history_chars_for(262_144, 8192),
+    }
+    assert gateway.asked == [("http://localhost:8000/v1/models", "")]
+
+
+def test_a_server_that_does_not_report_a_window_leaves_every_limit_unknown():
+    from semagentic.supervisor.models import local_model_info
+
+    gateway = _ListingGateway({"data": [{"id": "other-model", "max_model_len": 4096}]})
+
+    info = local_model_info(gateway, None, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "http://localhost:8000/v1", 8192, 1)
+
+    assert (info["context_window"], info["max_output_tokens"], info["history_chars"]) == (None, None, None)
+
+
+def test_a_model_server_elsewhere_is_asked_through_a_proxy_identity_of_its_own():
+    from semagentic.supervisor.models import local_model_info
+
+    gateway, proxy = _ListingGateway(_VLLM_LISTING), _ListingProxy()
+
+    local_model_info(gateway, proxy, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "http://gpu-box.lan:8000/v1", 8192, 1)
+
+    (session_id,) = proxy.sessions
+    assert proxy.sessions[session_id] == ["gpu-box.lan"]
+    assert proxy.ended == [session_id]
+    assert gateway.asked == [("http://gpu-box.lan:8000/v1/models", f"http://{session_id}@proxy")]
+
+
+def test_a_model_server_on_this_machine_is_asked_without_the_proxy():
+    from semagentic.supervisor.models import local_model_info
+
+    gateway, proxy = _ListingGateway(_VLLM_LISTING), _ListingProxy()
+
+    local_model_info(gateway, proxy, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "http://127.0.0.1:8000/v1", 8192, 1)
+
+    assert proxy.sessions == {}
+    assert gateway.asked == [("http://127.0.0.1:8000/v1/models", "")]
+
+
+def test_only_a_model_served_on_this_machine_is_looked_up():
+    from semagentic.runtime.errors import EigenError
+    from semagentic.supervisor.models import local_model_info
+
+    with pytest.raises(EigenError, match="is not a model served on this machine"):
+        local_model_info(_ListingGateway(_VLLM_LISTING), None, "gpt-5.6-sol", "", 8192, 1)
+
+
+def test_the_context_length_is_read_under_any_name_a_server_gives_it():
+    from semagentic.runtime.providers.openai import max_context_from_models
+
+    assert max_context_from_models(_VLLM_LISTING, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4") == 262_144
+    assert max_context_from_models({"data": [{"id": "m", "metadata": {"context_length": 32_768}}]}, "sglang/m") == 32_768
+    assert max_context_from_models({"data": [{"id": "m", "max_model_len": True}]}, "vllm/m") is None
+    assert max_context_from_models({"data": "not a list"}, "vllm/m") is None

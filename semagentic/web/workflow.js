@@ -64,7 +64,12 @@ const DEFAULT_MODEL = "gpt-5.6-luna";
 // repeated here because a new task has to show a number and a blank box is not
 // one — every provider is told this, so it is the user's cap rather than the
 // provider's.
-const DEFAULT_MAX_TOKENS = 8192;
+const DEFAULT_MAX_TOKENS = 32768;
+
+// How long a task waits for each piece of a model's reply, the first included,
+// in seconds. `AgentConfig.stream_chunk_timeout_secs`'s own default, repeated
+// here so the field can show what a task left unset waits.
+const DEFAULT_RESPONSE_TIMEOUT_SECS = 120;
 
 // What is done with a conversation that outgrows the model's context window.
 // `AgentConfig.context_management`'s two values, labelled as they read.
@@ -192,6 +197,7 @@ const TOOL_TIP_MAX_CHARS = 80;
  */
 function oneLine(text) {
   const plain = String(text || "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[`*#>]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -281,6 +287,11 @@ const workflow = {
   // gave them. Empty until a connection answers, and empty is a picker with
   // fewer rows rather than one that fails.
   knownModels: [],
+  // What the server of each model served on this machine says about it, by
+  // model id, in the shape of a known model's capabilities. `key` is the
+  // address and output tokens it was asked with, since the history budget
+  // depends on both. See `ensureLocalModelInfo`.
+  localModels: {},
   // The local engine names a model id may be prefixed with, as the supervisor
   // routes them. What a machine serves cannot be listed, so this is the part
   // of a local id that can be offered.
@@ -340,6 +351,26 @@ function slugify(text, fallback) {
   return /^[a-z0-9]/.test(slug) ? slug : fallback;
 }
 
+/** A connection name from what was typed: what `graph.spec.valid_port_name` allows.
+ *
+ * Letters are lowercased and lose their accents, and every run of anything
+ * that is not a letter, digit, `-` or `_` becomes one `-`, so "Plan Budget"
+ * becomes `plan-budget` and "Hôtel" becomes `hotel`.
+ * While the box is still being typed in, a trailing `-` is kept, because the
+ * next word has not been typed yet; `typing` false drops it.
+ */
+function portName(text, typing) {
+  let name = String(text)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[^a-z0-9]+/, "");
+  if (!typing) name = name.replace(/[-_]+$/, "");
+  return name.slice(0, 64);
+}
+
 function addTask() {
   const n = nextTaskNumber++;
   const name = `Task ${n}`;
@@ -357,6 +388,9 @@ function addTask() {
       // Characters of history kept before compaction. `null` follows the
       // model: see `historyChars`.
       historyChars: null,
+      // Seconds to wait for each piece of the model's reply. `null` is the
+      // runtime's default, `DEFAULT_RESPONSE_TIMEOUT_SECS`.
+      responseTimeout: null,
       thinking: true,
       thinkingBudget: undefined,
       context: DEFAULT_CONTEXT,
@@ -599,7 +633,7 @@ function addDep(task, node, label) {
   if (task.node === node) return;
   const up = taskByNode(node);
   if (!up) return;
-  const name = String(label || "").trim() || defaultEdgeLabel(task, node);
+  const name = portName(label || "", false) || defaultEdgeLabel(task, node);
   if (task.deps.some((d) => d.node === node && d.label === name)) return;
   task.deps.push({ node: node, label: name });
 }
@@ -665,6 +699,8 @@ function nodeSpec(task) {
   // Only a budget the author chose. Left out, the supervisor sizes it from the
   // model's context window, so the default keeps following the model.
   if (task.agent.historyChars > 0) config.max_history_chars = task.agent.historyChars;
+  // Only a timeout the author chose. Left out, the runtime waits its default.
+  if (task.agent.responseTimeout > 0) config.stream_chunk_timeout_secs = task.agent.responseTimeout;
   // Thinking is one field, not two: `thinking_budget` unset leaves it to the
   // model's own default, `0` asks for none, and a positive number is a budget
   // to think within. Off has to be *said* as zero — saying nothing leaves the
@@ -744,6 +780,7 @@ function taskFromNode(node) {
       baseUrl: config.base_url || "",
       maxTokens: config.max_tokens || DEFAULT_MAX_TOKENS,
       historyChars: config.max_history_chars > 0 ? config.max_history_chars : null,
+      responseTimeout: config.stream_chunk_timeout_secs > 0 ? config.stream_chunk_timeout_secs : null,
       // Off is only ever an explicit zero. Absent means the model's own
       // default, which is thinking — so a node written before anyone thought
       // about this thinks, as it did then.
@@ -1027,7 +1064,7 @@ function renderSidebar() {
     const row = document.createElement("div");
     row.className = "sb-settings" +
       (view.panel === entry.panel || view.panel === SYSTEM_SUBPANELS[entry.panel] ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label);
+    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
     row.onclick = () => selectPanel(entry.panel);
     systemPanels.append(row);
   }
@@ -1260,7 +1297,41 @@ function modelCapabilities(model) {
   const known = workflow.knownModels.find((entry) =>
     typeof entry === "string" ? entry === model : entry.model === model
   );
-  return known && typeof known === "object" ? known : null;
+  if (known && typeof known === "object") return known;
+  return workflow.localModels[model]?.capabilities || null;
+}
+
+/** Ask the server of a task's local model for its limits, once per address and output tokens.
+ *
+ * A hosted model's limits are in the table this page is given. A local one's
+ * are what its server reports, so they are asked for when its task is shown,
+ * and the task is drawn again when they arrive. Unanswered, the boxes stay
+ * Unknown, as they are when the server is not running.
+ */
+function ensureLocalModelInfo(task) {
+  const model = task.agent.model;
+  if (splitModelId(model).engine === NO_ENGINE || !session.conn) return;
+  const key = task.agent.baseUrl + "|" + task.agent.maxTokens;
+  const held = workflow.localModels[model];
+  if (held && held.key === key) return;
+  workflow.localModels[model] = { key, capabilities: held?.capabilities || null };
+  session.conn.request("local_model_info", {
+    model, base_url: task.agent.baseUrl, max_tokens: task.agent.maxTokens,
+  }).then((info) => {
+    const entry = workflow.localModels[model];
+    if (!entry || entry.key !== key) return;
+    // The window and the output limit are the server's, so they are shown and
+    // not edited. The history budget is a starting point, as a known model's is.
+    entry.capabilities = {
+      context_window: { value: info.context_window, editable: false },
+      max_output_tokens: { value: info.max_output_tokens, editable: false },
+      history_chars: { value: info.history_chars, editable: true },
+    };
+    if (view.panel === "task" && view.tab === "agent" && taskByNode(view.taskId) === task) renderAgentTab(task);
+  }, () => {
+    // Left as asked, so the same question is not sent again until the address
+    // or the output tokens change.
+  });
 }
 
 function modelCapabilityValue(model, field) {
@@ -1334,8 +1405,19 @@ function historyChars(task) {
   return modelCapabilityValue(task.agent.model, "history_chars") || null;
 }
 
+/** A whole number with the reader's digit grouping, as every count on this page is shown. Blank for none. */
+function formatCount(value) {
+  return Number.isInteger(value) ? value.toLocaleString() : "";
+}
+
+/** What a count box holds, as a number. Digit grouping is ignored; anything else is `NaN`. */
+function parseCount(text) {
+  const digits = String(text ?? "").replace(/[\s,.'\u00a0\u202f]/g, "");
+  return /^\d+$/.test(digits) ? parseInt(digits, 10) : NaN;
+}
+
 function formatTokenLimit(value) {
-  return Number.isInteger(value) && value > 0 ? value.toLocaleString() + " tokens" : "Unknown";
+  return Number.isInteger(value) && value > 0 ? formatCount(value) + " tokens" : "Unknown";
 }
 
 /** Split a model id into the local engine that serves it and the bare name.
@@ -1379,6 +1461,7 @@ function renderAgentTab(task) {
   if (!task.authored) return renderExistingNodeTab(task);
 
   loadMissingMcpServers();
+  ensureLocalModelInfo(task);
   // A built-in tool is one tag. A server's tools are one tag between them,
   // drawn where the first of them is in the list.
   const drawnServers = new Set();
@@ -1468,12 +1551,11 @@ function renderAgentTab(task) {
     '<span id="moreIcon">▶</span> More options</div>' +
     '<div class="prop-grid" id="moreSection" hidden>' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Default output tokens</div>" +
-    '<input class="prop-input" id="maxTokensInput" type="number" min="1" step="256" ' +
-    (modelCapabilityValue(task.agent.model, "max_output_tokens")
-      ? 'max="' + modelCapabilityValue(task.agent.model, "max_output_tokens") + '" '
-      : "") +
-    'value="' + esc(task.agent.maxTokens) + '"></div>' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
+    '<input class="prop-input" id="maxTokensInput" type="text" inputmode="numeric" ' +
+    'value="' + esc(formatCount(task.agent.maxTokens)) + '"></div>' +
+    '<div class="prop-card"' + (workflow.localModels[task.agent.model]?.capabilities
+      ? ' title="Reported by the model server. A reply may use what the prompt leaves of the context window."'
+      : "") + '><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
     '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "max_output_tokens"))) + '"></div>' +
@@ -1482,8 +1564,14 @@ function renderAgentTab(task) {
     (modelCapabilityEditable(task.agent.model, "context_window") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " History budget (characters)</div>" +
-    '<input class="prop-input" id="historyCharsInput" type="number" min="4000" step="1000" ' +
-    'placeholder="automatic" value="' + esc(historyChars(task) ?? "") + '"></div>' +
+    '<input class="prop-input" id="historyCharsInput" type="text" inputmode="numeric" ' +
+    'placeholder="automatic" value="' + esc(formatCount(historyChars(task))) + '"></div>' +
+    '<div class="prop-card" title="How long to wait for each part of the model\'s reply, the first included. ' +
+    'A model served on this machine can take minutes to read a long prompt before it answers.">' +
+    '<div class="prop-card-label">' + icon("clock") + " Response timeout (seconds)</div>" +
+    '<input class="prop-input" id="responseTimeoutInput" type="text" inputmode="numeric" ' +
+    'placeholder="' + formatCount(DEFAULT_RESPONSE_TIMEOUT_SECS) + '" value="' +
+    esc(formatCount(task.agent.responseTimeout)) + '"></div>' +
     "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
@@ -1677,23 +1765,35 @@ function renderAgentTab(task) {
     // Held to a whole number above zero here rather than only at the far end:
     // an empty box is not "the provider's default" for this setting, it is a
     // request the supervisor would refuse.
-    const asked = parseInt(maxTokens.value, 10);
+    const asked = parseCount(maxTokens.value);
     const modelLimit = modelCapabilityValue(task.agent.model, "max_output_tokens");
     task.agent.maxTokens = Number.isFinite(asked) && asked > 0
       ? Math.min(asked, modelLimit || asked)
       : DEFAULT_MAX_TOKENS;
-    maxTokens.value = task.agent.maxTokens;
+    maxTokens.value = formatCount(task.agent.maxTokens);
+    // A local model's history budget is worked out from the output tokens, so
+    // it is asked for again.
+    ensureLocalModelInfo(task);
   };
   const historyInput = document.getElementById("historyCharsInput");
   historyInput.onchange = () => {
     // Blank, or the model's own figure, follows the model. Anything else is the
     // author's, held to the floor compaction works with.
-    const asked = parseInt(historyInput.value, 10);
+    const asked = parseCount(historyInput.value);
     const known = modelCapabilityValue(task.agent.model, "history_chars");
     task.agent.historyChars = Number.isFinite(asked) && asked > 0 && asked !== known
       ? Math.max(asked, 4000)
       : null;
-    historyInput.value = historyChars(task) ?? "";
+    historyInput.value = formatCount(historyChars(task));
+  };
+  const timeoutInput = document.getElementById("responseTimeoutInput");
+  timeoutInput.onchange = () => {
+    // Blank, or the default itself, leaves the task on the runtime's default.
+    const asked = parseCount(timeoutInput.value);
+    task.agent.responseTimeout = Number.isFinite(asked) && asked > 0 && asked !== DEFAULT_RESPONSE_TIMEOUT_SECS
+      ? asked
+      : null;
+    timeoutInput.value = formatCount(task.agent.responseTimeout);
   };
   refreshThinkingControls(task);
   document.getElementById("acceptUserSelect").onchange = (e) => {
@@ -1704,8 +1804,17 @@ function renderAgentTab(task) {
   };
   const promptInput = document.getElementById("promptInput");
   const resizePrompt = () => {
+    // The box is sized border-box. scrollHeight leaves out the border, and
+    // whether it counts the bottom padding differs between browsers, so the
+    // text is measured with that padding off and both are added back.
+    // Without them the text overflows the box and is scrolled out of view.
     promptInput.style.height = "auto";
-    promptInput.style.height = promptInput.scrollHeight + "px";
+    promptInput.style.paddingBottom = "0";
+    const text = promptInput.scrollHeight;
+    promptInput.style.paddingBottom = "";
+    const padding = parseFloat(getComputedStyle(promptInput).paddingBottom) || 0;
+    const border = promptInput.offsetHeight - promptInput.clientHeight;
+    promptInput.style.height = text + padding + border + "px";
   };
   promptInput.oninput = (e) => {
     task.agent.prompt = e.target.value;
@@ -1824,8 +1933,17 @@ function renderAgentTab(task) {
         renderAgentTab(task);
       }
     };
+    // Corrected as it is typed, so what the box shows is the name the
+    // connection gets. The caret stays after the same character it followed.
     labelInput.oninput = () => {
-      if (pendingDep) pendingDep.label = labelInput.value;
+      const typed = labelInput.value;
+      const corrected = portName(typed, true);
+      if (corrected !== typed) {
+        const caret = portName(typed.slice(0, labelInput.selectionStart), true).length;
+        labelInput.value = corrected;
+        labelInput.setSelectionRange(caret, caret);
+      }
+      if (pendingDep) pendingDep.label = corrected;
     };
   }
 }
@@ -2301,23 +2419,23 @@ function renderSettingsPanel(panel) {
     '<button type="button" data-workflow-input="Prompt">Prompt</button>' +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     "</div></details></span></div>" +
-    // One row for both, because the second picks up where the first leaves
-    // off: idle suspends a chat, and suspended for long enough ends it.
-    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
-    '<span class="settings-val timeout-pair">' +
-    '<label class="timeout-field" for="wfIdleTimeout">Idle ' +
-    '<input class="settings-input" id="wfIdleTimeout" type="number" min="' + IDLE_TIMEOUT_MINUTES_RANGE[0] +
-    '" max="' + IDLE_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
-    esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
-    '<label class="timeout-field" for="wfSuspendedTimeout">Suspended ' +
-    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="' +
-    SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
-    esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
-    "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
     'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
     esc(workflow.maxSavedConversations) + '"></span></div>' +
+    // One row for both, because the second picks up where the first leaves
+    // off: idle suspends a chat, and suspended for long enough ends it.
+    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Timeouts</span>" +
+    '<span class="settings-val timeout-pair">' +
+    '<label class="timeout-field" for="wfIdleTimeout">Conversation suspended in ' +
+    '<input class="settings-input" id="wfIdleTimeout" type="number" min="' + IDLE_TIMEOUT_MINUTES_RANGE[0] +
+    '" max="' + IDLE_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
+    esc(workflow.idleTimeoutMinutes) + '"> <span class="panel-note">minutes,</span></label>' +
+    '<label class="timeout-field" for="wfSuspendedTimeout">ended in ' +
+    '<input class="settings-input" id="wfSuspendedTimeout" type="number" min="' +
+    SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
+    esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
+    "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Tool's permission</span>" +
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
     '<option value="ask">Ask — approval required</option>' +
@@ -2613,14 +2731,20 @@ const MCP_REVIEW_CHOICE = "review:";
 
 /** What root last said about the MCP servers, or why it did not load.
  *
- * `review` is the last review of the server whose page is open: the tools it
- * offers now, shown so the user can approve them. It is this page's only, and
- * is dropped when another server's page is opened.
+ * Each server's page keeps its own state, by server name, for as long as this
+ * tab is attached to the project. Leaving the page and coming back shows it as
+ * it was left.
+ *
+ * `reviews` holds each server's last review: the tools it offers now, shown so
+ * the user can approve them. `drafts` holds each server page's fields as typed
+ * and not yet saved, and the page is drawn from them rather than from what is
+ * stored. Saving a server drops both of its own, because the review was of the
+ * settings it had before.
  */
-const mcp = { servers: null, error: "", loading: false, review: null, problem: "", busy: "" };
+const mcp = { servers: null, error: "", loading: false, problem: "", busy: "", reviews: {}, drafts: {} };
 
 function forgetMcpServers() {
-  Object.assign(mcp, { servers: null, error: "", loading: false, review: null, problem: "", busy: "" });
+  Object.assign(mcp, { servers: null, error: "", loading: false, problem: "", busy: "", reviews: {}, drafts: {} });
 }
 
 function mcpServer(name) {
@@ -2659,7 +2783,8 @@ function mcpGrantCount(task, server) {
 /** The one tag a task's tools from the server `name` are drawn as. Clicking it removes them all.
  *
  * One tag however many of the server's tools the task has, with the number in
- * it. Which ones is set in the server's menu, under the task's `+`.
+ * it and their names in its tooltip. Which ones is set in the server's menu,
+ * under the task's `+`.
  */
 function mcpServerTag(task, name) {
   const server = mcpServer(name);
@@ -2668,11 +2793,17 @@ function mcpServerTag(task, name) {
   // answer is still on its way.
   const unusable = mcp.servers && !usable;
   const swatch = toolSwatch(MCP_TOOL_PREFIX);
+  // The tooltip names the tools the task has, one to a line, by the server's
+  // own names for them: the tag shows only how many.
+  const granted = usable
+    ? server.tools.filter((tool) => task.agent.tools.includes(tool.name)).map((tool) => mcpRemoteName(tool.name))
+    : [];
+  const title = unusable
+    ? "No approved MCP server offers these tools, so the task cannot call them. Click to remove"
+    : granted.join("\n") + (granted.length ? "\n\n" : "") + "Click to remove";
   return (
     '<span class="tool-tag' + (unusable ? " tool-unapproved" : "") + '" data-removable data-mcp-server="' + esc(name) +
-    '" title="' + (unusable
-      ? "No approved MCP server offers these tools, so the task cannot call them. Click to remove"
-      : "Click to remove") + '" ' +
+    '" title="' + esc(title) + '" ' +
     'style="background:' + swatch.bg + ";color:" + swatch.fg + '">' + icon(swatch.icon) +
     esc(name + (usable ? " (" + mcpGrantCount(task, server) + ")" : "")) + "</span>"
   );
@@ -2720,7 +2851,10 @@ async function loadMcpServers() {
     mcp.error = String(error.message || error);
   } finally {
     mcp.loading = false;
+    // The sidebar marks a server waiting for review, so it is redrawn whatever
+    // page is open.
     if (view.panel === "mcp" || view.panel === "mcpServer" || view.panel === "task") render();
+    else renderSidebar();
   }
 }
 
@@ -2730,7 +2864,7 @@ function loadMissingMcpServers() {
 }
 
 function selectMcpServer(name) {
-  if (view.mcpServer !== name) Object.assign(mcp, { review: null, problem: "" });
+  if (view.mcpServer !== name) mcp.problem = "";
   view.mcpServer = name;
   selectPanel("mcpServer");
 }
@@ -2750,6 +2884,14 @@ async function mcpRequest(method, params, label) {
     mcp.busy = "";
     render();
   }
+}
+
+/** The mark on the sidebar's MCP servers row while a server waits to be reviewed, or "". */
+function mcpReviewFlag() {
+  const waiting = (mcp.servers || []).filter((server) => !server.approved).length;
+  if (!waiting) return "";
+  const title = waiting === 1 ? "1 MCP server needs review" : waiting + " MCP servers need review";
+  return '<span class="sb-flag" title="' + title + '">' + icon("eye") + "</span>";
 }
 
 function mcpStatus(server) {
@@ -2775,8 +2917,8 @@ function renderMcpPanel(panel) {
   const servers = mcp.servers || [];
   panel.innerHTML = panelHeader(MCP_ICON, "MCP servers") +
     '<div class="dt-body">' +
-    '<p class="panel-note">An MCP server is an external tool that can be used by an agent to complete a task. ' +
-    "Its approval depends on the Tool's permission options in the workflow settings.</p>" +
+    '<p class="panel-note">An MCP server hosts external tools that can be used by an agent to complete a task. ' +
+    "Tools exposed by the server must be reviewed and approved before use.</p>" +
     (mcp.error ? '<p class="secrets-error">' + esc(mcp.error) + "</p>" : "") +
     (servers.length
       ? servers.map((server) =>
@@ -2784,7 +2926,7 @@ function renderMcpPanel(panel) {
           icon(MCP_ICON) + "<span>" + esc(server.name) + '</span><span class="panel-note mono" style="margin:0">' +
           esc(server.host) + '</span><span class="channel-state' + (server.approved ? "" : " btn success") + '">' +
           esc(mcpStatus(server)) + "</span>" +
-          icon("arrow-bar-right") + "</button>").join("")
+          (server.approved ? icon("check", "approved") : icon("arrow-bar-right")) + "</button>").join("")
       : '<div class="empty" style="padding:8px">' + (mcp.servers ? "No servers yet." : "Loading…") + "</div>") +
     '<div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span><span class="settings-val">' +
@@ -2831,12 +2973,46 @@ function mcpArguments(schema) {
   return Object.keys(properties).map((name) => name + (required.has(name) ? "" : "?")).join(", ");
 }
 
-/** Tools as a server's page lists them: each one's name, its arguments, and the text a model reads. */
+/** Tools as a server's page lists them: each one's name, its arguments, and the text a model reads.
+ *
+ * The text is left empty here and filled by `fillMcpToolTexts` once the rows
+ * are in the page, because it is drawn as DOM nodes rather than as markup.
+ */
 function mcpToolRows(tools) {
-  return tools.map((tool) =>
-    '<div class="mcp-tool"><div class="mcp-tool-name">' + esc(tool.name) +
+  return tools.map((tool, i) =>
+    '<div class="mcp-tool"><button class="icon-btn mcp-tool-copy" data-copy-tool="' + i + '" type="button" ' +
+    'title="Copy this tool\'s name, arguments and description">' + icon("clipboard-text") + "</button>" +
+    '<div class="mcp-tool-name">' + esc(tool.name) +
     (mcpArguments(tool.input_schema) ? '<span class="mcp-tool-args">(' + esc(mcpArguments(tool.input_schema)) + ")</span>" : "") +
-    '</div><div class="mcp-tool-text">' + esc(tool.description || "No description.") + "</div></div>").join("");
+    '</div><div class="mcp-tool-text markdown" data-tool-text="' + i + '"></div></div>').join("");
+}
+
+/** The tools a server's page lists: the review on screen, or else the approved ones. */
+function mcpShownTools(server) {
+  if (mcp.reviews[server.name]) return mcp.reviews[server.name].tools;
+  return server.approved ? server.tools : [];
+}
+
+/** Draw each listed tool's description into its row.
+ *
+ * A server writes its descriptions for a model, often in markdown. They are
+ * drawn by `renderMarkdown`, which builds DOM nodes and never markup from the
+ * text, so a description cannot put HTML or script into the page.
+ */
+function fillMcpToolTexts(panel, tools) {
+  panel.querySelectorAll("[data-tool-text]").forEach((box) => {
+    const tool = tools[Number(box.dataset.toolText)];
+    box.append(tool && tool.description ? renderMarkdown(tool.description) : document.createTextNode("No description."));
+  });
+  // What is copied is the description as the server wrote it, under the
+  // tool's name and arguments, so it pastes as the text a model is given.
+  panel.querySelectorAll("[data-copy-tool]").forEach((button) => {
+    const tool = tools[Number(button.dataset.copyTool)];
+    if (!tool) return;
+    const args = mcpArguments(tool.input_schema);
+    button.onclick = () =>
+      copyText(tool.name + (args ? "(" + args + ")" : "") + "\n\n" + (tool.description || ""), button);   // in app.js
+  });
 }
 
 /** The approved tools of `server`, shown whenever its page is open and no review is. */
@@ -2850,8 +3026,8 @@ function renderMcpApproved(server) {
 }
 
 function renderMcpReview(server) {
-  const review = mcp.review;
-  if (!review || review.name !== server.name) return renderMcpApproved(server);
+  const review = mcp.reviews[server.name];
+  if (!review) return renderMcpApproved(server);
   const tools = mcpToolRows(review.tools);
   const skipped = (review.skipped || []).map((item) =>
     '<div class="mcp-tool"><div class="mcp-tool-name">' + esc(item.name) + "</div>" +
@@ -2879,6 +3055,7 @@ function renderMcpServerPanel(panel, name) {
     return;
   }
   const local = server.host === "localhost" || server.host === "127.0.0.1" || server.host === "::1";
+  const shown = mcp.drafts[server.name] || server;
   const secretState = !server.secret ? ""
     : server.secret_present ? "Stored in the keychain." : "Not stored yet. Add it under Custom in Manage secrets.";
   panel.innerHTML = panelHeader(MCP_ICON, server.name) +
@@ -2899,19 +3076,25 @@ function renderMcpServerPanel(panel, name) {
     esc(mcpStatus(server)) + "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span>' +
     '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
-    '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(server.url) + '">' +
+    '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(shown.url) + '">' +
     '<button class="btn" id="mcpAllowedHosts" type="button" style="flex:none;white-space:nowrap" ' +
     'title="Open the workflow\'s settings, where its allowed hosts are listed">Allowed hosts</button></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("lock") + ' Secret</span><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpSecret" spellcheck="false" maxlength="48" ' +
-    'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(server.secret) + '"> ' +
+    'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(shown.secret) + '"> ' +
     '<button class="btn" id="mcpSecrets" type="button">Manage secrets</button>' +
     (secretState ? '<span class="panel-note" style="display:block;margin:5px 0 0">' + esc(secretState) + "</span>" : "") +
     "</span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-to-right") + ' Secret header</span><span class="settings-val">' +
+    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-to-right") + ' Header</span><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpHeader" spellcheck="false" maxlength="64" ' +
     'placeholder="Authorization: Bearer — or name another header" style="max-width:420px" value="' +
-    esc(server.header) + '"></span></div>' +
+    esc(shown.header) + '"></span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("code") + ' Query parameter</span><span class="settings-val">' +
+    '<input class="settings-input mono" id="mcpQuery" spellcheck="false" maxlength="64" ' +
+    'placeholder="none — or a URL query parameter, such as apiKey" style="max-width:420px" value="' +
+    esc(shown.query || "") + '">' +
+    '<span class="panel-note" style="display:block;margin:5px 0 0">For a server that takes its API key in the URL, ' +
+    "the key is added as a URL query parameter.</span></span></div>" +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
     '<button class="btn" id="mcpSave" type="button"' + (mcp.busy ? " disabled" : "") + ">Save</button> " +
     '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
@@ -2925,33 +3108,56 @@ function renderMcpServerPanel(panel, name) {
     renderMcpReview(server) +
     "</div>";
 
+  fillMcpToolTexts(panel, mcpShownTools(server));
   document.getElementById("backToMcp").onclick = () => selectPanel("mcp");
   document.getElementById("mcpAllowedHosts").onclick = () => selectPanel("settings");
   document.getElementById("mcpSecrets").onclick = async () => {
     await manageSecrets();   // in app.js
     loadMcpServers();
   };
-  document.getElementById("mcpSave").onclick = async () => {
-    const saved = await mcpRequest("save_mcp_server", {
-      name: server.name,
-      url: document.getElementById("mcpUrl").value.trim(),
-      secret: document.getElementById("mcpSecret").value.trim(),
-      header: document.getElementById("mcpHeader").value.trim(),
-    }, "saving");
-    if (!saved) return;
-    mcp.review = null;
-    loadMcpServers();
+  const fields = () => ({
+    name: server.name,
+    url: document.getElementById("mcpUrl").value.trim(),
+    secret: document.getElementById("mcpSecret").value.trim(),
+    header: document.getElementById("mcpHeader").value.trim(),
+    query: document.getElementById("mcpQuery").value.trim(),
+  });
+  ["mcpUrl", "mcpSecret", "mcpHeader", "mcpQuery"].forEach((id) => {
+    document.getElementById(id).oninput = () => {
+      mcp.drafts[server.name] = fields();
+    };
+  });
+  const save = async () => {
+    mcp.drafts[server.name] = fields();
+    const saved = await mcpRequest("save_mcp_server", mcp.drafts[server.name], "saving");
+    if (!saved) return false;
+    delete mcp.drafts[server.name];
+    delete mcp.reviews[server.name];
+    await loadMcpServers();
+    return true;
   };
+  document.getElementById("mcpSave").onclick = save;
   document.getElementById("mcpReview").onclick = async () => {
+    // A review is of the saved settings, so settings changed on screen are
+    // saved first, and a refused save is shown instead of a review.
+    const typed = fields();
+    const changed = ["url", "secret", "header", "query"].some((key) => typed[key] !== (server[key] || ""));
+    if (changed && !(await save())) return;
     const review = await mcpRequest("review_mcp_server", { name: server.name }, "reviewing");
     if (!review) return;
-    mcp.review = review;
+    mcp.reviews[server.name] = review;
     render();
   };
   document.getElementById("mcpRemove").onclick = async () => {
     const removed = await mcpRequest("remove_mcp_server", { name: server.name }, "removing");
     if (!removed) return;
-    mcp.review = null;
+    // Root has taken the server's tools out of every task on disk. Taken out
+    // here too, so saving this page does not write them back.
+    for (const task of workflow.tasks) {
+      task.agent.tools = task.agent.tools.filter((name) => !isMcpTool(name) || mcpToolServer(name) !== server.name);
+    }
+    delete mcp.drafts[server.name];
+    delete mcp.reviews[server.name];
     await loadMcpServers();
     selectPanel("mcp");
   };
@@ -2959,26 +3165,37 @@ function renderMcpServerPanel(panel, name) {
   if (approve) {
     approve.onclick = async () => {
       const approved = await mcpRequest(
-        "approve_mcp_server", { name: server.name, hash: mcp.review.hash }, "approving"
+        "approve_mcp_server", { name: server.name, hash: mcp.reviews[server.name].hash }, "approving"
       );
       if (!approved) return;
-      mcp.review = { ...mcp.review, approved: true };
+      mcp.reviews[server.name] = { ...mcp.reviews[server.name], approved: true };
       loadMcpServers();
     };
   }
 }
 
+/** What is wrong with an allowlist entry as typed, as a sentence, or "" when nothing is. */
+function allowlistNote(entry) {
+  const host = allowlistHost(entry);
+  const problem = host ? allowlistProblem(host) : "";
+  return problem ? "Not a host name: it " + problem + ". Enter a host such as mcp.example.com." : "";
+}
+
 function renderAllowlistCard() {
-  const rows = workflow.egressAllowlist.map(
-    (host, i) =>
+  const rows = workflow.egressAllowlist.map((host, i) => {
+    const note = allowlistNote(host);
+    return (
       '<div class="settings-row"><span class="settings-key">' + icon("world-search") +
       " Host</span>" +
-      '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
+      '<span class="settings-val"><span style="display:flex;gap:6px;align-items:center">' +
       '<input class="settings-input mono" data-allow="' + i + '" spellcheck="false" ' +
-      'placeholder="docs.example.com" value="' + esc(host) + '">' +
+      'placeholder="docs.example.com" value="' + esc(host) + '"' + (note ? ' aria-invalid="true"' : "") + ">" +
       '<button class="icon-btn" data-allow-remove="' + i + '" type="button" ' +
-      'title="Remove this host">' + icon("trash") + "</button></span></div>"
-  ).join("");
+      'title="Remove this host">' + icon("trash") + "</button></span>" +
+      '<span class="secrets-error" data-allow-note="' + i + '" style="display:block;margin:5px 0 0"' +
+      (note ? "" : " hidden") + ">" + esc(note) + "</span></span></div>"
+    );
+  }).join("");
 
   return (
     '<div class="panel-hdr">' + icon("world-search") + " Allowed hosts</div>" +
@@ -2992,10 +3209,54 @@ function renderAllowlistCard() {
   );
 }
 
+/** The host an allowlist entry names, as `normalized_allowlist` in `graph/workflow_settings.py` saves it. */
+function allowlistHost(entry) {
+  let text = String(entry).trim().toLowerCase();
+  // '?' is a wildcard in a host pattern, so it starts a query only in a URL.
+  let ends = /[/#]/;
+  if (text.includes("://")) {
+    text = text.split("://").slice(1).join("://");
+    ends = /[/?#]/;
+  }
+  return text.split(ends)[0].replace(/:\d*$/, "");
+}
+
+/** Why `host` is not an allowlist entry, or "" when it is one.
+ *
+ * The rule `host_pattern_problem` in `graph/workflow_settings.py` holds a
+ * saved workflow to, said here as an entry is typed.
+ */
+function allowlistProblem(host) {
+  if (host.length > 253) return "is longer than 253 characters";
+  const labels = host.split(".");
+  if (labels.some((label) => !label)) return "has an empty part between dots";
+  const bad = [...new Set([...host].filter((ch) => !/^[a-z0-9.*?-]$/.test(ch)))].sort();
+  if (bad.length) return "contains " + bad.map((ch) => "'" + ch + "'").join(" ");
+  if (!labels.every((label) => /^[a-z0-9*?](?:[a-z0-9*?-]{0,61}[a-z0-9*?])?$/.test(label))) {
+    return "has a part that starts or ends with '-', or is longer than 63 characters";
+  }
+  return "";
+}
+
 function wireAllowlistCard() {
   document.querySelectorAll("[data-allow]").forEach((input) => {
     input.oninput = () => {
       workflow.egressAllowlist[Number(input.dataset.allow)] = input.value;
+    };
+    // Shown as the host it will be saved as once the box is left: a URL or a
+    // path typed here is cut back to its host, which is all the proxy matches.
+    // A problem is said under the entry as soon as it is left, rather than
+    // when the workflow is saved and root refuses the whole of it.
+    input.onchange = () => {
+      const i = Number(input.dataset.allow);
+      const note = allowlistNote(input.value);
+      if (!note) input.value = workflow.egressAllowlist[i] = allowlistHost(input.value);
+      input.toggleAttribute("aria-invalid", Boolean(note));
+      const shown = document.querySelector('[data-allow-note="' + i + '"]');
+      if (shown) {
+        shown.textContent = note;
+        shown.hidden = !note;
+      }
     };
   });
   document.querySelectorAll("[data-allow-remove]").forEach((button) => {

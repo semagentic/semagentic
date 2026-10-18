@@ -23,7 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from ..runtime.errors import GraphError
+from . import confined
 from .envelope import TEXT, Envelope, read_envelopes, write_envelope
 from .layout import inbox_dir, outbox_dir
 
@@ -38,13 +38,13 @@ class Mailbox:
     # -- reading -----------------------------------------------------------
 
     def inbox(self, port: str) -> List[Envelope]:
-        return read_envelopes(inbox_dir(self.workspace, port))
+        return read_envelopes(inbox_dir(self.workspace, port), root=self.workspace)
 
     def inbox_all(self, ports: Iterable[str]) -> Dict[str, List[Envelope]]:
         return {port: self.inbox(port) for port in ports}
 
     def outbox(self, port: str) -> List[Envelope]:
-        return read_envelopes(outbox_dir(self.workspace, port))
+        return read_envelopes(outbox_dir(self.workspace, port), root=self.workspace)
 
     def has_output(self, port: str) -> bool:
         """Whether anything at all is waiting on this port — envelope or file.
@@ -52,10 +52,8 @@ class Mailbox:
         Files count, because a file in an outbox is output that has not been
         harvested yet rather than clutter.
         """
-        directory = outbox_dir(self.workspace, port)
-        if not directory.is_dir():
-            return False
-        return any(p.is_file() and not p.name.startswith(".") for p in directory.iterdir())
+        names = confined.regular_files(self.workspace, outbox_dir(self.workspace, port))
+        return any(not name.startswith(".") for name in names)
 
     def text_of(self, envelope: Envelope, port: str, box=inbox_dir) -> str:
         """One envelope's content, from the port directory it is sitting in.
@@ -64,7 +62,7 @@ class Mailbox:
         records the port it was *produced* on, and an edge exists precisely to
         join two differently named ports.
         """
-        return envelope.read_text(box(self.workspace, port))
+        return envelope.read_text(box(self.workspace, port), self.workspace)
 
     # -- writing -----------------------------------------------------------
 
@@ -89,29 +87,21 @@ class Mailbox:
             content_type=content_type,
             meta=meta,
         )
-        write_envelope(directory, envelope)
+        write_envelope(directory, envelope, root=self.workspace)
         return envelope
 
-    def deliver(self, envelope: Envelope, port: str, source: Optional[Path] = None) -> Envelope:
+    def deliver(self, envelope: Envelope, port: str, payload: Optional[bytes] = None) -> Envelope:
         """Put a copy of ``envelope`` in this node's ``port`` inbox.
 
-        ``source`` is the directory the envelope was read from, which is where
-        its payload file is; an envelope carrying its content inline needs none.
-        The copy keeps the original id, sequence number and origin: a consumer
+        ``payload`` is the bytes of its payload file, read by the caller from
+        wherever the envelope was, under the root that caller trusts there; an
+        envelope carrying its content inline has none. The copy keeps the
+        original id, sequence number and origin: a consumer
         with two producers on one port needs to be able to tell whose work it is
         reading, and renumbering here would throw away the order the producer
         emitted in.
         """
         directory = inbox_dir(self.workspace, port)
-        payload = None
-        payload_path = envelope.payload_path(Path(source)) if source is not None else None
-        if payload_path is not None:
-            try:
-                payload = payload_path.read_bytes()
-            except OSError as e:
-                raise GraphError(
-                    f"could not read the payload of envelope {envelope.id} at {payload_path}: {e}"
-                )
         copy = Envelope(
             id=envelope.id,
             node=envelope.node,
@@ -123,7 +113,7 @@ class Mailbox:
             file=envelope.file,
             meta=dict(envelope.meta),
         )
-        write_envelope(directory, copy, payload=payload)
+        write_envelope(directory, copy, payload=payload, root=self.workspace)
         return copy
 
     # -- harvesting --------------------------------------------------------
@@ -138,22 +128,20 @@ class Mailbox:
         real output depended on which tool it happened to use.
 
         A file already referenced by an envelope is that envelope's payload and
-        is left alone; anything else becomes an envelope naming it.
+        is left alone; anything else becomes an envelope naming it. Only
+        regular files count: a symlink is left where it is and carries nothing.
         """
         harvested: Dict[str, List[Envelope]] = {}
         for port in ports:
             directory = outbox_dir(self.workspace, port)
-            envelopes = read_envelopes(directory)
+            envelopes = read_envelopes(directory, root=self.workspace)
             spoken_for = {e.basename() + ".json" for e in envelopes}
             spoken_for.update(e.file for e in envelopes if e.file)
 
-            if directory.is_dir():
-                for path in sorted(directory.iterdir()):
-                    if not path.is_file() or path.name.startswith("."):
-                        continue
-                    if path.name in spoken_for:
-                        continue
-                    envelopes.append(self._wrap(directory, port, path))
+            for name in confined.regular_files(self.workspace, directory):
+                if name.startswith(".") or name in spoken_for:
+                    continue
+                envelopes.append(self._wrap(directory, port, directory / name))
             harvested[port] = envelopes
         return harvested
 
@@ -169,14 +157,13 @@ class Mailbox:
         )
         # The payload is already in place under its own name, so this writes the
         # envelope beside it rather than copying the bytes a second time.
-        write_envelope(directory, envelope)
+        write_envelope(directory, envelope, root=self.workspace)
         return envelope
 
     # -- helpers -----------------------------------------------------------
 
-    @staticmethod
-    def _next_seq(directory: Path) -> int:
-        return len(read_envelopes(directory)) + 1
+    def _next_seq(self, directory: Path) -> int:
+        return len(read_envelopes(directory, root=self.workspace)) + 1
 
 
 _CONTENT_TYPES = {

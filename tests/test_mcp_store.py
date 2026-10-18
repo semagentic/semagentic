@@ -26,6 +26,7 @@ from semagentic.mcp.store import (  # noqa: E402
     write_server,
 )
 from support import declare_graph  # noqa: E402
+from semagentic.supervisor.workspace import graph_file, read_graph  # noqa: E402
 from test_supervisor_transport import FakeBackend, FakeGateway, ScriptedTransport  # noqa: E402
 
 TOOLS, _ = normalize_tools("acme", [
@@ -71,7 +72,7 @@ def test_a_server_is_unapproved_until_its_tools_are():
     assert approved_tools(spec) == {"tools": TOOLS, "hash": tools_hash(TOOLS)}
 
 
-@pytest.mark.parametrize("changed", [{"url": "https://other.example/mcp"}, {"secret": "OTHER_KEY"}, {"secret": "ACME_API_KEY", "header": "X-Api-Key"}])
+@pytest.mark.parametrize("changed", [{"url": "https://other.example/mcp"}, {"secret": "OTHER_KEY"}, {"secret": "ACME_API_KEY", "header": "X-Api-Key"}, {"secret": "ACME_API_KEY", "query": "apiKey"}])
 def test_changing_the_address_or_the_secret_withdraws_the_approval(changed):
     """The approval was for one address and one secret, not for the name."""
     spec = _spec(secret="ACME_API_KEY")
@@ -201,6 +202,16 @@ def test_a_saved_server_is_listed_unapproved_with_whether_its_secret_is_stored()
     assert admin.handle("list_mcp_servers", {}, 2) == {"servers": [saved]}
 
 
+def test_a_server_may_be_saved_with_its_secret_in_a_query_parameter():
+    saved = _admin().handle(
+        "save_mcp_server",
+        {"name": "lite", "url": "https://mcp.liteapi.travel/api/mcp", "secret": "ACME_API_KEY", "query": "apiKey"},
+        1,
+    )
+
+    assert saved["query"] == "apiKey" and saved["url"] == "https://mcp.liteapi.travel/api/mcp"
+
+
 def test_a_name_typed_with_capitals_is_saved_in_lowercase():
     admin = _admin()
 
@@ -215,6 +226,38 @@ def test_a_server_may_not_be_saved_with_a_built_in_secret():
         _admin().handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ANTHROPIC_API_KEY"}, 1)
 
     assert read_servers() == []
+
+
+def test_removing_a_server_takes_its_tools_out_of_every_task():
+    declare_graph({
+        "planner": {"config": {"allowed_tools": ["Emit", "mcp__acme__search", "mcp__acme__order", "mcp__other__find"]}},
+        "writer": {"config": {"allowed_tools": ["Emit", "mcp__acme__search"]}},
+        "reader": {"config": {"allowed_tools": ["Emit", "mcp__acmex__search"]}},
+        "open": {},
+    })
+    admin = _admin()
+    admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
+
+    removed = admin.handle("remove_mcp_server", {"name": "acme"}, 2)
+
+    assert removed == {"removed": "acme", "nodes": ["planner", "writer"]}
+    nodes = read_graph().nodes
+    assert nodes["planner"].config["allowed_tools"] == ["Emit", "mcp__other__find"]
+    assert nodes["writer"].config["allowed_tools"] == ["Emit"]
+    assert nodes["reader"].config["allowed_tools"] == ["Emit", "mcp__acmex__search"]
+    assert "allowed_tools" not in nodes["open"].config
+    assert read_servers() == []
+
+
+def test_removing_a_server_no_task_uses_leaves_the_workflow_unwritten():
+    declare_graph({"planner": {"config": {"allowed_tools": ["Emit"]}}})
+    workflow = graph_file()
+    before = workflow.stat().st_mtime_ns
+    admin = _admin()
+    admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
+
+    assert admin.handle("remove_mcp_server", {"name": "acme"}, 2)["nodes"] == []
+    assert workflow.stat().st_mtime_ns == before
 
 
 def test_a_review_shows_the_live_tools_under_the_names_a_task_is_granted():
@@ -291,7 +334,7 @@ def test_a_review_of_a_host_the_workflow_does_not_allow_is_refused_before_anythi
     admin = _admin(gateway, proxy)
     admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
 
-    with pytest.raises(EigenError, match="mcp.acme.com is not in the workflow's egress allowlist"):
+    with pytest.raises(EigenError, match="mcp.acme.com is not in the workflow's host allowed list"):
         admin.handle("review_mcp_server", {"name": "acme"}, 2)
 
     assert gateway.reviews == [] and proxy.sessions == {}

@@ -21,7 +21,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from ..runtime.errors import EigenError
 
@@ -40,6 +40,7 @@ _TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 _SERVER_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
 
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_QUERY_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 # Headers the client sets itself, or that would change where a request goes.
 _RESERVED_HEADERS = frozenset({
     "accept", "connection", "content-length", "content-type", "host",
@@ -83,6 +84,10 @@ class McpServerSpec:
     # The header the secret is sent in, as its whole value. Blank sends it as
     # ``Authorization: Bearer <secret>``.
     header: str = ""
+    # The URL query parameter the secret is sent in, for a server that takes
+    # its key in the address rather than in a header. Added to the URL by the
+    # gateway as each request is made, so the stored URL never holds the key.
+    query: str = ""
 
     @property
     def host(self) -> str:
@@ -92,23 +97,41 @@ class McpServerSpec:
     def from_dict(cls, data: Any) -> "McpServerSpec":
         if not isinstance(data, dict):
             raise EigenError("an MCP server must be an object")
-        unknown = sorted(str(key) for key in data if key not in ("name", "url", "secret", "header"))
+        unknown = sorted(str(key) for key in data if key not in ("name", "url", "secret", "header", "query"))
         if unknown:
             raise EigenError(f"an MCP server does not take {', '.join(unknown)}")
         name = check_server_name(data.get("name"))
         secret = data.get("secret") or ""
         header = data.get("header") or ""
-        if not isinstance(secret, str) or not isinstance(header, str):
-            raise EigenError(f"MCP server {name}: 'secret' and 'header' must be text")
-        secret, header = secret.strip(), header.strip()
+        query = data.get("query") or ""
+        if not all(isinstance(value, str) for value in (secret, header, query)):
+            raise EigenError(f"MCP server {name}: 'secret', 'header' and 'query' must be text")
+        secret, header, query = secret.strip(), header.strip(), query.strip()
         if header and not secret:
             raise EigenError(f"MCP server {name}: a header needs a secret to send in it")
         if header and (not _HEADER_NAME.match(header) or header.lower() in _RESERVED_HEADERS):
             raise EigenError(f"MCP server {name}: {header!r} cannot be used as the secret's header")
-        return cls(name=name, url=_checked_url(name, data.get("url"), bool(secret)), secret=secret, header=header)
+        if query and not secret:
+            raise EigenError(f"MCP server {name}: a query parameter needs a secret to send in it")
+        if query and header:
+            raise EigenError(f"MCP server {name}: send the secret in a header or a query parameter, not both")
+        if query and not _QUERY_NAME.match(query):
+            raise EigenError(f"MCP server {name}: {query!r} cannot be used as the secret's query parameter")
+        url = _checked_url(name, data.get("url"), bool(secret))
+        if query and query in {key for key, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)}:
+            raise EigenError(
+                f"MCP server {name}: take {query} out of the url. It is added from the secret on each request"
+            )
+        return cls(name=name, url=url, secret=secret, header=header, query=query)
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "url": self.url, "secret": self.secret, "header": self.header}
+        data = {"name": self.name, "url": self.url, "secret": self.secret, "header": self.header}
+        # Left out when blank. An approval records this dictionary, so a server
+        # that does not use a query parameter is described by the same four
+        # keys it was approved under.
+        if self.query:
+            data["query"] = self.query
+        return data
 
 
 def _checked_url(name: str, url: Any, sends_secret: bool) -> str:

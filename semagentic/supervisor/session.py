@@ -40,7 +40,7 @@ from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
 from .models import known_history_chars, remember_model
 from .proxy_process import apply_workflow_allowlist
-from .runner import GraphRunner, mint_session_id, mint_session_token
+from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token
 from .workspace import (
     node_workspace,
     prepare_node_workspace,
@@ -240,7 +240,7 @@ class Session:
                     "port": port,
                     "id": envelope.id,
                     "content_type": envelope.content_type,
-                    "text": envelope.read_text(outbox_dir(workspace, port)),
+                    "text": envelope.read_text(outbox_dir(workspace, port), workspace),
                 }
                 if port not in open_outputs:
                     message["unreachable"] = True
@@ -499,12 +499,18 @@ class Session:
             runner.cancel()
 
     def end_workflow(self, rid: Optional[int], *, forget: bool = True) -> None:
-        """Release retained graph runtimes and, unless told not to, discard workflow memory."""
+        """Release retained graph runtimes and, unless told not to, end the conversation.
+
+        Ending it discards what the tasks remember and the messages still
+        queued for them. Not forgetting is a conversation being frozen, which
+        keeps both for when it carries on.
+        """
         if self._graph_runner is not None:
             self._graph_runner.close(rid)
             self._graph_runner = None
         if forget:
             self.forget()
+            clear_queue()
 
     def workflow_open_inputs(self) -> List[str]:
         """The open inputs of the workflow currently held by this session."""

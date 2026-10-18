@@ -74,6 +74,7 @@ from ..supervisor.channel_store import (
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.memory import load_system_settings
+from ..supervisor.models import local_model_info
 from ..supervisor.dispatcher import Dispatcher
 from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
@@ -428,6 +429,9 @@ class Root:
         if request.get("method") in MCP_METHODS:
             self._handle_mcp(request)
             return
+        if request.get("method") == "local_model_info":
+            self._handle_local_model_info(request)
+            return
         if request.get("method") == "reset_project":
             self._handle_reset_project(request)
             return
@@ -484,6 +488,21 @@ class Root:
             })
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error))
+
+    def _handle_local_model_info(self, request: dict) -> None:
+        rid = request.get("rid")
+        params = request.get("params") or {}
+        try:
+            if not isinstance(params, dict):
+                raise EigenError("model info must be asked for with an object")
+            result = local_model_info(
+                self.gateway, self.proxy, params.get("model"), params.get("base_url"),
+                params.get("max_tokens"), rid,
+            )
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error))
+            return
+        self.dispatcher.send_result(rid, result)
 
     def _handle_mcp(self, request: dict) -> None:
         rid = request.get("rid")
@@ -952,8 +971,8 @@ def serve_clients(address: str) -> int:
             return
         session.dispatcher.send_result(rid, {"job_id": job_id})
 
-    def end_browser_workflow(job_id: str, rid: Optional[int]) -> None:
-        conversations.end("browser", job_id, rid)
+    def end_workflow_job(job_id: str, rid: Optional[int]) -> None:
+        conversations.end_job(job_id, rid)
 
     def job_snapshot() -> dict:
         return {"active": workflow_active, "revision": conversations.revision, "jobs": conversations.jobs()}
@@ -982,7 +1001,7 @@ def serve_clients(address: str) -> int:
                     gateway,
                     proxy,
                     route_browser_workflow,
-                    end_browser_workflow,
+                    end_workflow_job,
                     start_workflow,
                     stop_workflow,
                     project_reset_guard=reset_workflow_guard,
@@ -1098,7 +1117,7 @@ def serve_clients(address: str) -> int:
                             gateway,
                             proxy,
                             route_browser_workflow,
-                            end_browser_workflow,
+                            end_workflow_job,
                             start_workflow,
                             stop_workflow,
                             reset_workflow_guard,

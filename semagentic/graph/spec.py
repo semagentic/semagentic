@@ -36,13 +36,18 @@ from typing import Dict, List, Optional, Tuple
 from ..runtime.errors import GraphError
 from .workflow_settings import WorkflowSettings
 
-# What a name may be. It is a folder under the workspace root and a filename
-# under the nodes directory, so it is held to what is safe on every platform
+# What a name may be. A node's name is a folder under the workspace root and a
+# filename under the nodes directory, and a port's name is a folder in a node's
+# inbox, outbox and queue, so both are held to what is safe on every platform
 # this runs on rather than to what JSON allows.
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 def valid_node_name(name: str) -> bool:
     return isinstance(name, str) and bool(_NAME.match(name)) and len(name) <= 64
+
+
+def valid_port_name(name: str) -> bool:
+    return valid_node_name(name)
 
 
 def _dedup(ports: List["Port"]) -> List["Port"]:
@@ -577,6 +582,12 @@ class GraphSpec:
                 found.append(f"duplicate connection: {edge}")
             seen.add(edge)
 
+            if not valid_port_name(edge.name):
+                found.append(
+                    f"connection {edge}: '{edge.name}' is not a connection name. A name must be "
+                    "lowercase letters, digits, '-' or '_', start with a letter or digit, and be "
+                    "at most 64 characters"
+                )
             if edge.source not in self.nodes:
                 found.append(f"connection {edge}: no task named '{edge.source}'")
             if edge.target not in self.nodes:

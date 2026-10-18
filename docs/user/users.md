@@ -303,6 +303,7 @@ mcp_servers:
     url: https://mcp.acme.com/mcp
     secret: ACME_API_KEY  # the name of a custom secret; leave out to send none
     header: X-Api-Key     # leave out to send Authorization: Bearer <secret>
+    # query: apiKey       # instead of a header: send it as ?apiKey=<secret> in the URL
 ```
 
 `channels` has an entry for the channel the workflow takes its input from,
@@ -315,9 +316,10 @@ when the file came from someone else.
 
 `mcp_servers` has an entry for each [MCP server](#mcp-servers) the project
 configures: its URL, and optionally the name of the secret it is sent and the
-header that carries it. `init` prints each server's URL and the secret it is
-sent, for the same reason. An entry holds nothing else. A file cannot carry a
-server's tools or its approval.
+header or URL query parameter that carries it. `init` prints each server's URL
+and the secret it is sent, for the same reason. An entry holds nothing else. A
+file cannot carry a server's tools or its approval: every server in a project
+made from a file is reviewed and approved again there.
 
 A project file never holds:
 
@@ -419,7 +421,7 @@ source folder, and both ends of every edge. Names are lowercase letters, digits,
 format: semagentic.workflow
 version: 0.1
 defaults:
-  max_tokens: 8192
+  max_tokens: 32768
 settings:
   name: Research desk
   max_parallel: 4
@@ -490,6 +492,12 @@ arriving under *different* names are two input ports, and the node waits for
 both. Two edges arriving under the *same* name are one port fed from two places,
 and whichever arrives first fires the node — which is also how feedback closes a
 loop without adding a port the first pass would wait on forever.
+
+An edge's name follows the same rule as a node's name: lowercase letters,
+digits, `-` and `_`, starting with a letter or digit, at most 64 characters.
+Use `plan-budget`, not `plan budget`. A workflow file with an edge name outside
+the rule still opens in the editor, and a run is refused with a message that
+names the edge.
 
 **A workflow's interface is its interactive nodes, and nothing else.** You never
 declare a port. Every port that is not an edge is one of the two `can_interact`
@@ -942,6 +950,11 @@ remembered by this browser, like the theme, and never changes where an existing
 task is dialled.
 
 **Max output tokens** caps one response, and is `max_tokens` in the node's spec.
+For a model served by vLLM or SGLang on this machine, **More options** asks the
+server for its context window and shows it, read-only, as **Context window** and
+as **Max output tokens**, since a reply may use whatever the prompt leaves.
+**History budget** shows the figure the task will use, and you can change it.
+While the server is not running, or for an Ollama model, they read *Unknown*.
 **Thinking** follows the selected model's capabilities. Claude Opus 5.5 and
 Claude Fable 5.1 show a read-only **Adaptive — always on** control. Claude Sonnet 5.5
 offers **Adaptive — on** and **Between tools only**; the latter disables up-front
@@ -968,7 +981,10 @@ nothing else. Each tool you add is one more it may call. The editor always
 writes the list, as `allowed_tools` in the node's spec. Hover a tool in the `+`
 menu for one line on what it does. The menu's **MCP servers** group lists the
 approved tools of each [MCP server](#mcp-servers), drawn with a box icon. **Depends on** is authored by
-picking a task from the `+` menu and cleared by clicking a tag.
+picking a task from the `+` menu and cleared by clicking a tag. The connection's
+name is typed in the tag before you press Enter, and it is corrected as you
+type: letters are lowercased and lose their accents, and spaces and other
+characters become `-`, so "Plan Budget" becomes `plan-budget`.
 
 **Interactive** is `can_interact` in the node's spec, and it makes this task the
 workflow's front door. Turning it on opens two ports — `input`, where everything
@@ -998,7 +1014,11 @@ and a task without one is not asked to produce at all.
 The system instructions tell a task addressed by a user, including in its Test
 tab, to send a reply through `Emit` on an open output port before ending its
 turn. Plain assistant text is shown as a note in the full transcript, not
-delivered as a reply. If no output is produced, the full transcript shows a
+delivered as a reply. Every task answers every message it is given, through
+`Emit`, even if only to say it has nothing to add. A task that answers in plain
+text, or not at all, is reminded once, and usually answers then. If it still
+does not call `Emit`, it is shown as failed with `finished without answering: it
+did not call Emit, even after a reminder`. If no output is produced, the full transcript shows a
 no-reply error; the prompt does not guarantee model compliance. A task waiting
 on another task may end its turn without sending a status placeholder.
 
@@ -1155,7 +1175,8 @@ Discord works as Telegram does, with these differences:
 - **Messages sent while the workflow is stopped are lost.** Discord does not
   keep them for the bot. Telegram keeps a stopped bot's messages for about a
   day and delivers them when the workflow runs again.
-- **Replies.** Discord renders the model's Markdown itself. A reply longer than
+- **Replies.** Discord renders the model's Markdown itself, except tables. A
+  table is sent as a code block with its columns lined up. A reply longer than
   2000 characters is split into several messages, and a code block that crosses
   a split is closed and reopened. A reply cannot mention `@everyone`, a role or
   a person, whatever the model wrote.
@@ -1174,10 +1195,13 @@ at once. A conversation that is not running is either *suspended* or *ended*:
   stopped at once rather than finished. The chat keeps what was said before
   that pass, but not the reply that was cut short. A suspended browser chat
   is picked up from its prompt box, once the workflow is running.
-- **Ended** is a browser chat you ended with **End this chat**, or any chat
-  that stayed suspended for the workflow's **Suspended** timeout. It is kept,
-  but opens read-only and takes no more prompts. **Begin chat** starts a new
+- **Ended** is a chat you ended with **End this chat**, or any chat that
+  stayed suspended for the workflow's **Suspended** timeout. It is kept, but
+  opens read-only and takes no more prompts. **Begin chat** starts a new
   browser chat, and a channel user's next message starts a new conversation.
+  A chat service has no way to end a chat, so **End this chat** on a Discord or
+  Telegram conversation is how you start one afresh: what the workflow
+  remembered of it is not carried into the next. The person is not told.
 
 Suspended and ended conversations are listed below the running ones, most
 recently active first.
@@ -1278,10 +1302,9 @@ left off rather than with an empty canvas. It is read once per page: if the
 connection drops and you reconnect, what is on screen is kept rather than being
 replaced by what is on disk.
 
-The trash can beside a task's name deletes it: the task, its
-`nodes/<name>.json` and `prompts/<name>.md`, its entry in the graph and any
-dependency on it. You are asked first, because a system prompt is something you
-wrote and there is no way back. What the task wrote in its own workspace is
+The trash can beside a task's name deletes it at once: its entry in
+`workflow.yaml`, including its prompt, and any dependency on it. There is no
+confirmation and no undo. What the task wrote in its own workspace is
 kept — that is its work rather than its definition, and it stays at
 `mount/<name>/`. A task you have never saved has no files yet, so deleting
 one is nothing but closing it.
@@ -1415,17 +1438,27 @@ transport, and OAuth sign-in are not.
    **Manage secrets**, then enter the secret's name on the server's page. By
    default the key is sent as `Authorization: Bearer <key>`. To send it in a
    different header, enter the header's name under **Secret header**, and the
-   key is sent as that header's whole value. A built-in secret, such as
-   `ANTHROPIC_API_KEY`, cannot be sent to an MCP server.
+   key is sent as that header's whole value. For a server that takes its key in
+   the URL, such as `https://mcp.liteapi.travel/api/mcp?apiKey=YOUR_API_KEY`,
+   enter the URL without the key and the parameter's name, `apiKey`, under
+   **Secret parameter**. The key is added to the URL on each request and is
+   never stored in it. A URL that already carries that parameter is refused.
+   A built-in secret, such as `ANTHROPIC_API_KEY`, cannot be sent to an MCP
+   server.
 3. **Allow its host.** Add the server's host to the egress allowlist in
    **Workflow → Settings**. It is not added for you. **Allowed hosts**, beside
    the URL on the server's page, opens those settings. A server on this
    machine needs no entry.
 4. **Review and approve its tools.** **Review tools** fetches what the server
-   offers and shows each tool's name, arguments and description. A model reads
-   each description as part of its instructions, so read them. **Approve**
-   records them. The server's page lists the approved tools from then on, with
+   offers and shows each tool's name, arguments and description, with any
+   Markdown in the description formatted. Settings changed on the page are
+   saved first, and a review is refused if they cannot be. A review, and any
+   setting typed and not yet saved, stay on the server's page when you leave
+   it, until you approve the tools or save the server. A model reads each description as
+   part of its instructions, so read them. **Approve** records them. The server's page lists the approved tools from then on, with
    the same names, arguments and descriptions, under **Approved tools**.
+   While any server waits to be reviewed, the **MCP servers** row in the
+   sidebar shows an eye icon.
 5. **Give each task the tools it needs.** Open the task and click `+` under
    **Tools**. Each approved server is one row under **MCP servers**, such as
    `acme (10 tools)`. Picking it opens a second menu of the server's tools.
@@ -1435,6 +1468,10 @@ transport, and OAuth sign-in are not.
    server, such as `acme (3 of 10 tools)`, and clicking the tag removes all of
    them. A server you have not reviewed yet is listed in the `+` menu too, as
    a row that opens its page.
+
+**Remove** on a server's page deletes the server and its approval. It also
+takes the server's tools out of every task that had them, so a server added
+again later under the same name gives no task its tools until you tick them.
 
 ### What approval covers
 
@@ -1450,8 +1487,8 @@ it, and the text of every tool it offered when you reviewed it.
 - **A model is shown the text you approved**, not what the server sends later.
 
 An approval belongs to one project on one machine. A project file carries a
-server's URL and the name of its secret, and never its approval, so a project
-made from a file starts with every server unapproved.
+server's URL and the name of its secret, and never its tools or its approval,
+so a project made from a file starts with every server unapproved.
 
 ### What a task can do with a server
 
@@ -1465,10 +1502,12 @@ made from a file starts with every server unapproved.
 - **A tool the server adds later is not given to any task.** If you approve the
   server again with more tools, a task keeps the ones it had, and its tag
   reads `acme (10 of 11 tools)`. Tick the new tool to give it to the task.
-- **Every call follows [Tool's permission](#permissions-and-the-workspace).**
-  Under `ask` each call pauses for your approval, under `auto` it runs, and
-  under `plan` it is refused. Nothing says whether another party's tool changes
-  something, so each one is treated as if it does.
+- **Approving a server's tools approves their use.** Under `ask` and `auto` a
+  call to an approved tool runs without asking again. Under `plan` it is
+  refused: nothing says whether another party's tool changes something, so
+  each one is treated as if it does. A task can call only the tools ticked for
+  it, so untick a tool that books, pays or deletes for any task that should not
+  use it.
 - **Only text comes back.** An image, audio or a link in a result is replaced
   with a note that it was left out. A result is cut at 100 KB.
 
@@ -1483,9 +1522,9 @@ send it only what it needs over an edge.
 | --- | --- |
 | `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **Tools**. |
 | `the secret ACME_API_KEY for MCP server acme is not stored` | Add it under **Custom** in **Manage secrets**. |
-| `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header. |
-| `cannot reach MCP server acme: the egress proxy refused its host` | Add the host to the egress allowlist in **Workflow → Settings**. |
-| `mcp.acme.com is not in the workflow's egress allowlist` | The same, shown when you review a server before allowing its host. |
+| `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header or in a query parameter. |
+| `cannot reach MCP server acme: the proxy refused its host` | Add the host under **Allowed hosts** in **Workflow → Settings**. |
+| `mcp.acme.com is not in the workflow's host allowed list` | The same, shown when you review a server before allowing its host. |
 | `MCP server acme answered with a redirect` | A redirect is never followed. Enter the URL the server is served from. |
 | `MCP server acme no longer offers the tools that were approved` | Review the server again and approve what it offers now. |
 | `MCP server acme has changed since it was reviewed` | The server or its settings changed between **Review tools** and **Approve**. Review it again. |
@@ -1576,7 +1615,7 @@ clearing them out is yours to do.
 
 | Mode | Behavior |
 | --- | --- |
-| `ask` (default) | Mutating tools — `Write`, `Edit`, `Bash`, and every MCP tool — pause for approval. Shell commands that look destructive are flagged in the prompt. |
+| `ask` (default) | Mutating tools — `Write`, `Edit` and `Bash` — pause for approval. Shell commands that look destructive are flagged in the prompt. An MCP tool runs, because approving its server's tools approved it. |
 | `auto` | Approve everything. |
 | `plan` | Read-only; mutations are refused, and so is every MCP tool. |
 
@@ -1607,7 +1646,7 @@ API keys are never read from these files.
 | --- | --- | --- |
 | `model` | `claude-sonnet-5` | Model id; routes the provider by prefix. |
 | `base_url` | *(unset)* | Where the server serving `model` listens, for a model served on this machine. Unset uses the provider's own default. |
-| `max_tokens` | `8192` | Max output tokens per turn. |
+| `max_tokens` | `32768` | Max output tokens per turn. |
 | `thinking` | `true` | Whether the model may reason before answering. `false` asks the provider for none, rather than leaving it to the model. |
 | `permissions` | `ask` | `ask`, `auto`, or `plan`. |
 | `thinking_budget` | unset | Extended thinking budget, in tokens. |
@@ -1619,7 +1658,7 @@ API keys are never read from these files.
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |
-| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. |
+| `stream_chunk_timeout_secs` | `120` | Seconds to wait for the next chunk of a stream before giving up. The gateway stops waiting on the provider at the same point, and the task fails with `no response from <url> in <n> s`. A model served on this machine can take minutes to read a long prompt before its first token, so raise it for one. The task editor shows it under **More options** as **Response timeout (seconds)**. |
 
 Example `defaults` in `workflow.yaml`:
 
@@ -1681,7 +1720,7 @@ panel.
 | Setting | Meaning |
 | --- | --- |
 | Name, Input, Tool's permission | What the whole workflow runs with. |
-| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
+| Egress allowlist | The hosts this workflow's tasks may reach through the managed proxy, on top of the ones semagentic always allows. `*` and `?` match, so `*.example.com` covers subdomains, and matching ignores case. An entry is a host: one typed as a URL, or with a path or port, is saved as its host, so `https://mcp.example.com/api/mcp` becomes `mcp.example.com`. What remains must be a host name: letters, digits, `-` and dots, with `*` and `?` as wildcards. Anything else, such as a space, an `_`, or two dots in a row, is marked under the entry when you leave it, and the workflow is not saved until it is fixed. A plain domain also covers its `www.` host: `espn.com` allows `www.espn.com`, but not `site.api.espn.com`. An empty list narrows nothing. One proxy serves the whole install, so the workflow that starts last sets the policy for every workflow then running. Ignored entirely when `egress_proxy_url` names an org proxy; that proxy owns destination policy. |
 
 ### Notes
 

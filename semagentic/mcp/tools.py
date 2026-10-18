@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Optional
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from ..gateway.web import truncate_for_bytes
 from ..runtime.errors import EigenError, GatewaySessionError, ToolError
@@ -43,27 +44,37 @@ class McpTool:
     input_schema: dict
 
 
-def auth_headers(server: McpServerSpec, read_secret: SecretReader) -> Dict[str, str]:
-    """The header that carries ``server``'s secret, or none when it takes no secret."""
+def server_endpoint(server: McpServerSpec, read_secret: SecretReader) -> Tuple[str, Dict[str, str]]:
+    """The URL and headers each request to ``server`` is sent with, its secret in one of them.
+
+    Built for each client and held only by it: the URL with a secret in it is
+    never stored, logged or put in a message.
+    """
     if not server.secret:
-        return {}
+        return server.url, {}
     value = read_secret(server.secret)
     if not value:
         raise ToolError(
             f"the secret {server.secret} for MCP server {server.name} is not stored. "
             "Add it under Custom in Manage secrets"
         )
+    if server.query:
+        # Encoded, so the value cannot end the parameter or start another.
+        parts = urlsplit(server.url)
+        query = "&".join(part for part in (parts.query, urlencode({server.query: value})) if part)
+        return urlunsplit(parts._replace(query=query)), {}
     # A line break would end the header and start another of the value's choosing.
     if "\r" in value or "\n" in value:
         raise ToolError(f"the secret {server.secret} contains a line break and cannot be sent as a header")
     if server.header:
-        return {server.header: value}
-    return {"Authorization": f"Bearer {value}"}
+        return server.url, {server.header: value}
+    return server.url, {"Authorization": f"Bearer {value}"}
 
 
 def list_server_tools(server: McpServerSpec, read_secret: SecretReader) -> dict:
     """A server's live tools, normalized, with their fingerprint: what a review shows."""
-    client = McpClient(server.url, auth_headers(server, read_secret), name=server.name)
+    url, headers = server_endpoint(server, read_secret)
+    client = McpClient(url, headers, name=server.name)
     try:
         kept, skipped = normalize_tools(server.name, client.list_tools())
     except ToolError:
@@ -150,8 +161,12 @@ class SessionGrant:
                 "description": tool.description,
                 "input_schema": tool.input_schema,
                 # Nothing says whether a third party's tool changes something,
-                # so each one is treated as if it does.
+                # so each one is treated as if it does: ``plan`` mode refuses it.
                 "requires_approval": True,
+                # The operator approved this tool on its server's page before
+                # any session could be offered it, so ``ask`` mode does not ask
+                # again for each call.
+                "preapproved": True,
                 "parallelizable": False,
             }
             for tool in self.tools.values()
@@ -175,7 +190,8 @@ class SessionGrant:
         client = self._clients.get(server.name)
         if client is not None:
             return client
-        client = McpClient(server.url, auth_headers(server, read_secret), name=server.name)
+        url, headers = server_endpoint(server, read_secret)
+        client = McpClient(url, headers, name=server.name)
         try:
             live, _ = normalize_tools(server.name, client.list_tools())
         except ToolError:

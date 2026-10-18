@@ -58,7 +58,7 @@ from ..graph.envelope import Envelope, read_envelope, write_envelope
 from ..graph.layout import outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import GraphSpec, NodeSpec
-from ..runtime.agent import Approver
+from ..runtime.agent import SENT_NOTHING, Approver
 from ..runtime.errors import EigenError, GraphError
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
@@ -72,37 +72,41 @@ from .workspace import (
     source_mount,
 )
 
-def _clear_queue() -> None:
-    """Empty every node's queue. Done at the start of a pass, not the end.
+def clear_queue() -> None:
+    """Empty every node's queue. Done when a conversation ends, not between its passes.
 
-    At the end there is nothing to distinguish a message that was never picked
-    up from one still on its way, and a pass that failed part-way is one a user
-    may want to look at.
+    The queue is the conversation's: a message still waiting when a pass ends,
+    such as a result for a task whose last turn failed, is the next pass's
+    input too.
     """
     root = queue_root()
     if root.is_dir():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _enqueue(node: str, port: str, envelope: Envelope, source: Optional[Path]) -> None:
+def _enqueue(
+    node: str, port: str, envelope: Envelope, source: Optional[Path] = None, source_root: Optional[Path] = None
+) -> None:
     """Park one message where ``node`` will pick it up on ``port``.
+
+    ``source`` is the producer's outbox directory, and ``source_root`` the
+    producer's workspace: the payload is read below it without following a link,
+    because the producer can put one there. A message the run itself supplies
+    has no source.
 
     The payload is copied now rather than referenced where it lies. The producer
     may fire again before its consumer does, and preparing it for that empties
     the outbox any reference would have pointed into.
     """
-    directory = node_queue(node, port)
-    payload = None
-    if source is not None:
-        path = envelope.payload_path(Path(source))
-        if path is not None:
-            try:
-                payload = path.read_bytes()
-            except OSError as e:
-                raise GraphError(
-                    f"could not read the payload of envelope {envelope.id} at {path}: {e}"
-                )
-    write_envelope(directory, envelope, payload=payload)
+    payload = envelope.read_payload(source, source_root) if source is not None and source_root is not None else None
+    # The queue is the supervisor's own folder, outside every mount, so it is
+    # created here; what is below it is written as anything else is.
+    root = queue_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise GraphError(f"could not create the message queue at {root}: {e}")
+    write_envelope(node_queue(node, port), envelope, payload=payload, root=root)
 
 
 def _payload_beside(path: Path, envelope: Envelope) -> Optional[Path]:
@@ -183,9 +187,6 @@ class GraphRunner:
         self.approver = approver
         self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
         self.outcomes: Dict[str, NodeOutcome] = {}
-        # A node that failed is not offered again: what made it fail is still
-        # true, so a second firing is the same failure at a later moment.
-        self.failed: set = set()
         # Which nodes have fired at all, which is the whole of what a node with
         # no input ports waits for.
         self.fired_once: set = set()
@@ -239,10 +240,8 @@ class GraphRunner:
         # them apart. Nothing on disk is keyed by it.
         run_id = uuid.uuid4().hex[:12]
 
-        # Last pass's leavings are not this pass's input. A message still queued
-        # when a pass ended is one nothing could fire on, and letting it survive
-        # would start this pass part-way through the last one.
-        _clear_queue()
+        # What an earlier pass of this conversation left queued is kept, so a
+        # result that reached a task after its turn failed is read now.
         self._sow(seeds)
 
         self._schedule(rid)
@@ -281,7 +280,6 @@ class GraphRunner:
     def _begin_pass(self) -> None:
         """Reset per-pass bookkeeping without discarding retained runtimes."""
         self.outcomes = {}
-        self.failed = set()
         self.fired_once = set()
         self.produced_outputs = []
 
@@ -309,7 +307,7 @@ class GraphRunner:
                 # Attributed to the pass rather than to a node, because that is
                 # what it is: a consumer reading two envelopes on one port can
                 # tell which came from upstream and which the pass supplied.
-                _enqueue(name, port, Envelope.new(node="run", port=port, seq=seq, text=value), None)
+                _enqueue(name, port, Envelope.new(node="run", port=port, seq=seq, text=value))
 
     def _schedule(self, rid: int) -> None:
         """Fire nodes as their messages arrive, several at a time.
@@ -360,7 +358,7 @@ class GraphRunner:
         """
         ready = []
         for name in sorted(self.graph.nodes):
-            if name in busy or name in self.failed:
+            if name in busy:
                 continue
             if self._can_fire(name):
                 ready.append(name)
@@ -415,9 +413,9 @@ class GraphRunner:
             if not waiting:
                 continue
             path = waiting[0]
-            envelope = read_envelope(path)
+            envelope = read_envelope(path, root=queue_root())
             payload = _payload_beside(path, envelope)
-            mailbox.deliver(envelope, port, path.parent)
+            mailbox.deliver(envelope, port, envelope.read_payload(path.parent, queue_root()))
             taken.setdefault(port, []).append(envelope)
             path.unlink(missing_ok=True)
             if payload is not None:
@@ -427,9 +425,11 @@ class GraphRunner:
     def _settle(self, name: str, future: Future, firings: int) -> None:
         """Record what a firing did, and queue what it produced.
 
-        A node that failed is done for this pass: it is recorded as failed and
-        not offered again, because the thing that made it fail is still true and
-        firing it a second time would be the same failure at a different moment.
+        A node that failed is recorded as failed, and fires again if a message
+        is waiting for it, so a failure such as a dropped connection does not
+        strand what arrives after it. Each firing takes the messages it was
+        given, so a node that keeps failing uses its messages up rather than
+        looping.
         """
         self.fired_once.add(name)
         try:
@@ -438,7 +438,6 @@ class GraphRunner:
             # A runtime stopped by a cancel reports only that its output ended,
             # which would read as a crash.
             detail = "the workflow was stopped" if self._cancelled else str(e)
-            self.failed.add(name)
             self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=detail, fired=firings)
             self.send(name, {"type": "agent_finished", "status": FAILED, "detail": detail})
             return
@@ -473,6 +472,7 @@ class GraphRunner:
                     edge.name,
                     envelope,
                     outbox_dir(source_workspace, edge.name),
+                    source_workspace,
                 )
 
 
@@ -495,6 +495,12 @@ class GraphRunner:
         mailbox = Mailbox(workspace, spec.name)
 
         runtime = self.runtimes.get(spec.name)
+        if runtime is not None and runtime.backend.ended():
+            # A runtime that failed fatally, or crashed, takes no more turns.
+            # The node's memory is in its workspace, so the runtime started in
+            # its place carries on the node's conversation.
+            self._release(self.runtimes.pop(spec.name), rid)
+            runtime = None
         if runtime is None:
             runtime = self._start_runtime(rid, spec, workspace)
             self.runtimes[spec.name] = runtime
@@ -503,13 +509,20 @@ class GraphRunner:
             if self._cancelled:
                 raise GraphError("the workflow was stopped")
             self._in_turn.add(spec.name)
+        stop_reason = None
         try:
             for event in runtime.backend.run_turn(rid, ""):
                 self.send(spec.name, event)
+                if isinstance(event, dict) and event.get("type") == "turn_done":
+                    stop_reason = event.get("stop_reason")
         finally:
             with self._cancel_lock:
                 self._in_turn.discard(spec.name)
 
+        if stop_reason == SENT_NOTHING:
+            # A failure: the task that sent it the message is left waiting for
+            # an answer that will not come.
+            raise GraphError("finished without answering: it did not call Emit, even after a reminder")
         return mailbox.harvest(spec.output_names())
 
     def _start_runtime(self, rid: int, spec: NodeSpec, workspace: Path) -> NodeRuntime:
@@ -553,15 +566,19 @@ class GraphRunner:
 
     def _stop_runtimes(self, rid: Optional[int]) -> None:
         for runtime in self.runtimes.values():
-            try:
-                runtime.backend.stop_session(rid)
-            except EigenError:
-                pass
-            self.gateway.end_session(runtime.session_id, rid)
-            if self.proxy is not None:
-                self.proxy.end_session(runtime.session_id)
-                self.proxy.release_network(runtime.session_id)
+            self._release(runtime, rid)
         self.runtimes.clear()
+
+    def _release(self, runtime: NodeRuntime, rid: Optional[int]) -> None:
+        """Stop one node's runtime and end what it was granted."""
+        try:
+            runtime.backend.stop_session(rid)
+        except EigenError:
+            pass
+        self.gateway.end_session(runtime.session_id, rid)
+        if self.proxy is not None:
+            self.proxy.end_session(runtime.session_id)
+            self.proxy.release_network(runtime.session_id)
 
     # -- the outcome -------------------------------------------------------
 
@@ -582,7 +599,7 @@ class GraphRunner:
                     "port": port,
                     "id": envelope.id,
                     "content_type": envelope.content_type,
-                    "text": envelope.read_text(outbox_dir(source_workspace, port)),
+                    "text": envelope.read_text(outbox_dir(source_workspace, port), source_workspace),
                 }
                 self.produced_outputs.append(message)
                 self.send(name, {"type": "output", "output": message})

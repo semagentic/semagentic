@@ -13,6 +13,7 @@ about.
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import socket
@@ -341,6 +342,42 @@ def test_a_stream_whose_session_ends_stops_reading_upstream(monkeypatch):
     ]
     assert upstream.closed
     assert upstream.read_lines == 2
+
+
+class _DroppingUpstream:
+    """A model server that accepted the connection and closed it without a reply."""
+
+    def __enter__(self):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _dropping_gateway(monkeypatch):
+    from semagentic.gateway import worker
+
+    monkeypatch.setattr(worker, "_open_upstream", lambda payload: (object(), 0.5, "http://localhost:8000/v1"))
+    monkeypatch.setattr(worker, "egress_urlopen", lambda req, timeout: _DroppingUpstream())
+    return worker
+
+
+def test_a_connection_the_model_server_drops_is_an_ordinary_error(monkeypatch):
+    from semagentic.runtime.errors import ProviderError
+
+    worker = _dropping_gateway(monkeypatch)
+    with pytest.raises(ProviderError, match="the connection to http://localhost:8000/v1 failed") as e:
+        worker._stream_http_request({}, 1, io.StringIO(), lambda: True)
+    assert e.value.recoverable
+
+
+def test_a_connection_dropped_on_the_buffered_path_is_an_ordinary_error(monkeypatch):
+    from semagentic.runtime.errors import ProviderError
+
+    worker = _dropping_gateway(monkeypatch)
+    with pytest.raises(ProviderError, match="RemoteDisconnected") as e:
+        worker._handle_http_request({})
+    assert e.value.recoverable
 
 
 def test_a_silent_upstream_on_the_buffered_path_is_an_ordinary_error(monkeypatch):

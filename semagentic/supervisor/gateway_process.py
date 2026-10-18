@@ -37,6 +37,8 @@ from .log_drain import LogDrain
 # How long a review waits for the gateway's answer. Longer than the gateway
 # gives the server, so the gateway's own error is the one that is reported.
 _REVIEW_TIMEOUT_SECONDS = 300.0
+# How long the editor waits for a model server to describe its model.
+_MODEL_LISTING_TIMEOUT_SECONDS = 10.0
 
 # The labels ``logger`` uses for these hops, so one log reads end to end:
 # cli -> super -> gate, with agent -> gate alongside on the other route.
@@ -321,6 +323,51 @@ class GatewayProcess:
         if not isinstance(result, dict):
             raise GatewayClientError("the tool gateway returned an invalid review")
         return result
+
+    def model_listing(self, url: str, rid: Optional[int], proxy: str = "") -> dict:
+        """What a model server's ``/models`` at ``url`` answers, fetched by the gateway.
+
+        The gateway is what holds a key the server may ask for, so the request
+        is made there, as a session of its own with no tools. Like a review it
+        runs on the tool socket, so a slow server holds up nothing else.
+        """
+        session_id = "model-listing/" + secrets.token_hex(8)
+        token = secrets.token_urlsafe(32)
+        resp = self._call({
+            "rid": rid,
+            "method": "register_session",
+            "session_id": session_id,
+            "token": token,
+            "proxy": proxy,
+            "tools": {"allowed": []},
+        })
+        self._raise_for_status(resp, "gateway refused to ask the model server")
+        self._sessions.add(session_id)
+        try:
+            host, port = self.get_endpoint(rid)
+            frame = {
+                "rid": rid, "method": "proxy_http", "session_id": session_id, "token": token,
+                "payload": {"method": "GET", "url": url, "headers": {}, "timeout": _MODEL_LISTING_TIMEOUT_SECONDS},
+            }
+            try:
+                with socket.create_connection((host, port), timeout=_MODEL_LISTING_TIMEOUT_SECONDS + 5) as conn:
+                    conn.sendall((json.dumps(frame, ensure_ascii=True) + "\n").encode("utf-8"))
+                    with conn.makefile("r", encoding="utf-8") as reader:
+                        line = reader.readline()
+            except OSError as e:
+                raise GatewayClientError(f"could not reach the tool gateway to ask {url}: {e}")
+        finally:
+            self.end_session(session_id, rid)
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            raise GatewayClientError(f"the tool gateway returned an invalid answer from {url}")
+        self._raise_for_status(reply, f"could not ask {url}")
+        try:
+            listing = json.loads(reply.get("body") or "")
+        except ValueError:
+            raise GatewayClientError(f"{url} did not answer with JSON")
+        return listing if isinstance(listing, dict) else {}
 
     def end_session(self, session_id: Optional[str], rid: Optional[int]) -> None:
         """Revoke one session's grant, naming which.

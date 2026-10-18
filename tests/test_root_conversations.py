@@ -632,6 +632,36 @@ def test_a_channel_job_is_listed_by_its_latest_message_and_who_sent_it():
     root.close()
 
 
+def test_ending_a_channel_job_by_its_id_makes_the_next_message_a_new_conversation():
+    updates = []
+    root = _job_root(updates)
+    root.submit(_message("one", "plan a trip"), "operator:input")
+    first = FakeProcess.instances[0]
+    _pass_complete(first)
+    (job,) = root.jobs()
+
+    root.end_job(job["job_id"], rid=7)
+    root.wait_for_ended()
+
+    assert first.closed
+    assert [j["status"] for j in root.jobs()] == ["ended"]
+    assert updates[-1]["status"] == "ended"
+    root.submit(_message("one", "start over"), "operator:input")
+    second = FakeProcess.instances[-1]
+    assert second.execution_root != first.execution_root
+    assert sorted(j["status"] for j in root.jobs()) == ["ended", "running"]
+    root.close()
+
+
+def test_ending_a_job_that_is_not_running_does_nothing():
+    root = _job_root()
+
+    root.end_job("telegram:nothing-here")
+
+    assert root.jobs() == []
+    root.close()
+
+
 def test_a_message_without_a_conversation_label_keeps_the_one_the_job_has():
     root = _job_root()
 

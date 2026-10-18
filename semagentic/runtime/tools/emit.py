@@ -107,8 +107,7 @@ class EmitTool(Tool):
             raise ToolError(
                 f"'{port}' is not one of this node's output ports "
                 f"({', '.join(self.spec.output_names()) or 'none'}). Emit only sends a "
-                "message on one of those ports. To send nothing, respond without "
-                "calling a tool"
+                "message on one of those ports"
             )
 
         content = input.get("content")

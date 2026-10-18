@@ -34,7 +34,7 @@ from semagentic.graph.layout import read_node_spec, read_memory, write_memory  #
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
-from semagentic.runtime.errors import EigenError, GraphError, ProviderError  # noqa: E402
+from semagentic.runtime.errors import EigenError, FatalError, GraphError, ProviderError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
@@ -1166,6 +1166,61 @@ def test_a_graph_that_is_waiting_for_its_first_prompt_is_ready_and_keeps_serving
     assert recorder.started == []
 
 
+class EndingBackend(ScriptedBackend):
+    """A runtime that is gone once a turn fails, as one that reported a fatal error is."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.gone = False
+
+    def run_turn(self, rid: int, prompt: str):
+        try:
+            yield from super().run_turn(rid, prompt)
+        except EigenError:
+            self.gone = True
+            raise
+
+    def ended(self) -> bool:
+        return self.gone
+
+
+def test_a_node_whose_runtime_ended_gets_a_new_one_on_its_next_firing():
+    def researcher(n):
+        if n == 1:
+            raise FatalError("unknown: ConnectionResetError(104, 'Connection reset by peer')")
+        return [("draft", "the draft")]
+
+    script = {**_PIPELINE, "operator": lambda n: [("brief", "go")] if n <= 2 else [("output", "done")],
+              "researcher": researcher}
+    graph = _graph()
+    recorder = Recorder()
+    gateway = FakeGateway()
+    built = []
+
+    def factory():
+        backend = EndingBackend(script, recorder)
+        built.append(backend)
+        return backend
+
+    runner = GraphRunner(
+        graph=graph, backend_factory=factory, gateway=gateway,
+        config_for=lambda spec: AgentConfig(), send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+
+    first = runner.run(rid=1, seeds={"operator:input": ["plan it"]})
+    dead = runner.runtimes["researcher"]
+    second = runner.run(rid=2, seeds={"operator:input": ["again"]})
+
+    assert {n["node"]: n["status"] for n in first["nodes"]}["researcher"] == "failed"
+    assert {n["node"]: n["status"] for n in second["nodes"]}["researcher"] == "ok"
+    assert runner.runtimes["researcher"] is not dead
+    assert [b.node for b in built].count("researcher") == 2
+    # What the dead runtime was granted is ended with it.
+    assert dead.session_id not in gateway.live
+    runner.close(rid=3)
+
+
 def test_a_graph_run_requires_a_backend_factory_for_retained_node_runtimes():
     """One backend cannot host the distinct retained runtimes of a workflow."""
     declare_graph(
@@ -1199,3 +1254,131 @@ def test_a_graph_run_requires_a_backend_factory_for_retained_node_runtimes():
     assert result["ok"] is False
     assert "requires a backend factory" in result["error"]
     assert recorder.started == []
+
+
+# -- a conversation's queue and a task that failed ---------------------------
+
+
+class InboxBackend(ScriptedBackend):
+    """Records what every firing of a node was given, not only its first."""
+
+    def run_turn(self, rid: int, prompt: str):
+        mailbox = Mailbox(self.workspace, self.node)
+        spec = read_node_spec(self.workspace)
+        self.recorder.firings = getattr(self.recorder, "firings", [])
+        self.recorder.firings.append((self.node, {
+            port: [mailbox.text_of(e, port) for e in mailbox.inbox(port)] for port in spec.input_names()
+        }))
+        yield from super().run_turn(rid, prompt)
+
+
+def _desk_graph() -> GraphSpec:
+    """A front door that briefs two workers and needs both of their plans back."""
+    return GraphSpec(
+        nodes={"desk": _spec("desk", can_interact=True), "alpha": _spec("alpha"), "beta": _spec("beta")},
+        edges=(
+            Edge("brief_a", "desk", "alpha"),
+            Edge("brief_b", "desk", "beta"),
+            Edge("plan_a", "alpha", "desk"),
+            Edge("plan_b", "beta", "desk"),
+        ),
+    ).derive_ports()
+
+
+def _desk_runner(script, recorder):
+    graph = _desk_graph()
+    counts: dict = {}
+    return GraphRunner(
+        graph=graph, backend_factory=lambda: InboxBackend(script, recorder, None, counts),
+        gateway=FakeGateway(), config_for=lambda spec: AgentConfig(), send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+
+
+def test_a_task_whose_turn_failed_fires_again_on_the_next_message_that_reaches_it():
+    def desk(n):
+        if n == 1:
+            return [("brief_a", "go"), ("brief_b", "go")]
+        if n == 2:
+            raise ProviderError("the tool gateway closed the connection")
+        return [("output", "both plans")]
+
+    graph = GraphSpec(
+        nodes={"desk": _spec("desk", can_interact=True), "alpha": _spec("alpha"), "beta": _spec("beta")},
+        edges=(
+            Edge("brief_a", "desk", "alpha"),
+            Edge("brief_b", "desk", "beta"),
+            Edge("plan", "alpha", "desk"),
+            Edge("plan", "beta", "desk"),
+        ),
+    ).derive_ports()
+    script = {"desk": desk, "alpha": [("plan", "plan A")], "beta": [("plan", "plan B")]}
+
+    result, _, _ = _run(script, graph=graph, seeds={"desk:input": ["plan a trip"]})
+
+    assert {o["node"]: o["status"] for o in result["nodes"]}["desk"] == "ok"
+    assert [o["text"] for o in result["outputs"]] == ["both plans"]
+
+
+def test_a_message_still_queued_when_a_pass_ends_is_read_in_the_next_pass():
+    def desk(n):
+        return [("brief_a", "go"), ("brief_b", "go")] if n == 1 else [("output", "done")]
+
+    def beta(n):
+        if n == 1:
+            raise ProviderError("model server unreachable")
+        return [("plan_b", "plan B")]
+
+    recorder = Recorder()
+    runner = _desk_runner({"desk": desk, "alpha": [("plan_a", "plan A")], "beta": beta}, recorder)
+
+    runner.run(rid=1, seeds={"desk:input": ["plan a trip"]})
+    # Beta failed, so the desk could not fire on alpha's plan alone.
+    runner.run(rid=2, seeds={"desk:input": ["any news?"]})
+    runner.close(rid=3)
+
+    second = [inbox for node, inbox in recorder.firings if node == "desk"][1]
+    assert second["input"] == ["any news?"]
+    assert second["plan_a"] == ["plan A"]
+
+
+def test_ending_a_conversation_empties_its_queue_and_freezing_it_does_not():
+    from semagentic.supervisor.session import Session
+    from semagentic.supervisor.workspace import node_queue
+
+    declare_graph({"researcher": {"can_interact": True}})
+    waiting = node_queue("researcher", "input")
+    waiting.mkdir(parents=True)
+    (waiting / "0001.json").write_text("{}", encoding="utf-8")
+    session = Session(ScriptedBackend(_PIPELINE, Recorder()), gateway=FakeGateway())
+
+    session._graph_runner = SimpleNamespace(close=lambda rid: None)
+    session.end_workflow(1, forget=False)
+    assert (waiting / "0001.json").is_file()
+
+    session._graph_runner = SimpleNamespace(close=lambda rid: None)
+    session.end_workflow(2, forget=True)
+    assert not waiting.exists()
+
+
+def test_a_task_that_finished_without_sending_anything_is_reported_failed():
+    class SilentBackend(ScriptedBackend):
+        def run_turn(self, rid: int, prompt: str):
+            if self.node == "researcher":
+                yield {"type": "turn_done", "stop_reason": "sent_nothing", "usage": {}}
+                return
+            yield from super().run_turn(rid, prompt)
+
+    graph = _graph()
+    recorder = Recorder()
+    runner = GraphRunner(
+        graph=graph, backend_factory=lambda: SilentBackend(_PIPELINE, recorder), gateway=FakeGateway(),
+        config_for=lambda spec: AgentConfig(), send=lambda n, e: None, max_parallel=graph.settings.max_parallel,
+    )
+
+    result = runner.run(rid=1, seeds={"operator:input": ["the brief"]})
+    runner.close(rid=2)
+
+    researcher = {o["node"]: o for o in result["nodes"]}["researcher"]
+    assert researcher["status"] == "failed"
+    assert "without answering" in researcher["detail"]

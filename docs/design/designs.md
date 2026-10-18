@@ -196,6 +196,7 @@ sends is not about a session at all**:
 | `reset_project` | the project itself | No — but it is refused while a session is running |
 | `list_mcp_servers`, `save_mcp_server`, `remove_mcp_server`, `review_mcp_server`, `approve_mcp_server` | the project's MCP servers | No — root keeps the configuration, and the gateway makes the one fetch a review needs |
 | `list_known_models` | what this build knows | No — constants; the same answer on every install |
+| `local_model_info` | what the server of a model on this machine reports | No — root asks, and the gateway makes the one fetch |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
 | `attach` | this connection's catching-up | No — the record is the seam's |
@@ -296,9 +297,13 @@ would carry its whole history forever, and the model would slow down as it
 grew. Freezing arms a second timer, for the workflow's
 `suspended_timeout_minutes`, read from the same snapshot as the idle timeout
 and held to whole minutes from 60 to 300 the same way.
-When it fires, the conversation is ended like *End this chat* ends a browser
-one: its folder is kept, and a channel user's next message starts a new
-conversation in a new folder. A message that thaws the conversation first
+When it fires, the conversation is ended as *End this chat* ends one: its
+folder is kept, and a channel user's next message starts a new conversation in
+a new folder. *End this chat* is offered on a channel conversation too, because
+a chat service has no end-of-chat of its own. The page sends `end_workflow` with
+the job id, and `ConversationSupervisors.end_job` looks up the channel and chat
+that id names, since a channel job is named after its folder rather than its
+chat. A message that thaws the conversation first
 cancels it, under `_idle_lock` like the idle timer. The countdown runs from when
 the conversation froze, which `conversation.json` records as `suspended`, so a
 server restart re-arms it with only the time left, and ends at once a
@@ -449,8 +454,13 @@ a rejected token, or intents the bot was not granted. It then stops. Discord
 resets a bot's token after a thousand identifies in a day, so the retry delay
 doubles to two minutes, which stays under that.
 
-**Sending to Discord.** Discord renders Markdown, so `discord_chunks` sends the
-text as written, split to 2000 characters at line breaks. A fenced code block
+**Sending to Discord.** Discord renders Markdown, but not tables. So
+`discord_markdown` first rewrites each table outside a code block as a code
+block, with its columns padded to line up in a monospace font. It strips `**`,
+`__` and backticks from the cells, because a code block does not render them,
+and keeps a single `*`, which is as often a footnote mark. Then
+`discord_chunks` sends the text as written, split to 2000 characters at line
+breaks. A fenced code block
 that crosses a split is closed in one message and reopened in the next. Every
 message is sent with `allowed_mentions` empty, so nothing the model wrote can
 ping a person, a role or everyone. `ChannelHttp` raises `ProviderStatusError`
@@ -831,6 +841,20 @@ the runtime does not raise it from metadata, so a user can dial it down.
 descriptor, which the task editor shows. The page writes `max_history_chars`
 only when the author changes it, so a saved task keeps following its model.
 
+**A local model's limits come from its server.** `local_model_info` takes a
+local model id, its address and the task's output tokens. `models.local_model_info`
+has the gateway fetch the server's `/models`, through `GatewayProcess.model_listing`,
+a session of its own with no tools. A server on this machine is reached
+directly; one elsewhere through a proxy identity allowed only its host, as an
+MCP review is. `max_context_from_models` reads the window, the same parse the
+runtime's `OpenAIProvider.get_model_max_context` uses. The answer is that
+window, the same figure as the output limit, since a reply may use what the
+prompt leaves of it, and the history budget the runtime will work out from the
+window and the output tokens. The page asks when it shows a local model's task,
+and again when its address or output tokens change, and shows the window and
+the output limit read-only. An Ollama model, or a server that is not running,
+leaves them unknown.
+
 **Local models are curated nowhere, so what is offered is the engines.** What a
 machine serves is whatever was pulled or loaded on it, which is thousands of
 names; the part that can be listed is the prefix. So `LOCAL_ENGINES` in
@@ -1064,6 +1088,8 @@ is untrusted, since it can carry whatever was on a page the agent fetched, and
 a renderer that never builds markup from a string cannot be injected by one.
 The subset is what answers are written in; anything unrecognised stays the
 literal text it was, because an answer is readable prose before it is Markdown.
+An MCP tool's description, shown on its server's page, is drawn by the same
+renderer: it is a third party's text and often written in Markdown.
 
 Rendering re-runs over the whole answer on each chunk rather than appending to
 it, because Markdown is not decidable a chunk at a time — whether a line is a
@@ -1558,9 +1584,10 @@ design draws (§1.2, §4.2).
 
 What the runtime holds instead is
 `GatewayToolCatalog` — `GatewayToolDescriptor` records of name, description, JSON
-schema, and the `requires_approval` / `parallelizable` flags. A descriptor has no
-`call` to reach by accident. The runtime advertises those tools to the model and
-gates them under `ask` mode exactly like its own, but an invocation travels to the
+schema, and the `requires_approval`, `parallelizable` and `preapproved` flags. A
+descriptor has no `call` to reach by accident. The runtime advertises those tools
+to the model and gates them by permission mode like its own, except that `ask`
+does not ask before a `preapproved` one. An invocation travels to the
 gateway over the same JSON-lines protocol as everything else, carrying the session
 token.
 
@@ -1670,12 +1697,15 @@ than switched off:
   follow_redirects=False)` answers one as the HTTP error it arrived as. urllib
   resends a request's headers to wherever a redirect points, which would hand
   the server's credential to a host the server chose.
-- **Each reply is bounded** to 4 MB, 30 s of silence and 120 s in all, and each
+- **Each reply is bounded** to 16 MiB, 30 s of silence and 120 s in all, and each
   field is checked for its type before use. A reply that is not what the
   protocol says fails that one call, as a `ToolError`.
 
 It reads text blocks only. Any other block is named and left out, and a result
-is cut at 100 KB.
+is cut at 100 KB. The 16 MiB bound is far above that because a reply is parsed
+whole before it is cut: a search that returns every match it finds, such as a
+flight search with no way to ask for fewer, passes 4 MiB. Over the bound, the
+call fails with a message telling the model to ask for fewer results.
 
 ### A tool's name carries its server
 
@@ -1706,6 +1736,12 @@ call. The gateway holds it as a `SessionGrant`.
   root adds the rest.
 - **A grant is a snapshot.** A server approved or removed while a conversation
   runs changes nothing for the sessions already registered.
+- **Removing a server takes its tools out of every task.** `McpAdmin` calls
+  `withdraw_tools` before it deletes the server, and it rewrites the workflow
+  only if a task named one of them. A task left naming them would be granted
+  them again by a server added later under the same name, though nobody had
+  ticked them for it. The page takes them out of the tasks it holds as well,
+  so its next save does not write them back.
 - **`invoke` is checked against the node's lists for every gateway tool**,
   built-in ones included. The runtime checks the same lists, but it shares its
   sandbox with whatever the model makes `Bash` do. A missing `allowed_tools`
@@ -1724,10 +1760,15 @@ call. The gateway holds it as a `SessionGrant`.
   stay literal and nothing above reads a server's name as a grant. A tool the
   server adds in a later approval is in no task's list until it is ticked.
 
-Every MCP tool is described with `requires_approval` true, so the runtime
-applies the workflow's permission mode to it: asked under `ask`, refused under
-`plan`. Nothing in the protocol says reliably whether a tool changes anything;
-a server's own annotations are its claim.
+Every MCP tool is described with `requires_approval` and `preapproved` both
+true. Nothing in the protocol says reliably whether a tool changes anything; a
+server's own annotations are its claim. So `plan` refuses every MCP tool, as it
+refuses any tool that requires approval. `preapproved` says the operator
+approved the tool on its server's page before any session was offered it, so
+`ask` runs it without asking again. A session with nobody attached is then
+not refused an MCP call it could never get approved, which is every channel
+conversation. What limits a task's MCP calls under `ask` is the list of tools
+ticked for it.
 
 ### Approval, and the fingerprint
 
@@ -1736,7 +1777,10 @@ instructions, so a model is offered the text a person approved and never what a
 server sends later.
 
 - **`tools.json` records what was approved and what it was approved for**: the
-  tools, and the server's URL, secret name and header at that time.
+  tools, and the server's URL, secret name, and the header or query parameter
+  the secret is sent in, at that time. A server with no query parameter is
+  recorded without a `query` key, so the record is the same four keys either
+  way.
   `approved_tools` answers `None` when the stored configuration differs from
   that record, so editing the URL or the secret withdraws the approval with no
   second file to keep in step.
@@ -1753,7 +1797,8 @@ server sends later.
   root stores the tools it showed for it. A server that changes between the
   two is not approved by accident: what is stored is what was shown.
 - **An approval is one install's.** `semagentic export` writes a server's
-  configuration and never `tools.json`.
+  configuration and never `tools.json`, so every server in a project made from
+  a file is reviewed and approved again there.
 
 That last point is also what binds a secret to a host. A server's
 configuration names the secret to send, and a project file can carry that
@@ -1771,10 +1816,19 @@ is not a custom secret's fails that call as a `ToolError`. A keychain that
 cannot be read is still the fatal `SecretStoreError` it is for every other
 tool.
 
-The secret goes in `Authorization: Bearer`, or as the whole value of a header
-the configuration names. A header the client sets itself, or one that would
-change where the request goes, cannot be named. A URL must be `https` unless
-its host is this machine.
+The secret goes in `Authorization: Bearer`, as the whole value of a header the
+configuration names, or in a URL query parameter it names instead. A header
+the client sets itself, or one that would change where the request goes,
+cannot be named. A URL must be `https` unless its host is this machine.
+
+A query parameter is for a server that takes its key in the address. The
+stored URL never holds the key: `server_endpoint` adds the parameter, encoded,
+when the gateway builds a client, and only that client holds the result. A
+configured URL that already carries the parameter is refused, because the only
+way to fill it would be to store the key in it. `McpClient` names a server in
+its messages by the name it was given, or by the host when it was given none,
+never by the URL. Through the proxy the query is inside TLS, so the access log
+has the host and not the key.
 
 ### The review runs on the tool socket
 
@@ -1899,7 +1953,13 @@ a request open behind a runtime that has stopped listening. urllib raises a
 timeout while it waits for the status line or reads the body as a bare
 `TimeoutError`, not a `URLError`. The worker catches it by name and turns it
 into a recoverable `ProviderError`. Otherwise it would reach the fatal boundary,
-and one silent request would be reported as a gateway failure.
+and one silent request would be reported as a gateway failure. A connection
+that fails after the request was sent is the same case: urllib raises it as a
+bare `OSError` or `http.client.HTTPException`, such as `RemoteDisconnected` from
+a model server that accepted the connection and closed it. Docker's port
+forwarding does that while the server in its container is still starting. The
+worker turns these into a recoverable `ProviderError` too, so the turn fails and
+the runtime lives.
 
 ## Egress
 
@@ -1914,6 +1974,15 @@ built-in search-backend hosts. The running workflow's `egress_allowlist` entries
 extend that baseline rather than replacing it. A session also adds its configured
 non-loopback model endpoint, which comes from supervisor-resolved configuration
 and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
+
+An `egress_allowlist` entry is a host pattern, because the proxy matches hosts
+only. `normalized_allowlist` cuts an entry typed as a URL back to its host, and
+`host_pattern_problem` refuses what remains unless it is a host name: labels of
+letters, digits and `-`, with `*` and `?` as wildcards. `?` starts a query only
+after a scheme, so the wildcard survives. A refusal fails the workflow's parse
+with the reason, rather than leaving an entry that matches nothing. The editor
+holds the same rule in `allowlistProblem` to mark an entry as it is typed; the
+parse is what a saved workflow is held to.
 
 ### Squid, and what it is allowed to see
 
@@ -2142,6 +2211,22 @@ and nothing a consumer does can affect what its siblings read.
 Envelopes are written temp-then-rename. A reader listing a directory mid-write
 would otherwise pick up a truncated JSON file and treat a delivery as corrupt.
 
+**The supervisor never follows a link inside a mount.** The supervisor is not
+sandboxed, and a node can put a symlink anywhere in its own mount, `Bash`
+included. The host resolves that link for whoever follows it. A link in an
+outbox, followed, would read any file the user can read and carry it along an
+edge or out to the chat. A link at `spec/node.json`, followed, would overwrite
+any file the user can write. So every read and write the supervisor makes below
+a mount goes through `graph/confined.py`. It opens each path component from the
+workspace root with `O_NOFOLLOW`, reads a file only if it is a regular file, and
+writes to a fresh `O_EXCL` temporary name that is then renamed into place. A
+link in an outbox carries nothing. A link where a spec file goes is replaced. A
+mailbox that is a link is removed and made again. A FIFO is not opened, because
+opening one waits for a writer. `state/` is the one name the supervisor leaves
+alone, because it never writes inside it. Without `dir_fd` support (Windows),
+each component is checked with `lstat` instead, which refuses the same links but
+leaves a window between the check and the use.
+
 **Producing output has two routes on purpose.** `Emit` is the structured one: it
 validates the port against the node's spec, so a wrong port name is a tool error
 the model reads and corrects rather than a message that goes nowhere. Anything
@@ -2188,23 +2273,37 @@ as another task's test.
 The system prompt's node communication section (`_node_communication`) is the
 same mechanism for every node, stated from the node's side: messages on its
 input ports arrive as a new user message; Emit on an output port is the only way
-to send one; calling Emit finishes its work on what it was given, and it
+to send one; every message needs an answer sent with Emit, even one saying there
+is nothing to add; calling Emit finishes its work on what it was given, and it
 receives nothing more until new messages arrive. It lists the node's ports,
 says which lead outside the workflow, and tells a node with none that it only
 talks to other nodes. It says nothing about the node's role — whom to answer,
 when to hand off, what to tell whom. That is the author's prompt, which comes
-first. The runtime does not retry, convert assistant text into an output, or
-guarantee the model follows the section: only a successful `Emit` call
-delivers a message. A successful
-pass that produces nothing on any port gets a no-reply notice in the full
-transcript.
+first. Only a successful `Emit` call delivers a message: the runtime never
+turns assistant text into an output.
+
+**A node answers every message it is given.** Silence leaves the node that sent
+the message waiting, and through it the user. A model does not always follow
+the section, though: it writes its answer as a reply, or writes nothing. So when
+a node that can call Emit ends a response with no tool call, `Agent.run` reminds
+it once, as a user message, that nothing was sent and that every message needs
+an answer, and names its output ports. A server that caches the prompt answers
+that without reading the conversation again. If the next response calls no tool
+either, the turn ends with the stop reason `sent_nothing`, and `GraphRunner`
+reports the node failed. A node with no output ports cannot call Emit, and its
+reply is all it produces. A successful pass that produces nothing on any port
+gets a no-reply notice in the full transcript.
 
 the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
 runtime lazily on its first firing and retains it until the workflow ends, so a
 task carries its in-memory conversation through later user messages and graph
 deliveries. The supervisor still writes `memory.json` after each turn, so a
-workflow restart or later resource-driven runtime eviction can restore it.
+workflow restart or later resource-driven runtime eviction can restore it. A
+runtime that has ended, after a fatal error or a crash, is not given another
+turn. `GraphRunner._run_node` asks the backend whether it has `ended()`, and if
+so releases it and starts a new one, which reads the node's `memory.json` and
+carries on its conversation.
 
 So a firing loads `memory.json` from its own workspace before it runs and writes
 it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
@@ -2291,15 +2390,22 @@ firing it was given rather than that one and everything before it. A producer ma
 fire again before its consumer does, so a message left in the producer's outbox
 would be erased by the producer itself — the supervisor copies the payload out at
 produce time and parks it under `queue/<node>/<port>/`, which no sandbox can see.
+The queue belongs to the conversation, not to one pass. A message still waiting
+when a pass ends is the next pass's input too: a plan that reached the front
+door after its turn failed is read with the user's next message instead of
+being lost. `Session.end_workflow` empties the queue when the conversation ends.
+A frozen conversation keeps it, with what its tasks remember.
 
 **Each reached node owns one session for the workflow.** Its id, token and grant
 are registered before its first firing and revoked when the workflow ends. The
 same live runtime receives later firings, while distinct nodes retain distinct
 sessions and grants.
 
-**A failed node stops firing; nothing is skipped.** What made it fail is still
-true, so it is not offered again and a second firing would be the same failure at
-a later moment. Its consumers are not marked anything at all: they were never
+**A failed node fires again only on a new message; nothing is skipped.** A
+failure is often a moment's, such as a dropped connection, so a message that
+reaches the node afterwards fires it again. Each firing takes the messages it
+was given, so a node that keeps failing uses them up rather than looping. Its
+consumers are not marked anything at all: they were never
 scheduled, and a node waiting for a message that never came is the ordinary state
 of a node with nothing to do rather than a fault to report. An error nobody
 declared is deliberately not caught there — it happened in the supervisor rather
@@ -2564,8 +2670,8 @@ folder does not change. Six constraints hold:
 - **An unknown top-level key is refused, and so is an unknown key in a
   channel or an MCP server.** A section added later makes an older build
   refuse the file instead of starting the project without it.
-- **An MCP server section carries its URL, secret name and header, and never
-  its approved tools.** See [MCP servers](#mcp-servers).
+- **An MCP server section carries its URL, secret name, and the header or
+  query parameter, and never its approved tools.** See [MCP servers](#mcp-servers).
 - **`write_channel_config` takes the state folder as an argument for `init`**,
   for the same reason `delete_project_files` takes the project folder.
 
@@ -2798,11 +2904,12 @@ asserted in prose:
 | `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
+| `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
-| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased with blanks dropped. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased, cut back to their host, with blanks dropped, and refused with the reason when what remains is not a host name. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, that a second caller cannot interleave on one link, and that a stream whose gateway session ends stops reading upstream. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
@@ -2850,7 +2957,8 @@ semagentic/
                     and the panels that draw it
     theme.js        which of the two themes is drawn, decided before first paint
     app.js          the connection, the gate, and the tab with a session behind it
-    markdown.js     answers rendered to DOM nodes, never to HTML text
+    markdown.js     answers and MCP tool descriptions, rendered to DOM nodes
+                    and never to HTML text
     icons.js        the icon sprite, written out rather than fetched
     index.html      the page and its stylesheet — no build step, no CDN
   gateway/          credentialed tools, provider key injection, the only keychain reader
@@ -2872,6 +2980,7 @@ semagentic/
     spec.py         Node, Port, Edge, Graph — what makes one runnable, and
                     the reading and writing of the files they are authored in
     envelope.py     one message on one port, written whole or not at all
+    confined.py     file access below a root that follows no link
     mailbox.py      an inbox, an outbox, and the copy that crosses an edge
     layout.py       what is inside a node's workspace
   runtime/          the agent loop, providers, workspace tools — the sandboxed half

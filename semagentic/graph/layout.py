@@ -168,6 +168,11 @@ rather than a hole:
     the next one. The same is true of its inbox: what arrives next is whatever
     the supervisor delivers after clearing it.
 
+What the node cannot do with its mount is make the supervisor act through a
+link it left there. Everything the supervisor reads or writes below
+``mount/<name>/`` goes through :mod:`semagentic.graph.confined`, which follows
+no symlink and opens only regular files.
+
 **``sources/<name>/`` gets a read-only mount of its own, at ``/src``.** The
 files there are the author's originals. Nothing rewrites them before a run, and
 every run of the node gets that same folder — two conversations can be running
@@ -190,12 +195,13 @@ reported, going stale as soon as that node ran again.
 from __future__ import annotations
 
 import json
-import shutil
+import os
 from pathlib import Path
 from typing import List, Optional
 
 from ..runtime.errors import GraphError
 from ..runtime.workspace_path import RESERVED_DIR as SPEC_DIR
+from . import confined
 from .spec import NodeSpec
 from .workflow_settings import WorkflowSettings
 
@@ -299,27 +305,38 @@ def prepare_workspace(
     ``settings`` is the graph-wide configuration this node may read at runtime.
     It is copied in rather than looked up at runtime, because the runtime may
     be in a container that cannot reach the workflow document.
+
+    Everything below ``workspace`` is written through :mod:`confined`, because
+    the node may have left a link anywhere in it since its last run.
     """
     workspace = Path(workspace)
     try:
         workspace.mkdir(parents=True, exist_ok=True)
-        spec_dir(workspace).mkdir(parents=True, exist_ok=True)
-        state_dir(workspace).mkdir(parents=True, exist_ok=True)
+        # spec/ holds only what is written below, so it is made afresh, which
+        # also drops anything the node left in its place.
+        confined.empty_dir(workspace, spec_dir(workspace))
+        # state/ is the node's. It is created once and never written in here,
+        # so whatever the node has put at that name instead is left alone.
+        if not os.path.lexists(state_dir(workspace)):
+            confined.make_dirs(workspace, state_dir(workspace))
 
-        _empty(inbox_dir(workspace))
-        _empty(outbox_dir(workspace))
+        confined.empty_dir(workspace, inbox_dir(workspace))
+        confined.empty_dir(workspace, outbox_dir(workspace))
         for port in spec.input_names():
-            inbox_dir(workspace, port).mkdir(parents=True, exist_ok=True)
+            confined.make_dirs(workspace, inbox_dir(workspace, port))
         for port in spec.output_names():
-            outbox_dir(workspace, port).mkdir(parents=True, exist_ok=True)
+            confined.make_dirs(workspace, outbox_dir(workspace, port))
 
-        node_file(workspace).write_text(
-            json.dumps(spec.to_workspace_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        confined.write_text(
+            workspace,
+            node_file(workspace),
+            json.dumps(spec.to_workspace_dict(), indent=2, sort_keys=True) + "\n",
         )
-        prompt_file(workspace).write_text(spec.prompt, encoding="utf-8")
-        workflow_settings_file(workspace).write_text(
+        confined.write_text(workspace, prompt_file(workspace), spec.prompt)
+        confined.write_text(
+            workspace,
+            workflow_settings_file(workspace),
             json.dumps((settings or WorkflowSettings()).to_dict(), indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
     except OSError as e:
         raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}")
@@ -332,7 +349,7 @@ def empty_inbox(workspace: Path) -> None:
     One turn is one firing, and a firing reads what it was handed rather than
     that and everything handed over before it.
     """
-    _empty(inbox_dir(workspace))
+    confined.empty_dir(Path(workspace), inbox_dir(workspace))
 
 
 def empty_outbox(workspace: Path) -> None:
@@ -341,13 +358,7 @@ def empty_outbox(workspace: Path) -> None:
     What a node said in one turn is that turn's answer. Left in place it would
     be read again as the next turn's, which is how one reply becomes two.
     """
-    _empty(outbox_dir(workspace))
-
-
-def _empty(directory: Path) -> None:
-    if directory.is_dir():
-        shutil.rmtree(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    confined.empty_dir(Path(workspace), outbox_dir(workspace))
 
 
 def read_node_spec(workspace: Path) -> NodeSpec:

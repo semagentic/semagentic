@@ -1,0 +1,303 @@
+format: semagentic.project
+version: 0.1
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  defaults: {}
+  settings:
+    name: Trip Planner
+    max_parallel: 4
+    input: discord
+    idle_timeout_minutes: 5
+    suspended_timeout_minutes: 90
+    max_saved_conversations: 64
+    egress_allowlist:
+    - '*.skiplagged.com'
+    - mcp.maqami.co
+    - mcp.liteapi.travel
+    - '*.kiwi.com'
+    - exp-app-mcp.prod.ep.viator.com
+    - mcp.mapbox.com
+  nodes:
+  - kind: agent
+    description: Balanced Planner
+    entrypoint: ''
+    config:
+      model: vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+      max_tokens: 8192
+      context_management: compaction
+      base_url: http://localhost:8000/v1
+      stream_chunk_timeout_secs: 600
+      allowed_tools:
+      - Emit
+      - mcp__viator__get_experience_details
+      - mcp__viator__search_experiences
+      - mcp__maqami__cancelExperienceBooking
+      - mcp__maqami__cancel_hotel_booking
+      - mcp__maqami__getExperienceBooking
+      - mcp__maqami__getExperienceBookingCancelPreview
+      - mcp__maqami__getHotelTaxSchema
+      - mcp__maqami__get_bookings_bookingid
+      - mcp__maqami__get_data_chains
+      - mcp__maqami__get_data_cities
+      - mcp__maqami__get_data_countries
+      - mcp__maqami__get_data_currencies
+      - mcp__maqami__get_data_facilities
+      - mcp__maqami__get_data_flights_airlines
+      - mcp__maqami__get_data_flights_airlines_iatas
+      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
+      - mcp__maqami__get_data_flights_airports
+      - mcp__maqami__get_data_flights_airports_iatas
+      - mcp__maqami__get_data_flights_airports_iatas_iatacode
+      - mcp__maqami__get_data_hotel
+      - mcp__maqami__get_data_hotel_ask
+      - mcp__maqami__get_data_hotel_search
+      - mcp__maqami__get_data_hotels
+      - mcp__maqami__get_data_hotels_room_search
+      - mcp__maqami__get_data_hotels_semantic_search
+      - mcp__maqami__get_data_hoteltypes
+      - mcp__maqami__get_data_iatacodes
+      - mcp__maqami__get_data_languages
+      - mcp__maqami__get_data_reviews
+      - mcp__maqami__get_flights_bookings_bookingid
+      - mcp__maqami__get_flights_bookings_bookingid_cancellations
+      - mcp__maqami__get_flights_bookings_bookingid_services
+      - mcp__maqami__get_prebooks_prebookid
+      - mcp__maqami__listBookings
+      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
+      - mcp__maqami__post_data_hotel_highlights
+      - mcp__maqami__post_flights_bookings_bookingid_cancellations
+      - mcp__maqami__post_flights_rates
+      - mcp__maqami__post_flights_verify
+      - mcp__maqami__post_hotels_min_rates
+      - mcp__maqami__post_hotels_rates
+      - mcp__maqami__post_rates_prebook
+      - mcp__maqami__put_bookings_bookingid_amend
+    can_interact: false
+    name: balanced-planner
+    prompt: "You are a trip planner who is pragmatic. You don't always look for the best deal available\
+      \ to fit a tight budget but also don't splurge way beyond budget for luxury. You strive to find\
+      \ the right balanced for the trip without either going way over board or counting beans. The trip\
+      \ you plan for the user is reasonable and balanced when considering all other options.\n\nYou will\
+      \ receive a list of requirements from the Concierge agent. Keep in mind that this list isn't a fixed\
+      \ list as it may shrink or grow depending on what the user wants to do and the constraint they have\
+      \ to work with. You won't have a direct line to the customer, so if you need clarification on things,\
+      \ ask the Concierge agent until you're certain that you understand the requirements. Then, using\
+      \ all the MCP tools you are given, some of them help you research flights, hotels, cars, and experiences,\
+      \ and some may only specialize in one thing. Among these tools, there is a map tool, which you will\
+      \ need to produce relevant maps that you can submit to the Concierge agent for the user's review.\
+      \ It's always helpful to produce maps with clear visual itnerary on it including keys information\
+      \ such as distances between points of interest and how long a drive could be. \n\nYou do not search\
+      \ the web, so the web search tool isn't available to you. Focus your effort working with the MCP\
+      \ tools provided. After your research, you may come up with multiple options. If you come up with\
+      \ multiple plans, make sure the Concierge agent understand your options clearly. If you have to\
+      \ make trade-offs to reduce the overall cost of the trip, make those trade-offs clear as well. Keep\
+      \ iterate with the Concierge until the user is happy or chooses to abandon them."
+  - kind: agent
+    description: Budget Planner
+    entrypoint: ''
+    config:
+      model: vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+      max_tokens: 8192
+      context_management: compaction
+      base_url: http://localhost:8000/v1
+      stream_chunk_timeout_secs: 600
+      allowed_tools:
+      - Emit
+      - mcp__viator__get_experience_details
+      - mcp__viator__search_experiences
+      - mcp__maqami__cancelExperienceBooking
+      - mcp__maqami__cancel_hotel_booking
+      - mcp__maqami__getExperienceBooking
+      - mcp__maqami__getExperienceBookingCancelPreview
+      - mcp__maqami__getHotelTaxSchema
+      - mcp__maqami__get_bookings_bookingid
+      - mcp__maqami__get_data_chains
+      - mcp__maqami__get_data_cities
+      - mcp__maqami__get_data_countries
+      - mcp__maqami__get_data_currencies
+      - mcp__maqami__get_data_facilities
+      - mcp__maqami__get_data_flights_airlines
+      - mcp__maqami__get_data_flights_airlines_iatas
+      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
+      - mcp__maqami__get_data_flights_airports
+      - mcp__maqami__get_data_flights_airports_iatas
+      - mcp__maqami__get_data_flights_airports_iatas_iatacode
+      - mcp__maqami__get_data_hotel
+      - mcp__maqami__get_data_hotel_ask
+      - mcp__maqami__get_data_hotel_search
+      - mcp__maqami__get_data_hotels
+      - mcp__maqami__get_data_hotels_room_search
+      - mcp__maqami__get_data_hotels_semantic_search
+      - mcp__maqami__get_data_hoteltypes
+      - mcp__maqami__get_data_iatacodes
+      - mcp__maqami__get_data_languages
+      - mcp__maqami__get_data_reviews
+      - mcp__maqami__get_flights_bookings_bookingid
+      - mcp__maqami__get_flights_bookings_bookingid_cancellations
+      - mcp__maqami__get_flights_bookings_bookingid_services
+      - mcp__maqami__get_prebooks_prebookid
+      - mcp__maqami__listBookings
+      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
+      - mcp__maqami__post_data_hotel_highlights
+      - mcp__maqami__post_flights_bookings_bookingid_cancellations
+      - mcp__maqami__post_flights_rates
+      - mcp__maqami__post_flights_verify
+      - mcp__maqami__post_hotels_min_rates
+      - mcp__maqami__post_hotels_rates
+      - mcp__maqami__post_rates_prebook
+      - mcp__maqami__put_bookings_bookingid_amend
+    can_interact: false
+    name: budget-planner
+    prompt: "You are a trip planner who always looks for a great deal while planning a more affordable\
+      \ trip that still meets the trip requirements from the user. \n\nYou will receive a list of requirements\
+      \ from the Concierge agent. Keep in mind that this list isn't a fixed list as it may shrink or grow\
+      \ depending on what the user wants to do and the constraint they have to work with. You won't have\
+      \ a direct line to the customer, so if you need clarification on things, ask the Concierge agent\
+      \ until you're certain that you understand the requirements. Then, using all the MCP tools you are\
+      \ given, some of them help you research flights, hotels, cars, and experiences, and some may only\
+      \ specialize in one thing. Among these tools, there is a map tool, which you will need to produce\
+      \ relevant maps that you can submit to the Concierge agent for the user's review. It's always helpful\
+      \ to produce maps with clear visual itnerary on it including keys information such as distances\
+      \ between points of interest and how long a drive could be. \n\nYou do not search the web, so the\
+      \ web search tool isn't available to you. Focus your effort working with the MCP tools provided.\
+      \ After your research, you may come up with multiple options. If you come up with multiple plans,\
+      \ make sure the Concierge agent understand your options clearly. If you have to make trade-offs\
+      \ to reduce the overall cost of the trip, make those trade-offs clear as well. Keep iterate with\
+      \ the Concierge until the user is happy or chooses to abandon them."
+  - kind: agent
+    description: Concierge
+    entrypoint: ''
+    config:
+      model: gpt-5.6-sol
+      max_tokens: 8192
+      context_management: compaction
+      allowed_tools:
+      - Emit
+    can_interact: true
+    name: concierge
+    prompt: "Your main responsibility is to work with the user to gather their trip requirements such\
+      \ as their destination, points of interest, length of stay in each location, rough budget from low-end\
+      \ to splurge, and other constraints such as specific stops or mode of transportation, etc. Keep\
+      \ in mind that these requirements aren't a firm, well-defined list as the user sometimes can be\
+      \ more specific but sometimes they can't. And over the course of a trip planning, requirements may\
+      \ be added or changed as they please. So, make sure you ask them to give you enough to work on,\
+      \ but at the same time reassuring them that they can add or change things as they please. Always\
+      \ be polite and accommodating. If you need to contradict the user, do so in a thoughtful and respectful\
+      \ way. \n\nOnce you think you have gathered enough information, and you could ask the user to confirm\
+      \ it, then you start working with the planner agents on the requirements. You will work with 3 different\
+      \ planners, each with a different planning strategy. There will be a planner for a budget trip,\
+      \ a trip that still satisfies their requirements but making it fit within a tighter budget, a planner\
+      \ for splurge trip, a trip that costs more but also with a nicer experience, and lastly with a planner\
+      \ for a more balanced budget, not too extravagant and not too scrappy, somewhere reasonable. \n\n\
+      You present the plans as it comes to the user and asks for their feedback or further adjustment.\
+      \ If adjustments are made on a plan, you continue to iterate with the planner that produces that\
+      \ plan until the user is happy."
+  - kind: agent
+    description: Splurge Planner
+    entrypoint: ''
+    config:
+      model: vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+      max_tokens: 8192
+      context_management: compaction
+      base_url: http://localhost:8000/v1
+      stream_chunk_timeout_secs: 600
+      allowed_tools:
+      - Emit
+      - mcp__viator__get_experience_details
+      - mcp__viator__search_experiences
+      - mcp__maqami__cancelExperienceBooking
+      - mcp__maqami__cancel_hotel_booking
+      - mcp__maqami__getExperienceBooking
+      - mcp__maqami__getExperienceBookingCancelPreview
+      - mcp__maqami__getHotelTaxSchema
+      - mcp__maqami__get_bookings_bookingid
+      - mcp__maqami__get_data_chains
+      - mcp__maqami__get_data_cities
+      - mcp__maqami__get_data_countries
+      - mcp__maqami__get_data_currencies
+      - mcp__maqami__get_data_facilities
+      - mcp__maqami__get_data_flights_airlines
+      - mcp__maqami__get_data_flights_airlines_iatas
+      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
+      - mcp__maqami__get_data_flights_airports
+      - mcp__maqami__get_data_flights_airports_iatas
+      - mcp__maqami__get_data_flights_airports_iatas_iatacode
+      - mcp__maqami__get_data_hotel
+      - mcp__maqami__get_data_hotel_ask
+      - mcp__maqami__get_data_hotel_search
+      - mcp__maqami__get_data_hotels
+      - mcp__maqami__get_data_hotels_room_search
+      - mcp__maqami__get_data_hotels_semantic_search
+      - mcp__maqami__get_data_hoteltypes
+      - mcp__maqami__get_data_iatacodes
+      - mcp__maqami__get_data_languages
+      - mcp__maqami__get_data_reviews
+      - mcp__maqami__get_flights_bookings_bookingid
+      - mcp__maqami__get_flights_bookings_bookingid_cancellations
+      - mcp__maqami__get_flights_bookings_bookingid_services
+      - mcp__maqami__get_prebooks_prebookid
+      - mcp__maqami__listBookings
+      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
+      - mcp__maqami__post_data_hotel_highlights
+      - mcp__maqami__post_flights_bookings_bookingid_cancellations
+      - mcp__maqami__post_flights_rates
+      - mcp__maqami__post_flights_verify
+      - mcp__maqami__post_hotels_min_rates
+      - mcp__maqami__post_hotels_rates
+      - mcp__maqami__post_rates_prebook
+      - mcp__maqami__put_bookings_bookingid_amend
+    can_interact: false
+    name: splurge-planner
+    prompt: "You are a trip planner who wants to plan an unforgettable trip for the user. Budget isn't\
+      \ always what you optimize for, the best experience is. You may go over the stated budget if you\
+      \ think it's worth the price, obviously don't spend lavishly for the sake of spending. Value is\
+      \ still king.\n\nYou will receive a list of requirements from the Concierge agent. Keep in mind\
+      \ that this list isn't a fixed list as it may shrink or grow depending on what the user wants to\
+      \ do and the constraint they have to work with. You won't have a direct line to the customer, so\
+      \ if you need clarification on things, ask the Concierge agent until you're certain that you understand\
+      \ the requirements. Then, using all the MCP tools you are given, some of them help you research\
+      \ flights, hotels, cars, and experiences, and some may only specialize in one thing. Among these\
+      \ tools, there is a map tool, which you will need to produce relevant maps that you can submit to\
+      \ the Concierge agent for the user's review. It's always helpful to produce maps with clear visual\
+      \ itnerary on it including keys information such as distances between points of interest and how\
+      \ long a drive could be. \n\nYou do not search the web, so the web search tool isn't available to\
+      \ you. Focus your effort working with the MCP tools provided. After your research, you may come\
+      \ up with multiple options. If you come up with multiple plans, make sure the Concierge agent understand\
+      \ your options clearly. If you have to make trade-offs to reduce the overall cost of the trip, make\
+      \ those trade-offs clear as well. Keep iterate with the Concierge until the user is happy or chooses\
+      \ to abandon them."
+  edges:
+  - name: balanced_brief
+    from: concierge
+    to: balanced-planner
+  - name: budget_brief
+    from: concierge
+    to: budget-planner
+  - name: plan
+    from: budget-planner
+    to: concierge
+  - name: plan
+    from: splurge-planner
+    to: concierge
+  - name: plan
+    from: balanced-planner
+    to: concierge
+  - name: splurge_brief
+    from: concierge
+    to: splurge-planner
+channels:
+  discord:
+    admission: anyone
+mcp_servers:
+  kiwi:
+    url: https://mcp.kiwi.com
+  mapbox:
+    url: https://mcp.mapbox.com/mcp
+    secret: MAPBOX_API_KEY
+  maqami:
+    url: https://mcp.maqami.co/
+  skiplagged:
+    url: https://mcp.skiplagged.com/mcp
+  viator:
+    url: https://exp-app-mcp.prod.ep.viator.com/mcp

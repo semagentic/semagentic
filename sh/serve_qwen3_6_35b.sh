@@ -13,7 +13,7 @@ docker run -it --gpus all -p 8000:8000 \
   --gpu-memory-utilization 0.4 \
   --max-model-len 262144 \
   --max-num-seqs 4 \
-  --max-num-batched-tokens 8192 \
+  --max-num-batched-tokens 32768 \
   --enable-chunked-prefill \
   --async-scheduling \
   --speculative-config '{"method":"mtp","num_speculative_tokens":3,"moe_backend":"triton"}' \

@@ -92,3 +92,69 @@ test("using model defaults omits the incompatible budget from the saved spec", (
   run("useThinkingDefaults(task);");
   assert.equal(run("'thinking_budget' in nodeSpec(task).config"), false);
 });
+
+
+test("a response timeout is saved only when the author set one, and read back", () => {
+  const run = editor();
+  run(`var task = {name: "Task", agent: {
+    model: "manual", thinking: true, tools: [], maxTokens: 32768, responseTimeout: null
+  }};`);
+  assert.equal(run("'stream_chunk_timeout_secs' in nodeSpec(task).config"), false);
+  run("task.agent.responseTimeout = 600;");
+  assert.equal(run("nodeSpec(task).config.stream_chunk_timeout_secs"), 600);
+  assert.equal(run("taskFromNode({name: 'task', spec: nodeSpec(task)}).agent.responseTimeout"), 600);
+  assert.equal(run("taskFromNode({name: 'task', spec: {config: {}}}).agent.responseTimeout"), null);
+});
+
+
+test("a local model's limits are asked of its server and shown read-only", async () => {
+  const run = editor();
+  run(`
+    var asked = [];
+    var session = {conn: {request: (method, params) => {
+      asked.push([method, params]);
+      return Promise.resolve({context_window: 262144, max_output_tokens: 262144, history_chars: 711000});
+    }}};
+    workflow.engines = ["vllm"];
+    var task = {name: "Task", node: "task", agent: {
+      model: "vllm/qwen", baseUrl: "http://localhost:8000/v1", maxTokens: 8192, historyChars: null
+    }};
+  `);
+  assert.equal(run("modelCapabilityValue('vllm/qwen', 'context_window')"), undefined);
+  run("ensureLocalModelInfo(task); ensureLocalModelInfo(task);");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(run("asked.length"), 1);
+  assert.equal(run("JSON.stringify(asked[0][1])"),
+    JSON.stringify({model: "vllm/qwen", base_url: "http://localhost:8000/v1", max_tokens: 8192}));
+  assert.equal(run("modelCapabilityValue('vllm/qwen', 'context_window')"), 262144);
+  assert.equal(run("modelCapabilityEditable('vllm/qwen', 'context_window')"), false);
+  assert.equal(run("modelCapabilityEditable('vllm/qwen', 'max_output_tokens')"), false);
+  assert.equal(run("historyChars(task)"), 711000);
+
+  run("task.agent.maxTokens = 32768; ensureLocalModelInfo(task);");
+  assert.equal(run("asked.length"), 2);
+});
+
+test("a hosted model is not asked about", () => {
+  const run = editor();
+  run(`
+    var asked = [];
+    var session = {conn: {request: (method) => { asked.push(method); return Promise.resolve({}); }}};
+    workflow.engines = ["vllm"];
+    ensureLocalModelInfo({agent: {model: "gpt-5.6-sol", baseUrl: "", maxTokens: 8192}});
+  `);
+  assert.equal(run("asked.length"), 0);
+});
+
+
+test("counts are shown with digit grouping and read back with or without it", () => {
+  const run = editor();
+  assert.equal(run("formatCount(2848248)"), (2848248).toLocaleString());
+  assert.equal(run("formatCount(null)"), "");
+  assert.equal(run("parseCount('2,848,248')"), 2848248);
+  assert.equal(run("parseCount('2848248')"), 2848248);
+  assert.equal(run("parseCount('2.848.248')"), 2848248);
+  assert.ok(Number.isNaN(run("parseCount('')")));
+  assert.ok(Number.isNaN(run("parseCount('12k')")));
+});

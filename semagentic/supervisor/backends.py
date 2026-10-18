@@ -73,6 +73,13 @@ class SandboxBackend(ABC):
         """
         raise NotImplementedError
 
+    def ended(self) -> bool:
+        """Whether the runtime has gone, so nothing more can be sent to it.
+
+        A runtime that reported a fatal error, or whose process exited, has.
+        """
+        return False
+
     def cancel(self) -> None:
         """Stop the runtime where it stands, from another thread.
 
@@ -142,6 +149,10 @@ class ContainerSandboxBackend(SandboxBackend):
             "start_session",
             {"config": asdict(inner_cfg), "gateway": inner_endpoint.to_wire()},
         )
+
+    def ended(self) -> bool:
+        proc = self._proc
+        return self._runtime_ended or proc is None or proc.poll() is not None
 
     def stop_session(self, rid: Optional[int]) -> None:
         proc, self._proc = self._proc, None
