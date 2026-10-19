@@ -229,17 +229,21 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
-Selecting a channel is a workflow input binding; channel setup and admission
+A workflow's `input` is `local`, the chat in the browser client, or the name of
+a built-in channel. `WorkflowSettings` reads `Prompt` as `local`, because
+workflow files written by earlier versions name it that way, and always writes
+`local`. Selecting a channel is a workflow input binding; channel setup and admission
 remain install-owned. The built-in channels are the keys of
 `DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
 each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
 hosts its proxy identity may reach. The editor's requests name the channel they
-are about (`get_channel`, `create_channel_invite`, `set_channel_admission`), and
-root refuses a name that is not in the table. The editor puts each channel's configuration under System >
-Channels, separate from the workflow's input picker. Root creates the channel
+are about (`get_channel`, `create_channel_invite`, `set_channel_admission`,
+`set_channel_rendering`), and root refuses a name that is not in the table. The
+editor puts each channel's configuration under System > Channels, separate from
+the workflow's channel picker. Root creates the channel
 spec when the first invite is issued or a workflow bound to that channel starts, and
 keeps hashed invites and allowed senders in the channel store. A stored config
-does not start the relay for a Prompt workflow. The channel spec has no manual
+does not start the relay for a local workflow. The channel spec has no manual
 enable switch.
 
 **Who a channel admits is the operator's choice, stored with the channel.**
@@ -256,6 +260,34 @@ must not open the bot. `ChannelDriver` reads the stored spec for each message
 of a channel it is armed for, so a change applies to the next message without
 reconfiguring the relay, which would drop a held connection. Open admission has
 no cap on how many conversations run at once.
+
+**How a conversation shows visuals is a channel setting, and it reaches the model
+through the system prompt.** Some tools return the same map or chart two ways:
+an interactive HTML view, or a static image. A chat service shows images and not
+HTML, so the choice belongs to where the user reads the conversation, not to the
+workflow's author. `ChannelSpec.rendering` is `html` or `static`, and starts at
+`static`. The browser, a workflow whose input is `local`, is always `static` and
+has no setting, because the page has no host for an interactive view. `rendering_for_input()` in `supervisor/channel_store.py` answers for
+a workflow's input. Both node start paths, `GraphRunner._start_runtime` and the
+interactive session, put that answer in `AgentConfig.rendering`, which is
+supervisor-owned like `working_dir`. The runtime turns it into a *Showing
+visuals* section of the node's system prompt, telling the model which of two
+such tools to call. So an author can grant every tool a server has, and the
+model picks the one the channel can show. The mode names are in
+`graph/rendering.py` because both sides import them.
+
+It is in the system prompt rather than added to each message by the relay. A
+conversation's channel does not change, so the section is fixed for the
+session: it keeps the prompt-cache prefix stable, it reaches every node rather
+than only the one reading the chat, and the relay stays a decoder of channel
+bytes that writes nothing a model reads as instruction. The cost is that a
+change reaches a node only when it next starts; a node already running keeps
+the mode it started with.
+
+This steers the model only. What `static` asks for is shown: a tool's image
+reaches the user as in [Images travel by reference](#images-travel-by-reference).
+What `html` asks for is not, because showing an interactive view needs an MCP
+Apps host, which is not built.
 Only the raw invite response is sent without transcript or transport logging;
 the bot token is entered through the existing keychain secret dialog, never in
 the graph. Root asks the gateway whether the channel's token is stored
@@ -719,7 +751,7 @@ and re-deriving would rename somebody else's edges into whatever this page would
 have called them. It is also why a dependency is `{node, from, to}` and not a
 name: the name alone cannot say which ports the edge it stands for used.
 
-The same act settles the `prompt` port a Prompt workflow's run seeds. A node
+The same act settles the `prompt` port a local workflow's run seeds. A node
 nothing feeds needs somewhere for the run's input to arrive, so `addDep`'s
 counterpart `syncSeedPort` gives it one and takes it away as soon as anything
 feeds the node — which is why it is also applied to every node after a load,
@@ -1884,6 +1916,20 @@ numeric budgets and off settings, and rejects non-default temperatures.
 Anthropic usage updates replace cumulative counts rather than adding them.
 An Anthropic stream without `message_stop` raises `ProviderError`.
 
+**Prompt caching depends on an unchanging request prefix.** The Anthropic
+adapter sets top-level `cache_control: {type: "ephemeral"}` on every request,
+which caches the request up to its last block for five minutes. A cache read
+needs the next request to start with the same bytes, in the order tools,
+system, messages. Three things keep that true for a session: the system prompt
+is built once when the session starts, so its timestamp does not change between
+calls; tool definitions come out in registration order; and the loop appends
+to the conversation rather than editing it. Changing any of them mid-session
+costs a fresh cache write, and so does each history compaction, which drops
+the oldest messages from the front of the conversation. OpenAI and local engines cache shared prefixes on the server
+without a request field. `Usage.input_tokens` counts only uncached input on
+every provider: the OpenAI adapter subtracts the Responses API's
+`input_tokens_details.cached_tokens` and reports it as `cache_read_input_tokens`.
+
 **`MessageStop` means the response finished.** A provider that refuses a call
 partway through a stream raises `ProviderError` instead, and the node fails with
 the provider's own message. The OpenAI Responses API sends such a refusal with
@@ -1899,8 +1945,8 @@ then each provider's environment variable, then its compiled-in default.
 
 **No port is inferred from a prefix.** An engine listens wherever it was
 started, so a default this layer guessed would be right until the first user ran
-two of them — and a graph may hold a vLLM on one port and an SGLang on another,
-which one install-wide variable cannot be. That is why the address is a node's:
+two of them — and a graph may hold two vLLM servers on different ports, which
+one install-wide variable cannot be. That is why the address is a node's:
 it is asked for beside the id, in the same helper, and travels in the config
 rather than in the environment — which also makes it the only form that survives
 the runtime container's scrubbed environment. The cost is that a `vllm/…` node
@@ -2234,6 +2280,67 @@ else left in `outbox/<port>/` — a file written by `Write`, or by a shell comma
 — is harvested into an envelope, because that is a node producing something too
 and refusing to carry it would make a node's real output depend on which tool it
 happened to use.
+
+### Images travel by reference
+
+An image is made in one node, often passed through others, and shown to the
+user, and it is too large to copy at every step. So it is stored once per
+conversation and every message after that names it.
+
+- **A tool's image is saved by the runtime.** `result_content()` in
+  `mcp/client.py` keeps an MCP `image` block as an `ImageBlock` when its bytes
+  are a PNG, JPEG, WebP or GIF by their first bytes (`graph/media.py`,
+  `sniff_image`), whatever type the server declared, and no larger than
+  `MAX_IMAGE_BYTES`. The gateway holds no workspace, so it returns the block
+  over the tool socket. `runtime/tool_media.py` writes it to the node's
+  `media/` folder through `confined` and replaces it with a note naming the
+  path. The model is not shown the pixels; a node that wants to look can `Read`
+  the file.
+- **A message names its images.** `Emit` takes `attachments`: paths in the
+  workspace, or `media:<id>` references to images the node was given. The
+  runtime checks each path is an image in the workspace so the model can fix a
+  mistake, and records the list in `Envelope.attachments`.
+- **The supervisor stores each one once.** In `GraphRunner._settle`, before the
+  firing's messages are queued or shown, `MediaStore.collect`
+  (`supervisor/media.py`) reads each named path from the producer's workspace
+  through `confined`, so a link carries nothing. It checks the type from the
+  bytes again, because the runtime shares its sandbox with `Bash`. It writes the
+  image to the conversation's `media/` folder, beside `mount/` and outside every
+  sandbox, named by its SHA-256. The text's link to the path is rewritten to
+  `media:<sha256>`, and `Envelope.media` holds `{id, content_type, size, alt}`.
+  An attachment that cannot be carried is dropped with a notice; the message
+  still goes.
+- **A node may name only an image it has.** `media/given.json` lists, per node,
+  the images it produced or was delivered. `_take` adds each image a delivered
+  message carries. A reference not on the producer's list is dropped. Without
+  that check a 64-digit id would be a way to name any image in the
+  conversation, and an edge would become a read primitive. It is a file, so it
+  survives a freeze and thaw.
+- **A receiving node is told the references, not the bytes.** `AgentNode`'s
+  briefing lists each image's reference, type, size and alt text.
+
+**Leaving the graph.** An open output's `output` event carries `attachments`.
+The page asks for each with `get_media` on the WebSocket, naming the job and the
+id. `ConversationSupervisors.media` answers only for an id one of that
+conversation's outputs named, and the answer is sent unlogged and unrecorded.
+No HTTP route serves an image: the page's static files are served without the
+token, and an image carries the same authority as the transcript. The page turns
+the bytes into a `Blob` URL. `renderMarkdown` draws `![alt](media:<id>)` only
+when the caller's `options.image` answers for that id, and the page answers only
+for ids the message lists. Any other image, a remote one included, stays as text:
+a remote image would be a request the model chose, to a host it chose.
+
+**Channels.** For a channel conversation, `_event` in `root/conversations.py`
+reads the output's images from the conversation's folder and sends them in the
+`OutboundMessage` as base64, with `without_media_links()` taking the image
+markdown out of the text. The relay holds no folder. Telegram sends each image
+after the text with `sendPhoto`, or `sendAnimation` for a GIF so it keeps
+moving. Discord sends all of them in one multipart message after the text.
+`ChannelHttp.request` takes `files` and `fields` for these uploads.
+
+The images go when the conversation's folder does. A test session of a single
+task (`spoken()`) carries no images: it has no conversation folder to keep them
+in.
 
 ### Only an interactive node reaches outside the graph
 
@@ -2873,6 +2980,11 @@ and the rest of `_SECRET_KEYS` — before an entry is written. It matches on the
 rather than the shape of the value, because a secret is identified by what it is
 for. A diagnostics bundle that leaks a session token would be worse than no bundle
 at all (§6.5).
+
+It also writes an image's bytes as their length. An image travels as base64 in a
+`data` field beside its `media_type` or `content_type`: from the gateway to the
+runtime, and from root to the relay. A map is hundreds of kilobytes, and the log
+is for reading. A `data` field with no type beside it is kept.
 
 **Which frames are logged at all is decided above the logger**, by
 `transport.is_unlogged()` — the logger writes what it is given and knows nothing

@@ -64,7 +64,10 @@ from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .models import remember_model
+from .channel_store import rendering_for_input
+from .media import MediaStore
 from .workspace import (
+    media_root,
     node_queue,
     node_workspace,
     prepare_node_workspace,
@@ -416,6 +419,7 @@ class GraphRunner:
             envelope = read_envelope(path, root=queue_root())
             payload = _payload_beside(path, envelope)
             mailbox.deliver(envelope, port, envelope.read_payload(path.parent, queue_root()))
+            MediaStore(media_root()).give(name, [m.get("id") for m in envelope.media if isinstance(m.get("id"), str)])
             taken.setdefault(port, []).append(envelope)
             path.unlink(missing_ok=True)
             if payload is not None:
@@ -449,12 +453,29 @@ class GraphRunner:
                 counts[port] = counts.get(port, 0) + len(envelopes)
         self.outcomes[name] = NodeOutcome(name=name, status=OK, produced=counts, fired=firings)
 
+        self._store_media(name, produced)
         self._keep_outputs(name, produced)
         self._deliver(name, produced)
         self.send(name, {"type": "agent_finished", "status": OK})
         for edge in self.graph.edges_from(name):
             if produced.get(edge.name):
                 self.send(name, {"type": "work_transitioned", "to_node": edge.target})
+
+    def _store_media(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
+        """Store the images each message names, before anything reads the messages.
+
+        Done once, here, so the copy each consumer is queued and the output the
+        user is shown carry the same references.
+        """
+        store = MediaStore(media_root())
+        workspace = node_workspace(name)
+
+        def warn(text: str) -> None:
+            self.send(name, {"type": "notice", "text": text})
+
+        for envelopes in produced.values():
+            for envelope in envelopes:
+                store.collect(name, workspace, envelope, warn)
 
     def _deliver(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
         """Queue what a firing produced for everything it feeds.
@@ -530,6 +551,7 @@ class GraphRunner:
         remember_model(cfg.model)
         cfg.working_dir = str(workspace)
         cfg.source_dir = str(source_mount(spec.name) or "")
+        cfg.rendering = rendering_for_input(self.graph.settings.input)
         if self.proxy is not None:
             self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
 
@@ -601,6 +623,8 @@ class GraphRunner:
                     "content_type": envelope.content_type,
                     "text": envelope.read_text(outbox_dir(source_workspace, port), source_workspace),
                 }
+                if envelope.media:
+                    message["attachments"] = list(envelope.media)
                 self.produced_outputs.append(message)
                 self.send(name, {"type": "output", "output": message})
 

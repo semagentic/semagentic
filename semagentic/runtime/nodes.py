@@ -36,6 +36,7 @@ from typing import Any, Dict, Iterator, List, Optional
 from ..config import context_mode
 from ..graph.envelope import TEXT, Envelope
 from ..graph.mailbox import Mailbox
+from ..graph.media import Attachment, media_ref
 from ..graph.spec import NodeKind, NodeSpec
 from .agent import Agent, AgentEvent, ToolCallEvent, ToolResultEvent, TurnDone
 from .types import Message
@@ -141,7 +142,7 @@ class AgentNode(Node):
             port, envelope = received[0]
             text = self.mailbox.text_of(envelope, port)
             if port in outward_in and (len(text) <= _PREVIEW or not can_read):
-                return text
+                return text + _images_note(envelope)
 
         lines = ["# Inputs"]
         for port, envelope in received:
@@ -158,6 +159,9 @@ class AgentNode(Node):
                     f"\nThe complete message is available through the Read tool at "
                     f"inbox/{port}/{envelope.basename()}.json."
                 )
+            note = _images_note(envelope)
+            if note:
+                lines.append(note)
         return "\n".join(lines) if received else ""
 
     # -- what a session reports --------------------------------------------
@@ -360,3 +364,17 @@ def _as_text(value: Any) -> tuple:
         return json.dumps(value, indent=2, sort_keys=True, default=str), "application/json"
     except (TypeError, ValueError) as e:
         raise GraphError(f"a node returned a value that cannot be written as JSON: {e}")
+
+
+def _images_note(envelope: Envelope) -> str:
+    """What a node is told about the images a message carries: their references, not their pixels."""
+    images = [a for a in (Attachment.from_dict(m) for m in envelope.media) if a is not None]
+    if not images:
+        return ""
+    lines = ["", "Images with this message, which you are not shown:"]
+    for image in images:
+        described = f', "{image.alt}"' if image.alt else ""
+        lines.append(f"- {media_ref(image.id)} ({image.content_type}, {image.size} bytes{described})")
+    lines.append("To send one on, list its reference in Emit's attachments and refer to it in the message "
+                 "as ![a short description](the reference).")
+    return "\n".join(lines)

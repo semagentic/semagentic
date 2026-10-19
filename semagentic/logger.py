@@ -274,17 +274,24 @@ _SECRET_KEYS = {
 
 
 def _redact(value: Any) -> Any:
-    """Copy ``value`` with every secret-named field masked.
+    """Copy ``value`` with every secret-named field masked, and image bytes left out.
 
     Matches on the key rather than the shape of the value, because a secret is
     identified by what it is *for*, not by looking like one. Returns a copy:
     the caller is logging a live payload and must get it back unchanged.
+
+    An image travels as base64 in a ``data`` field beside its type, from a tool
+    to the runtime and from root to the relay. Its bytes are logged as their
+    length: a map is hundreds of kilobytes, and the log is for reading.
     """
     if isinstance(value, dict):
+        is_image = "media_type" in value or "content_type" in value
         out = {}
         for k, v in value.items():
             if isinstance(k, str) and k.lower() in _SECRET_KEYS:
                 out[k] = _REDACTED
+            elif is_image and k == "data" and isinstance(v, str):
+                out[k] = f"<{len(v)} characters of base64>"
             else:
                 out[k] = _redact(v)
         return out

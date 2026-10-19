@@ -72,6 +72,7 @@ class Mailbox:
         text: str,
         content_type: str = TEXT,
         meta: Optional[dict] = None,
+        attachments: Optional[List[str]] = None,
     ) -> Envelope:
         """Produce one message on ``port``.
 
@@ -86,6 +87,7 @@ class Mailbox:
             text=text,
             content_type=content_type,
             meta=meta,
+            attachments=attachments,
         )
         write_envelope(directory, envelope, root=self.workspace)
         return envelope
@@ -112,6 +114,8 @@ class Mailbox:
             text=envelope.text,
             file=envelope.file,
             meta=dict(envelope.meta),
+            attachments=list(envelope.attachments),
+            media=list(envelope.media),
         )
         write_envelope(directory, copy, payload=payload, root=self.workspace)
         return copy

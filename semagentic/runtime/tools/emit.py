@@ -18,11 +18,20 @@ output would be asking them to confirm the work they scheduled.
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import List
+
+from ...graph import confined
 from ...graph.envelope import TEXT
 from ...graph.mailbox import Mailbox
+from ...graph.media import MAX_IMAGE_BYTES, REF_PREFIX, ref_id, sniff_image
 from ...graph.spec import NodeSpec
-from ..errors import ToolError
+from ..errors import SandboxError, ToolError
+from ..workspace_path import WorkspacePath
 from . import Tool, req_str
+
+# The most images one message carries.
+MAX_ATTACHMENTS = 10
 
 
 class EmitTool(Tool):
@@ -87,6 +96,15 @@ class EmitTool(Tool):
                     "type": "string",
                     "description": f"Media type of the content (default {TEXT})",
                 },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Images to send with the message: paths in your working directory, such as "
+                        f"media/route.png, or {REF_PREFIX}<id> references to images you were given. "
+                        "Refer to each one in the message as ![a short description](its path or reference)"
+                    ),
+                },
             },
             "required": ["port", "content"],
         }
@@ -123,11 +141,62 @@ class EmitTool(Tool):
                 + (f"; this call passed {given} instead" if given else "")
             )
 
+        attachments = self._attachments(input.get("attachments"))
         content_type = input.get("content_type")
         envelope = self.mailbox.emit(
             port,
             content,
             content_type if isinstance(content_type, str) and content_type else TEXT,
+            attachments=attachments,
         )
         nbytes = len(content.encode("utf-8"))
-        return f"Emitted {nbytes} bytes on '{port}' as {envelope.basename()}"
+        images = f" with {len(attachments)} image{'s' if len(attachments) != 1 else ''}" if attachments else ""
+        return f"Emitted {nbytes} bytes{images} on '{port}' as {envelope.basename()}"
+
+    def _attachments(self, raw) -> List[str]:
+        """The images a message names, checked, as paths relative to the workspace or references.
+
+        A path is checked here, where the model can be told what is wrong with
+        it and try again. The supervisor checks each one again when it collects
+        the message, because this process shares its sandbox with whatever the
+        model makes ``Bash`` do.
+        """
+        if raw is None:
+            return []
+        if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+            raise ToolError("'attachments' must be a list of paths or media references")
+        if len(raw) > MAX_ATTACHMENTS:
+            raise ToolError(f"a message carries at most {MAX_ATTACHMENTS} images; this one names {len(raw)}")
+        named: List[str] = []
+        for item in raw:
+            entry = item.strip()
+            if entry.startswith(REF_PREFIX):
+                if ref_id(entry) is None:
+                    raise ToolError(f"{entry!r} is not a media reference: one is {REF_PREFIX} and 64 hex digits")
+            else:
+                entry = _image_path(entry)
+            if entry not in named:
+                named.append(entry)
+        return named
+
+
+def _image_path(raw: str) -> str:
+    """``raw`` as a path relative to the workspace, once it is known to be an image there."""
+    try:
+        resolved = WorkspacePath.check(raw)
+    except SandboxError as e:
+        raise ToolError(str(e))
+    root = WorkspacePath.root.resolve()
+    try:
+        relative = resolved.relative_to(root)
+    except ValueError:
+        raise ToolError(f"{raw} is not in your working directory, and only an image there can be sent")
+    try:
+        head = confined.read_bytes(root, root / relative, limit=MAX_IMAGE_BYTES)[:16]
+    except FileNotFoundError:
+        raise ToolError(f"there is no file at {raw}")
+    except OSError as e:
+        raise ToolError(f"{raw} cannot be sent: {e}")
+    if sniff_image(head) is None:
+        raise ToolError(f"{raw} is not a PNG, JPEG, WebP or GIF image")
+    return Path(relative).as_posix()

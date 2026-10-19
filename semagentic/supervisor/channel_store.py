@@ -13,7 +13,8 @@ from pathlib import Path
 import re
 from typing import Optional
 
-from ..relay.spec import ADMISSIONS, ChannelSpec, default_channel_spec
+from ..graph.rendering import RENDER_STATIC, RENDERINGS
+from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, ChannelSpec, default_channel_spec
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
 
@@ -116,6 +117,28 @@ def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
     updated = replace(ensure_channel(channel), admission=admission)
     write_channel_config(updated)
     return updated
+
+
+def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
+    """Store how a workflow driven through a built-in channel is told to show visuals."""
+    if rendering not in RENDERINGS:
+        raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}")
+    updated = replace(ensure_channel(channel), rendering=rendering)
+    write_channel_config(updated)
+    return updated
+
+
+def rendering_for_input(workflow_input: str) -> str:
+    """How a workflow whose input is ``workflow_input`` shows visuals.
+
+    A built-in channel answers with its stored setting, or its default when
+    nobody has configured it. Anything else is ``local``, the browser client's
+    own chat, which is static images: the page shows a stored image, and has no
+    host for an interactive HTML view.
+    """
+    if workflow_input not in DEFAULT_SECRET_KEYS:
+        return RENDER_STATIC
+    return (read_channel_config(workflow_input) or default_channel_spec(workflow_input)).rendering
 
 
 def read_channel_state(channel: str) -> dict:

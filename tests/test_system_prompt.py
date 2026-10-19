@@ -17,9 +17,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.runtime.server import build_system_prompt  # noqa: E402
+from semagentic.runtime.server import _VISUALS, build_system_prompt  # noqa: E402
 from semagentic.graph.spec import NodeSpec, Port  # noqa: E402
 
 
@@ -52,6 +54,21 @@ def test_the_tools_a_node_has_are_named_and_no_others():
     prompt = build_system_prompt("anything", ["Read", "Emit"])
 
     assert "Read, Emit" in prompt
+
+
+@pytest.mark.parametrize("rendering, other", [("html", "static"), ("static", "html")])
+def test_a_node_is_given_the_directive_for_its_rendering_mode_and_not_the_other(rendering, other):
+    prompt = build_system_prompt("anything", ["Read"], rendering=rendering)
+
+    assert _VISUALS[rendering] in prompt
+    assert _VISUALS[other] not in prompt
+
+
+@pytest.mark.parametrize("rendering", ["", "video"])
+def test_a_runtime_given_no_known_rendering_gets_no_directive(rendering):
+    prompt = build_system_prompt("anything", ["Read"], rendering=rendering)
+
+    assert not any(directive in prompt for directive in _VISUALS.values())
 
 
 def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):

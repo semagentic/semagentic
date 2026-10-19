@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import sys
 from pathlib import Path
 
@@ -10,7 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.mcp import client as mcp_client  # noqa: E402
-from semagentic.mcp.client import McpClient, result_text  # noqa: E402
+from semagentic.mcp.client import McpClient, result_content  # noqa: E402
+from semagentic.runtime.types import ImageBlock  # noqa: E402
 from semagentic.runtime.errors import ToolError  # noqa: E402
 from mcp_fake import ECHO, WEATHER, FakeMcpServer  # noqa: E402
 
@@ -105,7 +108,7 @@ def test_a_refused_credential_says_to_check_the_secret(server):
 def test_a_tool_is_called_and_its_text_returned(server):
     result = McpClient(server.url).call_tool("get_weather", {"location": "Oslo"})
 
-    assert result_text("acme", result) == "Sunny in Oslo"
+    assert _text(result) == "Sunny in Oslo"
     assert server.requests[-1][1]["params"] == {"name": "get_weather", "arguments": {"location": "Oslo"}}
 
 
@@ -115,7 +118,7 @@ def test_a_reply_sent_as_an_event_stream_is_read_the_same(server):
     client = McpClient(server.url)
 
     assert [tool["name"] for tool in client.list_tools()] == ["get_weather", "echo"]
-    assert result_text("acme", client.call_tool("get_weather", {"location": "Oslo"})) == "Sunny in Oslo"
+    assert _text(client.call_tool("get_weather", {"location": "Oslo"})) == "Sunny in Oslo"
 
 
 def test_a_request_the_server_makes_on_the_stream_is_not_answered(server):
@@ -149,22 +152,59 @@ def test_a_tool_that_reports_a_failure_is_a_tool_error(server):
     result = McpClient(server.url).call_tool("broken", {})
 
     with pytest.raises(ToolError, match="rate limited"):
-        result_text("acme", result)
+        _text(result)
 
 
-def test_content_that_is_not_text_is_named_and_left_out():
+def test_content_that_is_not_text_or_an_image_is_named_and_left_out():
     result = {"content": [
         {"type": "text", "text": "a chart:"},
-        {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"},
+        {"type": "audio", "data": "aGVsbG8=", "mimeType": "audio/wav"},
         "not a block",
     ]}
 
-    assert result_text("acme", result) == "a chart:\n[image content left out]"
+    assert _text(result).startswith("a chart:"), "the server's own text is kept"
+
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def test_an_image_is_kept_beside_the_text():
+    result = {"content": [
+        {"type": "text", "text": "a map:"},
+        {"type": "image", "data": base64.b64encode(_PNG).decode(), "mimeType": "image/png"},
+    ]}
+
+    content = result_content("acme", result, 1000)
+
+    assert content.is_blocks()
+    image = content.value[1]
+    assert isinstance(image, ImageBlock)
+    assert image.source.media_type == "image/png"
+    assert base64.b64decode(image.source.data) == _PNG
+
+
+def test_an_image_is_typed_by_its_bytes_not_by_what_the_server_declared():
+    result = {"content": [{"type": "image", "data": base64.b64encode(_PNG).decode(), "mimeType": "image/svg+xml"}]}
+
+    assert result_content("acme", result, 1000).value[0].source.media_type == "image/png"
+
+
+def test_an_image_that_is_not_one_this_accepts_is_left_out():
+    svg = base64.b64encode(b"<svg onload='alert(1)'/>").decode()
+    result = {"content": [{"type": "image", "data": svg, "mimeType": "image/svg+xml"}]}
+
+    assert not result_content("acme", result, 1000).is_blocks()
+
+
+def _text(result: dict) -> str:
+    content = result_content("acme", result, 100_000)
+    assert not content.is_blocks()
+    return content.value
 
 
 def test_a_result_with_no_text_uses_its_structured_content():
-    assert result_text("acme", {"structuredContent": {"t": 22}}) == '{"t": 22}'
-    assert result_text("acme", {"content": []}) == "(no output)"
+    assert _text({"structuredContent": {"t": 22}}) == '{"t": 22}'
+    assert _text({"content": []}) == "(no output)"
 
 
 # -- a server that does not behave ------------------------------------------
@@ -174,7 +214,7 @@ def test_a_session_the_server_ended_is_opened_again_once(server):
     client.list_tools()
     server.ended.add("session-1")
 
-    assert result_text("acme", client.call_tool("get_weather", {"location": "Oslo"})) == "Sunny in Oslo"
+    assert _text(client.call_tool("get_weather", {"location": "Oslo"})) == "Sunny in Oslo"
     assert server.methods().count("initialize") == 2
 
 

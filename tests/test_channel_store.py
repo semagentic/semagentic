@@ -26,7 +26,9 @@ from semagentic.supervisor.channel_store import (  # noqa: E402
     read_channel_state,
     read_invites,
     redeem_invite,
+    rendering_for_input,
     set_channel_admission,
+    set_channel_rendering,
     write_channel_config,
     write_channel_state,
 )
@@ -201,6 +203,41 @@ def test_who_is_admitted_is_stored_and_survives_an_invite():
     assert read_channel_config("telegram").admission == "anyone"
 
 
+def test_how_visuals_are_shown_is_stored_and_survives_an_invite():
+    assert read_channel_config("discord") is None
+    assert set_channel_rendering("discord", "html").rendering == "html"
+
+    add_allowed_sender("discord", "123")
+    assert read_channel_config("discord").rendering == "html"
+
+    with pytest.raises(EigenError):
+        set_channel_rendering("discord", "video")
+    assert read_channel_config("discord").rendering == "html"
+
+
+def test_a_channel_shows_static_images_until_its_operator_chooses():
+    assert rendering_for_input("telegram") == "static"
+    assert read_channel_config("telegram") is None, "asking does not configure the channel"
+    assert ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}).rendering == "static"
+
+
+def test_the_browser_shows_images_and_is_not_a_setting():
+    assert rendering_for_input("local") == "static"
+    assert rendering_for_input("") == "static"
+
+
+def test_a_channel_tells_its_workflow_what_its_operator_chose():
+    set_channel_rendering("telegram", "html")
+
+    assert rendering_for_input("telegram") == "html"
+    assert rendering_for_input("discord") == "static"
+
+
+def test_a_stored_rendering_that_is_not_a_known_one_is_refused():
+    with pytest.raises(EigenError):
+        ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "rendering": "video"})
+
+
 def test_a_stored_admission_that_is_not_a_known_one_is_refused():
     with pytest.raises(EigenError, match="admission must be one of"):
         ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "admission": "everyone"})
@@ -232,3 +269,28 @@ def test_the_editor_reads_and_sets_who_is_admitted():
                               "params": {"channel": "discord", "admission": admission}})
         assert "admission must be" in responses[-1]["error"]
     assert read_channel_config("discord").admission == "invited"
+
+
+def test_the_editor_reads_and_sets_how_visuals_are_shown():
+    responses = []
+    root = Root.__new__(Root)
+    root.gateway = SimpleNamespace(secret_present=lambda rid, name: True)
+    root.dispatcher = SimpleNamespace(
+        send_result=lambda rid, result: responses.append(result),
+        send_error=lambda rid, error: responses.append({"error": error}),
+    )
+
+    root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "telegram"}})
+    assert responses[-1]["rendering"] == "static"
+
+    root._handle_channel({"rid": 2, "method": "set_channel_rendering",
+                          "params": {"channel": "telegram", "rendering": "html"}})
+    assert responses[-1]["rendering"] == "html"
+    assert responses[-1]["admission"] == "invited", "choosing a rendering leaves admission alone"
+    assert read_channel_config("telegram").rendering == "html"
+
+    for rendering in ("video", None, ["html"]):
+        root._handle_channel({"rid": 3, "method": "set_channel_rendering",
+                              "params": {"channel": "telegram", "rendering": rendering}})
+        assert "error" in responses[-1]
+    assert read_channel_config("telegram").rendering == "html"

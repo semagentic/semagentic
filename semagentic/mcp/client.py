@@ -22,6 +22,8 @@ brings no dependency into it.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import time
 import urllib.error
@@ -30,7 +32,10 @@ from urllib.parse import urlsplit
 from typing import Any, Callable, List, Mapping, Optional
 
 from ..gateway.egress_opener import urlopen as egress_urlopen
+from ..gateway.web import truncate_for_bytes
+from ..graph.media import MAX_IMAGE_BYTES, sniff_image
 from ..runtime.errors import ToolError
+from ..runtime.types import ImageBlock, ImageSource, TextBlock, ToolResultContent
 from .spec import MAX_TOOLS
 
 # The protocol versions this client speaks, newest first. The newest is the one
@@ -299,26 +304,51 @@ class McpClient:
         return None
 
 
-def result_text(server: str, result: dict) -> str:
-    """The text of a ``tools/call`` result, or a :class:`ToolError` if the tool reported a failure.
+def result_content(server: str, result: dict, max_text_bytes: int) -> ToolResultContent:
+    """The content of a ``tools/call`` result, or a :class:`ToolError` if the tool reported a failure.
 
-    Text blocks are joined. A block of any other kind is named and left out:
-    its bytes are an image, audio, or a pointer to something this client does
-    not fetch.
+    Text blocks are kept, each cut to ``max_text_bytes``. An image block is kept
+    when its bytes are a PNG, JPEG, WebP or GIF by their first bytes, whatever
+    type the server declared, and no larger than ``MAX_IMAGE_BYTES``. A block of
+    any other kind is named and left out: audio, a resource, or a pointer to
+    something this client does not fetch.
+
+    A result with no image is a plain string, as every other tool's is.
     """
-    parts = []
+    blocks: List[Any] = []
     content = result.get("content")
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict):
             continue
         kind = block.get("type")
         if kind == "text" and isinstance(block.get("text"), str):
-            parts.append(block["text"])
+            blocks.append(TextBlock(truncate_for_bytes(block["text"], max_text_bytes)))
+        elif kind == "image":
+            image = _image_block(block)
+            blocks.append(image if image is not None else TextBlock("[image content left out: not a PNG, JPEG, "
+                                                                     "WebP or GIF of at most 10 MB]"))
         elif isinstance(kind, str):
-            parts.append(f"[{kind[:40]} content left out]")
-    if not parts and isinstance(result.get("structuredContent"), dict):
-        parts.append(json.dumps(result["structuredContent"]))
-    text = "\n".join(parts)
+            blocks.append(TextBlock(f"[{kind[:40]} content left out]"))
+    if not blocks and isinstance(result.get("structuredContent"), dict):
+        blocks.append(TextBlock(truncate_for_bytes(json.dumps(result["structuredContent"]), max_text_bytes)))
     if result.get("isError") is True:
+        text = "\n".join(b.text for b in blocks if isinstance(b, TextBlock))
         raise ToolError(text or f"MCP server {server} reported a failure with no message")
-    return text or "(no output)"
+    if not any(isinstance(b, ImageBlock) for b in blocks):
+        return ToolResultContent.text("\n".join(b.text for b in blocks) or "(no output)")
+    return ToolResultContent.blocks(blocks)
+
+
+def _image_block(block: dict) -> Optional[ImageBlock]:
+    """The image an MCP ``image`` block carries, or ``None`` when it is not one this accepts."""
+    data = block.get("data")
+    if not isinstance(data, str) or len(data) > (MAX_IMAGE_BYTES * 4) // 3 + 4:
+        return None
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    content_type = sniff_image(raw)
+    if content_type is None or len(raw) > MAX_IMAGE_BYTES:
+        return None
+    return ImageBlock(ImageSource(media_type=content_type, data=base64.b64encode(raw).decode("ascii")))

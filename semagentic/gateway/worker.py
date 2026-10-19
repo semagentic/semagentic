@@ -555,7 +555,7 @@ def _serve_tool_frame(
         if tool is not None:
             content = tool.call_multimodal(input_dict)
         else:
-            content = ToolResultContent.text(grant.call(tool_name, input_dict, _read_custom_secret))
+            content = grant.call(tool_name, input_dict, _read_custom_secret)
         _emit({"rid": rid, "ok": True, "content": content.to_wire()}, _AGENT, writer)
     except EigenError as e:
         if e.recoverable:

@@ -16,6 +16,10 @@ SUSPENDED_TIMEOUT_MINUTES_RANGE = (60, 300)
 DEFAULT_MAX_SAVED_CONVERSATIONS = 64
 MAX_SAVED_CONVERSATIONS_CEILING = 256
 
+# The input of a workflow whose conversations are the browser client's own chat.
+INPUT_LOCAL = "local"
+_INPUT_LOCAL_OLD_NAME = "Prompt"
+
 
 @dataclass(frozen=True)
 class WorkflowSettings:
@@ -31,7 +35,9 @@ class WorkflowSettings:
     # named yet, which the client shows as "Untitled workflow".
     name: str = ""
     max_parallel: int = DEFAULT_MAX_PARALLEL
-    input: str = "Prompt"
+    # Where the workflow's conversations come from: ``local``, the chat in the
+    # browser client, or the name of a chat channel such as ``telegram``.
+    input: str = INPUT_LOCAL
     # How long a conversation, browser or channel, may wait for its user's next
     # message before it is frozen, in whole minutes. Freezing stops the
     # conversation's processes and keeps what its nodes remember, so the user's
@@ -59,7 +65,7 @@ class WorkflowSettings:
         return cls(
             name=_name(data.get("name"), where),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
-            input=str(data.get("input", "Prompt")),
+            input=_input(data.get("input", INPUT_LOCAL)),
             idle_timeout_minutes=_minutes(
                 data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES),
                 "idle_timeout_minutes", IDLE_TIMEOUT_MINUTES_RANGE, where,
@@ -84,6 +90,13 @@ class WorkflowSettings:
             "max_saved_conversations": self.max_saved_conversations,
             "egress_allowlist": list(self.egress_allowlist),
         }
+
+
+def _input(raw) -> str:
+    """The workflow's input. ``Prompt`` is read as ``local``: workflow files
+    written by earlier versions name the browser's chat that way."""
+    value = str(raw)
+    return INPUT_LOCAL if value == _INPUT_LOCAL_OLD_NAME else value
 
 
 def _name(raw, where: str) -> str:

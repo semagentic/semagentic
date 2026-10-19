@@ -1641,6 +1641,15 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .msg.markdown > :first-child { margin-top: 0; }
 .msg.markdown > :last-child { margin-bottom: 0; }
 .msg.markdown p { margin: 0 0 10px; }
+/* An image a message carries: as wide as the bubble at most, kept to its shape. */
+.msg .msg-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 6px 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
 
 .msg.markdown h1,
 .msg.markdown h2,
@@ -1989,6 +1998,9 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* The step that moves a server towards approval, tinted the way the `ok` pill is. */
 .btn.success { background: var(--bg-success); border-color: transparent; color: var(--text-success); }
 .btn.success:hover:not(:disabled) { border-color: var(--text-success); }
+/* Begin chat keeps the green fill with the ordinary text color, which reads as
+   white on the dark theme's green and stays legible on the light theme's. */
+#beginChat { color: var(--text-primary); }
 
 /* -- the gate ------------------------------------------------------------ */
 

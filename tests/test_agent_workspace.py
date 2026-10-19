@@ -195,6 +195,24 @@ def test_a_node_with_no_sources_is_given_none():
     assert backend.started.source_dir == ""
 
 
+def test_a_browser_session_is_told_to_show_images():
+    declare_one_node()
+
+    backend = CapturingBackend()
+    _serve(backend, [_start()])
+
+    assert backend.started.rendering == "static"
+
+
+def test_a_session_of_a_channel_workflow_is_told_the_channels_rendering():
+    declare_graph({"solo": {"can_interact": True}}, input="telegram")
+
+    backend = CapturingBackend()
+    _serve(backend, [_start()])
+
+    assert backend.started.rendering == "static"
+
+
 def test_a_config_change_cannot_move_the_node(tmp_path):
     declare_one_node()
     backend = CapturingBackend()

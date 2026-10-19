@@ -81,7 +81,7 @@ def test_a_channel_open_to_anyone_admits_a_sender_nobody_invited():
     # Everything else about admission still applies.
     assert decide(_message(sender="999")) is Admission.IGNORE
     assert decide(_message(text="far too long", message_id="10")) is Admission.REFUSE
-    assert decide(_message(message_id="11"), workflow_input="Prompt") is Admission.REFUSE
+    assert decide(_message(message_id="11"), workflow_input="local") is Admission.REFUSE
 
 
 def test_discord_admits_anyone_and_telegram_only_the_invited_until_the_operator_chooses():
@@ -127,7 +127,7 @@ def test_an_admitted_message_goes_to_its_conversation():
 
 
 def test_channel_message_for_unbound_workflow_is_refused():
-    declare_graph({"operator": {"can_interact": True}}, input="Prompt")
+    declare_graph({"operator": {"can_interact": True}}, input="local")
     conversations = FakeConversations()
     relay = FakeRelay()
 

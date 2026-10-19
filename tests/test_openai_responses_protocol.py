@@ -72,6 +72,25 @@ def test_openai_defaults_to_responses_api(monkeypatch):
     assert "reasoning_effort" not in captured["body"]
 
 
+def test_cached_tokens_are_reported_apart_from_input(monkeypatch):
+    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+
+    def fake_post_stream(url, headers, body, *, rid, chunk_timeout=None):
+        yield (
+            'data: {"type":"response.completed","response":{"status":"completed",'
+            '"usage":{"input_tokens":100,"output_tokens":5,'
+            '"input_tokens_details":{"cached_tokens":80}}}}'
+        )
+
+    monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
+
+    stop = next(ev for ev in provider.stream(_mk_req("gpt-5.6-luna", with_tools=False), rid=1)
+                if isinstance(ev, MessageStop))
+    assert stop.usage.input_tokens == 20
+    assert stop.usage.cache_read_input_tokens == 80
+    assert stop.usage.output_tokens == 5
+
+
 def test_vllm_model_defaults_to_responses_api(monkeypatch):
     provider = openai_mod.OpenAIProvider(base_url="http://localhost:8000/v1")
     provider.api_key = "test-key"

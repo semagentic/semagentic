@@ -41,6 +41,7 @@ from .gateway_process import GatewayProcess
 from .models import known_history_chars, remember_model
 from .proxy_process import apply_workflow_allowlist
 from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token
+from .channel_store import rendering_for_input
 from .workspace import (
     node_workspace,
     prepare_node_workspace,
@@ -371,6 +372,7 @@ class Session:
         remember_model(cfg.model)
         cfg.working_dir = str(prepare_node_workspace(spec, settings))
         cfg.source_dir = str(source_mount(spec.name) or "")
+        cfg.rendering = rendering_for_input(settings.input)
         self.node_name = spec.name
         self.node_spec = spec
         session_id = mint_session_id()

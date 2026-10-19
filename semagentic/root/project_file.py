@@ -12,14 +12,15 @@ stored where the project already keeps that configuration::
     channels:              what the operator set for the workflow's input channel
       telegram:
         admission: invited
+        rendering: static
     mcp_servers:           each MCP server as configured
       acme:
         url: https://mcp.acme.com/mcp
         secret: ACME_API_KEY
 
 **An export holds the one channel the workflow takes its input from**, the
-``input`` in the workflow's settings, and none when that is the editor's
-prompt. A project that used another channel earlier still has that channel's
+``input`` in the workflow's settings, and none when that is ``local``, the
+browser client's chat. A project that used another channel earlier still has that channel's
 settings in its store, and they are not part of the project it is now.
 
 **A channel carries only what an operator sets in the editor.** The keychain
@@ -56,6 +57,7 @@ from ..graph.spec import GraphSpec
 from ..graph.workflow_config import document_from_graph, graph_from_document
 from ..mcp.spec import McpServerSpec
 from ..mcp.store import read_servers
+from ..graph.rendering import RENDERINGS
 from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, default_channel_spec
 from ..runtime.errors import EigenError
 from ..supervisor.channel_store import read_channel_config
@@ -65,7 +67,15 @@ FORMAT = "semagentic.project"
 VERSION = 0.1
 
 _KEYS = ("format", "version", "workflow", "channels", "mcp_servers")
-_CHANNEL_KEYS = ("admission",)
+_CHANNEL_KEYS = ("admission", "rendering")
+
+
+@dataclass(frozen=True)
+class ChannelSettings:
+    """What a project file holds for one channel: the settings an operator chooses."""
+
+    admission: str
+    rendering: str
 
 
 @dataclass(frozen=True)
@@ -73,8 +83,8 @@ class ProjectFile:
     """What one project file holds."""
 
     graph: GraphSpec = field(default_factory=GraphSpec)
-    # Channel name to its admission, for each channel the file configures.
-    channels: Dict[str, str] = field(default_factory=dict)
+    # Channel name to its settings, for each channel the file configures.
+    channels: Dict[str, ChannelSettings] = field(default_factory=dict)
     # Each MCP server the file configures, by name.
     mcp_servers: Tuple[McpServerSpec, ...] = ()
 
@@ -114,7 +124,11 @@ def dump_project_file(project: ProjectFile) -> str:
         "version": VERSION,
         "workflow": document_from_graph(project.graph),
         "channels": {
-            channel: {"admission": project.channels[channel]} for channel in sorted(project.channels)
+            channel: {
+                "admission": project.channels[channel].admission,
+                "rendering": project.channels[channel].rendering,
+            }
+            for channel in sorted(project.channels)
         },
         "mcp_servers": {
             spec.name: {key: value for key, value in spec.to_dict().items() if key != "name" and value}
@@ -133,7 +147,7 @@ def read_project() -> ProjectFile:
         # A channel nobody has configured yet runs with its defaults, so those
         # are what the file says.
         spec = read_channel_config(channel) or default_channel_spec(channel)
-        channels[channel] = spec.admission
+        channels[channel] = ChannelSettings(admission=spec.admission, rendering=spec.rendering)
     return ProjectFile(graph=graph, channels=channels, mcp_servers=tuple(read_servers()))
 
 
@@ -163,7 +177,7 @@ def _servers_from_document(raw: Any, where: str) -> Tuple[McpServerSpec, ...]:
     return tuple(servers)
 
 
-def _channels_from_document(raw: Any, where: str) -> Dict[str, str]:
+def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
     if not isinstance(raw, dict):
         raise EigenError(f"{where}: 'channels' must be an object keyed by channel name")
     channels = {}
@@ -178,5 +192,10 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, str]:
         admission = settings.get("admission")
         if admission not in ADMISSIONS:
             raise EigenError(f"{where}: channel {channel}: admission must be one of {', '.join(ADMISSIONS)}")
-        channels[channel] = admission
+        # Optional, so a file written before the setting existed still loads,
+        # with the channel's default.
+        rendering = settings.get("rendering", default_channel_spec(channel).rendering)
+        if rendering not in RENDERINGS:
+            raise EigenError(f"{where}: channel {channel}: rendering must be one of {', '.join(RENDERINGS)}")
+        channels[channel] = ChannelSettings(admission=admission, rendering=rendering)
     return channels

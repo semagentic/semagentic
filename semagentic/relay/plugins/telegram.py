@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import threading
 from typing import List, Optional, Tuple
@@ -9,14 +11,17 @@ from urllib.parse import quote
 
 from telegramify_markdown import convert, split_entities
 
+from ...graph.media import IMAGE_EXTENSIONS
 from ...runtime.errors import ProviderError
-from ..message import InboundMessage, OutboundMessage
+from ..message import InboundMessage, OutboundImage, OutboundMessage
 from ..relay import ChannelContext, ChannelPlugin, ChannelStatus
 
 
 TELEGRAM_HOST = "api.telegram.org"
 # Telegram's limit on one message's text, counted in UTF-16 code units.
 MAX_MESSAGE_CHARS = 4096
+# Telegram's limit on a photo's caption.
+MAX_CAPTION_CHARS = 1024
 
 
 class TelegramChannel(ChannelPlugin):
@@ -54,6 +59,24 @@ class TelegramChannel(ChannelPlugin):
                 except ValueError:
                     pass
             self._call("sendMessage", body, timeout=30.0)
+        for image in message.images:
+            self._send_image(message.conversation, image)
+
+    def _send_image(self, chat_id: str, image: OutboundImage) -> None:
+        """One image, after the text: a GIF as an animation, which keeps it moving, and anything else as a photo."""
+        extension = IMAGE_EXTENSIONS.get(image.content_type)
+        if extension is None:
+            return
+        try:
+            data = base64.b64decode(image.data, validate=True)
+        except (binascii.Error, ValueError):
+            return
+        method, field = ("sendAnimation", "animation") if image.content_type == "image/gif" else ("sendPhoto", "photo")
+        fields = {"chat_id": chat_id}
+        if image.alt:
+            fields["caption"] = image.alt[:MAX_CAPTION_CHARS]
+        self._call(method, None, timeout=60.0,
+                   files=[(field, "image" + extension, image.content_type, data)], fields=fields)
 
     def _poll_loop(self) -> None:
         ctx = self._require_context()
@@ -81,10 +104,13 @@ class TelegramChannel(ChannelPlugin):
                     offset = next_offset
                     ctx.checkpoint(str(next_offset))
 
-    def _call(self, method: str, body: dict, *, timeout: float) -> dict:
+    def _call(self, method: str, body: Optional[dict], *, timeout: float, files=None, fields=None) -> dict:
         ctx = self._require_context()
         url = _api_url(ctx.credential, method)
-        response = ctx.http(method="POST", url=url, body=body, headers={}, timeout=timeout)
+        if files is not None:
+            response = ctx.http(method="POST", url=url, headers={}, timeout=timeout, files=files, fields=fields)
+        else:
+            response = ctx.http(method="POST", url=url, body=body, headers={}, timeout=timeout)
         try:
             payload = json.loads(response.body or "{}")
         except json.JSONDecodeError as e:

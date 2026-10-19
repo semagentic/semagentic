@@ -51,6 +51,7 @@ def test_request_has_version_but_no_credential(monkeypatch):
     assert captured["rid"] == 7
     assert captured["chunk_timeout"] == 12
     assert "thinking" not in captured["body"]
+    assert captured["body"]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_usage_is_cumulative_not_added(monkeypatch):

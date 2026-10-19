@@ -28,6 +28,7 @@ the platform chooses it. Saved conversations are kept up to the workflow's
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import os
@@ -42,11 +43,14 @@ from pathlib import Path
 from typing import Optional
 
 from ..constants import WORKSPACE_DIR
+from ..graph import confined
+from ..graph.media import MAX_IMAGE_BYTES, MEDIA_DIR, Attachment, is_media_id, without_media_links
 from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow
 from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_SUSPENDED_TIMEOUT_MINUTES
-from ..relay.message import InboundMessage, OutboundMessage
+from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
 from ..runtime.errors import EigenError
+from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root
 from ..system_settings import system_settings
 from .supervisor_process import SupervisorProcess
@@ -701,10 +705,51 @@ class ConversationSupervisors:
         if pending is None:
             return
         message = pending.message
-        text = str((event.get("output") or {}).get("text") or "")
-        if text:
+        output = event.get("output") or {}
+        text = str(output.get("text") or "")
+        # The page fetches a browser conversation's images itself, by
+        # ``get_media``; only a chat service is sent the bytes.
+        images = () if message.channel == "browser" else _outbound_images(
+            Path(child.execution_root), output.get("attachments"))
+        if text or images:
             pending.replied = True
-            self.relay.send(OutboundMessage(message.channel, message.conversation, text, reply_to=message.reply_to))
+            self.relay.send(OutboundMessage(
+                message.channel, message.conversation, without_media_links(text),
+                reply_to=message.reply_to, images=images,
+            ))
+
+    def media(self, job_id: str, media_id: str) -> dict:
+        """One stored image of a conversation, as its type and its bytes in base64.
+
+        Only an image one of that conversation's outputs named. The id is a
+        hash, and without this check it would be a way to read any image in
+        any conversation.
+        """
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            folder = self._folders.get(job_id)
+            events = list(job["events"]) if job is not None else []
+        if job is None or folder is None:
+            raise EigenError(f"no conversation {job_id}")
+        named = any(
+            isinstance(event, dict) and event.get("type") == "output"
+            and any(
+                isinstance(item, dict) and item.get("id") == media_id
+                for item in (event.get("output") or {}).get("attachments") or []
+            )
+            for event in events
+        )
+        if not named or not is_media_id(media_id):
+            raise EigenError(f"conversation {job_id} has no image {media_id}")
+        found = MediaStore(Path(folder) / MEDIA_DIR).find(media_id)
+        if found is None:
+            raise EigenError(f"the image {media_id} is no longer stored")
+        path, content_type = found
+        try:
+            data = confined.read_bytes(Path(folder), path, limit=MAX_IMAGE_BYTES)
+        except OSError as e:
+            raise EigenError(f"could not read the image {media_id}: {e}")
+        return {"content_type": content_type, "data": base64.b64encode(data).decode("ascii")}
 
 
 def _job_id(key: tuple[str, str], folder: Path) -> str:
@@ -716,6 +761,28 @@ def _job_id(key: tuple[str, str], folder: Path) -> str:
     """
     channel, conversation = key
     return conversation if channel == "browser" else f"{channel}:{Path(folder).name}"
+
+
+def _outbound_images(folder: Path, attachments) -> tuple:
+    """The images an output names, read from the conversation's folder, for the relay to send.
+
+    An image that is no longer stored, or cannot be read, is left out rather
+    than failing the reply it came with.
+    """
+    store = MediaStore(Path(folder) / MEDIA_DIR)
+    images = []
+    for item in attachments if isinstance(attachments, list) else []:
+        attachment = Attachment.from_dict(item)
+        found = store.find(attachment.id) if attachment is not None else None
+        if found is None:
+            continue
+        path, content_type = found
+        try:
+            data = confined.read_bytes(Path(folder), path, limit=MAX_IMAGE_BYTES)
+        except OSError:
+            continue
+        images.append(OutboundImage(content_type, base64.b64encode(data).decode("ascii"), attachment.alt))
+    return tuple(images)
 
 
 def _stop_child(child: SupervisorProcess, rid: Optional[int]) -> None:

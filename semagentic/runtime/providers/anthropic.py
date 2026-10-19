@@ -122,6 +122,12 @@ class AnthropicProvider(Provider):
             "max_tokens": req.max_tokens,
             "messages": self._messages_to_wire(req.messages),
             "stream": True,
+            # Automatic prompt caching: the API caches the request up to its
+            # last cacheable block, and the next request that starts with the
+            # same tools, system prompt and messages reads that prefix back.
+            # The agent loop resends the whole conversation on every call, so
+            # each call after the first reads everything but the newest turn.
+            "cache_control": {"type": "ephemeral"},
         }
         if req.system:
             body["system"] = req.system

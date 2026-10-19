@@ -569,7 +569,7 @@ function updateJob(frame) {
   if (statusChanged) showWorkflowState();
   const ev = frame.event;
   if (ev) {
-    // A Prompt job is labelled by the message that started it; later messages
+    // A local job is labelled by the message that started it; later messages
     // are turns within it, not a new subject. A channel job is labelled by its
     // latest message.
     if (ev.type === "workflow_prompt" && (job.channel || !job.run.prompt)) job.run.prompt = ev.text;
@@ -1113,6 +1113,52 @@ function resultText(ev) {
  * making one per chunk, so the open node is held here and dropped whenever
  * something else interrupts it.
  */
+/* -- images in a conversation -------------------------------------------- */
+
+// A stored image's id: the SHA-256 of its bytes.
+const MEDIA_ID = /^[0-9a-f]{64}$/;
+// The types root serves an image as. Anything else is not drawn.
+const MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+// Each image fetched, by job and id, so a transcript drawn again asks once.
+const mediaUrls = new Map();
+
+/** An <img> for one stored image of a conversation, filled in once root sends it.
+ *
+ * Asked for over the WebSocket with `get_media`, never by URL: the page's
+ * static files are served without the token, and an image of a conversation
+ * carries the same authority its transcript does. The bytes become a `Blob`
+ * URL of this page's own, so the <img> makes no request of its own.
+ */
+function mediaImage(jobId, attachment, alt) {
+  const img = document.createElement("img");
+  img.className = "msg-image";
+  img.alt = alt || attachment.alt || "image";
+  loadMedia(jobId, attachment.id).then(
+    (url) => { img.src = url; },
+    () => { img.replaceWith(document.createTextNode("[" + img.alt + ": the image could not be loaded]")); },
+  );
+  return img;
+}
+
+function loadMedia(jobId, id) {
+  const key = jobId + "/" + id;
+  if (!mediaUrls.has(key)) {
+    const pending = (async () => {
+      if (!session.conn || !jobId) throw new Error("not connected");
+      const result = await session.conn.request("get_media", { job_id: jobId, id });
+      if (!result || !MEDIA_TYPES.has(result.content_type)) throw new Error("not an image");
+      const raw = atob(String(result.data || ""));
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return URL.createObjectURL(new Blob([bytes], { type: result.content_type }));
+    })();
+    // A failure is not kept, so the next drawing asks again.
+    pending.catch(() => mediaUrls.delete(key));
+    mediaUrls.set(key, pending);
+  }
+  return mediaUrls.get(key);
+}
+
 class TurnView {
   constructor(nodeName = "") {
     this.nodeName = nodeName;
@@ -1152,7 +1198,12 @@ class TurnView {
    */
   _output(output) {
     const text = String(output.text || "");
-    if (!text) return;
+    // The images this message carries, by id. Only these are drawn: an image
+    // the text names that the message does not list stays as text.
+    const listed = new Map((Array.isArray(output.attachments) ? output.attachments : [])
+      .filter((item) => item && MEDIA_ID.test(item.id))
+      .map((item) => [item.id, item]));
+    if (!text && !listed.size) return;
     this._reset();
     if (output.unreachable) {
       say(text, "system note", this._label("[intended message] · " + (output.port || "output")));
@@ -1162,7 +1213,17 @@ class TurnView {
     const node = say("", "agent markdown spoken", this.nodeName || output.node || "");
     const body = messageBody(node);
     body.textContent = "";
-    body.append(renderMarkdown(text));
+    const shown = new Set();
+    const image = (id, alt) => {
+      if (!listed.has(id)) return null;
+      shown.add(id);
+      return mediaImage(view.jobId, listed.get(id), alt);
+    };
+    body.append(renderMarkdown(text, { image }));
+    // An image the message carries and its text never placed goes underneath.
+    for (const [id, item] of listed) {
+      if (!shown.has(id)) body.append(mediaImage(view.jobId, item, item.alt));
+    }
     if (stick && chat.msgs) chat.msgs.scrollTop = chat.msgs.scrollHeight;
   }
 
@@ -2795,8 +2856,8 @@ function renderJobQueue(panel) {
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
     '<span class="dt-hdr-end">' +
-    (workflow.input === "Prompt" && session.workflowActive ?
-      '<button class="btn" id="beginChat" title="Start a new conversation">' +
+    (workflow.input === LOCAL_INPUT && session.workflowActive ?
+      '<button class="btn success" id="beginChat" title="Start a new conversation">' +
       icon("plus") + " Begin chat</button>" : "") + '</span></div>' +
     '<div class="dt-body"><div class="sb-list">' + rows.join("") + empty + "</div></div>";
 
@@ -2825,7 +2886,7 @@ function renderWorkflowRun(panel, jobId) {
   const job = jobById(jobId);
   const run = job ? job.run : null;
   const ended = Boolean(run && run.status === "ended");
-  const showPromptBox = !ended && !job?.channel && workflow.input === "Prompt";
+  const showPromptBox = !ended && !job?.channel && workflow.input === LOCAL_INPUT;
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
       '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Type a prompt for the workflow…" spellcheck="false"></textarea>' +
@@ -2956,7 +3017,7 @@ function renderWorkflowRun(panel, jobId) {
 /** Arm the workflow for input, from Run workflow.
  *
  * What "input" means depends on `workflow.input`: for a channel it is the
- * channel root configures on the relay behind this; for Prompt it is just Conversations opening
+ * channel root configures on the relay behind this; for local it is just Conversations opening
  * for **Begin chat** to use. Either way nothing may reach the graph before
  * this, which is what keeps a workflow still being authored from taking a
  * message meant for whatever was saved last.
@@ -3017,7 +3078,7 @@ async function runWorkflow(jobId) {
   const takesPrompt = !job || !job.run || ["waiting_for_input", "frozen"].includes(job.run.status);
   if (!job || !takesPrompt || !session.conn) return;
   const typedPrompt = String((el("chatInput") || {}).value || "");
-  const isPromptInput = workflow.input === "Prompt";
+  const isPromptInput = workflow.input === LOCAL_INPUT;
   const runInputs = isPromptInput ? workflowPromptInputs() : {};
 
   if (isPromptInput && !Object.keys(runInputs).length) {

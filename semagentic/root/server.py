@@ -70,7 +70,7 @@ from ..supervisor.backends import (
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
     create_invite, ensure_channel, read_channel_config, read_channel_configs,
-    read_channel_state, set_channel_admission, write_channel_state,
+    read_channel_state, set_channel_admission, set_channel_rendering, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.memory import load_system_settings
@@ -276,6 +276,7 @@ def _new_served_session(
     jobs: Optional[Callable[[], dict]] = None,
     project_reset_done: Optional[Callable[[], None]] = None,
     mint_rid: Optional[Callable[[], int]] = None,
+    media: Optional[Callable[[str, str], dict]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -296,6 +297,7 @@ def _new_served_session(
         jobs=jobs,
         project_reset_done=project_reset_done,
         mint_rid=mint_rid,
+        media=media,
     )
     session.start()
     return session
@@ -341,6 +343,7 @@ class Root:
         jobs: Optional[Callable[[], dict]] = None,
         project_reset_done: Optional[Callable[[], None]] = None,
         mint_rid: Optional[Callable[[], int]] = None,
+        media: Optional[Callable[[str, str], dict]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -374,6 +377,8 @@ class Root:
         self.channel_running = channel_running
         # Answers the conversations as they stand: running, frozen and ended.
         self.jobs = jobs
+        # Answers one image a conversation's output named, by job and image id.
+        self.media = media
         # Told once a reset has emptied the project, which takes every saved
         # conversation's folder with it.
         self.project_reset_done = project_reset_done
@@ -423,7 +428,12 @@ class Root:
         if request.get("method") == "list_jobs":
             self.dispatcher.send_result(request.get("rid"), self.jobs() if self.jobs else {"active": False, "jobs": []})
             return
-        if request.get("method") in {"get_channel", "create_channel_invite", "set_channel_admission"}:
+        if request.get("method") == "get_media":
+            self._handle_media(request)
+            return
+        if request.get("method") in {
+            "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
+        }:
             self._handle_channel(request)
             return
         if request.get("method") in MCP_METHODS:
@@ -448,6 +458,30 @@ class Root:
             self.workflow_handler(request)
             return
         self.dispatcher.dispatch_request(request)
+
+    def _handle_media(self, request: dict) -> None:
+        """One image of a conversation, for the page to draw.
+
+        Answered over the WebSocket rather than from an HTTP route: the page's
+        static files are served without the token, and an image of a
+        conversation carries the same authority as its transcript. Not recorded,
+        because the bytes are the image and the transcript already names it.
+        """
+        rid = request.get("rid")
+        params = request.get("params") or {}
+        try:
+            job_id = params.get("job_id") if isinstance(params, dict) else None
+            media_id = params.get("id") if isinstance(params, dict) else None
+            if not isinstance(job_id, str) or not isinstance(media_id, str):
+                raise EigenError("get_media needs a job_id and an id")
+            if self.media is None:
+                raise EigenError("this server keeps no conversations")
+            result = self.media(job_id, media_id)
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error))
+            return
+        self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result},
+                              record=False)
 
     def _handle_channel(self, request: dict) -> None:
         rid = request.get("rid")
@@ -476,11 +510,17 @@ class Root:
                 if not isinstance(admission, str):
                     raise EigenError("admission must be a string")
                 spec = set_channel_admission(channel, admission)
+            if method == "set_channel_rendering":
+                rendering = params.get("rendering")
+                if not isinstance(rendering, str):
+                    raise EigenError("rendering must be a string")
+                spec = set_channel_rendering(channel, rendering)
             state = read_channel_state(channel)
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
                 "token_present": self.gateway.secret_present(rid, DEFAULT_SECRET_KEYS[channel]),
                 "admission": (spec or default_channel_spec(channel)).admission,
+                "rendering": (spec or default_channel_spec(channel)).rendering,
                 "allow_from": list(spec.allow_from) if spec else [],
                 "running": self.channel_running(channel) if getattr(self, "channel_running", None) else False,
                 "state": state.get("last_state", ""),
@@ -1010,6 +1050,7 @@ def serve_clients(address: str) -> int:
                     jobs=job_snapshot,
                     project_reset_done=conversations.drop_saved,
                     mint_rid=request_ids.next,
+                    media=conversations.media,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1126,6 +1167,7 @@ def serve_clients(address: str) -> int:
                             job_snapshot,
                             conversations.drop_saved,
                             mint_rid=request_ids.next,
+                            media=conversations.media,
                         )
                         signals.serving(session)
                     configure_channels()
@@ -1281,7 +1323,7 @@ def main(argv=None) -> int:
             imported = load_project_file(os.path.expanduser(args.source)) if args.source else ProjectFile()
             channels = imported.channels
             for channel in sorted(channels):
-                anyone = channels[channel] == ADMIT_ANYONE
+                anyone = channels[channel].admission == ADMIT_ANYONE
                 who = "anyone who can message the bot" if anyone else "invited senders only"
                 print(f"  channel {channel} admits {who}", file=sys.stderr)
             # Said for every server the file configured, for the same reason:

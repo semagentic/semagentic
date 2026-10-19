@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import http.client
 import json
+import secrets
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Mapping, Optional
+from typing import List, Mapping, Optional, Tuple
 
 from ..runtime.errors import ProviderError, ProviderStatusError
 
@@ -33,11 +34,21 @@ class ChannelHttp:
         headers: Optional[Mapping[str, str]] = None,
         body: Optional[dict] = None,
         timeout: float = 60.0,
+        files: Optional[List[Tuple[str, str, str, bytes]]] = None,
+        fields: Optional[Mapping[str, str]] = None,
     ) -> HttpResponse:
-        data = json.dumps(body).encode("utf-8") if body is not None else None
+        """Send one request: ``body`` as JSON, or ``fields`` and ``files`` as a form upload.
+
+        Each file is ``(field, filename, content_type, bytes)``.
+        """
+        if files is not None:
+            data, content_type = _multipart(fields or {}, files)
+        else:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            content_type = "application/json"
         request = urllib.request.Request(url, data=data, method=method)
         if data is not None:
-            request.add_header("Content-Type", "application/json")
+            request.add_header("Content-Type", content_type)
         for key, value in (headers or {}).items():
             request.add_header(key, value)
         opener = self._opener()
@@ -72,6 +83,32 @@ class ChannelHttp:
         return urllib.request.build_opener(
             urllib.request.ProxyHandler({"http": self.proxy_url, "https": self.proxy_url})
         )
+
+
+def _multipart(fields: Mapping[str, str], files: List[Tuple[str, str, str, bytes]]) -> Tuple[bytes, str]:
+    """A ``multipart/form-data`` body, and the content type that names its boundary."""
+    boundary = "semagentic-" + secrets.token_hex(16)
+    parts = []
+    for name, value in fields.items():
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{_quoted(name)}"\r\n\r\n'.encode("utf-8")
+            + str(value).encode("utf-8") + b"\r\n"
+        )
+    for name, filename, content_type, data in files:
+        parts.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{_quoted(name)}"; '
+                f'filename="{_quoted(filename)}"\r\nContent-Type: {content_type}\r\n\r\n'
+            ).encode("utf-8")
+            + data + b"\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def _quoted(value: str) -> str:
+    """``value`` safe inside a quoted header parameter: no quote, backslash or line break."""
+    return "".join(ch for ch in value if ch not in '"\\\r\n')
 
 
 def _retry_after(value: Optional[str]) -> Optional[float]:

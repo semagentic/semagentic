@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Tuple
 
 
 @dataclass(frozen=True)
@@ -47,12 +48,35 @@ class InboundMessage:
 
 
 @dataclass(frozen=True)
+class OutboundImage:
+    """One image sent with a message: its type, its bytes as base64, and what it shows."""
+
+    content_type: str
+    data: str
+    alt: str = ""
+
+    def to_wire(self) -> dict:
+        return {"content_type": self.content_type, "data": self.data, "alt": self.alt}
+
+    @classmethod
+    def from_wire(cls, data: dict) -> "OutboundImage":
+        return cls(
+            content_type=str(data.get("content_type") or ""),
+            data=str(data.get("data") or ""),
+            alt=str(data.get("alt") or ""),
+        )
+
+
+@dataclass(frozen=True)
 class OutboundMessage:
     channel: str
     conversation: str
     text: str
     id: str = ""
     reply_to: str = ""
+    # Sent after the text, each as a photo. Root reads them from the
+    # conversation's folder, so the relay holds no folder of its own.
+    images: Tuple[OutboundImage, ...] = field(default_factory=tuple)
 
     def to_wire(self) -> dict:
         return {
@@ -62,14 +86,20 @@ class OutboundMessage:
             "conversation": self.conversation,
             "text": self.text,
             "reply_to": self.reply_to,
+            "images": [image.to_wire() for image in self.images],
         }
 
     @classmethod
     def from_wire(cls, data: dict) -> "OutboundMessage":
+        images = data.get("images")
         return cls(
             id=str(data.get("id") or ""),
             channel=str(data.get("channel") or ""),
             conversation=str(data.get("conversation") or ""),
             text=str(data.get("text") or ""),
             reply_to=str(data.get("reply_to") or ""),
+            images=tuple(
+                OutboundImage.from_wire(image) for image in (images if isinstance(images, list) else [])
+                if isinstance(image, dict)
+            ),
         )

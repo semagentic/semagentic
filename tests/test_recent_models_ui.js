@@ -13,7 +13,7 @@ function editor() {
   const context = vm.createContext({
     window: { addEventListener() {} },
     console,
-    workflow: { recentModels: [], input: "Prompt" },
+    workflow: { recentModels: [], input: "local" },
     view: { panel: "task" },
     render() {},
     setState() {},
