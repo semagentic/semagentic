@@ -1913,8 +1913,8 @@ then each provider's environment variable, then its compiled-in default.
 
 **No port is inferred from a prefix.** An engine listens wherever it was
 started, so a default this layer guessed would be right until the first user ran
-two of them — and a graph may hold a vLLM on one port and an SGLang on another,
-which one install-wide variable cannot be. That is why the address is a node's:
+two of them — and a graph may hold two vLLM servers on different ports, which
+one install-wide variable cannot be. That is why the address is a node's:
 it is asked for beside the id, in the same helper, and travels in the config
 rather than in the environment — which also makes it the only form that survives
 the runtime container's scrubbed environment. The cost is that a `vllm/…` node

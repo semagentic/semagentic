@@ -97,7 +97,7 @@ run at the same time, each in its own sandbox with its own grant. See
 Models route to a provider by name prefix:
 
 - `claude-*` → Anthropic
-- `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` → OpenAI-compatible API
+- `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API
 - `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
 The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. Several projects can be served on one machine at once, each with its own proxy, port and keychain store. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).

@@ -35,7 +35,7 @@ from ..types import Message, ToolDef
 # and a port this file guessed would be right until the first user ran two of
 # them — so the address is a node's own ``AgentConfig.base_url``, asked for
 # where the id is, and this layer only routes.
-LOCAL_ENGINES = ("vllm", "sglang", "ollama")
+LOCAL_ENGINES = ("vllm", "ollama")
 
 
 @dataclass(frozen=True)
@@ -236,10 +236,10 @@ class ProviderKind(enum.Enum):
 def kind_from_model(model: str) -> ProviderKind:
     """Route a model id to a provider by name prefix.
 
-    Only the three in-scope backends are recognised. ``vllm/`` and ``sglang/``
-    opt into the OpenAI-compatible provider path for locally hosted models such
-    as Qwen served by either; bare ``qwen`` family names still route to the
-    local Ollama provider.
+    Only the three in-scope backends are recognised. ``vllm/`` opts into the
+    OpenAI-compatible provider path for locally hosted models such as Qwen
+    served by vLLM; bare ``qwen`` family names still route to the local Ollama
+    provider.
     """
     m = model.strip()
     if m.startswith("claude-"):
@@ -252,7 +252,6 @@ def kind_from_model(model: str) -> ProviderKind:
         or m.startswith("o4-")
         or m.startswith("oai/")
         or m.startswith("vllm/")
-        or m.startswith("sglang/")
     ):
         return ProviderKind.OPENAI
     if (
@@ -272,9 +271,9 @@ def kind_from_model(model: str) -> ProviderKind:
 
 
 def strip_prefix(model: str) -> str:
-    """Strip a routing prefix like ``ollama/``, ``oai/``, ``vllm/`` or ``sglang/``
-    from a model id so the bare tag reaches the backend."""
-    for pfx in ("ollama/", "oai/", "vllm/", "sglang/"):
+    """Strip a routing prefix like ``ollama/``, ``oai/`` or ``vllm/`` from a
+    model id so the bare tag reaches the backend."""
+    for pfx in ("ollama/", "oai/", "vllm/"):
         if model.startswith(pfx):
             return model[len(pfx):]
     return model

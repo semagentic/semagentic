@@ -112,7 +112,7 @@ def test_the_engines_offered_are_the_prefixes_the_runtime_routes():
     """
     engines = known_models()["engines"]
 
-    assert engines == ["vllm", "sglang", "ollama"]
+    assert engines == ["vllm", "ollama"]
     for engine in engines:
         assert kind_from_model(engine + "/anything-at-all") is not None
 
@@ -363,6 +363,6 @@ def test_the_context_length_is_read_under_any_name_a_server_gives_it():
     from semagentic.runtime.providers.openai import max_context_from_models
 
     assert max_context_from_models(_VLLM_LISTING, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4") == 262_144
-    assert max_context_from_models({"data": [{"id": "m", "metadata": {"context_length": 32_768}}]}, "sglang/m") == 32_768
+    assert max_context_from_models({"data": [{"id": "m", "metadata": {"context_length": 32_768}}]}, "vllm/m") == 32_768
     assert max_context_from_models({"data": [{"id": "m", "max_model_len": True}]}, "vllm/m") is None
     assert max_context_from_models({"data": "not a list"}, "vllm/m") is None

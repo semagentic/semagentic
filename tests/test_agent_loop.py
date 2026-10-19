@@ -353,7 +353,6 @@ if __name__ == "__main__":
     test_denied_mutation_is_reported_to_model()
     test_sandbox_blocks_escape()
     test_vllm_prefix_routes_to_openai_provider()
-    test_sglang_prefix_routes_to_openai_provider()
     test_a_node_is_dialled_at_the_address_it_names()
     test_a_node_that_names_no_address_keeps_the_install_wide_one()
     test_a_local_address_is_not_forced_on_a_hosted_provider()

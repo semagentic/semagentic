@@ -162,7 +162,7 @@ store:
 | Field name | Keychain entry | Used for |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `claude-*` models |
-| `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` models |
+| `OPENAI_API_KEY` | `openai_api_key` | `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `oai/…`, `vllm/…` models |
 | `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
@@ -907,7 +907,7 @@ On the Agent tab, **Model** opens a menu in three parts:
   build knows. Picking one still needs that provider's key.
 - **Another id…** — for anything neither list has, which on a machine serving
   its own models is most of them. It opens two controls: an **engine** — `vllm`,
-  `sglang`, `ollama`, or `<none>` — and a box for the model name. The engine
+  `ollama`, or `<none>` — and a box for the model name. The engine
   becomes the id's prefix, so `vllm` and `nvidia/Qwen3.6-35B-A3B-NVFP4` compose
   `vllm/nvidia/Qwen3.6-35B-A3B-NVFP4`; `<none>` adds no prefix, which is how a
   bare `ollama pull` tag such as `codellama:13b` is typed. Below them is a third
@@ -950,7 +950,7 @@ remembered by this browser, like the theme, and never changes where an existing
 task is dialled.
 
 **Max output tokens** caps one response, and is `max_tokens` in the node's spec.
-For a model served by vLLM or SGLang on this machine, **More options** asks the
+For a model served by vLLM on this machine, **More options** asks the
 server for its context window and shows it, read-only, as **Context window** and
 as **Max output tokens**, since a reply may use whatever the prompt leaves.
 **History budget** shows the figure the task will use, and you can change it.
@@ -1537,7 +1537,7 @@ A model id routes to a provider by prefix:
 | Prefix | Provider | Credential |
 | --- | --- | --- |
 | `claude-*` | Anthropic | `anthropic_api_key` |
-| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…`, `sglang/…` | OpenAI-compatible API | `openai_api_key` |
+| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` | OpenAI-compatible API | `openai_api_key` |
 | `ollama/…`, `qwen*`, `qwq-*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*` | local Ollama | none |
 | anything else | local Ollama | none |
 
@@ -1559,10 +1559,9 @@ restrictions fail explicitly when given an incompatible setting, even outside
 the browser editor. Earlier Claude models that support manual extended thinking still accept
 `thinking_budget`, and `thinking: false` sends an explicit disabled setting.
 
-### Local models on vLLM or SGLang
+### Local models on vLLM
 
-Use a `vllm/` or `sglang/` prefix and name the address the server is listening
-on. Both are the node's, so both go in that node's `config` — which is where the
+Use a `vllm/` prefix and name the address the server is listening on. Both are the node's, so both go in that node's `config` — which is where the
 editor's **Model** picker writes them too:
 
 ```json
@@ -1573,9 +1572,8 @@ editor's **Model** picker writes them too:
 ```
 
 `base_url` is per node deliberately. An engine listens wherever it was started,
-so no port can be inferred from a prefix — and a graph may well hold a vLLM on
-one port and an SGLang on another, which one address for the whole install
-cannot be.
+so no port can be inferred from a prefix — and a graph may well hold two vLLM
+servers on different ports, which one address for the whole install cannot be.
 
 A node that names none gets the provider's own default, which for the
 OpenAI-compatible provider is the hosted API. So a `vllm/…` node with no
