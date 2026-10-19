@@ -18,6 +18,7 @@ Four claims:
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import threading
 import time
@@ -37,10 +38,12 @@ from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import EigenError, FatalError, GraphError, ProviderError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
+from semagentic.supervisor.channel_store import set_channel_rendering  # noqa: E402
+from semagentic.supervisor.media import MediaStore  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
-from semagentic.supervisor.workspace import node_workspace  # noqa: E402
+from semagentic.supervisor.workspace import media_root, node_workspace  # noqa: E402
 from support import declare_graph  # noqa: E402
 
 
@@ -52,6 +55,8 @@ class Recorder:
         self.started: list[str] = []
         self.finished: list[str] = []
         self.sessions: list[tuple] = []
+        # The rendering mode each node's runtime was started with.
+        self.renderings: dict = {}
         self.inboxes: dict = {}
         self.running = 0
         self.most_at_once = 0
@@ -95,6 +100,7 @@ class ScriptedBackend(SandboxBackend):
         self.workspace = Path(cfg.working_dir)
         self.node = self.workspace.name
         self.recorder.sessions.append((self.node, endpoint.session_id, endpoint.token))
+        self.recorder.renderings[self.node] = cfg.rendering
 
     def run_turn(self, rid: int, prompt: str):
         self.recorder.enter(self.node)
@@ -124,8 +130,16 @@ class ScriptedBackend(SandboxBackend):
             # test writes a node that answers differently the second time.
             if callable(action):
                 action = action(self.counts[self.node])
-            for port, text in action or []:
-                mailbox.emit(port, text)
+            # An entry is ``(port, text)``, or ``(port, text, images)`` where
+            # ``images`` maps a path in the workspace to the bytes written there
+            # and attached to the message.
+            for port, text, *rest in action or []:
+                images = rest[0] if rest else {}
+                for relative, data in images.items():
+                    path = self.workspace / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                mailbox.emit(port, text, attachments=list(images))
             yield {"type": "turn_done", "stop_reason": "end_turn", "usage": {}}
         finally:
             self.recorder.leave(self.node)
@@ -216,7 +230,7 @@ _SPECS = {
 }
 
 
-def _graph(max_parallel: int = 4) -> GraphSpec:
+def _graph(max_parallel: int = 4, input: str = "local") -> GraphSpec:
     return GraphSpec(
         nodes=dict(_SPECS),
         edges=(
@@ -226,7 +240,7 @@ def _graph(max_parallel: int = 4) -> GraphSpec:
             Edge("review", "critic", "operator"),
             Edge("score", "scorer", "operator"),
         ),
-        settings=WorkflowSettings(max_parallel=max_parallel),
+        settings=WorkflowSettings(max_parallel=max_parallel, input=input),
     ).derive_ports()
 
 
@@ -277,6 +291,23 @@ _PIPELINE = {
     "critic": [("review", "sharp")],
     "scorer": [("score", "7")],
 }
+
+
+# -- how visuals are shown --------------------------------------------------
+
+def test_every_node_of_a_browser_workflow_is_told_to_show_images():
+    _, recorder, _ = _run(_PIPELINE)
+
+    assert recorder.renderings == dict.fromkeys(_SPECS, "static")
+
+
+def test_every_node_of_a_channel_workflow_is_told_the_channels_rendering():
+    _, recorder, _ = _run(_PIPELINE, graph=_graph(input="discord"))
+    assert recorder.renderings == dict.fromkeys(_SPECS, "static")
+
+    set_channel_rendering("discord", "html")
+    _, recorder, _ = _run(_PIPELINE, graph=_graph(input="discord"))
+    assert recorder.renderings == dict.fromkeys(_SPECS, "html")
 
 
 # -- the schedule -----------------------------------------------------------
@@ -631,8 +662,16 @@ class CountingBackend(ScriptedBackend):
             action = self.script.get(self.node)
             if callable(action):
                 action = action(self.counts[self.node])
-            for port, text in action or []:
-                mailbox.emit(port, text)
+            # An entry is ``(port, text)``, or ``(port, text, images)`` where
+            # ``images`` maps a path in the workspace to the bytes written there
+            # and attached to the message.
+            for port, text, *rest in action or []:
+                images = rest[0] if rest else {}
+                for relative, data in images.items():
+                    path = self.workspace / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                mailbox.emit(port, text, attachments=list(images))
             yield {"type": "turn_done", "stop_reason": "end_turn", "usage": {}}
         finally:
             self.recorder.leave(self.node)
@@ -1382,3 +1421,36 @@ def test_a_task_that_finished_without_sending_anything_is_reported_failed():
     researcher = {o["node"]: o for o in result["nodes"]}["researcher"]
     assert researcher["status"] == "failed"
     assert "without answering" in researcher["detail"]
+
+
+# -- images ---------------------------------------------------------------------
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def test_an_image_a_node_sends_is_stored_once_and_delivered_by_reference():
+    media_id = hashlib.sha256(_PNG).hexdigest()
+    script = dict(_PIPELINE, researcher=[("draft", "the route:\n![route](media/route.png)", {"media/route.png": _PNG})])
+
+    _, recorder, _ = _run(script)
+
+    assert (media_root() / (media_id + ".png")).read_bytes() == _PNG
+    # Both consumers of the one message are handed the reference, not a path
+    # into a workspace that is not theirs.
+    for consumer in ("critic", "scorer"):
+        (text,) = next(iter(recorder.inboxes[consumer].values()))
+        assert f"![route](media:{media_id})" in text
+        assert MediaStore(media_root()).holds(consumer) == {media_id}
+
+
+def test_an_output_names_the_images_it_carries():
+    media_id = hashlib.sha256(_PNG).hexdigest()
+    script = dict(_PIPELINE, operator=lambda n: (
+        [("brief", "look into Q3")] if n == 1 else [("output", "![the map](media/map.png)", {"media/map.png": _PNG})]
+    ))
+
+    result, _, _ = _run(script)
+
+    (output,) = result["outputs"]
+    assert output["text"] == f"![the map](media:{media_id})"
+    assert output["attachments"] == [{"id": media_id, "content_type": "image/png", "size": len(_PNG), "alt": "the map"}]

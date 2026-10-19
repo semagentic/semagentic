@@ -32,6 +32,7 @@ from typing import Iterator, List, Optional
 from ..config import AgentConfig
 from ..graph.layout import read_memory, read_node_spec, write_memory
 from ..graph.mailbox import Mailbox
+from ..graph.rendering import RENDER_HTML, RENDER_STATIC
 from ..graph.spec import NodeKind, NodeSpec
 from . import gateway_link
 from .agent import (
@@ -109,11 +110,35 @@ def serialize_agent_event(ev) -> dict:
     return {"type": "unknown", "repr": repr(ev)}
 
 
+# What a node is told about showing visuals, by rendering mode. Some tools can
+# return the same map or chart either as an interactive HTML view or as a
+# static image; this says which kind to make.
+_VISUALS = {
+    RENDER_HTML: (
+        "Show maps, charts and other visuals as interactive views. When one tool "
+        "returns an interactive view of something and another returns a static "
+        "image of it, call the one that returns the interactive view."
+    ),
+    # Says what the user cannot see, and that it outranks a tool's own advice:
+    # a tool result may name the interactive tool outright, and a model given
+    # only the preference follows the more specific instruction.
+    RENDER_STATIC: (
+        "Your replies are shown where text and images can be displayed and an "
+        "interactive view cannot: the user would not see one. Show maps, charts "
+        "and other visuals as static images. When one tool returns an interactive "
+        "view of something and another returns a static image of it, call the one "
+        "that returns the image, even when a tool's result says to use the "
+        "interactive one."
+    ),
+}
+
+
 def build_system_prompt(
     node_prompt: str,
     tool_names: List[str],
     node_spec: Optional[NodeSpec] = None,
     source_dir: str = "",
+    rendering: str = "",
 ) -> str:
     """A node's system prompt: its objective, plus context about this run.
 
@@ -132,6 +157,11 @@ def build_system_prompt(
     prompt, because whether there is one is decided per run — an empty folder is
     not mounted — and a prompt naming a directory that is not there would be
     telling the node something false.
+
+    ``rendering`` is how the conversation's channel shows visuals, which the
+    supervisor reads from the workflow's input. It is said here so the author
+    of a workflow does not have to: the node can be given every tool a server
+    has, and is told which kind of visual to make with them.
 
     The prompt itself comes from the node's own workspace, put there by the
     supervisor before this process started. A node is never handed anybody
@@ -161,6 +191,10 @@ def build_system_prompt(
             "when the task calls for it. It is read-only. Anything you need to write goes "
             "in your working directory instead."
         )
+
+    visuals = _VISUALS.get(rendering)
+    if visuals:
+        parts.append("# Showing visuals\n\n" + visuals)
 
     if node_spec is not None and node_spec.outputs:
         parts.append(_node_communication(node_spec))
@@ -279,6 +313,7 @@ class RuntimeServer:
                 + self.gateway_catalog.names(cfg.allowed_tools, cfg.disallowed_tools),
                 node_spec=self.spec,
                 source_dir=cfg.source_dir,
+                rendering=cfg.rendering,
             )
             agent = Agent.build(
                 cfg,

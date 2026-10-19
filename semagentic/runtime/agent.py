@@ -45,6 +45,7 @@ from .providers import (
 )
 from .gateway_catalog import GatewayToolCatalog
 from .gateway_link import GatewayLink
+from .tool_media import save_tool_images
 from .tools import ToolRegistry
 from .types import (
     Message,
@@ -567,7 +568,8 @@ class Agent:
             # __post_init__ rejects a catalog without a link, and the branch
             # above proved this name is in the catalog, so there is no
             # "construct one now" fallback to write here — which is the point.
-            return self.gateway_link.invoke(rid, tu.name, input_dict), False
+            content = self.gateway_link.invoke(rid, tu.name, input_dict)
+            return save_tool_images(content, tu.name, EMIT_TOOL in self.tool_names()), False
         except EigenError as e:
             if not e.recoverable:
                 raise

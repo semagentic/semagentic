@@ -41,6 +41,7 @@ from ..constants import HOME_DIR_NAME, QUEUE_DIR, WORKSPACE_DIR
 from ..logger import process_log_path, remove_log_dir
 from ..system_settings import SYSTEM_DIR, set_system_settings
 from ..graph.layout import prepare_workspace
+from ..graph.media import MEDIA_DIR
 from ..graph.spec import (
     Edge,
     GraphSpec,
@@ -135,6 +136,17 @@ def queue_root() -> Path:
     """
     root = execution_root()
     return (root if root is not None else semagentic_home()) / QUEUE_DIR
+
+
+def media_root() -> Path:
+    """The folder this conversation's images are stored in.
+
+    A sibling of the mount points, like the queue: an image a node sent is the
+    supervisor's to carry, and no node may reach the folder that holds every
+    image in the conversation.
+    """
+    root = execution_root()
+    return (root if root is not None else semagentic_home()) / MEDIA_DIR
 
 
 def node_queue(name: str, port: str) -> Path:

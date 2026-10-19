@@ -22,9 +22,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from ..gateway.web import truncate_for_bytes
 from ..runtime.errors import EigenError, GatewaySessionError, ToolError
-from .client import McpClient, result_text
+from ..runtime.types import ToolResultContent
+from .client import McpClient, result_content
 from .spec import McpServerSpec, normalize_tools, split_tool_name, tool_name, tools_hash
 
 MCP_RESULT_MAX_BYTES = 100 * 1024
@@ -172,15 +172,15 @@ class SessionGrant:
             for tool in self.tools.values()
         ]
 
-    def call(self, name: str, arguments: dict, read_secret: SecretReader) -> str:
-        """Call the MCP tool ``name`` and return its text."""
+    def call(self, name: str, arguments: dict, read_secret: SecretReader) -> ToolResultContent:
+        """Call the MCP tool ``name`` and return its text, and any images it returned."""
         tool = self.tools.get(name)
         if tool is None:
             raise ToolError(f"unknown tool: {name}")
         with self._lock:
             client = self._verified_client(tool.server, read_secret)
             result = client.call_tool(tool.remote_name, arguments)
-        return truncate_for_bytes(result_text(tool.server.name, result), MCP_RESULT_MAX_BYTES)
+        return result_content(tool.server.name, result, MCP_RESULT_MAX_BYTES)
 
     def _verified_client(self, server: McpServerSpec, read_secret: SecretReader) -> McpClient:
         """A client for ``server``, once its live tools match the approved fingerprint."""

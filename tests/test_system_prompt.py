@@ -54,6 +54,25 @@ def test_the_tools_a_node_has_are_named_and_no_others():
     assert "Read, Emit" in prompt
 
 
+def test_a_browser_conversation_is_told_to_make_interactive_views():
+    prompt = build_system_prompt("anything", ["Read"], rendering="html")
+
+    assert "# Showing visuals" in prompt
+    assert "call the one that returns the interactive view" in prompt
+
+
+def test_a_chat_channel_conversation_is_told_to_make_images():
+    prompt = build_system_prompt("anything", ["Read"], rendering="static")
+
+    assert "# Showing visuals" in prompt
+    assert "call the one that returns the image" in prompt
+
+
+def test_a_runtime_given_no_rendering_says_nothing_about_visuals():
+    for rendering in ("", "video"):
+        assert "# Showing visuals" not in build_system_prompt("anything", ["Read"], rendering=rendering)
+
+
 def test_workflow_and_test_mode_use_the_same_prompt_contract(monkeypatch):
     """The prompt machine used in a graph pass and in isolated task testing stays in lockstep."""
     from semagentic.runtime import server as runtime_server

@@ -64,7 +64,7 @@ PERMISSION_PLAN = "plan"        # read-only; refuse mutations (simplified)
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
 # naming — and naming it once, next to the field, is what keeps a settings file
 # and a client payload from disagreeing about it.
-SUPERVISOR_OWNED = frozenset({"working_dir", "source_dir"})
+SUPERVISOR_OWNED = frozenset({"working_dir", "source_dir", "rendering"})
 
 
 @dataclass
@@ -112,6 +112,12 @@ class AgentConfig:
     # it: what the author put there serves every run, and a run that could
     # change it would be changing the next one's inputs.
     source_dir: str = ""
+
+    # How the conversation's channel shows visuals, one of
+    # ``graph.rendering.RENDERINGS``, assigned by the supervisor from the
+    # workflow's input. Empty for a runtime started without one, whose system
+    # prompt then says nothing about visuals.
+    rendering: str = ""
 
     # -- loading --------------------------------------------------------
 

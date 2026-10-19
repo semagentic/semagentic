@@ -54,6 +54,13 @@ class Envelope:
     ``text`` holds the content inline. ``file`` names a payload file beside this
     envelope instead, for what should not be inlined — anything binary, or large
     enough that a reader wants to open it rather than parse it out of JSON.
+
+    ``attachments`` are the images the node named when it emitted this: paths
+    in its workspace, or ``media:<id>`` references to images it was given.
+    ``media`` is what the supervisor stored for them, as
+    :class:`~semagentic.graph.media.Attachment` dicts. The supervisor fills
+    ``media`` and empties ``attachments`` when it collects the message, so a
+    delivered copy carries only references to stored images.
     """
 
     id: str
@@ -65,6 +72,8 @@ class Envelope:
     text: Optional[str] = None
     file: Optional[str] = None
     meta: dict = field(default_factory=dict)
+    attachments: List[str] = field(default_factory=list)
+    media: List[dict] = field(default_factory=list)
 
     @staticmethod
     def new(
@@ -75,6 +84,7 @@ class Envelope:
         content_type: str = TEXT,
         file: Optional[str] = None,
         meta: Optional[dict] = None,
+        attachments: Optional[List[str]] = None,
     ) -> "Envelope":
         return Envelope(
             id=uuid.uuid4().hex,
@@ -86,6 +96,7 @@ class Envelope:
             text=text,
             file=file,
             meta=dict(meta or {}),
+            attachments=list(attachments or []),
         )
 
     # -- serialization -----------------------------------------------------
@@ -105,6 +116,10 @@ class Envelope:
             data["file"] = self.file
         if self.meta:
             data["meta"] = self.meta
+        if self.attachments:
+            data["attachments"] = list(self.attachments)
+        if self.media:
+            data["media"] = list(self.media)
         return data
 
     @staticmethod
@@ -124,6 +139,8 @@ class Envelope:
             text=data.get("text"),
             file=data.get("file"),
             meta=data.get("meta") or {},
+            attachments=[a for a in data.get("attachments") or [] if isinstance(a, str)],
+            media=[m for m in data.get("media") or [] if isinstance(m, dict)],
         )
 
     # -- reading -----------------------------------------------------------

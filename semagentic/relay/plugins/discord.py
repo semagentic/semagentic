@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import random
 import re
@@ -11,6 +13,7 @@ import unicodedata
 from typing import Callable, List, Optional
 from urllib.parse import urlsplit
 
+from ...graph.media import IMAGE_EXTENSIONS
 from ...runtime.errors import ProviderError, ProviderStatusError
 from ..channel_ws import ChannelSocket
 from ..message import InboundMessage, OutboundMessage
@@ -135,28 +138,52 @@ class DiscordChannel(ChannelPlugin):
                 # message if that one has been deleted since.
                 body["message_reference"] = {"message_id": message.reply_to, "fail_if_not_exists": False}
             self._post_message(f"/channels/{message.conversation}/messages", body)
+        files = []
+        attachments = []
+        for image in message.images:
+            extension = IMAGE_EXTENSIONS.get(image.content_type)
+            if extension is None:
+                continue
+            try:
+                data = base64.b64decode(image.data, validate=True)
+            except (binascii.Error, ValueError):
+                continue
+            index = len(files)
+            files.append((f"files[{index}]", f"image{index + 1}{extension}", image.content_type, data))
+            attachments.append({"id": index, "filename": f"image{index + 1}{extension}", "description": image.alt[:1024]})
+        if files:
+            # One message for all of them, after the text: Discord shows the
+            # images together under it.
+            payload = {"attachments": attachments, "allowed_mentions": {"parse": []}}
+            self._post_message(f"/channels/{message.conversation}/messages", payload, files=files)
 
-    def _post_message(self, path: str, body: dict) -> None:
+    def _post_message(self, path: str, body: dict, files=None) -> None:
         ctx = self._require_context()
         try:
-            self._rest("POST", path, body, timeout=30.0)
+            self._rest("POST", path, body, timeout=30.0, files=files)
         except ProviderStatusError as e:
             wait = e.retry_after
             if e.status != 429 or wait is None or wait > _MAX_RATE_LIMIT_WAIT:
                 raise
             if ctx.stopping.wait(wait):
                 raise
-            self._rest("POST", path, body, timeout=30.0)
+            self._rest("POST", path, body, timeout=30.0, files=files)
 
-    def _rest(self, method: str, path: str, body: Optional[dict], *, timeout: float) -> dict:
+    def _rest(self, method: str, path: str, body: Optional[dict], *, timeout: float, files=None) -> dict:
+        """One REST call. With ``files``, ``body`` goes as the form's ``payload_json`` beside them."""
         ctx = self._require_context()
-        response = ctx.http(
-            method=method,
-            url=DISCORD_API + path,
-            body=body,
-            headers={"Authorization": f"Bot {ctx.credential}", "User-Agent": USER_AGENT},
-            timeout=timeout,
-        )
+        headers = {"Authorization": f"Bot {ctx.credential}", "User-Agent": USER_AGENT}
+        if files is not None:
+            response = ctx.http(
+                method=method,
+                url=DISCORD_API + path,
+                headers=headers,
+                timeout=timeout,
+                files=files,
+                fields={"payload_json": json.dumps(body or {})},
+            )
+        else:
+            response = ctx.http(method=method, url=DISCORD_API + path, body=body, headers=headers, timeout=timeout)
         try:
             payload = json.loads(response.body or "{}")
         except json.JSONDecodeError as e:

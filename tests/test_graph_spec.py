@@ -112,6 +112,21 @@ def test_a_workflow_name_that_is_not_a_string_is_refused():
     assert "'name'" in str(e.value)
 
 
+def test_a_graph_without_an_input_is_the_local_chat():
+    assert GraphSpec.from_authored({"nodes": []}).settings.input == "local"
+
+
+def test_an_input_saved_as_prompt_is_read_and_written_as_local():
+    graph = GraphSpec.from_authored({"nodes": [], "input": "Prompt"})
+
+    assert graph.settings.input == "local"
+    assert graph.to_authored()["input"] == "local"
+
+
+def test_a_channel_input_is_kept_as_it_is():
+    assert GraphSpec.from_authored({"nodes": [], "input": "telegram"}).settings.input == "telegram"
+
+
 def test_a_graph_without_an_idle_timeout_waits_five_minutes():
     assert GraphSpec.from_authored({"nodes": []}).settings.idle_timeout_minutes == 5
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Tuple
 
+from ..graph.rendering import RENDER_STATIC, RENDERINGS
 from ..runtime.errors import EigenError
 
 
@@ -48,6 +49,10 @@ class ChannelSpec:
     allow_from: Tuple[str, ...] = ()
     provider_hosts: Tuple[str, ...] = ()
     admission: str = ADMIT_INVITED
+    # How the workflow's nodes are told to show visuals in this channel. Static
+    # until the operator chooses, because a chat service displays images and
+    # not HTML.
+    rendering: str = RENDER_STATIC
 
     @property
     def key(self) -> str:
@@ -72,12 +77,16 @@ class ChannelSpec:
         admission = data.get("admission") or DEFAULT_ADMISSION.get(channel, ADMIT_INVITED)
         if admission not in ADMISSIONS:
             raise EigenError(f"channel {channel}: admission must be one of {', '.join(ADMISSIONS)}")
+        rendering = data.get("rendering") or RENDER_STATIC
+        if rendering not in RENDERINGS:
+            raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}")
         return cls(
             channel=channel,
             secret_key=secret_key,
             allow_from=tuple(str(v) for v in allow_from),
             provider_hosts=tuple(str(v).strip().lower() for v in hosts if str(v).strip()),
             admission=admission,
+            rendering=rendering,
         )
 
     def to_dict(self) -> dict:
@@ -87,6 +96,7 @@ class ChannelSpec:
             "allow_from": list(self.allow_from),
             "provider_hosts": list(self.provider_hosts),
             "admission": self.admission,
+            "rendering": self.rendering,
         }
 
 

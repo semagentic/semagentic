@@ -298,6 +298,7 @@ workflow:                 # the workflow document, as in the project's workflow.
 channels:
   telegram:
     admission: invited    # or: anyone
+    rendering: static     # or: html
 mcp_servers:
   acme:
     url: https://mcp.acme.com/mcp
@@ -307,11 +308,12 @@ mcp_servers:
 ```
 
 `channels` has an entry for the channel the workflow takes its input from,
-`telegram` or `discord`, and is empty when the input is **Prompt**. An export
+`telegram` or `discord`, and is empty when the channel is **Local**. An export
 leaves out a channel the workflow used earlier and no longer does.
-`admission` is the only setting an entry holds: `invited` admits
+An entry holds two settings. `admission`: `invited` admits
 only senders on the channel's allowed list, and `anyone` admits whoever can
-message the bot. `init` prints who each channel admits, so check that line
+message the bot. `rendering`: how tasks show visuals, `static` or `html`, as
+in **Rendering mode** on the channel's page; a file that leaves it out gets `static`. `init` prints who each channel admits, so check that line
 when the file came from someone else.
 
 `mcp_servers` has an entry for each [MCP server](#mcp-servers) the project
@@ -371,7 +373,7 @@ command you type: it schedules every node in the graph and runs the pass as one
 job. The request is answered as soon as the pass is accepted. What each task
 does, and the pass's end, reach the browser as updates to that job. **Run
 workflow** in the editor saves the authored graph and opens **Conversations**;
-each chat's transcript labels each task as work transitions through the graph. A workflow whose input is **Prompt** starts from
+each chat's transcript labels each task as work transitions through the graph. A workflow whose channel is **Local** starts from
 what you type in that transcript's prompt box, and that prompt goes to the one
 task nothing else feeds. Every other task has to be reachable from it: a second
 task with nothing wired into it has no input to run on, and the run is refused
@@ -394,6 +396,7 @@ from its own snapshot. The authored document is the project's `workflow.yaml`:
     conv/<id>/              one conversation's execution, kept while it runs and while it is suspended
       mount/<name>/         that node's host-side mount point — the one folder it can reach
       queue/<name>/<port>/  supervisor-only pending graph messages
+      media/                the images the conversation's tasks sent, one file per image
       conversation.json     which conversation the folder holds, and whether it is suspended or ended
       transcript.jsonl      the conversation's events, as Conversations shows them
 ```
@@ -467,7 +470,7 @@ stays readable and multiline.
 | --- | --- |
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
-| `input` | `Prompt` (default) supplies the pass's one input to the first open input port. |
+| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service. A file that says `Prompt` is read as `local`. |
 | `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number from 1 to 60; a fraction or anything outside that is refused. Default 5. |
 | `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number from 60 to 300; a fraction or anything outside that is refused. Default 90. |
 | `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
@@ -1036,7 +1039,7 @@ renames the port, and dropping the last connection wearing a name takes the port
 with it.
 
 The **Workflow** section of the sidebar holds what is not one task's:
-**Settings** has the workflow's name, input channel, **Timeouts** (**Idle**
+**Settings** has the workflow's name, **Channel**, **Timeouts** (**Idle**
 and **Suspended**, side by side), **Saved conversations**, **Tool's
 permission** — the permission mode every session starts with (`ask`, `auto` or
 `plan`, the same three as `--permissions`) — and the egress allowlist. The two timeouts and Saved conversations
@@ -1051,9 +1054,9 @@ provider a session is actually running is on the chat itself, where it applies.
 To use Telegram, create a bot with BotFather and keep its token and bot username.
 In **System > Channels**, open **Telegram**. Use **Manage secrets** to set
 `TELEGRAM_BOT_TOKEN` to the token. In **Workflow > Settings**, select **Telegram**
-as Input and start the workflow. The token is stored in the project's secret
+as the **Channel** and start the workflow. The token is stored in the project's secret
 store, not in the workflow. Until the token is stored, the Telegram option is
-unavailable in the Input menu; hover over it for the reason, or use its setup
+unavailable in the Channel menu; hover over it for the reason, or use its setup
 button to open **System > Channels > Telegram**. Once Manage secrets closes,
 the picker refreshes. A workflow
 already set to Telegram keeps that selection visible if the token is removed.
@@ -1063,7 +1066,7 @@ when a Telegram-bound workflow starts; opening the Channels page does not
 create it. The passphrase you gave when the page connected also unlocked the
 relay, so starting a Telegram workflow does not ask for it again. The relay runs
 for as long as the server does, but the channel connects only while a
-Telegram-bound workflow runs; a Prompt workflow gives the relay no channel. A missing or
+Telegram-bound workflow runs; a Local workflow gives the relay no channel. A missing or
 invalid token prevents the relay from connecting; the channel status reports
 relay activity, not a separate operator-controlled enable switch. "Plugin
 running" means the transport started, not that Telegram has verified the bot
@@ -1122,6 +1125,38 @@ public. A change applies to the next message, with no restart. The choice is
 stored in the project's channel configuration, not in the workflow, so a
 workflow file you receive cannot open your bot.
 
+**Rendering mode**, on each channel's page, decides how the workflow's tasks
+show maps, charts and other visuals. Some tools can return the same visual two
+ways: as an interactive HTML view, or as a static image. The Mapbox server's
+`render_map_tool` and `static_map_image_tool` are one such pair. The mode tells
+every task which kind to make, so a task can be given all of a server's tools
+and still pick the right one.
+
+| Choice | What tasks are told | Default for |
+| --- | --- | --- |
+| **Static images** | Make a static image. | Telegram, Discord |
+| **HTML** | Make an interactive view. Telegram and Discord show it as plain text. | — |
+
+**Local**, the chat in the browser client, uses **Static images** and has no
+setting: the editor page cannot show an interactive view.
+The mode is added to each task's system prompt when the task starts, so a
+change reaches a task the next time it starts. A task already running in a
+conversation keeps the mode it started with. Like admission, the choice is
+stored in the project's channel configuration, not in the workflow.
+
+With **Static images**, a map or chart a tool returns is shown as a picture:
+in the chat on the editor page, and as a photo in Telegram or Discord, sent
+after the text of the message. A task shows an image only by attaching it to a
+message it sends, which it is told how to do when a tool hands it one. Images
+are PNG, JPEG, WebP or GIF of up to 10 MB. SVG is not shown, because it can
+carry script. Each image is kept once in the conversation's folder, under
+`media/`, and goes when the conversation is deleted. A task passing an image on
+to another task passes a reference to that one copy. The editor's test of a
+single task shows no images.
+
+With **HTML**, an interactive view still reaches you as a line of text such as
+`[[MAPBOX_RENDER_REF]] mapbox://…`, because this version cannot show one.
+
 With **Invited users only**, each participant needs an invite.
 For each one, optionally enter a name or unit as an invite label and
 press **Create invite**. Share the displayed `/start CODE` command privately
@@ -1142,7 +1177,7 @@ bot to it and copy the bot's token. The bot needs no privileged intents. Add the
 bot to a server that your participants are in: Discord lets a person message a
 bot directly only when they share a server with it. In **System > Channels**,
 open **Discord** and use **Manage secrets** to set `DISCORD_BOT_TOKEN`. In
-**Workflow > Settings**, select **Discord** as Input and start the workflow. The
+**Workflow > Settings**, select **Discord** as the **Channel** and start the workflow. The
 workflow saves only `input: discord`.
 
 Discord works as Telegram does, with these differences:

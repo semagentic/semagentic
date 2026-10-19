@@ -21,6 +21,7 @@ from semagentic.relay.spec import (  # noqa: E402
 )
 from semagentic.root import project, server  # noqa: E402
 from semagentic.root.project_file import (  # noqa: E402
+    ChannelSettings,
     ProjectFile,
     dump_project_file,
     load_project_file,
@@ -40,6 +41,10 @@ def _graph() -> GraphSpec:
     return GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="You help.", can_interact=True)})
 
 
+def _channel(admission: str, rendering: str = "static") -> ChannelSettings:
+    return ChannelSettings(admission=admission, rendering=rendering)
+
+
 def _project_file(tmp_path: Path, **channels) -> Path:
     path = tmp_path / "gameday.yaml"
     path.write_text(dump_project_file(ProjectFile(graph=_graph(), channels=channels)), encoding="utf-8")
@@ -53,10 +58,10 @@ def _stored_channel(root: Path, channel: str) -> dict:
 # -- the document -----------------------------------------------------------
 
 def test_what_is_written_is_what_is_read_back(tmp_path):
-    loaded = load_project_file(_project_file(tmp_path, telegram="anyone", discord="invited"))
+    loaded = load_project_file(_project_file(tmp_path, telegram=_channel("anyone"), discord=_channel("invited", "html")))
 
     assert loaded.graph.nodes["operator"].prompt == "You help."
-    assert loaded.channels == {"telegram": "anyone", "discord": "invited"}
+    assert loaded.channels == {"telegram": _channel("anyone"), "discord": _channel("invited", "html")}
 
 
 def test_a_section_this_build_does_not_know_is_refused(tmp_path):
@@ -75,10 +80,11 @@ def test_a_section_this_build_does_not_know_is_refused(tmp_path):
         ("channels:\n  telegram:\n    admission: everyone\n", "admission must be one of"),
         ("channels:\n  telegram:\n    admission: invited\n    secret_key: ANTHROPIC_API_KEY\n", "does not know secret_key"),
         ("channels:\n  telegram:\n    admission: invited\n    allow_from: ['7']\n", "does not know allow_from"),
+        ("channels:\n  telegram:\n    admission: invited\n    rendering: video\n", "rendering must be one of"),
         ("channels: [telegram]\n", "must be an object"),
     ],
 )
-def test_a_channel_holds_an_admission_and_nothing_else(tmp_path, channels, problem):
+def test_a_channel_holds_only_what_its_operator_chooses(tmp_path, channels, problem):
     """A file may not name the keychain entry a channel's token is read from."""
     path = _project_file(tmp_path)
     text = path.read_text(encoding="utf-8").replace("channels: {}\n", channels)
@@ -86,6 +92,19 @@ def test_a_channel_holds_an_admission_and_nothing_else(tmp_path, channels, probl
 
     with pytest.raises(EigenError, match=problem):
         load_project_file(path)
+
+
+def test_a_channel_written_before_rendering_existed_loads_with_its_default(tmp_path):
+    path = _project_file(tmp_path)
+    text = path.read_text(encoding="utf-8").replace(
+        "channels: {}\n", "channels:\n  telegram:\n    admission: invited\n  discord:\n    admission: anyone\n"
+    )
+    path.write_text(text, encoding="utf-8")
+
+    assert load_project_file(path).channels == {
+        "telegram": _channel("invited", "static"),
+        "discord": _channel("anyone", "static"),
+    }
 
 
 def test_a_workflow_document_is_not_a_project_file(tmp_path):
@@ -99,11 +118,12 @@ def test_a_workflow_document_is_not_a_project_file(tmp_path):
 # -- init --from ------------------------------------------------------------
 
 def test_init_stores_each_channel_with_the_files_admission_and_nobody_admitted(tmp_path):
-    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path, telegram="anyone"))
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path, telegram=_channel("anyone")))
 
     assert _stored_channel(root, "telegram") == {
         "channel": "telegram",
         "admission": "anyone",
+        "rendering": "static",
         "allow_from": [],
         "secret_key": DEFAULT_SECRET_KEYS["telegram"],
         "provider_hosts": list(DEFAULT_PROVIDER_HOSTS["telegram"]),
@@ -122,7 +142,7 @@ def test_init_from_a_file_that_does_not_load_writes_nothing(tmp_path):
 
 
 def test_the_command_line_says_who_each_channel_admits(tmp_path, capsys):
-    source = _project_file(tmp_path, telegram="anyone", discord="invited")
+    source = _project_file(tmp_path, telegram=_channel("anyone"), discord=_channel("invited"))
 
     assert server.main(["init", str(tmp_path / "gameday"), "--from", str(source)]) == 0
 
@@ -266,7 +286,7 @@ def test_an_export_holds_the_workflow_and_its_input_channels_admission():
     exported = read_project()
 
     assert set(exported.graph.nodes) == {name}
-    assert exported.channels == {"telegram": "anyone"}
+    assert exported.channels == {"telegram": _channel("anyone")}
 
 
 def test_an_export_leaves_out_a_channel_the_workflow_no_longer_takes_input_from():
@@ -275,13 +295,13 @@ def test_an_export_leaves_out_a_channel_the_workflow_no_longer_takes_input_from(
     _declare_workflow_fed_by("discord")
     set_channel_admission("discord", "invited")
 
-    assert read_project().channels == {"discord": "invited"}
+    assert read_project().channels == {"discord": _channel("invited")}
 
 
 def test_an_export_of_a_channel_nobody_has_configured_holds_its_default():
     _declare_workflow_fed_by("discord")
 
-    assert read_project().channels == {"discord": DEFAULT_ADMISSION["discord"]}
+    assert read_project().channels == {"discord": _channel(DEFAULT_ADMISSION["discord"])}
 
 
 def test_an_export_of_a_workflow_fed_by_the_prompt_holds_no_channel():

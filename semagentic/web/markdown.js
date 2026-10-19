@@ -14,6 +14,12 @@
  * nobody declared — an answer is readable prose before it is markdown.
  *
  * `renderMarkdown(text)` returns a DocumentFragment.
+ *
+ * Images are not fetched from anywhere the text names. A remote image would be
+ * a request the model chose, to a host the model chose. The one image this
+ * draws is `![alt](media:<id>)`, and only when the caller passes
+ * `options.image(id, alt)` and it answers with a node: that is how a message
+ * shows the stored images it carries and no others.
  */
 
 "use strict";
@@ -42,6 +48,13 @@
   // such a link renders as its own text instead.
   const SAFE_SCHEME = /^(https?:\/\/|mailto:|#)/i;
 
+  // A stored image of the conversation, named by the SHA-256 of its bytes.
+  const MEDIA_REF = /^media:([0-9a-f]{64})$/;
+
+  // The caller's `options.image` for the render in progress, or null. A
+  // render is synchronous, so this is set for its whole length and no other.
+  let imageFor = null;
+
   function textNode(text) {
     return document.createTextNode(text);
   }
@@ -67,7 +80,9 @@
         // A code span's content is literal, including any markup in it.
         parent.append(element("code", match[2].trim()));
       } else if (match[3] !== undefined) {
-        parent.append(link(match[3], match[4]));
+        const media = match[0].startsWith("!") && imageFor ? MEDIA_REF.exec(match[4].trim()) : null;
+        const image = media ? imageFor(media[1], match[3]) : null;
+        parent.append(image || link(match[3], match[4]));
       } else if (match[5] !== undefined) {
         const strong = element("strong");
         inlineInto(strong, match[6]);
@@ -113,8 +128,22 @@
     return !line || !line.trim();
   }
 
-  /** Render `text` into a DocumentFragment of block elements. */
-  function renderMarkdown(text) {
+  /** Render `text` into a DocumentFragment of block elements.
+   *
+   * `options.image(id, alt)`, when given, answers for each `![alt](media:<id>)`
+   * with the node to draw, or null to leave it as text.
+   */
+  function renderMarkdown(text, options) {
+    const outer = imageFor;
+    imageFor = options && typeof options.image === "function" ? options.image : null;
+    try {
+      return renderBlocks(text);
+    } finally {
+      imageFor = outer;
+    }
+  }
+
+  function renderBlocks(text) {
     const out = document.createDocumentFragment();
     const lines = String(text === undefined || text === null ? "" : text).split("\n");
     let i = 0;

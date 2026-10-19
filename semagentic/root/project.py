@@ -126,7 +126,8 @@ def init_project(directory, source=None) -> Path:
         raise EigenError(f"could not create the project at {root}: {e}")
     write_workflow(graph, target)
     for channel in sorted(project_file.channels):
-        spec = replace(default_channel_spec(channel), admission=project_file.channels[channel])
+        settings = project_file.channels[channel]
+        spec = replace(default_channel_spec(channel), admission=settings.admission, rendering=settings.rendering)
         write_channel_config(spec, home=state)
     for server in project_file.mcp_servers:
         write_server(server, home=state)

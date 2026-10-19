@@ -56,6 +56,10 @@ const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
 const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
+// The workflow input that is this page's own chat, shown as "Local". Every
+// other input is a chat channel, a key of CHANNELS.
+const LOCAL_INPUT = "local";
+
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
 const DEFAULT_MODEL = "gpt-5.6-luna";
@@ -255,8 +259,8 @@ const workflow = {
   // run rather than of one node's prompt, which is why it is here and not on
   // the Agent tab.
   permissions: "ask",
-  // Graph-level input type (e.g., "Prompt", "Discord", etc.)
-  input: "Prompt",
+  // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as "discord".
+  input: LOCAL_INPUT,
   // The hosts this workflow's tasks may reach through the managed egress
   // proxy, on top of the ones semagentic always allows. It is written into the
   // graph file, so a workflow carries its own reach with it.
@@ -2412,11 +2416,11 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" ' +
     'placeholder="Untitled workflow" value="' +
     esc(workflow.name) + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Input</span>" +
+    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Channel</span>" +
     '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +
-    '<summary class="settings-input">' + esc(CHANNELS[workflow.input] ? CHANNELS[workflow.input].label : "Prompt") +
+    '<summary class="settings-input">' + esc(CHANNELS[workflow.input] ? CHANNELS[workflow.input].label : "Local") +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
-    '<button type="button" data-workflow-input="Prompt">Prompt</button>' +
+    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">Local</button>' +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     "</div></details></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
@@ -2570,6 +2574,8 @@ function channelStatus(channel) {
 function renderChannelsPanel(panel) {
   panel.innerHTML = panelHeader("message-chatbot", "Channels") +
     '<div class="dt-body">' +
+    '<p class="panel-note">Channels are where the workflow receives its input from and produces its output to. ' +
+    "A chat service needs its bot token before a workflow can use it. Each channel also sets how tasks show maps and other visuals.</p>" +
     Object.keys(CHANNELS).map((channel) =>
       '<button class="channel-row" data-open-channel="' + channel + '" type="button">' +
       icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + '</span><span class="channel-state">' +
@@ -2590,7 +2596,7 @@ function renderChannelPanel(panel, channel) {
     '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
     "<ol><li>" + about.create + "</li>" +
     '<li>Use <strong>Manage secrets</strong> below to store it as <code>' + about.secret + '</code>.</li>' +
-    '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow input.</li>' +
+    '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow\'s channel.</li>' +
     (settings && settings.admission === "anyone"
       ? '<li>Anyone who can message your bot can now use the workflow. To limit it to people you invite, ' +
         'change <strong>Who can use this bot</strong> below.</li>'
@@ -2608,6 +2614,7 @@ function renderChannelSettings(channel) {
   const { settings, error } = channelInfo(channel);
   const invite = channelInvite && channelInvite.channel === channel ? channelInvite : null;
   const open = Boolean(settings) && settings.admission === "anyone";
+  const html = Boolean(settings) && settings.rendering === "html";
   const senders = settings && settings.allow_from.length
     ? settings.allow_from.join(", ") : "No participants yet";
   return '<div class="settings-row channel-status"><span class="settings-key">' + icon(about.icon) +
@@ -2638,6 +2645,12 @@ function renderChannelSettings(channel) {
       'title="Copy invite command">' + icon("clipboard-text") + '</button><span class="panel-note">' +
       'Share this once. The recipient sends it to your bot in ' + about.label + '.</span></div>' : "") +
     "</span></div>") +
+    '<div class="settings-row"><span class="settings-key">Rendering mode</span>' +
+    '<span class="settings-val"><select class="settings-input" id="channelRendering" style="max-width:250px"' +
+    (settings ? "" : " disabled") + ">" +
+    '<option value="static"' + (html ? "" : " selected") + ">Static images</option>" +
+    '<option value="html"' + (html ? " selected" : "") + ">HTML</option></select>" +
+    "</span></div>" +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }
 
@@ -2682,6 +2695,15 @@ function wireChannelSettings(channel) {
   document.getElementById("channelAdmission").onchange = async (event) => {
     try {
       info.settings = await session.conn.request("set_channel_admission", { channel, admission: event.target.value });
+      info.error = "";
+    } catch (error) {
+      info.error = String(error.message || error);
+    }
+    render();
+  };
+  document.getElementById("channelRendering").onchange = async (event) => {
+    try {
+      info.settings = await session.conn.request("set_channel_rendering", { channel, rendering: event.target.value });
       info.error = "";
     } catch (error) {
       info.error = String(error.message || error);
