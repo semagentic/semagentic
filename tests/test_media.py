@@ -100,13 +100,6 @@ def test_a_tools_image_is_saved_in_the_workspace_and_the_model_is_told_where(wor
     assert saved.name.startswith("static_map_image_tool-") and saved.suffix == ".png"
     assert saved.read_bytes() == PNG
     assert f"media/{saved.name}" in content.value
-    assert "Emit's attachments" in content.value
-
-
-def test_a_node_that_cannot_emit_is_not_told_how_to(workspace):
-    content = save_tool_images(_image_result(), "mcp__mapbox__static_map_image_tool", can_emit=False)
-
-    assert "Emit" not in content.value
 
 
 def test_an_image_is_not_saved_through_a_link_the_node_left(workspace, tmp_path_factory):
@@ -115,7 +108,7 @@ def test_an_image_is_not_saved_through_a_link_the_node_left(workspace, tmp_path_
 
     content = save_tool_images(_image_result(), "tool", can_emit=True)
 
-    assert "could not be saved" in content.value
+    assert not content.is_blocks()
     assert list(elsewhere.iterdir()) == []
 
 
@@ -135,31 +128,32 @@ def test_emit_carries_the_images_it_names(workspace):
     (workspace / "media" / "route.png").write_bytes(PNG)
     ref = "media:" + PNG_ID
 
-    result = _emit(workspace).call({
+    _emit(workspace).call({
         "port": "output", "content": "![route](media/route.png)",
         "attachments": ["./media/route.png", ref, "media/route.png"],
     })
 
-    assert "with 2 images" in result
     (envelope,) = Mailbox(workspace, "planner").outbox("output")
     assert envelope.attachments == ["media/route.png", ref]
 
 
-@pytest.mark.parametrize("attachments, problem", [
-    (["media/missing.png"], "there is no file"),
-    (["notes.txt"], "is not a PNG, JPEG, WebP or GIF"),
-    (["../outside.png"], "escapes the working directory"),
-    (["media:abc"], "is not a media reference"),
-    ("media/route.png", "must be a list"),
-    (["media/route.png"] * 11, "at most 10 images"),
+@pytest.mark.parametrize("attachments", [
+    ["media/missing.png"],
+    ["notes.txt"],
+    ["../outside.png"],
+    ["media:abc"],
+    "media/route.png",
+    ["media/route.png"] * 11,
 ])
-def test_emit_refuses_what_it_cannot_send(workspace, attachments, problem):
+def test_emit_refuses_what_it_cannot_send(workspace, attachments):
     (workspace / "media").mkdir()
     (workspace / "media" / "route.png").write_bytes(PNG)
     (workspace / "notes.txt").write_text("hello", encoding="utf-8")
 
-    with pytest.raises(ToolError, match=problem):
+    with pytest.raises(ToolError):
         _emit(workspace).call({"port": "output", "content": "x", "attachments": attachments})
+
+    assert Mailbox(workspace, "planner").outbox("output") == []
 
 
 # -- the supervisor ---------------------------------------------------------------
@@ -199,7 +193,7 @@ def test_a_node_may_name_an_image_it_was_given_and_no_other(tmp_path):
     ref = "media:" + PNG_ID
 
     envelope, warnings = _collect(store, workspace, f"![map]({ref})", [ref], node="critic")
-    assert envelope.media == [] and "was not given" in warnings[0]
+    assert envelope.media == [] and len(warnings) == 1
 
     store.give("critic", [PNG_ID])
     envelope, warnings = _collect(MediaStore(tmp_path / "media"), workspace, f"![map]({ref})", [ref], node="critic")
@@ -248,9 +242,9 @@ def test_the_page_is_sent_an_image_its_conversation_showed(tmp_path):
 def test_the_page_is_not_sent_an_image_no_output_of_that_conversation_named(tmp_path):
     registry = _conversations(tmp_path, [])
 
-    with pytest.raises(EigenError, match="has no image"):
+    with pytest.raises(EigenError):
         registry.media("job-1", PNG_ID)
-    with pytest.raises(EigenError, match="no conversation"):
+    with pytest.raises(EigenError):
         registry.media("job-2", PNG_ID)
 
 

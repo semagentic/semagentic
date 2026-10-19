@@ -115,20 +115,15 @@ def serialize_agent_event(ev) -> dict:
 # static image; this says which kind to make.
 _VISUALS = {
     RENDER_HTML: (
-        "Show maps, charts and other visuals as interactive views. When one tool "
-        "returns an interactive view of something and another returns a static "
-        "image of it, call the one that returns the interactive view."
+        "Show maps and charts as interactive views. "
+        "Use the tool that returns an interactive view, not a static image."
     ),
-    # Says what the user cannot see, and that it outranks a tool's own advice:
-    # a tool result may name the interactive tool outright, and a model given
-    # only the preference follows the more specific instruction.
+    # Overrides a tool result's own advice by name, because Mapbox's results
+    # tell the model to use its interactive tool.
     RENDER_STATIC: (
-        "Your replies are shown where text and images can be displayed and an "
-        "interactive view cannot: the user would not see one. Show maps, charts "
-        "and other visuals as static images. When one tool returns an interactive "
-        "view of something and another returns a static image of it, call the one "
-        "that returns the image, even when a tool's result says to use the "
-        "interactive one."
+        "Show maps and charts as static images. The user cannot see interactive views. "
+        "Use the tool that returns an image. Never call a tool that returns an "
+        "interactive view, even if a tool result tells you to."
     ),
 }
 

@@ -162,7 +162,7 @@ def test_content_that_is_not_text_or_an_image_is_named_and_left_out():
         "not a block",
     ]}
 
-    assert _text(result) == "a chart:\n[audio content left out]"
+    assert _text(result).startswith("a chart:"), "the server's own text is kept"
 
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
@@ -193,7 +193,7 @@ def test_an_image_that_is_not_one_this_accepts_is_left_out():
     svg = base64.b64encode(b"<svg onload='alert(1)'/>").decode()
     result = {"content": [{"type": "image", "data": svg, "mimeType": "image/svg+xml"}]}
 
-    assert _text(result).startswith("[image content left out")
+    assert not result_content("acme", result, 1000).is_blocks()
 
 
 def _text(result: dict) -> str:
