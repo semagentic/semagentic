@@ -1884,6 +1884,20 @@ numeric budgets and off settings, and rejects non-default temperatures.
 Anthropic usage updates replace cumulative counts rather than adding them.
 An Anthropic stream without `message_stop` raises `ProviderError`.
 
+**Prompt caching depends on an unchanging request prefix.** The Anthropic
+adapter sets top-level `cache_control: {type: "ephemeral"}` on every request,
+which caches the request up to its last block for five minutes. A cache read
+needs the next request to start with the same bytes, in the order tools,
+system, messages. Three things keep that true for a session: the system prompt
+is built once when the session starts, so its timestamp does not change between
+calls; tool definitions come out in registration order; and the loop appends
+to the conversation rather than editing it. Changing any of them mid-session
+costs a fresh cache write, and so does each history compaction, which drops
+the oldest messages from the front of the conversation. OpenAI and local engines cache shared prefixes on the server
+without a request field. `Usage.input_tokens` counts only uncached input on
+every provider: the OpenAI adapter subtracts the Responses API's
+`input_tokens_details.cached_tokens` and reports it as `cache_read_input_tokens`.
+
 **`MessageStop` means the response finished.** A provider that refuses a call
 partway through a stream raises `ProviderError` instead, and the node fails with
 the provider's own message. The OpenAI Responses API sends such a refusal with

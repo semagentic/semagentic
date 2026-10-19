@@ -337,7 +337,15 @@ def _map_responses_stop_reason(response: dict, emitted_structured_tool: bool) ->
 
 
 def _apply_responses_usage(usage: Usage, payload: dict) -> None:
-    usage.input_tokens = int(payload.get("input_tokens", 0) or 0)
+    # The Responses API counts cached tokens inside ``input_tokens``; the
+    # canonical ``Usage`` keeps them apart, as Anthropic reports them.
+    input_tokens = int(payload.get("input_tokens", 0) or 0)
+    input_details = payload.get("input_tokens_details") or {}
+    if "cached_tokens" in input_details:
+        cached = int(input_details.get("cached_tokens") or 0)
+        usage.cache_read_input_tokens = cached
+        input_tokens -= cached
+    usage.input_tokens = input_tokens
     usage.output_tokens = int(payload.get("output_tokens", 0) or 0)
     details = payload.get("output_tokens_details") or {}
     if "reasoning_tokens" in details:
