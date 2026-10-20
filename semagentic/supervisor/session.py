@@ -40,7 +40,7 @@ from .backends import SandboxBackend
 from .gateway_process import GatewayProcess
 from .models import known_history_chars, remember_model
 from .proxy_process import apply_workflow_allowlist
-from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token
+from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token, with_gateway_app
 from .channel_store import rendering_for_input
 from .workspace import (
     node_workspace,
@@ -216,7 +216,11 @@ class Session:
         """
         if prompt.strip() and self.node_spec is not None:
             self._deliver_turn(self.node_spec, prompt)
-        return self.backend.run_turn(rid, "")
+        session_id = self.session_id
+        return (
+            with_gateway_app(event, self.gateway, session_id, rid)
+            for event in self.backend.run_turn(rid, "")
+        )
 
     def spoken(self) -> List[dict]:
         """What the node produced in the turn just run.

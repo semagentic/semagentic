@@ -16,6 +16,7 @@ before a session's first call.
 from __future__ import annotations
 
 import ipaddress
+import secrets
 import threading
 from typing import Dict, Optional, Tuple
 
@@ -24,6 +25,7 @@ from ..runtime.errors import EigenError
 from ..supervisor.runner import mint_session_token
 from ..supervisor.workspace import read_graph, withdraw_tools
 from .spec import McpServerSpec, split_tool_name, tool_name
+from .apps import app_context
 from .store import (
     approve_server,
     approved_tools,
@@ -119,6 +121,7 @@ class McpAdmin:
                     "name": tool_name(spec.name, tool["name"]),
                     "description": tool["description"],
                     "input_schema": tool["input_schema"],
+                    **({"_meta": tool["_meta"]} if "_meta" in tool else {}),
                 }
                 for tool in (approved["tools"] if approved else [])
             ],
@@ -169,6 +172,7 @@ class McpAdmin:
                     "name": tool_name(spec.name, tool["name"]),
                     "description": tool["description"],
                     "input_schema": tool["input_schema"],
+                    **({"_meta": tool["_meta"]} if "_meta" in tool else {}),
                 }
                 for tool in tools
             ],
@@ -176,6 +180,32 @@ class McpAdmin:
             # Whether what the server offers now is what was approved.
             "approved": approved is not None and approved["hash"] == fingerprint,
         }
+
+    def read_app(self, app: dict, rid) -> dict:
+        """Fetch a conversation's app without granting arbitrary resource access."""
+        tool, fingerprint = app.get("tool"), app.get("hash")
+        parts = split_tool_name(tool)
+        spec = read_server(parts[0]) if parts is not None else None
+        if spec is None or not isinstance(fingerprint, str):
+            raise EigenError("the interactive map's server is unavailable")
+        approved = approved_tools(spec)
+        if (
+            approved is None or approved["hash"] != fingerprint
+            or app.get("context") != app_context(spec.to_dict(), fingerprint)
+        ):
+            raise EigenError("the interactive map's approval changed; regenerate the map")
+        self._check_egress(spec)
+        session_id = f"mcp-app/{secrets.token_hex(8)}"
+        proxy_url = ""
+        if self.proxy is not None:
+            token = mint_session_token()
+            self.proxy.register_session(session_id, token, allowlist=[spec.host])
+            proxy_url = self.proxy.gateway_proxy_url(session_id, token)
+        try:
+            return self.gateway.read_mcp_app(spec, tool, fingerprint, rid, proxy=proxy_url)
+        finally:
+            if self.proxy is not None:
+                self.proxy.end_session(session_id)
 
     def _approve(self, spec: McpServerSpec, fingerprint, rid) -> dict:
         with _lock:

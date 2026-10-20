@@ -1135,10 +1135,11 @@ and still pick the right one.
 | Choice | What tasks are told | Default for |
 | --- | --- | --- |
 | **Static images** | Make a static image. | Telegram, Discord |
-| **HTML** | Make an interactive view. Telegram and Discord show it as plain text. | — |
+| **HTML** | Make an interactive view. Telegram and Discord show it as plain text. | Local |
 
-**Local**, the chat in the browser client, uses **Static images** and has no
-setting: the editor page cannot show an interactive view.
+**Local**, the chat in the browser client, uses **HTML** and has no setting.
+The browser supports read-only Mapbox MCP Apps; other maps and charts use
+static images. Telegram and Discord still default to **Static images**.
 The mode is added to each task's system prompt when the task starts, so a
 change reaches a task the next time it starts. A task already running in a
 conversation keeps the mode it started with. Like admission, the choice is
@@ -1154,8 +1155,30 @@ carry script. Each image is kept once in the conversation's folder, under
 to another task passes a reference to that one copy. The editor's test of a
 single task shows no images.
 
-With **HTML**, an interactive view still reaches you as a line of text such as
-`[[MAPBOX_RENDER_REF]] mapbox://…`, because this version cannot show one.
+With **HTML**, a Mapbox `render_map_tool` result has an **Open interactive map**
+button beside the tool result in the browser conversation. Open it to pan and
+zoom; **Close interactive map** releases the running map. Maps are not started
+automatically when a conversation is opened. The single-task Test view can
+also display the map while the server retains that Test session.
+
+Review and approve the Mapbox MCP server again if it was approved before its
+UI metadata was supported. Starting a new node picks up the local HTML mode.
+An old result whose server configuration or approval changed must be regenerated.
+Referenced map data is saved with the conversation, so temporary MCP data need
+not survive a reload. A snapshot accepts at most 16 resources and 4 MiB of data;
+an unavailable, expired or oversized resource is reported beside the result.
+The app HTML is fetched on demand, is limited to 1 MiB, and is not saved in the
+conversation or sent to the model.
+
+The map runs in an isolated frame. It can read its saved map resources but
+cannot call tools or access the editor's credentials. The browser downloads
+Mapbox scripts, styles and tiles directly from `api.mapbox.com` and can contact
+`events.mapbox.com`; these browser requests do not pass through the agent's
+egress proxy. Mapbox's browser-visible public token is used by the map, not
+the editor's connection token. Custom Mapbox API origins and arbitrary HTML
+applications are not supported. Place photos that were not included in the
+saved resources are unavailable. Telegram and Discord do not host these apps,
+even when their rendering setting is changed to HTML.
 
 With **Invited users only**, each participant needs an invite.
 For each one, optionally enter a name or unit as an invite label and

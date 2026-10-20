@@ -72,6 +72,8 @@ class ToolResultContent:
 
     def __init__(self, value: Union[str, list]):
         self.value = value
+        # UI data crosses the tool transport, never the provider wire format.
+        self.app: Optional[dict] = None
 
     @staticmethod
     def text(s: str) -> "ToolResultContent":

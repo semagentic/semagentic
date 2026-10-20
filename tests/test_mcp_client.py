@@ -39,12 +39,13 @@ def test_the_first_call_opens_a_session_before_it(server):
     assert server.methods() == ["initialize", "notifications/initialized", "tools/list"]
 
 
-def test_initialize_declares_no_client_capability(server):
-    """A server has nothing to ask of a client that declared nothing."""
+def test_initialize_declares_only_the_ui_extension(server):
     McpClient(server.url).initialize()
 
     params = server.requests[0][1]["params"]
-    assert params["capabilities"] == {}
+    assert params["capabilities"] == {
+        "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}},
+    }
     assert params["protocolVersion"] == mcp_client.PROTOCOL_VERSIONS[0]
 
 

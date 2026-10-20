@@ -1,0 +1,71 @@
+format: semagentic.project
+version: 0.1
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  defaults: {}
+  settings:
+    name: Map navigator
+    max_parallel: 4
+    input: local
+    idle_timeout_minutes: 5
+    suspended_timeout_minutes: 90
+    max_saved_conversations: 64
+    egress_allowlist:
+    - mcp.mapbox.com
+  nodes:
+  - kind: agent
+    description: Navigator
+    entrypoint: ''
+    config:
+      model: gpt-5.6-sol
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+      - mcp__mapbox__area_tool
+      - mcp__mapbox__bbox_tool
+      - mcp__mapbox__bearing_tool
+      - mcp__mapbox__buffer_tool
+      - mcp__mapbox__category_list_tool
+      - mcp__mapbox__category_search_tool
+      - mcp__mapbox__centroid_tool
+      - mcp__mapbox__convex_tool
+      - mcp__mapbox__destination_tool
+      - mcp__mapbox__difference_tool
+      - mcp__mapbox__directions_tool
+      - mcp__mapbox__distance_tool
+      - mcp__mapbox__ground_location_tool
+      - mcp__mapbox__intersect_tool
+      - mcp__mapbox__isochrone_tool
+      - mcp__mapbox__length_tool
+      - mcp__mapbox__map_matching_tool
+      - mcp__mapbox__matrix_tool
+      - mcp__mapbox__midpoint_tool
+      - mcp__mapbox__nearest_point_on_line_tool
+      - mcp__mapbox__nearest_point_tool
+      - mcp__mapbox__optimization_tool
+      - mcp__mapbox__place_details_tool
+      - mcp__mapbox__points_within_polygon_tool
+      - mcp__mapbox__render_map_tool
+      - mcp__mapbox__resource_reader_tool
+      - mcp__mapbox__reverse_geocode_tool
+      - mcp__mapbox__search_and_geocode_tool
+      - mcp__mapbox__simplify_tool
+      - mcp__mapbox__static_map_image_tool
+      - mcp__mapbox__union_tool
+    can_interact: true
+    name: navigator
+    prompt: 'You are a map navigator. You have access to MCP tools that provide geospatial and routing
+      intelligence. You will respond to the user request to find a driving direction from point A to point
+      B by providing a visual map that shows driving direction and route details such as distance and
+      estimated travel time by cars. Be interactive and keep the user informed since the mapping process
+      could be a bit of a wait on the user''s part. Do not try to seek information from the web and do
+      not try to improvise using your own past knowledge of popular destinations. Instead, just facilitate
+      and rely on the results from the MCP tools. '
+  edges: []
+channels: {}
+mcp_servers:
+  mapbox:
+    url: https://mcp.mapbox.com/mcp
+    secret: MAPBOX_API_KEY

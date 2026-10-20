@@ -36,6 +36,9 @@ class RootLink:
     def end_session(self, session_id: str, rid: int) -> None:
         self._request("end_gateway_session", {"session_id": session_id, "rid": rid})
 
+    def take_mcp_app(self, session_id: str, app_id: str, rid: int) -> dict:
+        return self._request("take_mcp_app", {"session_id": session_id, "app_id": app_id, "rid": rid})
+
     def allow_provider_url(self, url: str) -> None:
         self._request("allow_provider_url", {"url": url})
 

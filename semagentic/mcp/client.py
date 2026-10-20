@@ -1,11 +1,12 @@
 """A client for one MCP server, over the protocol's Streamable HTTP transport.
 
-Tools only: ``initialize``, ``tools/list`` and ``tools/call``. Every message is
+Tools and app resources: ``initialize``, ``tools/list``, ``tools/call`` and
+``resources/read``. Every message is
 one HTTP POST to the server's one URL, and the reply is either a JSON document
 or a stream of server-sent events that carries one.
 
 **What this client does not do, by not containing the code for it.** It
-declares no client capability, so a server has no sampling, elicitation or
+declares only the UI extension, so a server has no sampling, elicitation or
 roots request to make of it, and it answers none: a request a server sends on a
 reply stream is skipped. It never opens the stream a server uses to start a
 conversation of its own. It does not follow a redirect, because the request
@@ -37,6 +38,7 @@ from ..graph.media import MAX_IMAGE_BYTES, sniff_image
 from ..runtime.errors import ToolError
 from ..runtime.types import ImageBlock, ImageSource, TextBlock, ToolResultContent
 from .spec import MAX_TOOLS
+from .apps import APP_MIME_TYPE
 
 # The protocol versions this client speaks, newest first. The newest is the one
 # it asks for.
@@ -94,7 +96,9 @@ class McpClient:
         self._version = None
         result, headers = self._exchange("initialize", {
             "protocolVersion": PROTOCOL_VERSIONS[0],
-            "capabilities": {},
+            "capabilities": {
+                "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": [APP_MIME_TYPE]}},
+            },
             "clientInfo": dict(_CLIENT_INFO),
         })
         version = result.get("protocolVersion")
@@ -133,6 +137,25 @@ class McpClient:
     def call_tool(self, tool: str, arguments: dict) -> dict:
         """Call one tool and return the server's result object."""
         return self._request("tools/call", {"name": tool, "arguments": arguments})
+
+    def read_resource(self, uri: str) -> dict:
+        """Read one resource through this server's authenticated MCP session."""
+        result = self._request("resources/read", {"uri": uri})
+        contents = result.get("contents")
+        if not isinstance(contents, list) or not contents or any(
+            not isinstance(item, dict) or not isinstance(item.get("uri"), str)
+            or not isinstance(item.get("mimeType"), str)
+            or not (
+                isinstance(item.get("text"), str)
+                or (item["mimeType"] in ("image/png", "image/jpeg", "image/webp", "image/gif")
+                    and isinstance(item.get("blob"), str))
+            )
+            for item in contents
+        ):
+            raise ToolError(f"MCP server {self.name}: invalid text resource")
+        if any(item["mimeType"] == "application/vnd.mapbox.resource-error+json" for item in contents):
+            raise ToolError(f"MCP server {self.name}: map resource is unavailable; regenerate the map")
+        return result
 
     # -- one request and its reply ------------------------------------------
 

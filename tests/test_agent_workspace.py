@@ -195,13 +195,13 @@ def test_a_node_with_no_sources_is_given_none():
     assert backend.started.source_dir == ""
 
 
-def test_a_browser_session_is_told_to_show_images():
+def test_a_browser_session_is_told_to_show_html():
     declare_one_node()
 
     backend = CapturingBackend()
     _serve(backend, [_start()])
 
-    assert backend.started.rendering == "static"
+    assert backend.started.rendering == "html"
 
 
 def test_a_session_of_a_channel_workflow_is_told_the_channels_rendering():

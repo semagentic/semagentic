@@ -98,6 +98,7 @@ def serialize_agent_event(ev) -> dict:
             "name": ev.name,
             "output": ev.output,
             "is_error": ev.is_error,
+            **({"app": ev.app} if ev.app is not None else {}),
         }
     if isinstance(ev, Notice):
         return {"type": "notice", "text": ev.text}
@@ -116,7 +117,10 @@ def serialize_agent_event(ev) -> dict:
 _VISUALS = {
     RENDER_HTML: (
         "Show maps and charts as interactive views. "
-        "Use the tool that returns an interactive view, not a static image."
+        "Use the tool that returns an interactive view, not a static image. "
+        "The user sees the view beside that tool's result. "
+        "Do not attach the view, or a reference to it, as an image. "
+        "If no tool returns an interactive view, use a tool that returns an image."
     ),
     # Overrides a tool result's own advice by name, because Mapbox's results
     # tell the model to use its interactive tool.

@@ -62,4 +62,5 @@ workflow:
 channels:
   telegram:
     admission: invited
+    rendering: static
 mcp_servers: {}

@@ -25,6 +25,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from ..runtime.errors import EigenError, GatewaySessionError, ToolError
 from ..runtime.types import ToolResultContent
 from .client import McpClient, result_content
+from .apps import MAPBOX_APP_URI, app_context, app_document, app_metadata, snapshot
 from .spec import McpServerSpec, normalize_tools, split_tool_name, tool_name, tools_hash
 
 MCP_RESULT_MAX_BYTES = 100 * 1024
@@ -42,6 +43,7 @@ class McpTool:
     name: str
     description: str
     input_schema: dict
+    metadata: Optional[dict] = None
 
 
 def server_endpoint(server: McpServerSpec, read_secret: SecretReader) -> Tuple[str, Dict[str, str]]:
@@ -145,7 +147,10 @@ class SessionGrant:
                 raise GatewaySessionError(f"MCP server {server.name}: a granted tool is malformed")
             name = tool_name(server.name, item["name"])
             if self.permits(name):
-                self.tools[name] = McpTool(server, item["name"], name, item["description"], item["input_schema"])
+                self.tools[name] = McpTool(
+                    server, item["name"], name, item["description"], item["input_schema"],
+                    app_metadata(item.get("_meta")),
+                )
 
     def permits(self, name: str) -> bool:
         """Whether the node's tool list lets it call ``name``."""
@@ -180,7 +185,30 @@ class SessionGrant:
         with self._lock:
             client = self._verified_client(tool.server, read_secret)
             result = client.call_tool(tool.remote_name, arguments)
-        return result_content(tool.server.name, result, MCP_RESULT_MAX_BYTES)
+            content = result_content(tool.server.name, result, MCP_RESULT_MAX_BYTES)
+            if (tool.metadata or {}).get("ui", {}).get("resourceUri") == MAPBOX_APP_URI:
+                try:
+                    content.app = {
+                        "tool": name, "hash": self._hashes[tool.server.name],
+                        "context": app_context(tool.server.to_dict(), self._hashes[tool.server.name]),
+                        "uri": MAPBOX_APP_URI, **snapshot(client, result),
+                    }
+                except ToolError as error:
+                    # The tool succeeded, but its interactive result did not.
+                    content.app = {"error": str(error)}
+            return content
+
+    def read_app(self, name: str, fingerprint: str, read_secret: SecretReader) -> dict:
+        """Read only the UI resource of a currently approved, granted tool."""
+        tool = self.tools.get(name)
+        if (
+            tool is None or self._hashes.get(tool.server.name) != fingerprint
+            or (tool.metadata or {}).get("ui", {}).get("resourceUri") != MAPBOX_APP_URI
+        ):
+            raise ToolError("this interactive map's tool is no longer approved; review it and regenerate the map")
+        with self._lock:
+            client = self._verified_client(tool.server, read_secret)
+            return app_document(client.read_resource(MAPBOX_APP_URI))
 
     def _verified_client(self, server: McpServerSpec, read_secret: SecretReader) -> McpClient:
         """A client for ``server``, once its live tools match the approved fingerprint."""
