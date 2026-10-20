@@ -240,7 +240,9 @@ class SocketGatewayLink(GatewayLink):
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
         resp = self._call({"rid": rid, "method": "invoke", "tool": tool_name, "input": input_dict})
         self._raise_for_status(resp, "gateway invocation failed")
-        return ToolResultContent.from_wire(resp.get("content", ""))
+        content = ToolResultContent.from_wire(resp.get("content", ""))
+        content.app = resp.get("app") if isinstance(resp.get("app"), dict) else None
+        return content
 
     def http_request(
         self,

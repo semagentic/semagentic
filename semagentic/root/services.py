@@ -47,6 +47,10 @@ class RootServices:
         if method == "end_gateway_session":
             self.gateway.end_session(str(params.get("session_id") or ""), params.get("rid"))
             return {}
+        if method == "take_mcp_app":
+            return self.gateway.take_mcp_app(
+                str(params.get("session_id") or ""), str(params.get("app_id") or ""), params.get("rid"),
+            )
         if method == "allow_provider_url":
             if self.proxy is not None:
                 self.proxy.allow_provider_url(str(params.get("url") or ""))

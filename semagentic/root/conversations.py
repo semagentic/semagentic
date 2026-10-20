@@ -718,6 +718,22 @@ class ConversationSupervisors:
                 reply_to=message.reply_to, images=images,
             ))
 
+    def app(self, job_id: str, call_id: str, node: str) -> dict:
+        """Only an app result actually recorded in the named conversation."""
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            events = list(job["events"]) if job is not None else []
+        for event in reversed(events):
+            if (
+                event.get("type") == "tool_result" and event.get("id") == call_id
+                and event.get("node", "") == node and isinstance(event.get("app"), dict)
+            ):
+                app = event["app"]
+                if app.get("tool") != event.get("name") or "error" in app:
+                    raise EigenError("this tool result has no available interactive map")
+                return app
+        raise EigenError("this conversation has no such interactive map")
+
     def media(self, job_id: str, media_id: str) -> dict:
         """One stored image of a conversation, as its type and its bytes in base64.
 

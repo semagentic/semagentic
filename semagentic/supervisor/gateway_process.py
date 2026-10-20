@@ -278,8 +278,35 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway refused the session registration")
         self._sessions.add(session_id)
 
+    def take_mcp_app(self, session_id: str, app_id: str, rid: Optional[int]) -> dict:
+        """The interactive-app result the gateway holds under ``app_id`` for ``session_id``.
+
+        Taken over the pipe, so what comes back is the gateway's copy, whatever
+        the sandbox that was handed ``app_id`` did with its own.
+        """
+        resp = self._call({"rid": rid, "method": "take_mcp_app", "session_id": session_id, "app_id": app_id})
+        self._raise_for_status(resp, "the tool gateway holds no such interactive app")
+        result = resp.get("result")
+        if not isinstance(result, dict):
+            raise GatewayClientError("the tool gateway returned an invalid interactive app")
+        return result
+
     def review_mcp_server(self, spec: McpServerSpec, rid: Optional[int], proxy: str = "") -> dict:
-        """The live tools of ``spec``, fetched by the gateway: ``tools``, ``skipped`` and ``hash``.
+        """Fetch the server's live tools for operator review."""
+        return self._mcp_request(spec, rid, proxy)
+
+    def read_mcp_app(
+        self, spec: McpServerSpec, tool: str, fingerprint: str,
+        rid: Optional[int], proxy: str = "",
+    ) -> dict:
+        """Fetch only a granted tool's approved app document, without logging HTML."""
+        return self._mcp_request(spec, rid, proxy, app_tool=tool, app_hash=fingerprint)
+
+    def _mcp_request(
+        self, spec: McpServerSpec, rid: Optional[int], proxy: str = "",
+        *, app_tool: Optional[str] = None, app_hash: str = "",
+    ) -> dict:
+        """Review tools or read an approved app through a temporary socket grant.
 
         The fetch runs on the gateway's tool socket, not on the control pipe.
         The pipe serves one call at a time, and a server that is slow to answer
@@ -298,30 +325,37 @@ class GatewayProcess:
             "session_id": session_id,
             "token": token,
             "proxy": proxy,
-            "tools": {"allowed": [], "review": spec.to_dict()},
+            "tools": (
+                session_grant([app_tool], []) if app_tool is not None
+                else {"allowed": [], "review": spec.to_dict()}
+            ),
         })
         self._raise_for_status(resp, "gateway refused to start the review")
         self._sessions.add(session_id)
         try:
             host, port = self.get_endpoint(rid)
-            frame = {"rid": rid, "method": "mcp_review", "session_id": session_id, "token": token}
+            frame = {
+                "rid": rid, "method": "mcp_app" if app_tool is not None else "mcp_review",
+                "session_id": session_id, "token": token,
+                **({"tool": app_tool, "hash": app_hash} if app_tool is not None else {}),
+            }
             try:
                 with socket.create_connection((host, port), timeout=_REVIEW_TIMEOUT_SECONDS) as conn:
                     conn.sendall((json.dumps(frame, ensure_ascii=True) + "\n").encode("utf-8"))
                     with conn.makefile("r", encoding="utf-8") as reader:
                         line = reader.readline()
             except OSError as e:
-                raise GatewayClientError(f"could not reach the tool gateway to review {spec.name}: {e}")
+                raise GatewayClientError(f"could not reach the tool gateway for MCP server {spec.name}: {e}")
         finally:
             self.end_session(session_id, rid)
         try:
             reply = json.loads(line)
         except ValueError:
-            raise GatewayClientError("the tool gateway returned an invalid review")
-        self._raise_for_status(reply, f"could not list the tools of MCP server {spec.name}")
+            raise GatewayClientError("the tool gateway returned an invalid MCP response")
+        self._raise_for_status(reply, f"MCP server {spec.name} request failed")
         result = reply.get("result")
         if not isinstance(result, dict):
-            raise GatewayClientError("the tool gateway returned an invalid review")
+            raise GatewayClientError("the tool gateway returned an invalid MCP response")
         return result
 
     def model_listing(self, url: str, rid: Optional[int], proxy: str = "") -> dict:

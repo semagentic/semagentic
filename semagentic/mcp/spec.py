@@ -24,6 +24,7 @@ from typing import Any, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
 from ..runtime.errors import EigenError
+from .apps import app_metadata
 
 # What every MCP tool's name starts with once it is offered to a model, so a
 # server cannot define a tool called ``Emit`` or ``Bash``.
@@ -174,8 +175,9 @@ def split_tool_name(name: Any) -> Optional[Tuple[str, str]]:
 def normalize_tools(server: str, listed: Any) -> Tuple[List[dict], List[dict]]:
     """A server's tool list as it is reviewed, stored and offered, and what was left out.
 
-    Each kept tool is ``name``, ``description`` and ``input_schema``, sorted by
-    name. A tool is left out, with a reason, when no model could be offered it.
+    Each kept tool is ``name``, ``description``, ``input_schema`` and any
+    ``_meta.ui`` declaration, sorted by name. A tool is left out, with a reason,
+    when no model could be offered it.
     Everything a server sends is checked for its type, because the server chose
     every byte of it.
     """
@@ -206,7 +208,11 @@ def normalize_tools(server: str, listed: Any) -> Tuple[List[dict], List[dict]]:
         elif len(json.dumps(schema)) > SCHEMA_MAX_CHARS:
             skipped.append({"name": name, "reason": f"its argument schema is over {SCHEMA_MAX_CHARS} characters"})
         else:
-            kept.append({"name": name, "description": description, "input_schema": schema})
+            metadata = app_metadata(item.get("_meta"))
+            kept.append({
+                "name": name, "description": description, "input_schema": schema,
+                **({"_meta": metadata} if metadata else {}),
+            })
     return sorted(kept, key=lambda tool: tool["name"]), skipped
 
 

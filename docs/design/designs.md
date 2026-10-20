@@ -266,8 +266,9 @@ through the system prompt.** Some tools return the same map or chart two ways:
 an interactive HTML view, or a static image. A chat service shows images and not
 HTML, so the choice belongs to where the user reads the conversation, not to the
 workflow's author. `ChannelSpec.rendering` is `html` or `static`, and starts at
-`static`. The browser, a workflow whose input is `local`, is always `static` and
-has no setting, because the page has no host for an interactive view. `rendering_for_input()` in `supervisor/channel_store.py` answers for
+`static`. The browser, a workflow whose input is `local`, is always `html` and
+has no setting. Its read-only MCP Apps host supports Mapbox; other visuals use
+static images. `rendering_for_input()` in `supervisor/channel_store.py` answers for
 a workflow's input. Both node start paths, `GraphRunner._start_runtime` and the
 interactive session, put that answer in `AgentConfig.rendering`, which is
 supervisor-owned like `working_dir`. The runtime turns it into a *Showing
@@ -286,8 +287,68 @@ the mode it started with.
 
 This steers the model only. What `static` asks for is shown: a tool's image
 reaches the user as in [Images travel by reference](#images-travel-by-reference).
-What `html` asks for is not, because showing an interactive view needs an MCP
-Apps host, which is not built.
+With `html`, the browser offers a lazily mounted Mapbox MCP Apps panel beside
+the tool result. `mcp/spec.py` retains `_meta.ui` in the approved tool fingerprint;
+a UI declaration that changes requires review just like a tool's description.
+The gateway snapshots the result's `mapbox://` resources through its original
+authenticated MCP session, before temporary references can expire. Only MCP
+resource reads are followed, never HTTP URLs. The snapshot is bounded to
+16 resources and 4 MiB including the result. Errors are explicit app errors,
+not successful empty maps.
+
+**The sandbox carries an id, not the snapshot.** The map data drives script in
+the browser, and a runtime's events are written inside its sandbox. So the
+gateway keeps each snapshot under a random id, for the session whose call made
+it, and the `invoke` reply carries only `{"id": …}`. The id rides the tool-result
+event as an app sidecar, not as provider content. The runtime removes the
+sidecar from model history after emitting the event.
+
+The supervisor reads nothing off the event's `app` but that id.
+`with_gateway_app()` in `supervisor/runner.py` runs on every event in both turn
+loops, `GraphRunner` and `Session.run_turn`. It takes the snapshot with
+`take_mcp_app` over the gateway's control pipe, for the node's own session id,
+and puts the gateway's copy on the event it sends on. A child supervisor makes
+that call through root. The method is on the pipe, not the socket, because the
+sandbox holds the id. The call does no network work, so it does not hold up the
+pipe. An `app` with no id, or on any event that is not a successful tool result,
+is dropped. A take that fails becomes an app error. Each id is taken once. The
+gateway holds at most four untaken apps per session and drops them when the
+session ends.
+
+The conversation transcript stores the gateway's copy: map data and the
+producing tool's name, approval fingerprint and server-configuration digest,
+not executable HTML. It sits beside `mount/`, out of every sandbox's reach.
+The existing image attachment and relay pipelines remain separate.
+
+`get_mcp_app` names a conversation, node and tool-call id. Root looks up that
+recorded app result, checks the current server approval, and fetches only the
+tool's approved `ui://mapbox/map-app/index.html` resource through an ephemeral
+gateway grant. The gateway verifies the live tool fingerprint. This works
+after the producing node has ended. HTML responses are at most 1 MiB and are
+unlogged on both gateway and browser transports, because the HTML can contain
+a Mapbox public browser token. No app HTML is stored in workspaces or on disk.
+The browser caches up to eight app documents for five minutes, keyed by
+tool and server/approval context, and clears them when redrawing the conversation.
+
+The app lives in an opaque-origin iframe with `sandbox="allow-scripts"`, no
+same-origin privilege, and a host-supplied CSP allowing only Mapbox's API and
+events origins, inline application code/styles and blob workers. It gets no
+editor token. The bridge accepts messages only from that iframe, supports
+MCP Apps initialization, tool-result delivery, bounded resizing, and reads
+of the saved resource snapshot. Tool calls, navigation and other requests are
+refused. Closing a panel or leaving the conversation removes its frame and
+message listener. Browser tile/API traffic is outside the container's egress
+proxy; custom API origins and arbitrary MCP apps are not supported. Uncaptured
+place-photo reads fail explicitly. The app document is fetched again after
+cache expiry or reload; saved map data does not depend on temporary MCP refs.
+
+The browser delivery boundary omits an exactly empty `exclude` string from
+directions `selfFetch` parameters: the directions tool accepts that value as
+no exclusions, while the app validator requires the field to be absent.
+This normalization applies to both inline `mapboxRender` data and JSON resource
+responses, including saved conversations, without modifying stored snapshots.
+Nonempty exclusions and other tools' parameters are preserved.
+
 Only the raw invite response is sent without transcript or transport logging;
 the bot token is entered through the existing keychain secret dialog, never in
 the graph. Root asks the gateway whether the channel's token is stored
@@ -3017,7 +3078,7 @@ asserted in prose:
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
-| `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, and that the outcome is the sink outputs. |
+| `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, that the outcome is the sink outputs, and that a tool result's interactive app is sent on as the gateway holds it for that node's session. |
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |

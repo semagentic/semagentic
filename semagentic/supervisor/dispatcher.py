@@ -301,6 +301,22 @@ class Dispatcher:
         with self._send_lock:
             self._workflow_sinks = [existing for existing in self._workflow_sinks if existing is not sink]
 
+    def app_result(self, node: str, call_id: str) -> dict:
+        """An app emitted by this node's single-task Test session."""
+        with self._send_lock:
+            frames = list(self._test_transcripts.get(node, []))
+        for frame in reversed(frames):
+            event = frame.get("event") or {}
+            if event.get("type") == "tool_result" and event.get("id") == call_id:
+                app = event.get("app")
+                if (
+                    isinstance(app, dict) and app.get("tool") == event.get("name")
+                    and "error" not in app
+                ):
+                    return app
+                break
+        raise EigenError("this Test session has no such interactive map")
+
     def _record(self, payload: dict) -> None:
         """Put one frame in the transcript without sending it to anybody.
 

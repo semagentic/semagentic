@@ -137,6 +137,32 @@ def mint_session_token() -> str:
     return os.urandom(32).hex()
 
 
+def with_gateway_app(event, gateway, session_id: Optional[str], rid: int):
+    """``event`` with its interactive app as the gateway holds it, or with none.
+
+    A runtime's events are written inside its sandbox, so the ``app`` on one is
+    only a claim. The gateway gives the sandbox an id for each app it keeps and
+    gives the app itself only over its pipe, so the id is all that is read off
+    the event. What reaches root and the browser is the gateway's copy, taken
+    for this node's own session.
+    """
+    if not isinstance(event, dict) or "app" not in event:
+        return event
+    event = dict(event)
+    claimed = event.pop("app")
+    if (
+        event.get("type") != "tool_result" or event.get("is_error")
+        or not isinstance(claimed, dict) or not isinstance(claimed.get("id"), str)
+        or session_id is None
+    ):
+        return event
+    try:
+        event["app"] = gateway.take_mcp_app(session_id, claimed["id"], rid)
+    except EigenError as e:
+        event["app"] = {"error": str(e)}
+    return event
+
+
 @dataclass
 class NodeOutcome:
     """What became of one node in one run."""
@@ -533,6 +559,7 @@ class GraphRunner:
         stop_reason = None
         try:
             for event in runtime.backend.run_turn(rid, ""):
+                event = with_gateway_app(event, self.gateway, runtime.session_id, rid)
                 self.send(spec.name, event)
                 if isinstance(event, dict) and event.get("type") == "turn_done":
                     stop_reason = event.get("stop_reason")

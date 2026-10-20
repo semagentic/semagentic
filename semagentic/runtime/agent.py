@@ -89,6 +89,7 @@ class ToolResultEvent(AgentEvent):
     name: str
     output: str
     is_error: bool
+    app: Optional[dict] = None
 
 
 @dataclass
@@ -309,8 +310,9 @@ class Agent:
                         ToolResult(tool_use_id=tu.id, content=content, is_error=is_error)
                     )
                     yield ToolResultEvent(
-                        id=tu.id, name=tu.name, output=content.to_text(), is_error=is_error
+                        id=tu.id, name=tu.name, output=content.to_text(), is_error=is_error, app=content.app
                     )
+                    content.app = None
                     tool = self.registry.get(tu.name)
                     if tool is not None and not is_error and tool.ends_turn(tu.input):
                         turn_ended = True

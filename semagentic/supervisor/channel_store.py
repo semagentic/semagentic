@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from typing import Optional
 
-from ..graph.rendering import RENDER_STATIC, RENDERINGS
+from ..graph.rendering import RENDER_HTML, RENDERINGS
 from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, ChannelSpec, default_channel_spec
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
@@ -133,11 +133,10 @@ def rendering_for_input(workflow_input: str) -> str:
 
     A built-in channel answers with its stored setting, or its default when
     nobody has configured it. Anything else is ``local``, the browser client's
-    own chat, which is static images: the page shows a stored image, and has no
-    host for an interactive HTML view.
+    own chat, which hosts read-only interactive Mapbox apps.
     """
     if workflow_input not in DEFAULT_SECRET_KEYS:
-        return RENDER_STATIC
+        return RENDER_HTML
     return (read_channel_config(workflow_input) or default_channel_spec(workflow_input)).rendering
 
 

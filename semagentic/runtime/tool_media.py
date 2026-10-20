@@ -31,7 +31,9 @@ def save_tool_images(content: ToolResultContent, tool_name: str, can_emit: bool)
             out.append(TextBlock(_save(block, stem, can_emit)))
         else:
             out.append(block)
-    return ToolResultContent.text("\n".join(b.text for b in out))
+    saved = ToolResultContent.text("\n".join(b.text for b in out))
+    saved.app = content.app
+    return saved
 
 
 def _save(block: ImageBlock, stem: str, can_emit: bool) -> str:

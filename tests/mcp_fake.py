@@ -47,6 +47,8 @@ class FakeMcpServer:
         self.canned: Optional[tuple] = None
         # Extra messages a streaming server sends before its reply.
         self.before_reply = []
+        self.resources = {}
+        self.tool_results = {}
         self._sessions = 0
 
         fake = self
@@ -123,7 +125,9 @@ class FakeMcpServer:
                 result = {"tools": self.tools}
         elif method == "tools/call":
             name, arguments = params.get("name"), params.get("arguments") or {}
-            if name == "get_weather":
+            if name in self.tool_results:
+                result = self.tool_results[name]
+            elif name == "get_weather":
                 result = {"content": [{"type": "text", "text": f"Sunny in {arguments.get('location')}"}]}
             elif name == "echo":
                 result = {"content": [{"type": "text", "text": json.dumps(arguments)}]}
@@ -131,6 +135,14 @@ class FakeMcpServer:
                 result = {"content": [{"type": "text", "text": "rate limited"}], "isError": True}
             else:
                 return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": f"Unknown tool: {name}"}}, headers
+        elif method == "resources/read":
+            uri = params.get("uri")
+            if uri not in self.resources:
+                return {
+                    "jsonrpc": "2.0", "id": message["id"],
+                    "error": {"code": -32002, "message": "Resource not found or expired"},
+                }, headers
+            result = self.resources[uri]
         return {"jsonrpc": "2.0", "id": message["id"], "result": result}, headers
 
     def close(self) -> None:

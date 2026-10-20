@@ -1144,6 +1144,7 @@ function restoreFocus(held) {
  * the panel goes and put back once the new one is there.
  */
 function renderDetail() {
+  mcpApps.clear();
   const held = heldFocus();
   drawDetail();
   restoreFocus(held);
@@ -3025,6 +3026,14 @@ function fillMcpToolTexts(panel, tools) {
   panel.querySelectorAll("[data-tool-text]").forEach((box) => {
     const tool = tools[Number(box.dataset.toolText)];
     box.append(tool && tool.description ? renderMarkdown(tool.description) : document.createTextNode("No description."));
+    if (tool && tool._meta && tool._meta.ui) {
+      const note = document.createElement("p");
+      note.textContent = "Interactive UI: " + tool._meta.ui.resourceUri +
+        (tool._meta.ui.resourceUri === "ui://mapbox/map-app/index.html"
+          ? " (read-only Mapbox app; browser connects to api.mapbox.com and events.mapbox.com)"
+          : " (not supported by this viewer)");
+      box.append(note);
+    }
   });
   // What is copied is the description as the server wrote it, under the
   // tool's name and arguments, so it pastes as the text a model is given.

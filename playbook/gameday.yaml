@@ -73,4 +73,5 @@ workflow:
 channels:
   discord:
     admission: anyone
+    rendering: static
 mcp_servers: {}

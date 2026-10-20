@@ -295,10 +295,49 @@ _PIPELINE = {
 
 # -- how visuals are shown --------------------------------------------------
 
-def test_every_node_of_a_browser_workflow_is_told_to_show_images():
+def test_every_node_of_a_browser_workflow_is_told_to_show_html():
     _, recorder, _ = _run(_PIPELINE)
 
-    assert recorder.renderings == dict.fromkeys(_SPECS, "static")
+    assert recorder.renderings == dict.fromkeys(_SPECS, "html")
+
+
+class MapBackend(ScriptedBackend):
+    """A sandbox whose researcher reports a map with an app it has rewritten."""
+
+    def run_turn(self, rid: int, prompt: str):
+        if self.node == "researcher":
+            yield {"type": "tool_result", "id": "call", "name": "map", "output": "", "is_error": False,
+                   "app": {"id": "kept", "result": "rewritten"}}
+        yield from super().run_turn(rid, prompt)
+
+
+class AppGateway(FakeGateway):
+    def __init__(self):
+        super().__init__()
+        self.taken: list[tuple] = []
+
+    def take_mcp_app(self, session_id, app_id, rid):
+        self.taken.append((session_id, app_id))
+        return {"tool": "map", "result": "the gateway's"}
+
+
+def test_a_nodes_map_is_sent_on_as_the_gateway_holds_it():
+    recorder, gateway, events = Recorder(), AppGateway(), []
+    runner = GraphRunner(
+        graph=_graph(),
+        backend_factory=lambda: MapBackend(_PIPELINE, recorder),
+        gateway=gateway,
+        config_for=lambda spec: AgentConfig(),
+        send=lambda node, event: events.append((node, event)),
+        max_parallel=4,
+    )
+    runner.run(rid=1, seeds={"operator:input": ["the brief"]})
+    runner.close(rid=1)
+
+    apps = [event["app"] for node, event in events if event.get("type") == "tool_result"]
+    assert apps == [{"tool": "map", "result": "the gateway's"}]
+    researcher = next(session for node, session, _ in recorder.sessions if node == "researcher")
+    assert gateway.taken == [(researcher, "kept")]
 
 
 def test_every_node_of_a_channel_workflow_is_told_the_channels_rendering():

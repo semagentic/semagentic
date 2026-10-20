@@ -1368,6 +1368,15 @@ class TurnView {
       div.append(out);
       append(div);
     }
+    if (ev.app && !ev.is_error) {
+      const jobId = view.panel === "run" ? view.jobId : "";
+      const node = this.nodeName || ev.node || session.node || "";
+      const map = say("", "agent spoken app-view", node);
+      messageBody(map).append(mcpApps.panel(ev.app, async () => {
+        if (!session.conn) throw new Error("not connected");
+        return session.conn.request("get_mcp_app", { job_id: jobId, call_id: ev.id, node });
+      }));
+    }
   }
 
   _done(ev) {
@@ -1544,6 +1553,7 @@ async function catchUp(conn, node = session.node || "") {
   }
   if (mine !== chat.generation || !chat.msgs) return;
 
+  mcpApps.clear();
   chat.msgs.innerHTML = "";
   const { view, rid } = replayInto(caughtUp.events || []);
   // A turn still running keeps the view its own events were just drawn into,

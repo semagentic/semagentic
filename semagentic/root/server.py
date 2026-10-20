@@ -277,6 +277,7 @@ def _new_served_session(
     project_reset_done: Optional[Callable[[], None]] = None,
     mint_rid: Optional[Callable[[], int]] = None,
     media: Optional[Callable[[str, str], dict]] = None,
+    app: Optional[Callable[[str, str, str], dict]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -298,6 +299,7 @@ def _new_served_session(
         project_reset_done=project_reset_done,
         mint_rid=mint_rid,
         media=media,
+        app=app,
     )
     session.start()
     return session
@@ -344,6 +346,7 @@ class Root:
         project_reset_done: Optional[Callable[[], None]] = None,
         mint_rid: Optional[Callable[[], int]] = None,
         media: Optional[Callable[[str, str], dict]] = None,
+        app: Optional[Callable[[str, str, str], dict]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -379,6 +382,7 @@ class Root:
         self.jobs = jobs
         # Answers one image a conversation's output named, by job and image id.
         self.media = media
+        self.app = app
         # Told once a reset has emptied the project, which takes every saved
         # conversation's folder with it.
         self.project_reset_done = project_reset_done
@@ -431,6 +435,9 @@ class Root:
         if request.get("method") == "get_media":
             self._handle_media(request)
             return
+        if request.get("method") == "get_mcp_app":
+            self._handle_app(request)
+            return
         if request.get("method") in {
             "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
         }:
@@ -458,6 +465,28 @@ class Root:
             self.workflow_handler(request)
             return
         self.dispatcher.dispatch_request(request)
+
+    def _handle_app(self, request: dict) -> None:
+        rid = request.get("rid")
+        params = request.get("params")
+        try:
+            if not isinstance(params, dict) or any(
+                not isinstance(params.get(key), str) for key in ("job_id", "call_id", "node")
+            ):
+                raise EigenError("get_mcp_app needs a job_id, call_id and node")
+            if params["job_id"]:
+                if self.app is None:
+                    raise EigenError("this server keeps no app conversations")
+                app = self.app(params["job_id"], params["call_id"], params["node"])
+            else:
+                app = self.dispatcher.app_result(params["node"], params["call_id"])
+            result = self.mcp.read_app(app, rid)
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error))
+            return
+        self.dispatcher._send({
+            "rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result,
+        }, record=False)
 
     def _handle_media(self, request: dict) -> None:
         """One image of a conversation, for the page to draw.
@@ -1051,6 +1080,7 @@ def serve_clients(address: str) -> int:
                     project_reset_done=conversations.drop_saved,
                     mint_rid=request_ids.next,
                     media=conversations.media,
+                    app=conversations.app,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1168,6 +1198,7 @@ def serve_clients(address: str) -> int:
                             conversations.drop_saved,
                             mint_rid=request_ids.next,
                             media=conversations.media,
+                            app=conversations.app,
                         )
                         signals.serving(session)
                     configure_channels()

@@ -221,9 +221,9 @@ def test_a_channel_shows_static_images_until_its_operator_chooses():
     assert ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}).rendering == "static"
 
 
-def test_the_browser_shows_images_and_is_not_a_setting():
-    assert rendering_for_input("local") == "static"
-    assert rendering_for_input("") == "static"
+def test_the_browser_hosts_html_and_is_not_a_setting():
+    assert rendering_for_input("local") == "html"
+    assert rendering_for_input("") == "html"
 
 
 def test_a_channel_tells_its_workflow_what_its_operator_chose():

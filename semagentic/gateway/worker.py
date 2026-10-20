@@ -26,6 +26,7 @@ import hmac
 import http.client
 import json
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -77,7 +78,11 @@ _AGENT = "agent"
 # What the socket will answer to. Everything else — registering a session,
 # ending one, stopping this process — is the supervisor's, and reaches this
 # process only over the pipe it owns.
-_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review"}
+_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app"}
+
+# How many interactive-app results one session may have waiting for the
+# supervisor to take. Each is up to the snapshot limit in ``mcp/apps.py``.
+_APPS_PER_SESSION = 4
 
 # The conversation whose frame this thread is answering, stamped on the entries
 # this process streams to root. One gateway serves every conversation, and its
@@ -102,7 +107,8 @@ def _emit(payload: dict, peer: str, writer: Optional[IO[str]] = None) -> None:
     ``sys.stdout`` is resolved at call time rather than bound as a default, so
     a test that swaps it still sees what this process would have written.
     """
-    _log("gate", peer, payload, "send")
+    if not payload.get("unlogged"):
+        _log("gate", peer, payload, "send")
     out = sys.stdout if writer is None else writer
     out.write(json.dumps(payload, ensure_ascii=True) + "\n")
     out.flush()
@@ -353,6 +359,11 @@ class _Sessions:
         self._tags: Dict[str, Optional[str]] = {}
         # What each session may call.
         self._grants: Dict[str, SessionGrant] = {}
+        # The interactive-app results each session's tool calls produced, by
+        # app id, until the supervisor takes them over the pipe. The sandbox is
+        # given only the id, so the copy root shows is this process's and not
+        # one the sandbox could rewrite on its way past.
+        self._apps: Dict[str, Dict[str, dict]] = {}
         # The pipe and every socket connection touch this from their own
         # threads, and a half-applied registration would authorize the wrong
         # caller.
@@ -380,6 +391,32 @@ class _Sessions:
             self._proxies.pop(session_id, None)
             self._tags.pop(session_id, None)
             self._grants.pop(session_id, None)
+            self._apps.pop(session_id, None)
+
+    def keep_app(self, session_id, app: dict) -> str:
+        """Hold one app result for ``session_id`` and return the id that names it.
+
+        At most ``_APPS_PER_SESSION`` are held, the oldest dropped first. The
+        supervisor takes each one as the tool result that names it goes past,
+        so more than one waiting means a sandbox is not passing its ids on.
+        """
+        app_id = secrets.token_hex(16)
+        with self._lock:
+            if session_id in self._tokens:
+                held = self._apps.setdefault(session_id, {})
+                held[app_id] = app
+                while len(held) > _APPS_PER_SESSION:
+                    del held[next(iter(held))]
+        return app_id
+
+    def take_app(self, session_id, app_id) -> dict:
+        """The app result ``keep_app`` held under ``app_id``, removed from here."""
+        with self._lock:
+            held = self._apps.get(session_id) if isinstance(session_id, str) else None
+            app = held.pop(app_id, None) if held is not None and isinstance(app_id, str) else None
+        if app is None:
+            raise GatewaySessionError("this session holds no such interactive app")
+        return app
 
     def tag_for(self, session_id) -> Optional[str]:
         """The conversation this session runs for, or ``""`` if unregistered.
@@ -468,7 +505,7 @@ def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[st
     with egress_as(sessions.proxy_for(session_id)):
         _serve_tool_frame(
             registry, req, rid, method, writer, lambda: sessions.holds(session_id),
-            sessions.grant_for(session_id),
+            sessions.grant_for(session_id), lambda app: sessions.keep_app(session_id, app),
         )
 
 
@@ -480,8 +517,13 @@ def _serve_tool_frame(
     writer: IO[str],
     live: Callable[[], bool],
     grant: Optional[SessionGrant] = None,
+    keep_app: Optional[Callable[[dict], str]] = None,
 ) -> None:
     """The work of one authorized frame, with its caller's egress in force.
+
+    ``keep_app`` holds a tool's interactive-app result for the supervisor and
+    returns the id the reply carries in its place. Without it the result is
+    dropped.
 
     ``grant`` is what the calling session may call. Every built-in tool is
     described to every session, because the runtime refuses to start on an
@@ -496,9 +538,16 @@ def _serve_tool_frame(
         _emit({"rid": rid, "ok": True, "tools": _describe(registry) + grant.describe()}, _AGENT, writer)
         return
 
-    if method == "mcp_review":
+    if method in ("mcp_review", "mcp_app"):
         try:
-            _emit({"rid": rid, "ok": True, "result": grant.review_tools(_read_custom_secret)}, _AGENT, writer)
+            result = (
+                grant.review_tools(_read_custom_secret) if method == "mcp_review"
+                else grant.read_app(req.get("tool"), req.get("hash"), _read_custom_secret)
+            )
+            _emit({
+                "rid": rid, "ok": True, "result": result,
+                **({"unlogged": True} if method == "mcp_app" else {}),
+            }, _AGENT, writer)
         except EigenError as e:
             if e.recoverable:
                 _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
@@ -556,7 +605,10 @@ def _serve_tool_frame(
             content = tool.call_multimodal(input_dict)
         else:
             content = grant.call(tool_name, input_dict, _read_custom_secret)
-        _emit({"rid": rid, "ok": True, "content": content.to_wire()}, _AGENT, writer)
+        _emit({
+            "rid": rid, "ok": True, "content": content.to_wire(),
+            **({"app": {"id": keep_app(content.app)}} if content.app is not None and keep_app else {}),
+        }, _AGENT, writer)
     except EigenError as e:
         if e.recoverable:
             _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
@@ -803,6 +855,17 @@ def main() -> int:
             try:
                 sessions.end(req.get("session_id"))
                 _emit({"rid": rid, "ok": True, "result": "ended"}, _SUPERVISOR)
+            except EigenError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+            continue
+
+        if method == "take_mcp_app":
+            # On the pipe and not the socket: the sandbox that made the call
+            # holds the app's id, and could otherwise read back the copy it is
+            # kept from rewriting.
+            try:
+                app = sessions.take_app(req.get("session_id"), req.get("app_id"))
+                _emit({"rid": rid, "ok": True, "result": app}, _SUPERVISOR)
             except EigenError as e:
                 _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
             continue
