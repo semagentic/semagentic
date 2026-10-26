@@ -2,10 +2,13 @@
 
 Two lists, and they are different kinds of thing.
 
-The **curated** list is what this build knows a hosted provider serves. It is
-here rather than in the client because it is knowledge about the providers the
-runtime routes to, and every client that connects should offer the same one —
-a browser tab, and whatever speaks these verbs next.
+The **curated** list is the hosted models a hosted provider serves, kept in
+``<project>/system/known_models.yaml``. A project starts with the list this
+build ships, and the file is the project's to edit from then on: a new model
+is a new entry, with no code change. It is the supervisor's rather than the
+client's because it is knowledge about the providers the runtime routes to,
+and every client that connects should offer the same one — a browser tab, and
+whatever speaks these verbs next.
 
 The **noticed** list is what this install has actually been asked to run, kept
 in ``<project>/system/last_models.json`` beside the supervisor's settings and
@@ -29,34 +32,41 @@ from __future__ import annotations
 import ipaddress
 import json
 import secrets
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional
 from urllib.parse import urlsplit
 
+import yaml
+
+from ..home import project_root
 from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import EigenError
 from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model
 from ..runtime.providers.openai import max_context_from_models
+from ..system_settings import SYSTEM_DIR
 from .memory import system_dir
 
 MODELS_FILE = "last_models.json"
 
-# The hosted model ids this build knows, in the order a picker shows them:
-# grouped by the provider that serves them, newest family first within a
-# provider. A picker is a convenience and never a constraint — the runtime
-# routes whatever id it is given, and a client can always send one that is not
-# here — so an id going stale costs a user one typed name rather than a failed
-# run.
-KNOWN_MODELS = (
-    ("OpenAI", "gpt-5.6-luna", 1_050_000, 128_000, 32_768),
-    ("OpenAI", "gpt-5.6-terra", 1_050_000, 128_000, 32_768),
-    ("OpenAI", "gpt-5.6-sol", 1_050_000, 128_000, 32_768),
-    ("Anthropic", "claude-fable-5-1", 1_000_000, 128_000, 32_768),
-    ("Anthropic", "claude-opus-5-5", 1_000_000, 128_000, 32_768),
-    ("Anthropic", "claude-sonnet-5-5", 1_000_000, 128_000, 32_768),
-    ("Anthropic", "claude-haiku-4-5-20251001", 200_000, 64_000, 32_768),
-)
+KNOWN_MODELS_FILE = "known_models.yaml"
+
+# The list a new project starts with, shipped at the top of the package.
+_SEED_FILE = Path(__file__).resolve().parent.parent / KNOWN_MODELS_FILE
+
+
+@dataclass(frozen=True)
+class KnownModel:
+    """One entry of ``known_models.yaml``: a hosted model id and its limits, in tokens."""
+
+    provider: str
+    model: str
+    context_window: int
+    max_output_tokens: int
+    default_output_tokens: int
+
 
 # How many ids are kept. A picker is a convenience, and a list longer than this
 # is one the user scrolls rather than reads.
@@ -64,10 +74,10 @@ LIMIT = 20
 
 
 def known_history_chars(model: str, response_tokens: int) -> Optional[int]:
-    """The history budget for a model this build knows, or ``None`` for any other."""
-    for _provider, known, context_window, _max_out, _default_out in KNOWN_MODELS:
-        if known == model:
-            return history_chars_for(context_window, response_tokens)
+    """The history budget for a model the project's list names, or ``None`` for any other."""
+    for entry in read_known_models():
+        if entry.model == model:
+            return history_chars_for(entry.context_window, response_tokens)
     return None
 
 
@@ -75,35 +85,86 @@ def models_path() -> Path:
     return system_dir() / MODELS_FILE
 
 
+def known_models_path() -> Path:
+    return system_dir() / KNOWN_MODELS_FILE
+
+
+def seed_known_models(root: Path) -> None:
+    """Write the list this build ships into the project at ``root``, replacing what is there."""
+    path = Path(root) / SYSTEM_DIR / KNOWN_MODELS_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_SEED_FILE, path)
+    except OSError as e:
+        raise EigenError(f"could not write the known models list at {path}: {e}")
+
+
+def read_known_models() -> List[KnownModel]:
+    """The project's curated models, in the order the file lists them.
+
+    Read on every call, so an edit to the file reaches the next client that
+    asks and the next session that starts, without a restart. A project that has no file yet is given this build's list first.
+    An unreadable or malformed file is an empty list, and an entry missing a
+    field is skipped: the picker offers less, and every id can still be typed.
+    """
+    path = known_models_path()
+    if not path.exists():
+        try:
+            seed_known_models(project_root())
+        except EigenError:
+            return []
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return []
+    entries = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in map(_known_model, entries) if entry is not None]
+
+
+def _known_model(data) -> Optional[KnownModel]:
+    if not isinstance(data, dict):
+        return None
+    provider, model = data.get("provider"), data.get("model")
+    if not (isinstance(provider, str) and provider.strip() and isinstance(model, str) and model.strip()):
+        return None
+    limits = [data.get(name) for name in ("context_window", "max_output_tokens", "default_output_tokens")]
+    if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in limits):
+        return None
+    return KnownModel(provider.strip(), model.strip(), *limits)
+
+
 def known_models() -> dict:
-    """The ids this build knows, and the engine names a local one is built from.
+    """The project's curated ids, and the engine names a local one is built from.
 
     Both halves of what a picker offers besides what the install has run. The
     models carry the provider that serves them, because that is what the choice
     turns on — an account and a key — and it is what a client groups by.
 
-    Answered from constants, so it needs no session, no keychain and no
-    provider: it is what this build knows, not what any account can reach.
+    Answered from the project's file, so it needs no session, no keychain and
+    no provider: it is what the list says a provider serves, not what any
+    account can reach.
     """
     return {
         "models": [
             {
-                "provider": provider,
-                "model": model,
-                "context_window": {"value": context_window, "editable": False},
-                "max_output_tokens": {"value": max_output_tokens, "editable": False},
-                "default_output_tokens": {"value": default_output_tokens, "editable": True},
-                **({"thinking": THINKING_CAPABILITIES[model].to_wire()}
-                   if model in THINKING_CAPABILITIES else {}),
+                "provider": entry.provider,
+                "model": entry.model,
+                "context_window": {"value": entry.context_window, "editable": False},
+                "max_output_tokens": {"value": entry.max_output_tokens, "editable": False},
+                "default_output_tokens": {"value": entry.default_output_tokens, "editable": True},
+                **({"thinking": THINKING_CAPABILITIES[entry.model].to_wire()}
+                   if entry.model in THINKING_CAPABILITIES else {}),
                 # Characters of history kept before compaction, worked out from
                 # the context window. What a task is set to when this model is
                 # picked, and the user's to change.
                 "history_chars": {
-                    "value": history_chars_for(context_window, default_output_tokens),
+                    "value": history_chars_for(entry.context_window, entry.default_output_tokens),
                     "editable": True,
                 },
             }
-            for provider, model, context_window, max_output_tokens, default_output_tokens in KNOWN_MODELS
+            for entry in read_known_models()
         ],
         "engines": list(LOCAL_ENGINES),
     }
@@ -112,7 +173,7 @@ def known_models() -> dict:
 def local_model_info(gateway, proxy, model: str, base_url: str, max_tokens: int, rid) -> dict:
     """What the server of a model served on this machine says about it, for the editor.
 
-    The editor's table holds only the hosted models this build knows, so a
+    The editor's table holds only the hosted models the project's list names, so a
     local model's limits come from its server instead: the context window its
     ``/models`` reports. A reply may use whatever of that window the prompt
     leaves, so that is its output limit too. The history budget is the one the

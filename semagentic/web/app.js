@@ -1719,8 +1719,8 @@ async function loadWorkflow(conn) {
   }
   try {
     // Both halves of the picker, and neither is this page's to hold: the
-    // curated ids are what the build knows a provider serves, and the recent
-    // ones are what the machine has actually run.
+    // curated ids are the project's known models list, and the recent ones
+    // are what the machine has actually run.
     const known = await conn.request("list_known_models", {});
     workflow.knownModels = known.models || [];
     workflow.engines = known.engines || [];

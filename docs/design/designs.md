@@ -195,7 +195,7 @@ sends is not about a session at all**:
 | `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
 | `reset_project` | the project itself | No — but it is refused while a session is running |
 | `list_mcp_servers`, `save_mcp_server`, `remove_mcp_server`, `review_mcp_server`, `approve_mcp_server` | the project's MCP servers | No — root keeps the configuration, and the gateway makes the one fetch a review needs |
-| `list_known_models` | what this build knows | No — constants; the same answer on every install |
+| `list_known_models` | the project's known models list | No — read from `system/known_models.yaml` |
 | `local_model_info` | what the server of a model on this machine reports | No — root asks, and the gateway makes the one fetch |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
@@ -881,19 +881,31 @@ id. The picker shows the last three: it is the shortcut to what was just used,
 not a history to read.
 
 **The curated ids are the supervisor's too, and for a different reason.**
-`list_known_models` answers `models.py`'s `KNOWN_MODELS` — a hosted id, the
+`list_known_models` answers `models.read_known_models()` — a hosted id, the
 provider that serves it, and curated `context_window`, `max_output_tokens` and
 `default_output_tokens` descriptors — plus the local engine names. Each
 descriptor has a `value` and an `editable` flag: the recommended default is
 editable, while the provider limits are read-only capabilities. It is answered
-from constants, with no session, no keychain and no provider behind it: it is
-what this build knows a provider serves, not what an account can reach. The
-maximum is the UI validation ceiling, the default is the initial response
+with no session, no keychain and no provider behind it: it is what the list
+says a provider serves, not what an account can reach. The maximum is the UI
+validation ceiling, the default is the initial response
 budget, and the context window is runtime context-budget metadata. Selecting a
 different curated model updates the response budget only when the current value
 still matches the previous model's curated default. It is here rather than in
 the page because it is knowledge about the providers the runtime routes to,
 and every client that connects should offer the same list.
+
+The list is data, in `<project>/system/known_models.yaml`, so adding a model
+needs no code change. `semagentic/known_models.yaml` is the seed, shipped as
+package data. `init` and a project reset copy it into the project, and a read
+that finds no file copies it first, which covers projects made before the file
+existed. After that the project's copy is the only one read, so a change to
+the seed reaches a project only through `init`, a reset, or deleting the file.
+The file is re-read on every call rather than cached, so an edit reaches the
+next client and the next session without a restart. An unreadable file is an
+empty list, and an entry missing a field or with a non-positive limit is
+skipped. Neither is fatal, because every id can still be typed. The runtime
+image does not contain the file. Only the supervisor reads it.
 
 The browser refreshes its cached recent ids after every `pass_complete`,
 including channel-driven passes, on job end or removal, and after
@@ -925,7 +937,7 @@ manually entered ids.
 `max_history_chars` is unset by default, and unset means "size it from the
 model's context window" with `history_chars_for()` in `context_manager.py`.
 A hosted provider's `/models` does not report a context window, so
-`Session._cfg_for` fills an unset budget from `KNOWN_MODELS`, which the runtime
+`Session._cfg_for` fills an unset budget from the known models list, which the runtime
 image does not contain. A model the table does not know stays unset, and the
 runtime sizes it from what the provider reports (vLLM's `max_model_len`),
 falling back to `DEFAULT_HISTORY_CHARS`. A budget that is set is used as given:

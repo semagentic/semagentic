@@ -53,6 +53,7 @@ from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import EigenError, GraphError
 from ..home import INSTANCE_FILE, project_root
 from .memory import semagentic_home
+from .models import seed_known_models
 
 # The running server's lock in the state folder. Named here rather than in
 # :mod:`semagentic.root.project`, which imports this module.
@@ -492,8 +493,9 @@ def reset_project() -> dict:
     Everything :func:`delete_project_files` names goes: under ``.semagentic/``
     each node's mount point and what it wrote there, the job directories, the
     logs, channel state and the proxy's files, and at the top of the project
-    ``workflow.yaml``, ``sources/`` and ``system/``. An empty ``workflow.yaml``
-    and an empty ``sources/`` are then written back, as ``init`` writes them.
+    ``workflow.yaml``, ``sources/`` and ``system/``. An empty ``workflow.yaml``,
+    an empty ``sources/`` and this build's ``system/known_models.yaml`` are
+    then written back, as ``init`` writes them.
     A caller that only wants one node gone has :func:`remove_node`.
 
     The project's identity stays, because its keychain store is named by it;
@@ -517,6 +519,7 @@ def reset_project() -> dict:
     except OSError as e:
         raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}")
     write_workflow(GraphSpec(), root / WORKFLOW_FILE)
+    seed_known_models(root)
     return {"project": str(root), "removed": removed}
 
 

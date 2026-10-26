@@ -63,7 +63,6 @@ def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     (root / "sources" / "operator" / "data.csv").write_text("1\n", encoding="utf-8")
     (root / ".semagentic" / "mount").mkdir()
-    (root / "system").mkdir()
     (root / "system" / "settings.yaml").write_text("audit_mode: true\n", encoding="utf-8")
     other = _write_project_file(
         tmp_path / "other.yaml",
@@ -76,7 +75,7 @@ def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
     assert [entry.name for entry in (root / "sources").iterdir()] == ["scout"]
     assert list((root / "sources" / "scout").iterdir()) == []
     assert not (root / ".semagentic" / "mount").exists()
-    assert not (root / "system").exists()
+    assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
 
 
 def test_init_on_a_project_keeps_who_it_is(tmp_path):
@@ -242,7 +241,6 @@ def test_a_reset_leaves_the_project_as_init_makes_one_and_keeps_who_it_is(tmp_pa
     identity = (root / ".semagentic" / "instance.json").read_text()
     (root / ".semagentic" / "logs").mkdir()
     (node_source_dir("operator") / "data.csv").write_text("1\n", encoding="utf-8")
-    (root / "system").mkdir()
     (root / "system" / "settings.yaml").write_text("log_path: logs\n", encoding="utf-8")
 
     gone = reset_project()
@@ -252,7 +250,7 @@ def test_a_reset_leaves_the_project_as_init_makes_one_and_keeps_who_it_is(tmp_pa
     assert (root / ".semagentic" / ".gitignore").exists()
     assert load_workflow(root / "workflow.yaml").nodes == {}
     assert list((root / "sources").iterdir()) == []
-    assert not (root / "system").exists()
+    assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
 
 
 # -- the first attach -------------------------------------------------------

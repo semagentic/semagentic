@@ -21,12 +21,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from semagentic.runtime.context_manager import history_chars_for  # noqa: E402
 from semagentic.runtime.providers import kind_from_model  # noqa: E402
 
 from semagentic.supervisor.models import (  # noqa: E402
     LIMIT,
     forget_model,
+    known_history_chars,
     known_models,
+    known_models_path,
     models_path,
     recent_models,
     remember_model,
@@ -123,6 +126,65 @@ def test_the_curated_ids_are_answered_without_a_session():
 
     assert sent[0]["ok"] is True, sent[0]
     assert sent[0]["result"] == known_models()
+
+
+def _write_known(text: str) -> None:
+    known_models_path().write_text(text, encoding="utf-8")
+
+
+def test_the_curated_ids_are_the_projects_list():
+    """An edit to the file is what the next picker offers, without a restart."""
+    _write_known(
+        "models:\n"
+        "  - provider: OpenAI\n"
+        "    model: gpt-next\n"
+        "    context_window: 400000\n"
+        "    max_output_tokens: 64000\n"
+        "    default_output_tokens: 16000\n"
+    )
+
+    [entry] = known_models()["models"]
+
+    assert entry["provider"] == "OpenAI"
+    assert entry["model"] == "gpt-next"
+    assert entry["context_window"]["value"] == 400000
+    assert entry["max_output_tokens"]["value"] == 64000
+    assert entry["default_output_tokens"]["value"] == 16000
+    assert entry["history_chars"]["value"] == history_chars_for(400000, 16000)
+    assert known_history_chars("gpt-next", 8000) == history_chars_for(400000, 8000)
+    assert known_history_chars("claude-opus-5-5", 8000) is None
+
+
+def test_a_project_without_the_list_is_given_this_builds():
+    """A project made before the list was a file still offers the curated ids."""
+    known_models_path().unlink()
+
+    assert [entry["model"] for entry in known_models()["models"]][0] == "gpt-5.6-luna"
+    assert known_models_path().is_file()
+
+
+def test_an_entry_missing_a_field_is_skipped_and_the_rest_are_offered():
+    _write_known(
+        "models:\n"
+        "  - provider: OpenAI\n"
+        "    model: no-limits\n"
+        "  - provider: Anthropic\n"
+        "    model: claude-next\n"
+        "    context_window: 1000000\n"
+        "    max_output_tokens: 128000\n"
+        "    default_output_tokens: 32768\n"
+        "  - just a string\n"
+    )
+
+    assert [entry["model"] for entry in known_models()["models"]] == ["claude-next"]
+
+
+def test_a_malformed_list_offers_no_curated_ids_and_is_left_as_written():
+    """The file is the user's, so a mistake in it is theirs to fix, not overwritten."""
+    _write_known("models: [unclosed\n")
+
+    assert known_models()["models"] == []
+    assert known_models_path().read_text(encoding="utf-8") == "models: [unclosed\n"
 
 
 def test_an_install_that_has_run_nothing_offers_nothing():

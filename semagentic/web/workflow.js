@@ -1400,9 +1400,9 @@ function refreshThinkingControls(task) {
 
 /** The history budget a task runs with, in characters, or `null` if unknown.
  *
- * The task's own when its author set one; otherwise what the known models'
- * table gives its model, which is also what the supervisor fills in. A model
- * the table does not know is sized by the runtime from what its provider
+ * The task's own when its author set one; otherwise what the known models
+ * list gives its model, which is also what the supervisor fills in. A model
+ * the list does not name is sized by the runtime from what its provider
  * reports, so there is no number to show for it here.
  */
 function historyChars(task) {
