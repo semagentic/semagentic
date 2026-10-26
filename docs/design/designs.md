@@ -195,7 +195,7 @@ sends is not about a session at all**:
 | `check_graph`, `load_graph`, `save_graph`, `delete_node`, `rename_node` | the authored files | No — they outlive every session that runs them |
 | `reset_project` | the project itself | No — but it is refused while a session is running |
 | `list_mcp_servers`, `save_mcp_server`, `remove_mcp_server`, `review_mcp_server`, `approve_mcp_server` | the project's MCP servers | No — root keeps the configuration, and the gateway makes the one fetch a review needs |
-| `list_known_models` | what this build knows | No — constants; the same answer on every install |
+| `list_known_models` | the project's known models list | No — read from `system/known_models.yaml` |
 | `local_model_info` | what the server of a model on this machine reports | No — root asks, and the gateway makes the one fetch |
 | `recent_models`, `forget_model` | what the install has noticed | No — a client fills in a picker before it starts anything |
 | `run_graph` | a run of the whole graph | Only for a backend factory and the config chain; it has no single node to be the session of |
@@ -881,19 +881,31 @@ id. The picker shows the last three: it is the shortcut to what was just used,
 not a history to read.
 
 **The curated ids are the supervisor's too, and for a different reason.**
-`list_known_models` answers `models.py`'s `KNOWN_MODELS` — a hosted id, the
+`list_known_models` answers `models.read_known_models()` — a hosted id, the
 provider that serves it, and curated `context_window`, `max_output_tokens` and
 `default_output_tokens` descriptors — plus the local engine names. Each
 descriptor has a `value` and an `editable` flag: the recommended default is
 editable, while the provider limits are read-only capabilities. It is answered
-from constants, with no session, no keychain and no provider behind it: it is
-what this build knows a provider serves, not what an account can reach. The
-maximum is the UI validation ceiling, the default is the initial response
+with no session, no keychain and no provider behind it: it is what the list
+says a provider serves, not what an account can reach. The maximum is the UI
+validation ceiling, the default is the initial response
 budget, and the context window is runtime context-budget metadata. Selecting a
 different curated model updates the response budget only when the current value
 still matches the previous model's curated default. It is here rather than in
 the page because it is knowledge about the providers the runtime routes to,
 and every client that connects should offer the same list.
+
+The list is data, in `<project>/system/known_models.yaml`, so adding a model
+needs no code change. `semagentic/known_models.yaml` is the seed, shipped as
+package data. `init` and a project reset copy it into the project, and a read
+that finds no file copies it first, which covers projects made before the file
+existed. After that the project's copy is the only one read, so a change to
+the seed reaches a project only through `init`, a reset, or deleting the file.
+The file is re-read on every call rather than cached, so an edit reaches the
+next client and the next session without a restart. An unreadable file is an
+empty list, and an entry missing a field or with a non-positive limit is
+skipped. Neither is fatal, because every id can still be typed. The runtime
+image does not contain the file. Only the supervisor reads it.
 
 The browser refreshes its cached recent ids after every `pass_complete`,
 including channel-driven passes, on job end or removal, and after
@@ -925,7 +937,7 @@ manually entered ids.
 `max_history_chars` is unset by default, and unset means "size it from the
 model's context window" with `history_chars_for()` in `context_manager.py`.
 A hosted provider's `/models` does not report a context window, so
-`Session._cfg_for` fills an unset budget from `KNOWN_MODELS`, which the runtime
+`Session._cfg_for` fills an unset budget from the known models list, which the runtime
 image does not contain. A model the table does not know stays unset, and the
 runtime sizes it from what the provider reports (vLLM's `max_model_len`),
 falling back to `DEFAULT_HISTORY_CHARS`. A budget that is set is used as given:
@@ -1700,6 +1712,15 @@ its request by being the next line on the connection, so one call at a time
 uses it; a call that finds it busy opens a connection of its own for as long as
 the call takes. The gateway serves each connection on its own thread.
 
+**The link checks its connection before each request.** The connection is kept
+for the life of the runtime, and its far end can close it between calls: the
+egress proxy ends a tunnel idle past its `read_timeout`, and a restarted gateway
+ends them all. A request written to a closed connection is answered by
+end-of-file, and resending it then is unsafe, because the link cannot tell
+whether it arrived. The gateway sends only replies, so a connection with
+anything to read before a request is sent is one the far end closed, and
+`_connect` opens a new one instead.
+
 **A node's grants are `allowed_tools` and `disallowed_tools`**, applied by
 `defs()` in both the registry and the catalog, and again by the gateway on
 every `invoke` (see [MCP servers](#mcp-servers)). `names()` is derived from `defs()`
@@ -2105,6 +2126,13 @@ Injecting a provider key would make it a man in the middle; that stays in the
 gateway, because an org-supplied proxy could never do it and §4.1 argues against
 growing the key's blast radius to include a network-facing C proxy.
 
+`read_timeout` is set to one hour rather than squid's default fifteen minutes.
+It applies to every tunnel, and the runtime's tunnel to the gateway is idle
+whenever its task waits on other tasks. The timeout bounds how long an idle
+tunnel holds a socket, so a sandbox that leaves tunnels open cannot keep them
+past it. Silence from upstream is caught sooner, by the gateway's own timeouts,
+and the link reopens a tunnel the proxy closed.
+
 The proxy runs with all Linux capabilities dropped. Its optional ICMP pinger is
 disabled because forwarding does not need a raw socket, and granting one would
 weaken the boundary only to perform reachability probes.
@@ -2458,7 +2486,12 @@ it once, as a user message, that nothing was sent and that every message needs
 an answer, and names its output ports. A server that caches the prompt answers
 that without reading the conversation again. If the next response calls no tool
 either, the turn ends with the stop reason `sent_nothing`, and `GraphRunner`
-reports the node failed. A node with no output ports cannot call Emit, and its
+reports the node failed. A response that stopped at `max_tokens` is not
+reminded: the model was cut off, not unwilling, and the reminder would be
+answered under the same limit. The turn ends with the stop reason `max_tokens`,
+and `GraphRunner` reports the node failed with the limit and the setting that
+raises it. Each provider reports that cutoff as `max_tokens`, Ollama's `length`
+included. A node with no output ports cannot call Emit, and its
 reply is all it produces. A successful pass that produces nothing on any port
 gets a no-reply notice in the full transcript.
 

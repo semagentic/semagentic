@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.runtime.agent import SENT_NOTHING, Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
+from semagentic.runtime.agent import MAX_TOKENS, SENT_NOTHING, Agent, Notice, TextChunk, ToolResultEvent, TurnDone  # noqa: E402
 from semagentic.config import (  # noqa: E402
     CONTEXT_COMPACTION,
     CONTEXT_DEFAULT,
@@ -34,6 +34,7 @@ from semagentic.runtime.providers import (  # noqa: E402
     ProviderKind,
     StreamRequest,
     TextDelta,
+    ThinkingDelta,
     ToolUseDelta,
     ToolUseStart,
     Usage,
@@ -486,6 +487,21 @@ def test_saying_nothing_after_the_reminder_is_finishing_without_an_answer():
         events = list(agent.run(1, "anything?"))
 
         assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == [SENT_NOTHING]
+
+
+def test_a_response_cut_off_at_max_tokens_ends_the_turn_without_a_reminder():
+    with tempfile.TemporaryDirectory() as d:
+        cut_off = [MessageStart(model="fake"), ThinkingDelta(text="Let me plan the route..."),
+                   MessageStop(stop_reason="max_tokens", usage=Usage())]
+        provider = ScriptedProvider([cut_off, _emit("plan", "never reached")])
+        agent = _planner(d, [])
+        agent.provider = provider
+
+        events = list(agent.run(1, "plan a trip"))
+
+        assert provider._i == 1
+        assert len(agent.history) == 2
+        assert [e.stop_reason for e in events if isinstance(e, TurnDone)] == [MAX_TOKENS]
 
 
 def test_a_task_with_no_output_ports_is_not_asked_to_emit():

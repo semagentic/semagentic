@@ -88,10 +88,11 @@ def test_the_state_the_workflow_the_sources_and_the_settings_go_and_identity_sta
     assert _left() == _KEPT
     assert result["project"] == str(root)
     assert {".semagentic/mount", "workflow.yaml", "sources", "system"} <= set(result["removed"])
-    # The project is as ``init`` makes one: an empty workflow and empty sources.
+    # The project is as ``init`` makes one: an empty workflow, empty sources
+    # and the known models list this build ships.
     assert read_graph().nodes == {}
     assert list((root / "sources").iterdir()) == []
-    assert not (root / "system").exists()
+    assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
     assert recent_models()["models"] == []
 
 
@@ -128,7 +129,7 @@ def test_a_state_folder_that_is_not_there_does_not_stop_the_reset():
 
     result = reset_project()
 
-    assert result["removed"] == ["sources", "workflow.yaml"]
+    assert result["removed"] == ["system", "sources", "workflow.yaml"]
     assert read_graph().nodes == {}
 
 

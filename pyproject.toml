@@ -54,3 +54,6 @@ packages = [
 # The squid configuration the supervisor renders into ~/.semagentic/proxy/.
 # Not optional either: without it the egress proxy has nothing to start from.
 "semagentic.proxy" = ["*.in"]
+# The known models list a project is created with. Not optional: without it a
+# new project has no curated models to offer in the picker.
+"semagentic" = ["known_models.yaml"]

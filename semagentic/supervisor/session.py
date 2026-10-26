@@ -336,10 +336,10 @@ class Session:
                 setattr(cfg, key, value)
         cfg.apply_overrides(spec.config)
         cfg.apply_overrides(self._overrides)
-        # Unset is filled from the known models' table here, where the table is.
+        # Unset is filled from the known models list here, where the list is.
         # The runtime cannot see it, and a hosted provider does not report its
         # context window, so without this the runtime would fall back to its
-        # fixed default. A model not in the table stays unset for the runtime to
+        # fixed default. A model not in the list stays unset for the runtime to
         # size from what the provider reports.
         if cfg.max_history_chars is None:
             cfg.max_history_chars = known_history_chars(cfg.model, cfg.max_tokens)

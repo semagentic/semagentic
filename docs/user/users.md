@@ -331,6 +331,8 @@ A project file never holds:
   with the project they were admitted on. A project made from the file admits
   nobody until you invite them.
 - **System settings.** `system/settings.yaml` describes one machine.
+- **The known models list.** A project made from the file starts with the list
+  this build ships. See [The known models list](#the-known-models-list).
 - **An MCP server's approval.** The approved tools stay with the project they
   were approved on. Review each server in the new project.
 - **Files in `sources/`.** Copy any files the nodes need into the new project.
@@ -389,6 +391,7 @@ from its own snapshot. The authored document is the project's `workflow.yaml`:
   workflow.yaml             the complete versioned workflow configuration
   sources/<name>/           files you give that node to read and run, mounted read-only
   system/settings.yaml      this project's system settings
+  system/known_models.yaml  the hosted models offered in the picker; yours to edit
   system/last_models.json   the model ids this project has run, offered in the picker
   .semagentic/              what running the project produces; ignored by git
     instance.json           the project's instance id and remembered port
@@ -906,8 +909,9 @@ On the Agent tab, **Model** opens a menu in three parts:
   a list of what ran.
   The browser refreshes Recent after both browser and channel passes, when a
   chat ends or is removed, and when the workflow is stopped.
-- **A section per provider** — **OpenAI** and **Anthropic**, the hosted ids this
-  build knows. Picking one still needs that provider's key.
+- **A section per provider** — **OpenAI** and **Anthropic**, the hosted ids in
+  the project's [known models list](#the-known-models-list). Picking one still
+  needs that provider's key.
 - **Another id…** — for anything neither list has, which on a machine serving
   its own models is most of them. It opens two controls: an **engine** — `vllm`,
   `ollama`, or `<none>` — and a box for the model name. The engine
@@ -1021,7 +1025,12 @@ delivered as a reply. Every task answers every message it is given, through
 `Emit`, even if only to say it has nothing to add. A task that answers in plain
 text, or not at all, is reminded once, and usually answers then. If it still
 does not call `Emit`, it is shown as failed with `finished without answering: it
-did not call Emit, even after a reminder`. If no output is produced, the full transcript shows a
+did not call Emit, even after a reminder`. A task whose response reaches its
+output limit before it calls `Emit` is not reminded, because the reminder would
+be answered under the same limit. It is shown as failed with `finished without
+answering: the response reached the output limit of N tokens before it called
+Emit`. Raise **Default output tokens** under **More options**. A reasoning model
+can spend the whole limit thinking. If no output is produced, the full transcript shows a
 no-reply error; the prompt does not guarantee model compliance. A task waiting
 on another task may end its turn without sending a status placeholder.
 
@@ -1295,7 +1304,9 @@ listed.
 
 Conversations can be opened at any time. **Begin chat** appears only while the
 workflow is running. The prompt box in a chat can be dragged taller, and a task
-can still be tested on its own from its Test tab.
+can still be tested on its own from its Test tab. A prompt sent while the chat
+is working is queued, as a channel message is, and runs after the current work
+finishes. It does not reach a task in the middle of that work.
 
 A job's chat has a **conversation** toggle in the corner. On, the screen shows
 only what was asked and what a task put on a communication port — the exchange a
@@ -1320,11 +1331,11 @@ and holds **Manage secrets** and **Project reset**.
 Under those rows is the **Danger Zone**. **Manage secrets** is the dialog
 described under [API keys](#api-keys) above. **Project reset** returns the
 project to what `semagentic init` made. It deletes `workflow.yaml`, `sources/`
-and `system/` — the project's settings and the model ids it remembered — and
-everything under the project's `.semagentic/` folder: what each task wrote in
-its workspace, the conversations, the logs and channel state. An empty
-`workflow.yaml` and an empty `sources/` are written back, and the settings
-return to their defaults.
+and `system/` — the project's settings, its known models list and the model
+ids it remembered — and everything under the project's `.semagentic/` folder:
+what each task wrote in its workspace, the conversations, the logs and channel
+state. An empty `workflow.yaml`, an empty `sources/` and this build's known
+models list are written back, and the settings return to their defaults.
 
 Three things stay. The project's identity stays, and it names the keychain
 store, so your stored keys stay reachable. The keychain store itself is outside
@@ -1617,6 +1628,40 @@ restrictions fail explicitly when given an incompatible setting, even outside
 the browser editor. Earlier Claude models that support manual extended thinking still accept
 `thinking_budget`, and `thinking: false` sends an explicit disabled setting.
 
+### The known models list
+
+The hosted models the **Model** picker offers come from
+`<project>/system/known_models.yaml`. `semagentic init` writes this build's
+list there, and the file is yours to edit after that. Add an entry to offer a
+new model, and remove one to stop offering it. The editor reads the list when
+it connects, so reload the page to see an edit. You do not need to restart the
+server.
+
+```yaml
+models:
+  - provider: Anthropic
+    model: claude-opus-5-5
+    context_window: 1000000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+```
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | The picker section the model is listed under: `OpenAI` or `Anthropic`. The model id's prefix still decides which provider is called. |
+| `model` | The model id sent to the provider. |
+| `context_window` | Tokens the model accepts in one request. A task that leaves `max_history_chars` unset sizes its history from this. |
+| `max_output_tokens` | The most tokens the model can write in one reply. The editor will not accept a larger response budget. |
+| `default_output_tokens` | The response budget a task is given when you pick this model. |
+
+The picker lists the entries in file order, so keep each provider's entries
+together. An entry with a missing field, or a number that is not a positive
+whole number, is skipped. If the file cannot be read as YAML, the picker offers
+no hosted models until you fix it. If the file is missing, the server writes
+this build's list there again. A model id that is not in the list still works
+when you type it. A project reset and `init` on an existing project both
+replace the file with this build's list.
+
 ### Local models on vLLM
 
 Use a `vllm/` prefix and name the address the server is listening on. Both are the node's, so both go in that node's `config` — which is where the
@@ -1710,7 +1755,7 @@ API keys are never read from these files.
 | `max_iterations` | `200` | Tool-call rounds in a single turn before the loop stops. |
 | `context_management` | `compaction` | `compaction` summarises old history when it grows too large and retries a context overflow; `default` sends the history as it stands. The former spellings `auto` and `off` are still read as these two. |
 | `max_history_messages` | `80` | Messages kept before compaction. |
-| `max_history_chars` | unset | Characters of history kept before compaction. Unset sizes it from the model's context window: from the known models' table for a hosted model, from what the server reports for a local one, and `120000` when neither knows. A number set here is used as given. The task editor shows it under **More options** as **History budget**. |
+| `max_history_chars` | unset | Characters of history kept before compaction. Unset sizes it from the model's context window: from the [known models list](#the-known-models-list) for a hosted model, from what the server reports for a local one, and `120000` when neither knows. A number set here is used as given. The task editor shows it under **More options** as **History budget**. |
 | `context_overflow_retries` | `2` | Retries after a provider reports context overflow. |
 | `allowed_tools` | unset | If set, only these tool names are offered to the model. `[]` offers none. |
 | `disallowed_tools` | unset | Tool names withheld from the model. |

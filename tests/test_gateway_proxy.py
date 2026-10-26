@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -76,8 +79,17 @@ def _process_over(proc) -> GatewayProcess:
 
 
 class _FakeSocket:
+    """A connection whose far end is open and silent, as a live gateway's is between calls."""
+
+    def __init__(self):
+        self._near, self._far = socket.socketpair()
+
+    def fileno(self):
+        return self._near.fileno()
+
     def close(self):
-        return None
+        self._near.close()
+        self._far.close()
 
 
 def _link_over(reply: str) -> SocketGatewayLink:
@@ -285,3 +297,35 @@ def test_a_failed_provider_call_is_a_requester_error_not_a_gateway_error(monkeyp
 
     with pytest.raises(RequesterError):
         link.http_request(method="GET", url="https://api.anthropic.com/v1/models", headers={}, rid=1)
+
+
+def test_a_connection_the_gateway_side_closed_between_calls_is_reopened():
+    # Each connection answers one request and is then closed by the far end, as
+    # the egress proxy closes a tunnel that sat idle past its read timeout.
+    server = socket.create_server(("127.0.0.1", 0))
+    connections = []
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            connections.append(conn)
+            with conn, conn.makefile("r", encoding="utf-8") as reader:
+                request = json.loads(reader.readline())
+                conn.sendall((json.dumps({"rid": request["rid"], "ok": True, "tools": []}) + "\n").encode())
+
+    threading.Thread(target=serve, daemon=True).start()
+    link = SocketGatewayLink("127.0.0.1", server.getsockname()[1], "s1", "t1")
+    try:
+        assert link.describe(rid=1) == []
+        deadline = time.monotonic() + 5
+        while connections and connections[0].fileno() != -1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert link.describe(rid=2) == []
+        assert len(connections) == 2
+    finally:
+        link.close()
+        server.close()

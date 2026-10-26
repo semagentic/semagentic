@@ -21,6 +21,7 @@ could, so a link that has no token has no access.
 from __future__ import annotations
 
 import json
+import select
 import socket
 import threading
 from base64 import b64encode
@@ -133,7 +134,8 @@ class SocketGatewayLink(GatewayLink):
 
     def _connect(self) -> None:
         if self._sock is not None and self._reader is not None and self._writer is not None:
-            return
+            if not self._closed_by_peer():
+                return
         self.close()
         if self._proxy:
             sock = self._tunnel()
@@ -147,6 +149,22 @@ class SocketGatewayLink(GatewayLink):
         self._sock = sock
         self._reader = sock.makefile("r", encoding="utf-8")
         self._writer = sock.makefile("w", encoding="utf-8")
+
+    def _closed_by_peer(self) -> bool:
+        """Whether the open connection has something to read before a request is sent.
+
+        The gateway sends only replies, so between calls there is nothing to
+        read unless the far end has closed the connection: the egress proxy
+        ends a tunnel left idle past its ``read_timeout``, and a gateway that
+        restarted ends them all. A request written to such a connection is
+        answered by end-of-file, and resending it then is unsafe, because the
+        link cannot tell whether it arrived. So it is checked before sending.
+        """
+        try:
+            readable, _, _ = select.select([self._sock], [], [], 0)
+        except (OSError, ValueError):
+            return True
+        return bool(readable)
 
     def _tunnel(self) -> socket.socket:
         """Reach the gateway through the egress proxy, with ``CONNECT``.

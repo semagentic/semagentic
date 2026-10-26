@@ -107,6 +107,9 @@ class Notice(AgentEvent):
 # the model was reminded once to send one.
 SENT_NOTHING = "sent_nothing"
 
+# The stop reason of a response cut off at max_tokens, as every provider reports it.
+MAX_TOKENS = "max_tokens"
+
 
 # Approval callback: (request_id, tool_name, input_dict) -> bool.
 # Return False to deny.
@@ -266,6 +269,14 @@ class Agent:
             tool_uses = [b for b in assistant_content if isinstance(b, ToolUse)]
             if not tool_uses:
                 ports = self._emit_ports()
+                if ports and stop_reason == MAX_TOKENS:
+                    # The model was stopped before it could call Emit, not
+                    # unwilling to. A reminder is answered under the same
+                    # limit, so the turn ends here with the limit named.
+                    yield Notice(f"The response reached the output limit of {self.max_tokens} "
+                                 "tokens before it called Emit, so nothing was sent.")
+                    yield TurnDone(stop_reason=MAX_TOKENS, usage=cumulative)
+                    return
                 if ports and not asked_to_emit:
                     # A node answers every message it is given, and only an
                     # Emit is an answer: text written as a reply reaches nobody,

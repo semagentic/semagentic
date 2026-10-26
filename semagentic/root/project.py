@@ -5,6 +5,7 @@ A project is a folder the user chose::
     <project>/
       workflow.yaml        the authored workflow; the editor saves here
       sources/<node>/      what each node is given, read-only, at /src
+      system/              this project's settings and its known models list
       .semagentic/         what running it produces; ignored by git
         instance.json      the instance id, and the port it last served on
         serve.lock         held by the one server running this project
@@ -43,6 +44,7 @@ from ..home import INSTANCE_FILE, project_root, semagentic_home, set_project
 from ..relay.spec import default_channel_spec
 from ..runtime.errors import EigenError
 from ..supervisor.channel_store import write_channel_config
+from ..supervisor.models import seed_known_models
 from ..mcp.store import write_server
 from ..supervisor.transport import DEFAULT_SUPERVISOR_PORT
 from ..supervisor.workspace import LOCK_FILE, SOURCES_DIR, WORKFLOW_FILE, delete_project_files
@@ -125,6 +127,7 @@ def init_project(directory, source=None) -> Path:
     except OSError as e:
         raise EigenError(f"could not create the project at {root}: {e}")
     write_workflow(graph, target)
+    seed_known_models(root)
     for channel in sorted(project_file.channels):
         settings = project_file.channels[channel]
         spec = replace(default_channel_spec(channel), admission=settings.admission, rendering=settings.rendering)

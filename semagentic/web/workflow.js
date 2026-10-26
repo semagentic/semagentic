@@ -1400,9 +1400,9 @@ function refreshThinkingControls(task) {
 
 /** The history budget a task runs with, in characters, or `null` if unknown.
  *
- * The task's own when its author set one; otherwise what the known models'
- * table gives its model, which is also what the supervisor fills in. A model
- * the table does not know is sized by the runtime from what its provider
+ * The task's own when its author set one; otherwise what the known models
+ * list gives its model, which is also what the supervisor fills in. A model
+ * the list does not name is sized by the runtime from what its provider
  * reports, so there is no number to show for it here.
  */
 function historyChars(task) {
@@ -2649,8 +2649,8 @@ function renderChannelSettings(channel) {
     '<div class="settings-row"><span class="settings-key">Rendering mode</span>' +
     '<span class="settings-val"><select class="settings-input" id="channelRendering" style="max-width:250px"' +
     (settings ? "" : " disabled") + ">" +
-    '<option value="static"' + (html ? "" : " selected") + ">Static images</option>" +
-    '<option value="html"' + (html ? " selected" : "") + ">HTML</option></select>" +
+    '<option value="static"' + (html ? "" : " selected") + ">Static</option>" +
+    '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
     "</span></div>" +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }

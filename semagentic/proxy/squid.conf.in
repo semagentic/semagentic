@@ -71,3 +71,12 @@ via off
 httpd_suppress_version_string on
 
 shutdown_lifetime 5 seconds
+
+# How long a tunnel may carry nothing before it is closed. It applies to every
+# tunnel, the runtime's link to the gateway included, and that link sits idle
+# while its task waits on other tasks, which can be an hour or more. The link
+# reopens a tunnel closed here, so this only bounds how long an idle tunnel
+# holds a socket: a sandbox whose far end vanished, or that opens tunnels and
+# leaves them, cannot keep them past it. Upstream silence is caught sooner,
+# by the gateway's own timeouts.
+read_timeout 1 hours
