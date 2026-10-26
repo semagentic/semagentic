@@ -1021,7 +1021,12 @@ delivered as a reply. Every task answers every message it is given, through
 `Emit`, even if only to say it has nothing to add. A task that answers in plain
 text, or not at all, is reminded once, and usually answers then. If it still
 does not call `Emit`, it is shown as failed with `finished without answering: it
-did not call Emit, even after a reminder`. If no output is produced, the full transcript shows a
+did not call Emit, even after a reminder`. A task whose response reaches its
+output limit before it calls `Emit` is not reminded, because the reminder would
+be answered under the same limit. It is shown as failed with `finished without
+answering: the response reached the output limit of N tokens before it called
+Emit`. Raise **Default output tokens** under **More options**. A reasoning model
+can spend the whole limit thinking. If no output is produced, the full transcript shows a
 no-reply error; the prompt does not guarantee model compliance. A task waiting
 on another task may end its turn without sending a status placeholder.
 
@@ -1295,7 +1300,9 @@ listed.
 
 Conversations can be opened at any time. **Begin chat** appears only while the
 workflow is running. The prompt box in a chat can be dragged taller, and a task
-can still be tested on its own from its Test tab.
+can still be tested on its own from its Test tab. A prompt sent while the chat
+is working is queued, as a channel message is, and runs after the current work
+finishes. It does not reach a task in the middle of that work.
 
 A job's chat has a **conversation** toggle in the corner. On, the screen shows
 only what was asked and what a task put on a communication port — the exchange a

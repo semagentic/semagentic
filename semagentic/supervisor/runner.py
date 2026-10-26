@@ -58,7 +58,7 @@ from ..graph.envelope import Envelope, read_envelope, write_envelope
 from ..graph.layout import outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import GraphSpec, NodeSpec
-from ..runtime.agent import SENT_NOTHING, Approver
+from ..runtime.agent import MAX_TOKENS, SENT_NOTHING, Approver
 from ..runtime.errors import EigenError, GraphError
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
@@ -571,6 +571,13 @@ class GraphRunner:
             # A failure: the task that sent it the message is left waiting for
             # an answer that will not come.
             raise GraphError("finished without answering: it did not call Emit, even after a reminder")
+        if stop_reason == MAX_TOKENS and spec.output_names():
+            # The same failure, but one the author can fix, so the setting is named.
+            raise GraphError(
+                f"finished without answering: the response reached the output limit of "
+                f"{self.config_for(spec).max_tokens} tokens before it called Emit. Raise "
+                "Default output tokens under More options (max_tokens in the task's spec)"
+            )
         return mailbox.harvest(spec.output_names())
 
     def _start_runtime(self, rid: int, spec: NodeSpec, workspace: Path) -> NodeRuntime:

@@ -1462,6 +1462,30 @@ def test_a_task_that_finished_without_sending_anything_is_reported_failed():
     assert "without answering" in researcher["detail"]
 
 
+def test_a_task_cut_off_at_its_output_limit_is_reported_failed_with_the_limit():
+    class CutOffBackend(ScriptedBackend):
+        def run_turn(self, rid: int, prompt: str):
+            if self.node == "researcher":
+                yield {"type": "turn_done", "stop_reason": "max_tokens", "usage": {}}
+                return
+            yield from super().run_turn(rid, prompt)
+
+    graph = _graph()
+    recorder = Recorder()
+    runner = GraphRunner(
+        graph=graph, backend_factory=lambda: CutOffBackend(_PIPELINE, recorder), gateway=FakeGateway(),
+        config_for=lambda spec: AgentConfig(max_tokens=8192), send=lambda n, e: None,
+        max_parallel=graph.settings.max_parallel,
+    )
+
+    result = runner.run(rid=1, seeds={"operator:input": ["the brief"]})
+    runner.close(rid=2)
+
+    researcher = {o["node"]: o for o in result["nodes"]}["researcher"]
+    assert researcher["status"] == "failed"
+    assert "8192" in researcher["detail"]
+
+
 # -- images ---------------------------------------------------------------------
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32

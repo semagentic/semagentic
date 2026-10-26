@@ -1700,6 +1700,15 @@ its request by being the next line on the connection, so one call at a time
 uses it; a call that finds it busy opens a connection of its own for as long as
 the call takes. The gateway serves each connection on its own thread.
 
+**The link checks its connection before each request.** The connection is kept
+for the life of the runtime, and its far end can close it between calls: the
+egress proxy ends a tunnel idle past its `read_timeout`, and a restarted gateway
+ends them all. A request written to a closed connection is answered by
+end-of-file, and resending it then is unsafe, because the link cannot tell
+whether it arrived. The gateway sends only replies, so a connection with
+anything to read before a request is sent is one the far end closed, and
+`_connect` opens a new one instead.
+
 **A node's grants are `allowed_tools` and `disallowed_tools`**, applied by
 `defs()` in both the registry and the catalog, and again by the gateway on
 every `invoke` (see [MCP servers](#mcp-servers)). `names()` is derived from `defs()`
@@ -2105,6 +2114,13 @@ Injecting a provider key would make it a man in the middle; that stays in the
 gateway, because an org-supplied proxy could never do it and §4.1 argues against
 growing the key's blast radius to include a network-facing C proxy.
 
+`read_timeout` is set to one hour rather than squid's default fifteen minutes.
+It applies to every tunnel, and the runtime's tunnel to the gateway is idle
+whenever its task waits on other tasks. The timeout bounds how long an idle
+tunnel holds a socket, so a sandbox that leaves tunnels open cannot keep them
+past it. Silence from upstream is caught sooner, by the gateway's own timeouts,
+and the link reopens a tunnel the proxy closed.
+
 The proxy runs with all Linux capabilities dropped. Its optional ICMP pinger is
 disabled because forwarding does not need a raw socket, and granting one would
 weaken the boundary only to perform reachability probes.
@@ -2458,7 +2474,12 @@ it once, as a user message, that nothing was sent and that every message needs
 an answer, and names its output ports. A server that caches the prompt answers
 that without reading the conversation again. If the next response calls no tool
 either, the turn ends with the stop reason `sent_nothing`, and `GraphRunner`
-reports the node failed. A node with no output ports cannot call Emit, and its
+reports the node failed. A response that stopped at `max_tokens` is not
+reminded: the model was cut off, not unwilling, and the reminder would be
+answered under the same limit. The turn ends with the stop reason `max_tokens`,
+and `GraphRunner` reports the node failed with the limit and the setting that
+raises it. Each provider reports that cutoff as `max_tokens`, Ollama's `length`
+included. A node with no output ports cannot call Emit, and its
 reply is all it produces. A successful pass that produces nothing on any port
 gets a no-reply notice in the full transcript.
 

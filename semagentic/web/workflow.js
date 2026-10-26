@@ -2649,8 +2649,8 @@ function renderChannelSettings(channel) {
     '<div class="settings-row"><span class="settings-key">Rendering mode</span>' +
     '<span class="settings-val"><select class="settings-input" id="channelRendering" style="max-width:250px"' +
     (settings ? "" : " disabled") + ">" +
-    '<option value="static"' + (html ? "" : " selected") + ">Static images</option>" +
-    '<option value="html"' + (html ? " selected" : "") + ">HTML</option></select>" +
+    '<option value="static"' + (html ? "" : " selected") + ">Static</option>" +
+    '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
     "</span></div>" +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }

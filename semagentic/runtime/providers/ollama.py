@@ -159,6 +159,8 @@ class OllamaProvider(Provider):
                 stop_reason = ev.get("done_reason") or "stop"
                 if stop_reason == "stop":
                     stop_reason = "tool_use" if emitted_structured_tool else "end_turn"
+                elif stop_reason == "length":
+                    stop_reason = "max_tokens"
                 yield MessageStop(stop_reason=stop_reason, usage=usage)
                 break
 

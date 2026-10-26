@@ -3084,9 +3084,10 @@ async function stopWorkflow() {
 
 async function runWorkflow(jobId) {
   const job = jobById(jobId);
-  // A suspended job takes a prompt like a waiting one: root carries it on.
-  const takesPrompt = !job || !job.run || ["waiting_for_input", "frozen"].includes(job.run.status);
-  if (!job || !takesPrompt || !session.conn) return;
+  // A job takes a prompt in any state but ended. Root carries a suspended one
+  // on, and queues a prompt for a running one until its current pass is done.
+  if (!job || (job.run && job.run.status === "ended") || !session.conn) return;
+  const queued = Boolean(job.run && job.run.status === "running");
   const typedPrompt = String((el("chatInput") || {}).value || "");
   const isPromptInput = workflow.input === LOCAL_INPUT;
   const runInputs = isPromptInput ? workflowPromptInputs() : {};
@@ -3105,9 +3106,16 @@ async function runWorkflow(jobId) {
     // What is left of the last attempt is its transcript; its error is not,
     // or the transcript would end in a failure that is no longer the outcome.
     run.error = null;
-    session.workflowView = new WorkflowView();
-    render();
-    if (chat.input) chat.input.value = "";
+    // A running job's panel is already showing its pass. Drawing it again
+    // would replay the whole transcript under the user's pointer.
+    if (!queued) {
+      session.workflowView = new WorkflowView();
+      render();
+    }
+    if (chat.input) {
+      chat.input.value = "";
+      resizeInput();
+    }
 
     showWorkflowState();
     // Accepted is all this answers. The pass's events, and its end, arrive as
@@ -3115,14 +3123,17 @@ async function runWorkflow(jobId) {
     await session.conn.runGraph(
       { config: { permissions: workflow.permissions }, inputs: runInputs, job_id: jobId }
     );
+    if (queued) say("Queued. It runs after the current work finishes.", "system");
   } catch (e) {
-    // Refused before it ran, so the job is waiting for a prompt again.
-    if (job.run && job.run.status === "running") {
+    // Refused before it ran, so the job is waiting for a prompt again. A job
+    // that was already running is still running its pass.
+    if (!queued && job.run && job.run.status === "running") {
       job.run.status = "waiting_for_input";
       job.run.error = String(e.message || e);
     }
     say(String(e.message || e), "system bad");
-    setState("error", "workflow failed");
+    if (queued) showWorkflowState();
+    else setState("error", "workflow failed");
   } finally {
     if (view.panel === "run" && view.jobId === jobId) {
       paintJobState(job);
