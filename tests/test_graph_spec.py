@@ -116,13 +116,6 @@ def test_a_graph_without_an_input_is_the_local_chat():
     assert GraphSpec.from_authored({"nodes": []}).settings.input == "local"
 
 
-def test_an_input_saved_as_prompt_is_read_and_written_as_local():
-    graph = GraphSpec.from_authored({"nodes": [], "input": "Prompt"})
-
-    assert graph.settings.input == "local"
-    assert graph.to_authored()["input"] == "local"
-
-
 def test_a_channel_input_is_kept_as_it_is():
     assert GraphSpec.from_authored({"nodes": [], "input": "telegram"}).settings.input == "telegram"
 
@@ -199,6 +192,89 @@ def test_a_saved_conversations_limit_that_is_not_a_whole_number_to_256_is_refuse
         GraphSpec.from_authored({"nodes": [], "max_saved_conversations": authored})
 
     assert "max_saved_conversations" in str(e.value)
+
+
+# -- schedules --------------------------------------------------------------
+
+_DIGEST = {"name": "digest", "cron": "0 7 * * 1-5", "timezone": "America/Los_Angeles"}
+
+
+def _scheduled(**settings) -> GraphSpec:
+    """A one-task workflow that only its schedules start, with nothing wrong with it."""
+    authored = {
+        "nodes": [{"name": "operator", "spec": {"can_interact": True}, "prompt": "do the work"}],
+        "input": "none",
+        "permissions": "auto",
+        "schedules": [_DIGEST],
+    }
+    authored.update(settings)
+    return GraphSpec.from_authored(authored)
+
+
+def test_a_graph_without_schedules_has_none_and_asks_for_permission():
+    settings = GraphSpec.from_authored({"nodes": []}).settings
+
+    assert settings.schedules == ()
+    assert settings.permissions == "ask"
+
+
+def test_a_schedule_round_trips_through_the_authored_form():
+    graph = _scheduled(schedules=[{**_DIGEST, "cron": " 0  7 * *   1-5 ", "message": "Summarize."}])
+    again = GraphSpec.from_authored(graph.to_authored())
+
+    assert again.settings.schedules == graph.settings.schedules
+    schedule = again.settings.schedules[0]
+    assert (schedule.cron, schedule.message, schedule.enabled) == ("0 7 * * 1-5", "Summarize.", True)
+
+
+@pytest.mark.parametrize("schedule", [
+    {**_DIGEST, "name": "Digest"},
+    {**_DIGEST, "name": ""},
+    {**_DIGEST, "cron": ""},
+    {**_DIGEST, "timezone": None},
+    {**_DIGEST, "message": 3},
+    {**_DIGEST, "enabled": "yes"},
+    "digest",
+])
+def test_a_schedule_that_is_not_shaped_as_one_is_refused(schedule):
+    with pytest.raises(GraphError):
+        _scheduled(schedules=[schedule])
+
+
+def test_two_schedules_with_one_name_are_refused():
+    with pytest.raises(GraphError):
+        _scheduled(schedules=[_DIGEST, {**_DIGEST, "cron": "0 8 * * *"}])
+
+
+@pytest.mark.parametrize("authored", ["always", "", None, 1])
+def test_a_permission_mode_that_is_not_one_of_the_three_is_refused(authored):
+    with pytest.raises(GraphError):
+        GraphSpec.from_authored({"nodes": [], "permissions": authored})
+
+
+def test_a_scheduled_workflow_with_nothing_wrong_has_no_problems():
+    assert _scheduled().problems() == []
+
+
+@pytest.mark.parametrize("change", [
+    {"schedules": []},
+    {"permissions": "ask"},
+    {"input": "local"},
+    {"input": "telegram"},
+])
+def test_a_scheduled_workflow_that_cannot_run_unattended_is_reported(change):
+    """Each change leaves exactly one thing wrong with a workflow that had nothing wrong."""
+    assert len(_scheduled(**change).problems()) == 1
+
+
+def test_a_workflow_with_a_channel_and_no_schedules_is_not_held_to_the_scheduled_rules():
+    assert _scheduled(input="local", schedules=[], permissions="ask").problems() == []
+
+
+def test_schedule_validation_uses_the_editor_channel_label():
+    assert "channel is Schedule" in _scheduled(input="local").problems()[0]
+    assert "Choose Schedule" in _scheduled(input="local").problems()[0]
+    assert "channel is Schedule" in _scheduled(schedules=[]).problems()[0]
 
 
 # -- what a node is ---------------------------------------------------------

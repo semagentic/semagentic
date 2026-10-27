@@ -33,8 +33,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from ..config import PERMISSION_ASK
 from ..runtime.errors import GraphError
-from .workflow_settings import WorkflowSettings
+from .workflow_settings import INPUT_NONE, WorkflowSettings
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -623,6 +624,8 @@ class GraphSpec:
                 "work arrives at and leaves from"
             )
 
+        found.extend(self._schedule_problems())
+
         if seeded is not None:
             open_now = set(self.open_inputs())
             for endpoint in sorted(set(seeded)):
@@ -632,6 +635,34 @@ class GraphSpec:
                         f"this pass was given '{endpoint}', which is not one of this "
                         f"workflow's open inputs ({where})"
                     )
+        return found
+
+    def _schedule_problems(self) -> List[str]:
+        """Whether the workflow's schedules and its input agree.
+
+        Schedules run only in a workflow whose input is ``none``, and such a
+        workflow runs only on them. Nobody is there when one fires, so a task
+        asking to approve a tool call would be refused every time.
+        """
+        settings = self.settings
+        if settings.input != INPUT_NONE:
+            if settings.schedules:
+                return [
+                    "schedules run only in a workflow whose channel is Schedule. Choose Schedule as "
+                    "the channel, or remove the schedules"
+                ]
+            return []
+        found: List[str] = []
+        if not settings.schedules:
+            found.append(
+                "this workflow's channel is Schedule and it has no schedules, so nothing can "
+                "start it. Add a schedule, or choose a channel"
+            )
+        if settings.permissions == PERMISSION_ASK:
+            found.append(
+                "this workflow runs on its schedules with nobody there to approve a tool "
+                "call, so its permission mode cannot be 'ask'. Choose 'auto' or 'plan'"
+            )
         return found
 
 

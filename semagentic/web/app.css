@@ -39,6 +39,7 @@
 :root {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --native-color-scheme: dark;
 
   /* The mockup's ramp, carried down about ten levels. Its values — #1a1a1a,
      #222221, #2c2c2a — were drawn for a 900px card sitting inside a dark
@@ -98,6 +99,7 @@
    #85b7eb that reads on #1a1a19 is unreadable on white, and a text colour that
    fails on its own background is not a theme. */
 :root[data-theme="light"] {
+  --native-color-scheme: light;
   --surface-0: #f3f3f0;
   --surface-1: #fbfbf9;
   --surface-2: #ffffff;
@@ -601,9 +603,9 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 
 .field-textarea:focus { outline: none; border-color: var(--text-accent); }
 
-/* A line of room under the system prompt's last line, so the text does not
+/* A line of room under the last line, so the text does not
    end against the border. */
-#promptInput { padding-bottom: 1.5em; }
+.auto-textarea { min-height: 110px; padding-bottom: 1.5em; }
 
 /* -- property cards ------------------------------------------------------ */
 
@@ -1086,6 +1088,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 .input-channel-options button { width: 100%; padding: 5px 8px; border: 0; background: none; color: var(--text-primary); text-align: left; font: inherit; cursor: pointer; }
 .input-channel-options button:hover { background: var(--bg-accent); }
+.input-channel-options hr { margin: 4px 0; border: 0; border-top: 0.5px solid var(--border); }
 .input-channel-unavailable { display: flex; align-items: center; padding-left: 8px; color: var(--text-muted); cursor: not-allowed; }
 .input-channel-unavailable span { flex: 1; padding: 5px 0; }
 .input-channel-unavailable button { width: auto; color: var(--text-secondary); cursor: pointer; }
@@ -2006,6 +2009,58 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* Begin chat keeps the green fill with the ordinary text color, which reads as
    white on the dark theme's green and stays legible on the light theme's. */
 #beginChat { color: var(--text-primary); }
+
+#addSchedule, #allowAddBtn, #mcpAdd {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.schedule-card { padding: 12px 14px; margin-bottom: 12px; }
+.schedule-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; margin-bottom: 12px; }
+.schedule-header-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.schedule-name { width: 180px; max-width: 100%; font-weight: 500; }
+.schedule-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.schedule-card .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.schedule-toggle::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.schedule-toggle[aria-checked="true"] { color: var(--text-success); }
+.schedule-toggle[aria-checked="false"] { color: var(--text-muted); }
+.schedule-label { display: block; color: var(--text-secondary); font-size: 13px; margin-bottom: 5px; }
+.schedule-timing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.schedule-timing .settings-input { width: auto; max-width: 100%; }
+.schedule-time { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; min-width: 0; color: var(--text-secondary); font-size: 13px; }
+.schedule-time-picker { position: relative; flex: none; color-scheme: var(--native-color-scheme); }
+.schedule-time-picker summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 132px; height: 34px; cursor: pointer; list-style: none; }
+.schedule-time-picker summary::-webkit-details-marker { display: none; }
+.schedule-time-picker summary:focus-visible { outline: 2px solid var(--fill-accent); outline-offset: 2px; }
+.schedule-time-picker summary .ic { color: var(--text-primary); font-size: 16px; }
+.schedule-time-popup { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 252px; padding: 12px; background: var(--surface-2); border: 0.5px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-menu); }
+.schedule-time-field { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: 12px; }
+.schedule-time-field::after { content: ""; position: absolute; right: 10px; bottom: 15px; width: 6px; height: 6px; border-right: 1.5px solid var(--text-primary); border-bottom: 1.5px solid var(--text-primary); transform: rotate(45deg); pointer-events: none; }
+.schedule-time-popup .settings-input { appearance: none; width: 100%; min-width: 0; height: 34px; padding: 4px 20px 4px 6px; text-align: center; }
+.schedule-zone { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+.schedule-zone-picker { position: relative; display: inline-block; width: 340px; max-width: 100%; min-width: 0; }
+.schedule-zone-picker .settings-input { width: 100%; min-width: 0; padding-left: 108px; padding-right: 30px; }
+.schedule-zone-offset { position: absolute; top: 50%; left: 8px; transform: translateY(-50%); color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; pointer-events: none; }
+.schedule-zone-toggle { position: absolute; top: 0; right: 0; bottom: 0; width: 28px; display: grid; place-items: center; padding: 0; border: 0; background: none; color: var(--text-primary); cursor: pointer; }
+.schedule-zone-toggle::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.schedule-zone-options { position: absolute; top: calc(100% + 4px); left: 0; z-index: 21; width: 100%; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; background: var(--surface-2); color: var(--text-primary); border: 0.5px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-menu); }
+.schedule-zone-options[hidden] { display: none; }
+.schedule-zone-option { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px; background: none; color: inherit; font-family: var(--font-sans); font-size: 14px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.schedule-zone-option:hover, .schedule-zone-option[data-active] { background: var(--fill-ghost-hover); }
+.schedule-zone-option[aria-selected="true"] { color: var(--text-accent); }
+.schedule-zone-empty { display: block; padding: 6px 8px; color: var(--text-secondary); font-size: 13px; }
+.schedule-timing .schedule-cron { flex: 0 1 220px; min-width: 0; }
+.schedule-message { margin-top: 12px; color: var(--text-secondary); font-size: 13px; }
+.schedule-message summary { cursor: pointer; }
+.schedule-message textarea { margin-top: 6px; }
+.schedule-summary { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
+.schedule-summary .panel-note { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+.schedule-summary .panel-note:empty { display: none; }
 
 /* -- the gate ------------------------------------------------------------ */
 

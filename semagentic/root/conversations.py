@@ -24,6 +24,16 @@ Root writes the last two beside ``mount/`` rather than in it, so no sandbox can
 reach them. A chat id is stored in the file and never used in a path, because
 the platform chooses it. Saved conversations are kept up to the workflow's
 ``max_saved_conversations``, and the least recently active past it are deleted.
+
+**A scheduled run is a conversation that ends with its pass.** It has a folder
+of its own, is listed beside the others and is deleted like them. What carries
+over from one run to the next is the tasks' workspaces. They wait in
+``scheduled/mount/``, outside every conversation, and are moved into a run's
+folder when it starts and back once its containers have stopped. Each task's
+``memory.json`` is cleared at the end of a run, so a run starts with no model
+history and every file the last one left. Moving rather than copying is what
+keeps one run at a time: while a run holds the workspaces, there are none for
+a second one to start in.
 """
 
 from __future__ import annotations
@@ -44,6 +54,7 @@ from typing import Optional
 
 from ..constants import WORKSPACE_DIR
 from ..graph import confined
+from ..graph.layout import clear_memory
 from ..graph.media import MAX_IMAGE_BYTES, MEDIA_DIR, Attachment, is_media_id, without_media_links
 from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow
@@ -51,8 +62,9 @@ from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_S
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
 from ..runtime.errors import EigenError
 from ..supervisor.media import MediaStore
-from ..supervisor.workspace import authored_graph_file, conversations_root
+from ..supervisor.workspace import authored_graph_file, conversations_root, scheduled_root
 from ..system_settings import system_settings
+from .scheduler import OUTCOME_FAILED, OUTCOME_QUIET, OUTCOME_REPLIED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT
 from .supervisor_process import SupervisorProcess
 
 # The unit a workflow's ``idle_timeout_minutes`` and ``suspended_timeout_minutes`` are counted in.
@@ -70,6 +82,10 @@ _SAVED = frozenset({"frozen", "ended"})
 # child's own stop is bounded, so this is only a guard against one that hangs.
 _STOP_WAIT_SECONDS = 30.0
 
+# The channel of a run a schedule started. It names where a message came from,
+# not a chat service: nothing is sent back through the relay.
+SCHEDULE_CHANNEL = "schedule"
+
 
 @dataclass
 class _Pending:
@@ -78,16 +94,31 @@ class _Pending:
     # The rid root gave this message when it arrived.
     rid: int
     replied: bool = False
+    # Settings the pass runs with on top of each task's own, such as the
+    # permission mode a scheduled run takes from its workflow.
+    config: Optional[dict] = None
 
 
 class ConversationSupervisors:
     """Start, freeze, thaw and route one isolated workflow supervisor per conversation."""
 
-    def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None, mint_rid=None):
+    def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None, mint_rid=None,
+                 on_scheduled_outcome=None):
         self.service = service
         self.relay = relay
         self.process_factory = process_factory
         self.on_job_event = on_job_event
+        # Told what became of each scheduled run, by schedule name, outcome and detail.
+        self.on_scheduled_outcome = on_scheduled_outcome
+        # The scheduled run that is going, and the schedule that started it.
+        # Cleared when its pass ends, before its child has stopped.
+        self._scheduled: Optional[tuple[str, str]] = None
+        self._scheduled_name = ""
+        # True from when a scheduled run takes the standing workspaces until
+        # they are back, which is after its child has stopped. No run starts
+        # while they are out.
+        self._workspaces_out = False
+        self._run_limit: Optional[threading.Timer] = None
         # Gives a message its rid when it arrives without one, as a channel's
         # does (:mod:`semagentic.root.request_ids`). A page's request was given
         # its rid when root read it, and brings that one.
@@ -176,6 +207,13 @@ class ConversationSupervisors:
                 job_id = _job_id(key, folder)
                 if key in self._job_of or job_id in self._jobs:
                     continue
+                scheduled_run_cut_short = record["channel"] == SCHEDULE_CHANNEL and record["status"] == "frozen"
+                if scheduled_run_cut_short:
+                    # A scheduled run the last server stopped without ending,
+                    # which has nothing to carry on from: its pass ended with
+                    # that server. Its workspaces go back for the next run.
+                    _return_workspaces(folder)
+                    record = {**record, "status": "ended", "ended": record["last_active"]}
                 self._jobs[job_id] = {
                     "job_id": job_id,
                     "channel": record["channel"],
@@ -190,6 +228,8 @@ class ConversationSupervisors:
                     "suspended": record["suspended"],
                     "seq": 0,
                 }
+                if scheduled_run_cut_short:
+                    _write_record(folder, self._jobs[job_id], record["conversation"])
                 if record["status"] == "frozen":
                     self._job_of[key] = job_id
                     frozen.append((key, folder, record["suspended"]))
@@ -303,21 +343,27 @@ class ConversationSupervisors:
     def _notice(self, message: InboundMessage, text: str, *, status: Optional[str] = None) -> None:
         """Say something to the conversation that is not the workflow's answer.
 
-        It goes in the job's transcript whatever the channel. Only a real
-        channel is sent it as well: a browser reads the transcript.
+        It goes in the job's transcript whatever the channel. Only a chat
+        service is sent it as well: a browser reads the transcript, and a
+        schedule has nobody to tell.
         """
         self._job_event(message, {"type": "channel_notice", "text": text}, status=status)
-        if message.channel != "browser":
+        if _is_chat(message.channel):
             self.relay.send(OutboundMessage(message.channel, message.conversation, text,
                                             reply_to=message.reply_to))
 
     def freeze_all(self, rid: Optional[int] = None) -> None:
         """Freeze every running conversation, including active passes, for the workflow stopping.
 
-        ``rid`` is the request that stopped it, when one did.
+        A scheduled run is ended rather than frozen: the next run starts afresh
+        from its schedule, so there is nothing for it to carry on. ``rid`` is
+        the request that stopped it, when one did.
         """
         for key in list(self._children):
-            self._freeze(key, rid)
+            if key == self._scheduled:
+                self._finish_scheduled(key, OUTCOME_STOPPED, "the workflow stopped during the run", rid)
+            else:
+                self._freeze(key, rid)
 
     def submit(self, message: InboundMessage, endpoint: str, rid: Optional[int] = None) -> None:
         """Run one message in its conversation, thawing or starting the conversation first.
@@ -380,18 +426,25 @@ class ConversationSupervisors:
         self._pending[child] = pending
         message = pending.message
         endpoint = pending.endpoint
-        submitted = child.run_graph({"method": "run_graph", "params": {
+        params = {
             "inputs": {endpoint: [message.text]}, "origin": {
                 "channel": message.channel, "sender": message.sender,
                 "sender_label": message.sender_label, "conversation": message.conversation,
             },
-        }}, pending.rid)
+        }
+        if pending.config:
+            params["config"] = dict(pending.config)
+        submitted = child.run_graph({"method": "run_graph", "params": params}, pending.rid)
+        key = (message.channel, message.conversation)
         if not submitted:
             self._pending.pop(child, None)
+            if key == self._scheduled:
+                self._finish_scheduled(key, OUTCOME_FAILED, "the run's supervisor did not accept its pass")
+                return
             self._notice(message, "Could not start your request. Please try again.", status="waiting_for_input")
-            self._arm_idle((message.channel, message.conversation))
+            self._arm_idle(key)
             return
-        if message.channel != "browser":
+        if _is_chat(message.channel):
             self._notice(message, "Working on your request.")
 
     def close(self) -> None:
@@ -421,6 +474,9 @@ class ConversationSupervisors:
         ``rid`` is the request that ended it.
         """
         key = (channel, conversation)
+        if key == self._scheduled:
+            self._finish_scheduled(key, OUTCOME_STOPPED, "the run was ended from the editor", rid)
+            return
         with self._idle_lock:
             self._disarm_idle(key)
             self._disarm_end(key)
@@ -636,12 +692,16 @@ class ConversationSupervisors:
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int) -> SupervisorProcess:
+    def _start(
+        self, message: InboundMessage, folder: Optional[Path], rid: int, *, scheduled: bool = False
+    ) -> SupervisorProcess:
         """Start a child for ``message``'s conversation, in ``folder`` if it already has one.
 
         The authored workflow is copied in either way, so a thawed conversation
         runs what is authored now. Its nodes keep what they remember by name,
-        and a node no longer in the workflow loses its folder.
+        and a node no longer in the workflow loses its folder. ``scheduled``
+        moves the standing workspaces into the new folder first, and back out
+        if the child does not start.
         """
         root = folder if folder is not None else self._new_execution_root()
         try:
@@ -649,20 +709,28 @@ class ConversationSupervisors:
         except OSError as e:
             raise EigenError(f"could not snapshot authored workflow: {e}")
         graph = load_workflow(root / "workflow.yaml")
-        if folder is not None:
-            _drop_departed_nodes(root, graph)
-        minutes = graph.settings.idle_timeout_minutes
-        self._idle_seconds[(message.channel, message.conversation)] = minutes * SECONDS_PER_MINUTE
-        settings = system_settings()
-        audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
-        child = self.process_factory(
-            str(root),
-            audit_log_path=audit_log_path,
-            log_path=settings.log_path,
-            service=self.service,
-            on_event=lambda event: self._event(child, event),
-        )
-        child.start(rid)
+        if scheduled:
+            _take_workspaces(root)
+        started = False
+        try:
+            if folder is not None or scheduled:
+                _drop_departed_nodes(root, graph)
+            minutes = graph.settings.idle_timeout_minutes
+            self._idle_seconds[(message.channel, message.conversation)] = minutes * SECONDS_PER_MINUTE
+            settings = system_settings()
+            audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
+            child = self.process_factory(
+                str(root),
+                audit_log_path=audit_log_path,
+                log_path=settings.log_path,
+                service=self.service,
+                on_event=lambda event: self._event(child, event),
+            )
+            child.start(rid)
+            started = True
+        finally:
+            if scheduled and not started:
+                _return_workspaces(root)
         return child
 
     @staticmethod
@@ -691,9 +759,13 @@ class ConversationSupervisors:
             pending = self._pending.pop(child, None)
             if pending is not None:
                 message = pending.message
-                if message.channel != "browser" and not pending.replied:
-                    self._notice(message, "This request finished without a reply. Please try again.")
                 key = (message.channel, message.conversation)
+                if key == self._scheduled:
+                    outcome, detail = _scheduled_outcome(event.get("result"), pending.replied)
+                    self._finish_scheduled(key, outcome, detail)
+                    return
+                if _is_chat(message.channel) and not pending.replied:
+                    self._notice(message, "This request finished without a reply. Please try again.")
                 queued = self._queues[key]
                 if queued:
                     self._run(child, queued.popleft())
@@ -707,16 +779,101 @@ class ConversationSupervisors:
         message = pending.message
         output = event.get("output") or {}
         text = str(output.get("text") or "")
-        # The page fetches a browser conversation's images itself, by
-        # ``get_media``; only a chat service is sent the bytes.
-        images = () if message.channel == "browser" else _outbound_images(
-            Path(child.execution_root), output.get("attachments"))
-        if text or images:
+        attachments = output.get("attachments")
+        # The page fetches a conversation's images itself, by ``get_media``;
+        # only a chat service is sent the bytes.
+        if _is_chat(message.channel):
+            images = _outbound_images(Path(child.execution_root), attachments)
+            said = bool(text or images)
+        else:
+            images = ()
+            said = bool(text or attachments)
+        if said:
             pending.replied = True
+        if (text or images) and message.channel != SCHEDULE_CHANNEL:
             self.relay.send(OutboundMessage(
                 message.channel, message.conversation, without_media_links(text),
                 reply_to=message.reply_to, images=images,
             ))
+
+    # -- scheduled runs -------------------------------------------------------
+
+    def run_scheduled(self, message: InboundMessage, endpoint: str, config: dict, limit_seconds: float) -> bool:
+        """Start one run of the workflow for the schedule ``message`` names. False if the last has not finished.
+
+        ``message`` comes from the ``schedule`` channel, with the schedule's
+        name as its sender label. The run ends when its pass does, or after
+        ``limit_seconds``, and its outcome goes to ``on_scheduled_outcome``.
+        Raises ``EigenError`` when the run cannot start.
+        """
+        key = (message.channel, message.conversation)
+        rid = self.mint_rid()
+        with self._idle_lock:
+            if self._workspaces_out:
+                return False
+            self._workspaces_out = True
+            try:
+                child = self._start(message, None, rid, scheduled=True)
+            except EigenError:
+                self._workspaces_out = False
+                raise
+            self._children[key] = child
+            self._scheduled = key
+            self._scheduled_name = message.sender_label
+            self._open_job(key, child)
+            timer = threading.Timer(limit_seconds, self._run_limit_reached, args=(key, limit_seconds))
+            timer.daemon = True
+            self._run_limit = timer
+            timer.start()
+        self._job_event(message, {"type": "workflow_prompt", "text": message.text,
+                        "origin": {"channel": message.channel, "sender_label": message.sender_label}})
+        self._run(child, _Pending(message, endpoint, rid, config=config))
+        return True
+
+    def _run_limit_reached(self, key: tuple[str, str], seconds: float) -> None:
+        minutes = round(seconds / SECONDS_PER_MINUTE)
+        self._finish_scheduled(key, OUTCOME_TIMED_OUT, f"the run was stopped after {minutes} minutes")
+
+    def _finish_scheduled(self, key: tuple[str, str], outcome: str, detail: str = "",
+                          rid: Optional[int] = None) -> None:
+        """End the scheduled run ``key``, and report ``outcome``. A run already ended is left alone.
+
+        Its child stops on a thread of its own, told to forget what its tasks
+        remember. The workspaces go back to the standing folder once it has
+        stopped, and only then may another run start.
+        """
+        with self._idle_lock:
+            if key != self._scheduled:
+                return
+            name = self._scheduled_name
+            self._scheduled = None
+            self._scheduled_name = ""
+            if self._run_limit is not None:
+                self._run_limit.cancel()
+                self._run_limit = None
+            self._idle_seconds.pop(key, None)
+            with self._retiring_lock:
+                child = self._children.pop(key, None)
+                if child is not None:
+                    folder = Path(child.execution_root)
+                    self._spawn(self._stop_scheduled, (child, rid, folder), stops=folder)
+                else:
+                    self._workspaces_out = False
+            if child is not None:
+                self._pending.pop(child, None)
+            self._queues.pop(key, None)
+            self._end_job(key)
+            self._trim()
+        if self.on_scheduled_outcome is not None:
+            self.on_scheduled_outcome(name, outcome, detail)
+
+    def _stop_scheduled(self, child: SupervisorProcess, rid: Optional[int], folder: Path) -> None:
+        try:
+            child.close(forget_memory=True, rid=rid)
+        finally:
+            _return_workspaces(folder)
+            with self._idle_lock:
+                self._workspaces_out = False
 
     def app(self, job_id: str, call_id: str, node: str) -> dict:
         """Only an app result actually recorded in the named conversation."""
@@ -803,6 +960,73 @@ def _outbound_images(folder: Path, attachments) -> tuple:
 
 def _stop_child(child: SupervisorProcess, rid: Optional[int]) -> None:
     child.close(forget_memory=False, rid=rid)
+
+
+def scheduled_message(schedule_name: str, text: str) -> InboundMessage:
+    """The message one run of ``schedule_name`` starts with. Every run is a conversation of its own."""
+    return InboundMessage(
+        channel=SCHEDULE_CHANNEL,
+        conversation=secrets.token_hex(6),
+        sender=f"schedule:{schedule_name}",
+        message_id=f"schedule-{secrets.token_hex(6)}",
+        text=text,
+        sender_label=schedule_name,
+        conversation_label=schedule_name,
+    )
+
+
+def _is_chat(channel: str) -> bool:
+    """Whether ``channel`` is a chat service, which is sent notices and replies through the relay."""
+    return channel not in ("browser", SCHEDULE_CHANNEL)
+
+
+def _scheduled_outcome(result, replied: bool) -> tuple[str, str]:
+    """What became of a scheduled run, from its pass's result, and the detail a page shows with it."""
+    nodes = (result or {}).get("nodes") if isinstance(result, dict) else None
+    for node in nodes if isinstance(nodes, list) else []:
+        if isinstance(node, dict) and node.get("status") != "ok":
+            detail = str(node.get("detail") or "").strip()
+            return OUTCOME_FAILED, f"task '{node.get('node')}' failed" + (f": {detail}" if detail else "")
+    return (OUTCOME_REPLIED if replied else OUTCOME_QUIET), ""
+
+
+def _take_workspaces(root: Path) -> None:
+    """Move the standing workspaces into the run folder ``root``, with what their tasks remembered cleared.
+
+    The first run finds none, and its tasks start with empty workspaces like
+    any conversation's. Cleared here as well as when a run ends, because a run
+    the server died in never reached its end.
+    """
+    standing = scheduled_root() / WORKSPACE_DIR
+    if not standing.is_dir():
+        return
+    target = Path(root) / WORKSPACE_DIR
+    try:
+        os.replace(standing, target)
+    except OSError as e:
+        raise EigenError(f"could not move the scheduled workflow's workspaces into the run: {e}")
+    for entry in target.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            clear_memory(entry)
+
+
+def _return_workspaces(root: Path) -> None:
+    """Move a run's workspaces back to the standing folder, for the next run.
+
+    Left where they are if the standing folder already has workspaces, which
+    happens only if something else put them there: neither set is deleted.
+    A failed move leaves them in the run folder, and the next run starts with
+    empty workspaces rather than not at all.
+    """
+    source = Path(root) / WORKSPACE_DIR
+    standing = scheduled_root() / WORKSPACE_DIR
+    if not source.is_dir() or source.is_symlink() or standing.exists():
+        return
+    try:
+        standing.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(source, standing)
+    except OSError:
+        pass
 
 
 def _saved_limit() -> int:

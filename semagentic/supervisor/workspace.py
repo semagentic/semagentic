@@ -62,12 +62,23 @@ LOCK_FILE = "serve.lock"
 WORKFLOW_FILE = "workflow.yaml"
 SOURCES_DIR = "sources"
 CONVERSATIONS_DIR = "conv"
+SCHEDULED_DIR = "scheduled"
 _execution_root: Optional[Path] = None
 
 
 def conversations_root() -> Path:
     """Where root creates an opaque directory for each conversation."""
     return semagentic_home() / CONVERSATIONS_DIR
+
+
+def scheduled_root() -> Path:
+    """Where a scheduled workflow's task workspaces wait between its runs.
+
+    Beside ``conv/`` rather than in it: a run's folder is a conversation like
+    any other and is deleted like one, and these workspaces are what every
+    run of the workflow carries on from.
+    """
+    return semagentic_home() / SCHEDULED_DIR
 
 
 def execution_root() -> Optional[Path]:

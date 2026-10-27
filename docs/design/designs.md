@@ -229,11 +229,10 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
-A workflow's `input` is `local`, the chat in the browser client, or the name of
-a built-in channel. `WorkflowSettings` reads `Prompt` as `local`, because
-workflow files written by earlier versions name it that way, and always writes
-`local`. Selecting a channel is a workflow input binding; channel setup and admission
-remain install-owned. The built-in channels are the keys of
+A workflow's `input` is `local`, the chat in the browser client, `none`, shown as
+**Schedule** for a workflow only its schedules start, or the name of a built-in
+channel. Selecting a channel is a workflow input binding; channel setup and
+admission remain install-owned. The built-in channels are the keys of
 `DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
 each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
 hosts its proxy identity may reach. The editor's requests name the channel they
@@ -472,6 +471,73 @@ conversation's next message closes a dead child before starting another),
 root revokes whatever is still recorded. A child torn down in order leaves
 nothing. One that was terminated or crashed would otherwise leave a live gateway
 session, and the gateway would keep relaying a model stream that nobody reads.
+
+**Schedules are fired by root.** Choosing what runs next is policy, so it stays
+outside every sandbox (architecture §1). `root/scheduler.py` holds one thread
+that waits until the next firing, reads the wall clock again, and calls
+`Scheduler.tick`. The thread never waits longer than a minute, because a
+sleeping machine stops the monotonic clock a wait is measured on. `tick` makes
+every decision from a time it is handed, so the tests drive it directly.
+`root/cron.py` reads the five-field expression and works out the next firing in
+the schedule's time zone with `zoneinfo`. It lives in root rather than in
+`graph/`, because `graph/` is copied into the sandbox image and nothing there
+fires a schedule. `WorkflowSettings` holds a schedule as the strings its author
+wrote, and checks only their shape. An expression is checked when root arms it,
+at **Run workflow**, and as the editor asks for a preview. A save does not check
+it, because the editor saves while a schedule is still being typed.
+
+**Time-zone labels show standard UTC offsets.** The browser supplies searchable
+IANA names, and root's `time_zone_offsets` request returns their standard offsets
+from the same `zoneinfo` database used to schedule runs: `utcoffset - dst`, in
+minutes. The editor caches this metadata and prefixes labels with `UTC±HH:MM`;
+it never stores the prefix in the workflow or treats it as a fixed scheduling
+offset. Unknown zones and metadata request failures remain visible. Label
+updates do not replace the input or move focus.
+
+**Only a workflow whose input is `none` runs schedules.** `GraphSpec.problems`
+reports schedules on any other input, a `none` workflow without schedules, and a
+`none` workflow whose `permissions` is `ask`. Nobody is attached when a schedule
+fires, so `ask` would refuse every gated tool call (§5.2 of the architecture).
+`permissions` is in `WorkflowSettings` for this reason: a scheduled run has no
+page to send a permission mode, so root passes the workflow's own as the run's
+`config`. Browser and channel runs are unchanged.
+
+**What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
+holds, per schedule, the time up to which its firings have been dealt with, its
+last outcome, and its failures in a row. **Run workflow** arms the schedules,
+**Stop workflow** and shutdown disarm them, and a save while the workflow runs
+arms them again. Arming starts from the remembered time, so a firing that came
+due while nothing was armed is found by the next tick. If one came due within
+`CATCH_UP_SECONDS` (an hour), the schedule fires once; otherwise it is recorded
+as missed. A schedule switched off and back on starts from now. Three failed or
+timed-out runs in a row stop a schedule until the page sends `resume_schedule`.
+
+**A scheduled run is a conversation that ends with its pass.**
+`ConversationSupervisors.run_scheduled` starts it on the `schedule` channel, in a
+new folder under `conv/`. So the transcript, the record, the images and the
+trimming are the same as any conversation's. `_is_chat` keeps the relay out of
+it: a `schedule` run is sent no notices and no replies. When the pass ends,
+`_finish_scheduled` ends the conversation, works out the outcome from the node
+results, and tells the scheduler. A task that emitted nothing is `quiet`, which
+is a success. A run still going after an hour is stopped as timed out.
+**Stop workflow** ends a running scheduled run rather than freezing it, because
+the next firing starts afresh anyway.
+
+**The workspaces are moved, not copied.** Between runs the tasks' workspaces wait
+in `.semagentic/scheduled/mount/`. A run's start moves them into its folder,
+clears each task's `memory.json`, and drops the folder of any task no longer in
+the workflow. When the run ends, its child stops with `forget: true` on a
+teardown thread, and that thread moves the workspaces back. Until they are back,
+`run_scheduled` refuses to start another run. This is what keeps runs from
+overlapping without a second lock: there is one set of workspaces, and only one
+run can hold it. A server that dies during a run leaves the workspaces in the
+run's folder, and `restore` marks that run ended and moves them back.
+
+**A run can be steered by the run before it.** Carrying files over is the point,
+and it means a run that fetched something hostile can leave a file that a later
+run reads as instructions. Isolation between conversations does not cover this,
+because the workspaces are shared on purpose. A scheduled workflow should be
+given only the tools and egress its job needs.
 
 The Telegram plugin sends a reply's formatting as message entities, not as
 MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's
@@ -3109,6 +3175,7 @@ asserted in prose:
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
+| `tests/test_scheduled_runs.py` | That a scheduled run's tasks find the files the last run left and none of its memory, that two runs never overlap, that a run sends nothing through the relay, and that a run the server died in is ended and its workspaces put back. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, that the outcome is the sink outputs, and that a tool result's interactive app is sent on as the gateway holds it for that node's session. |

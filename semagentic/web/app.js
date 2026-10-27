@@ -407,6 +407,11 @@ class Connection {
       return;
     }
 
+    if (msg.type === "schedules") {
+      if (this.onSchedules) this.onSchedules(msg);
+      return;
+    }
+
     const id = msg.id;
 
     if (id !== undefined && this.ignored.has(id)) {
@@ -641,6 +646,9 @@ const session = {
   // Whether Run workflow has been clicked. Gates Begin chat: no job can be
   // begun while this is false, though the ended ones can still be read.
   workflowActive: false,
+  // What root last said about each schedule: when it next fires, and what
+  // became of its last firing. One row per schedule, by name.
+  schedules: [],
 };
 
 // The live chat's own nodes, set when it is drawn and cleared when it is not.
@@ -826,7 +834,9 @@ async function enterApp() {
   session.jobs = [];
   session.jobVersions.clear();
   session.workflowActive = false;
+  session.schedules = [];
   conn.onJob = updateJob;
+  conn.onSchedules = updateSchedules;
   forgetChannelSettings();
   forgetMcpServers();
   conn.onWaiting = () => setState("working", "still connecting");
@@ -891,6 +901,7 @@ async function enterApp() {
     session.project = caughtUp.project || "";
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
+    refreshSchedules();
     // Not waited for: the sidebar marks a server waiting for review once the
     // list is in, and nothing else here depends on it.
     loadMcpServers();   // in workflow.js
@@ -2813,9 +2824,18 @@ function jobLabel(job) {
   const run = job.run;
   if (!job.channel) return run ? run.prompt || "(no prompt yet)" : "New chat";
   const name = jobName(job);
+  // A scheduled run is named after its schedule. Its prompt is the line root
+  // wrote to start it, which says the same thing at greater length.
+  if (job.channel === SCHEDULE_CHANNEL) return name;
   if (!run || !run.prompt) return name;
   const sender = job.senderLabel && job.senderLabel !== name ? job.senderLabel + ": " : "";
   return name + " · " + sender + run.prompt;
+}
+
+/** The icon on a job's row: its chat service's, a clock for a scheduled run, or a chat bubble. */
+function jobIcon(job) {
+  if (CHANNELS[job.channel]) return CHANNELS[job.channel].icon;
+  return job.channel === SCHEDULE_CHANNEL ? "clock" : "message-chatbot";
 }
 
 /** When a saved job was last active, as its row says it; nothing for a running one. */
@@ -2851,7 +2871,7 @@ function renderJobQueue(panel) {
   const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
   const rows = [...live, ...saved].map((job) => (
     '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
-    icon(CHANNELS[job.channel] ? CHANNELS[job.channel].icon : "message-chatbot") +
+    icon(jobIcon(job)) +
     '<span class="label">' + esc(jobLabel(job)) + "</span>" +
     jobStatusHtml(jobStatus(job), jobWhen(job)) +
     "</div>"
@@ -2861,7 +2881,8 @@ function renderJobQueue(panel) {
     : '<div class="empty" style="padding:6px 14px">' +
       (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
         CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
-          "No chats yet. Begin one to send the workflow its first message.") + '</div>';
+          workflow.input === NONE_INPUT ? "No runs yet. Each run is listed here when a schedule starts it." :
+            "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
@@ -2919,7 +2940,8 @@ function renderWorkflowRun(panel, jobId) {
     icon(clean ? "list-tree" : "message-chatbot") + "</button>";
   const jobHeading = job?.channel
     ? '<span class="channel-job-heading"><span class="dt-title">' +
-      esc(CHANNELS[job.channel] ? CHANNELS[job.channel].label : job.channel) + '</span>' +
+      esc(CHANNELS[job.channel] ? CHANNELS[job.channel].label :
+        job.channel === SCHEDULE_CHANNEL ? "Schedule" : job.channel) + '</span>' +
       '<span class="dt-node">' + esc(jobName(job)) + '</span></span>'
     : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
@@ -2934,7 +2956,8 @@ function renderWorkflowRun(panel, jobId) {
     '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
     // A channel's chat has no end of its own, so this is where one is ended:
     // the sender's next message starts a new conversation.
-    (ended ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") + 'End this chat</button>') +
+    (ended ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") +
+      (job?.channel === SCHEDULE_CHANNEL ? "Stop this run" : "End this chat") + "</button>") +
     '</div>';
 
   panel.innerHTML =
@@ -3050,6 +3073,7 @@ async function startWorkflow() {
     started = true;
     session.workflowActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
+    await refreshSchedules();
     view.panel = "jobs";
     showWorkflowState();
   } catch (e) {
@@ -3074,6 +3098,7 @@ async function stopWorkflow() {
     await refreshRecentModels(session.conn);
     session.workflowActive = false;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
+    await refreshSchedules();
     view.panel = "task";
     setState("idle", "workflow stopped");
   } catch (e) {
@@ -3159,6 +3184,68 @@ async function applyPermissions() {
     if (view.panel === "settings") renderDetail();
   } catch (e) {
     console.warn("could not apply permissions:", e.message || e);
+  }
+}
+
+/* -- schedules ----------------------------------------------------------- */
+
+/** What root last recorded of the schedule `name`, or null. Read by the Schedules panel. */
+function scheduleStatus(name) {
+  return session.schedules.find((row) => row.name === name) || null;
+}
+
+/** Take up root's answer about the schedules, pushed or asked for. */
+function updateSchedules(listing) {
+  session.schedules = (listing && listing.schedules) || [];
+  paintScheduleStatus();   // in workflow.js
+}
+
+async function refreshSchedules() {
+  if (!session.conn) return;
+  try {
+    updateSchedules(await session.conn.request("list_schedules", {}));
+  } catch (e) {
+    console.warn("could not read the schedules:", e.message || e);
+  }
+}
+
+/** When a cron expression in a time zone next fires, or why it cannot, as root reads it. */
+async function previewSchedule(cron, timezone) {
+  if (!session.conn) throw new Error("not connected");
+  return session.conn.request("preview_schedule", { cron, timezone });
+}
+
+async function requestTimeZoneOffsets(timezones) {
+  if (!session.conn) throw new Error("not connected");
+  return session.conn.request("time_zone_offsets", { timezones });
+}
+
+/** Start a new conversation from one schedule, without changing its next scheduled time. */
+async function runScheduleNow(name) {
+  if (!session.conn) return;
+  try {
+    setState("working", "saving workflow");
+    await saveWorkflow(session.conn);
+    const result = await session.conn.request("run_schedule_now", { name });
+    if (result.started) {
+      setState("idle", "conversation started");
+      view.panel = "jobs";
+      render();
+    } else {
+      setState("idle", "a conversation is still running, so another was not started");
+    }
+  } catch (e) {
+    setState("error", "could not start the scheduled conversation: " + (e.message || e));
+  }
+}
+
+/** Let a schedule that root stopped after repeated failures fire again. */
+async function resumeSchedule(name) {
+  if (!session.conn) return;
+  try {
+    updateSchedules(await session.conn.request("resume_schedule", { name }));
+  } catch (e) {
+    setState("error", "could not resume the schedule: " + (e.message || e));
   }
 }
 

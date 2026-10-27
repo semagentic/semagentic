@@ -593,7 +593,7 @@ conversation. A browser prompt and a channel message call this same method.
 ### How a message becomes a pass
 
 **The workflow names the channel, not the other way round.**
-`WorkflowSettings.input` is the binding: `"Prompt"` for the chat box, or a
+`WorkflowSettings.input` is the binding: `"local"` for the chat box, or a
 channel such as `"telegram"`. A `ChannelSpec` therefore says only how to reach a
 service and who may speak through it; where its messages go is a property of
 the workflow, set where a user is already authoring one.
@@ -652,7 +652,7 @@ conversation whose message caused it rather than to whichever conversation spoke
 most recently.
 
 **What a browser does while a workflow is bound to a channel.** It watches. The
-editor renders no prompt box when the input type is not `"Prompt"` and sends no
+editor renders no prompt box when the input is not `"local"` and sends no
 seeds, so an attached client sees the pass in the transcript — both the inbound
 text and the answer — without being able to drive it. That is the existing
 behaviour of the page, not something this design adds, and it is why "which door
@@ -721,9 +721,9 @@ root only identifies conversations, applies admission policy, and routes events
 between an attachment or relay and the child.
 
 **A workflow has one input source, and it is declared.** `WorkflowSettings.input`
-is that declaration — `"Prompt"` for the chat box, a channel's name for a
+is that declaration — `"local"` for the chat box, a channel's name for a
 channel — and the two doors are alternatives rather than peers. The editor
-already behaves this way: with an input type other than `"Prompt"` it renders no
+already behaves this way: with an input other than `"local"` it renders no
 prompt box and sends no seeds, so a workflow bound to a channel is one the
 browser watches rather than one it drives.
 
@@ -1025,8 +1025,7 @@ Configuration a user writes, at `~/.semagentic/channels/telegram/config.json`:
 The workflow that receives from it sets `input: "telegram"` in its own settings.
 Nothing here names a workflow, a node or a port.
 
-**The editor's input picker gains an option.** `workflow.js` renders one
-`<option value="Prompt">` today; a configured channel belongs beside it, which
+**The editor's input picker gains an option.** `workflow.js` offers **Local**; a configured channel belongs beside it, which
 means the client has to learn which ones exist. `attach` is where it already
 learns install-wide facts, so the configured channels and their state go there
 alongside `home` and `system_settings`.
