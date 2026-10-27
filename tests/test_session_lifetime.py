@@ -639,6 +639,107 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
         srv.stop()
 
 
+def _reply(tab, request_id):
+    """The answer to request ``request_id``, past any updates pushed before it."""
+    for _ in range(50):
+        frame = tab.read_json()
+        if frame.get("id") == request_id:
+            return frame
+    raise AssertionError(f"no answer to request {request_id}")
+
+
+def test_time_zone_offsets_are_standard_and_do_not_activate_the_workflow(monkeypatch):
+    srv = _Server(monkeypatch)
+    tab = srv.tab()
+    try:
+        tab.send_json({"id": 1, "method": "time_zone_offsets", "params": {"timezones": [
+            "America/Los_Angeles", "America/Los_Angeles", "Asia/Kathmandu", "UTC", "Mars/Olympus_Mons",
+        ]}})
+        reply = _reply(tab, 1)
+        assert reply["ok"] is True
+        assert reply["result"]["offsets"] == {"America/Los_Angeles": -480, "Asia/Kathmandu": 345, "UTC": 0}
+        assert "not a time zone" in reply["result"]["problems"]["Mars/Olympus_Mons"]
+
+        tab.send_json({"id": 2, "method": "list_jobs", "params": {}})
+        jobs = _reply(tab, 2)["result"]
+        assert jobs["active"] is False
+        assert jobs["jobs"] == []
+    finally:
+        _close(tab)
+        srv.stop()
+
+
+@pytest.mark.parametrize("names", [None, "UTC", [42]])
+def test_time_zone_offsets_reject_an_invalid_name_list(monkeypatch, names):
+    srv = _Server(monkeypatch)
+    tab = srv.tab()
+    try:
+        tab.send_json({"id": 1, "method": "time_zone_offsets", "params": {"timezones": names}})
+        reply = _reply(tab, 1)
+        assert reply["ok"] is False
+        assert "list of time-zone names" in str(reply)
+    finally:
+        _close(tab)
+        srv.stop()
+
+
+def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypatch):
+    from support import declare_graph
+    from semagentic.root.conversations import ConversationSupervisors
+    from test_root_conversations import FakeProcess
+
+    declare_graph({"solo": {"can_interact": True}}, input="none", permissions="auto",
+                  schedules=[{"name": "digest", "cron": "0 7 * * *", "timezone": "UTC"}])
+    FakeProcess.instances = []
+    monkeypatch.setattr(
+        server, "ConversationSupervisors",
+        lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs),
+    )
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        assert _reply(tab, 1)["ok"] is True
+
+        tab.send_json({"id": 2, "method": "list_schedules", "params": {}})
+        listed = _reply(tab, 2)["result"]["schedules"]
+        assert [(row["name"], row["armed"]) for row in listed] == [("digest", True)]
+        assert listed[0]["next"] is not None
+
+        tab.send_json({"id": 3, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
+        assert _reply(tab, 3)["ok"] is False
+
+        tab.send_json({"id": 4, "method": "run_schedule_now", "params": {"name": "digest"}})
+        assert _reply(tab, 4)["result"] == {"started": True}
+        params = FakeProcess.instances[0].requests[0]["params"]
+        assert list(params["inputs"]) == ["solo:input"]
+        assert params["config"] == {"permissions": "auto"}
+        assert params["origin"]["channel"] == "schedule"
+
+        tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
+        assert _reply(tab, 5)["ok"] is True
+        tab.send_json({"id": 6, "method": "list_schedules", "params": {}})
+        assert [row["armed"] for row in _reply(tab, 6)["result"]["schedules"]] == [False]
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_a_scheduled_workflow_that_cannot_run_unattended_is_not_started(monkeypatch):
+    from support import declare_graph
+
+    declare_graph({"solo": {"can_interact": True}}, input="none",
+                  schedules=[{"name": "digest", "cron": "0 7 * * *", "timezone": "UTC"}])
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        assert _reply(tab, 1)["ok"] is False
+        _close(tab)
+    finally:
+        srv.stop()
+
+
 def test_root_gives_each_request_a_rid_and_answers_it_by_the_pages_id(monkeypatch):
     """The page numbers what it sends; root numbers what arrives, across every connection.
 

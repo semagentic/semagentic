@@ -42,6 +42,7 @@ import os
 import signal
 import sys
 import threading
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 try:
@@ -58,6 +59,7 @@ from ..runtime.errors import (
     EXIT_FATAL,
     EXIT_OK,
     EigenError,
+    GraphError,
     PeerGoneError,
 )
 from ..egress import effective_allowlist
@@ -82,7 +84,10 @@ from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from ..supervisor.workspace import read_graph, reset_project as clear_project
 from ..home import semagentic_home
-from .conversations import ConversationSupervisors
+from ..graph.workflow_settings import INPUT_NONE, Schedule
+from . import cron
+from .conversations import ConversationSupervisors, scheduled_message
+from .scheduler import Scheduler
 from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
 from .project_file import ProjectFile, load_project_file, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
@@ -101,6 +106,26 @@ from .project import (
     lock_project,
     open_project,
 )
+
+# Root's record of each schedule, in the project's state folder.
+SCHEDULES_FILE = "schedules.json"
+# How long one scheduled run may take before it is stopped.
+SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
+# How many coming firings a schedule's preview lists.
+_PREVIEW_COUNT = 3
+SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
+
+
+def scheduled_prompt(schedule: Schedule, fired_at: float) -> str:
+    """What the entry task receives when ``schedule`` starts a run at ``fired_at``.
+
+    The time is the schedule's own wall-clock time, so a task working out
+    "since the last run" reads it in the zone its author thinks in.
+    """
+    when = datetime.fromtimestamp(fired_at, tz=cron.time_zone(schedule.timezone))
+    line = f'This run was started by the schedule "{schedule.name}" at {when.isoformat(timespec="minutes")}.'
+    message = schedule.message.strip()
+    return f"{line}\n\n{message}" if message else line
 
 
 def gateway_bind_host(backend, proxy: Optional[EgressProxy]) -> str:
@@ -278,6 +303,8 @@ def _new_served_session(
     mint_rid: Optional[Callable[[], int]] = None,
     media: Optional[Callable[[str, str], dict]] = None,
     app: Optional[Callable[[str, str, str], dict]] = None,
+    schedule_handler: Optional[Callable[[dict], None]] = None,
+    workflow_saved: Optional[Callable[[], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -300,6 +327,8 @@ def _new_served_session(
         mint_rid=mint_rid,
         media=media,
         app=app,
+        schedule_handler=schedule_handler,
+        workflow_saved=workflow_saved,
     )
     session.start()
     return session
@@ -347,6 +376,8 @@ class Root:
         mint_rid: Optional[Callable[[], int]] = None,
         media: Optional[Callable[[str, str], dict]] = None,
         app: Optional[Callable[[str, str, str], dict]] = None,
+        schedule_handler: Optional[Callable[[dict], None]] = None,
+        workflow_saved: Optional[Callable[[], None]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -383,6 +414,12 @@ class Root:
         # Answers one image a conversation's output named, by job and image id.
         self.media = media
         self.app = app
+        # Answers the requests in SCHEDULE_METHODS, which are about the
+        # schedules root fires rather than about any session.
+        self.schedule_handler = schedule_handler
+        # Told after a save of the authored workflow has been answered, so the
+        # schedules that are armed follow what was saved.
+        self.workflow_saved = workflow_saved
         # Told once a reset has emptied the project, which takes every saved
         # conversation's folder with it.
         self.project_reset_done = project_reset_done
@@ -464,7 +501,12 @@ class Root:
         if request.get("method") == "run_graph" and self.workflow_handler is not None:
             self.workflow_handler(request)
             return
+        if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
+            self.schedule_handler(request)
+            return
         self.dispatcher.dispatch_request(request)
+        if request.get("method") == "save_graph" and self.workflow_saved is not None:
+            self.workflow_saved()
 
     def _handle_app(self, request: dict) -> None:
         rid = request.get("rid")
@@ -988,16 +1030,125 @@ def serve_clients(address: str) -> int:
     conversations.restore()
     root_services.route_gateway_log()
     # Whether the operator has clicked Run workflow. Everything a message could
-    # arrive through -- the relay, and admission through a configured channel --
-    # exists only while this is true, so nothing reaches the graph while the
-    # workflow is still being authored.
+    # arrive through -- the relay, admission through a configured channel, and
+    # the schedules -- exists only while this is true, so nothing reaches the
+    # graph while the workflow is still being authored.
     workflow_active = False
+
+    def start_scheduled_run(schedule: Schedule, fired_at: float) -> bool:
+        # Read from the authored workflow at each firing, the same document the
+        # run's folder is given a copy of.
+        graph = read_graph()
+        if graph.settings.input != INPUT_NONE:
+            raise EigenError("schedules run only in a workflow whose channel is Schedule")
+        problems = graph.problems()
+        if problems:
+            raise EigenError("this workflow cannot run: " + "; ".join(problems))
+        open_inputs = graph.open_inputs()
+        if len(open_inputs) != 1:
+            raise EigenError("this workflow does not have exactly one open input")
+        return conversations.run_scheduled(
+            scheduled_message(schedule.name, scheduled_prompt(schedule, fired_at)),
+            open_inputs[0],
+            {"permissions": graph.settings.permissions},
+            SCHEDULED_RUN_LIMIT_SECONDS,
+        )
+
+    def schedule_listing() -> dict:
+        try:
+            schedules = read_graph().settings.schedules
+        except EigenError:
+            schedules = ()
+        return {"active": workflow_active, "schedules": scheduler.status(schedules)}
+
+    def push_schedules() -> None:
+        if session is not None:
+            session.dispatcher.send_job_event({"type": "schedules", **schedule_listing()})
+
+    scheduler = Scheduler(start_scheduled_run, semagentic_home() / SCHEDULES_FILE, on_change=push_schedules)
+    conversations.on_scheduled_outcome = scheduler.record
+
+    def arm_schedules() -> Optional[str]:
+        """Arm the authored workflow's schedules if it runs on them. An error string if it cannot run."""
+        graph = read_graph()
+        if graph.settings.input != INPUT_NONE:
+            scheduler.disarm()
+            return None
+        problems = graph.problems()
+        if problems:
+            return "this workflow cannot run:\n  " + "\n  ".join(problems)
+        try:
+            scheduler.arm(graph.settings.schedules)
+        except GraphError as e:
+            return str(e)
+        return None
+
+    def workflow_saved() -> None:
+        # While it runs, a saved change to the schedules applies from now. One
+        # that cannot be armed leaves the armed ones as they were, and the
+        # editor shows what is wrong with it. Arming tells the page.
+        if workflow_active:
+            try:
+                arm_schedules()
+            except EigenError:
+                pass
+
+    def handle_schedule(request: dict) -> None:
+        rid = request.get("rid")
+        method = request.get("method")
+        params = request.get("params") or {}
+        try:
+            if method == "list_schedules":
+                session.dispatcher.send_result(rid, schedule_listing())
+            elif method == "time_zone_offsets":
+                names = params.get("timezones")
+                if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+                    raise EigenError("timezones must be a list of time-zone names")
+                offsets: dict[str, int] = {}
+                problems: dict[str, str] = {}
+                now = datetime.now(timezone.utc)
+                for name in dict.fromkeys(names):
+                    try:
+                        offsets[name] = cron.standard_offset_minutes(name, now)
+                    except GraphError as e:
+                        problems[name] = str(e)
+                session.dispatcher.send_result(rid, {"offsets": offsets, "problems": problems})
+            elif method == "preview_schedule":
+                expression = str(params.get("cron") or "")
+                zone_name = str(params.get("timezone") or "")
+                now = datetime.now(timezone.utc)
+                problem = cron.problem(expression, zone_name, now)
+                upcoming = [] if problem else [
+                    moment.timestamp() for moment in cron.upcoming(
+                        cron.parse(expression), cron.time_zone(zone_name), now, _PREVIEW_COUNT)
+                ]
+                session.dispatcher.send_result(rid, {"problem": problem, "next": upcoming})
+            elif method == "run_schedule_now":
+                if not workflow_active:
+                    raise EigenError("start the workflow before running a schedule")
+                name = str(params.get("name") or "")
+                schedule = next((s for s in read_graph().settings.schedules if s.name == name), None)
+                if schedule is None:
+                    raise EigenError(f"this workflow has no schedule called '{name}'")
+                problem = cron.problem(schedule.cron, schedule.timezone, datetime.now(timezone.utc))
+                if problem:
+                    raise EigenError(f"schedule '{name}': {problem}")
+                session.dispatcher.send_result(rid, {"started": scheduler.run_now(schedule)})
+            elif method == "resume_schedule":
+                scheduler.resume(str(params.get("name") or ""))
+                session.dispatcher.send_result(rid, schedule_listing())
+        except EigenError as e:
+            session.dispatcher.send_error(rid, str(e))
 
     def route_browser_workflow(request: dict) -> None:
         if session is None:
             return
         if not workflow_active:
             session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat")
+            return
+        if read_graph().settings.input == INPUT_NONE:
+            session.dispatcher.send_error(
+                request.get("rid"), "this workflow's channel is Schedule: it runs only on its schedules")
             return
         params = request.get("params") or {}
         # Names one browser conversation among possibly several -- the job
@@ -1081,6 +1232,8 @@ def serve_clients(address: str) -> int:
                     mint_rid=request_ids.next,
                     media=conversations.media,
                     app=conversations.app,
+                    schedule_handler=handle_schedule,
+                    workflow_saved=workflow_saved,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1100,6 +1253,12 @@ def serve_clients(address: str) -> int:
 
     def start_workflow() -> Optional[str]:
         nonlocal workflow_active
+        try:
+            error = arm_schedules()
+        except EigenError as e:
+            error = str(e)
+        if error:
+            return error
         workflow_active = True
         configure_channels()
         return None
@@ -1107,6 +1266,8 @@ def serve_clients(address: str) -> int:
     def stop_workflow(rid: Optional[int]) -> Optional[str]:
         nonlocal workflow_active
         workflow_active = False
+        # First, so nothing fires into a workflow being stopped.
+        scheduler.disarm()
         if channel_driver is not None:
             channel_driver.specs = {}
         # Frozen rather than ended, browser and channel alike, so each carries
@@ -1199,6 +1360,8 @@ def serve_clients(address: str) -> int:
                             mint_rid=request_ids.next,
                             media=conversations.media,
                             app=conversations.app,
+                            schedule_handler=handle_schedule,
+                            workflow_saved=workflow_saved,
                         )
                         signals.serving(session)
                     configure_channels()
@@ -1217,6 +1380,8 @@ def serve_clients(address: str) -> int:
                 # else is going to end one that is still running, and leaving it
                 # would leave a runtime and its grant behind.
                 ("session", lambda: session.finish() if session is not None else None),
+                # Before the conversations, so no run starts while they close.
+                ("scheduler", scheduler.disarm),
                 ("conversations", conversations.close),
                 ("relay", relay.close),
                 ("relay proxy grants", lambda: _end_relay_proxies(proxy, relay_tokens)),

@@ -57,8 +57,24 @@ const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
 // The workflow input that is this page's own chat, shown as "Local". Every
-// other input is a chat channel, a key of CHANNELS.
+// other input is a chat channel, a key of CHANNELS, or NONE_INPUT.
 const LOCAL_INPUT = "local";
+
+// The input of a workflow nobody talks to, shown as "Schedule". Its runs are
+// started by its schedules. `workflow_settings.INPUT_NONE`'s own value.
+const NONE_INPUT = "none";
+
+// The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
+const SCHEDULE_CHANNEL = "schedule";
+
+const SCHEDULE_REPEATS = [
+  ["daily", "Every day"],
+  ["weekdays", "Weekdays"],
+  ["weekly", "Every week"],
+  ["hourly", "Every hour"],
+  ["quarter-hour", "Every 15 minutes"],
+];
+const SCHEDULE_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
@@ -257,10 +273,15 @@ const workflow = {
   name: "",
   // Applied to every task's session. A permission mode is a property of the
   // run rather than of one node's prompt, which is why it is here and not on
-  // the Agent tab.
+  // the Agent tab. Saved with the workflow, because a scheduled run has no
+  // page to send it.
   permissions: "ask",
-  // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as "discord".
+  // The workflow's channel: LOCAL_INPUT, NONE_INPUT, or a key of CHANNELS
+  // such as "discord".
   input: LOCAL_INPUT,
+  // The times the workflow starts itself, as `{name, cron, timezone, message,
+  // enabled}`. Only a workflow whose input is NONE_INPUT runs them.
+  schedules: [],
   // The hosts this workflow's tasks may reach through the managed egress
   // proxy, on top of the ones semagentic always allows. It is written into the
   // graph file, so a workflow carries its own reach with it.
@@ -764,6 +785,8 @@ function workflowIntoGraph() {
     suspended_timeout_minutes: workflow.suspendedTimeoutMinutes,
     max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
+    permissions: workflow.permissions,
+    schedules: workflow.schedules.map((schedule) => ({ ...schedule })),
   };
 }
 
@@ -832,6 +855,8 @@ function graphIntoWorkflow(graph) {
   workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
+  workflow.permissions = graph.permissions || workflow.permissions;
+  workflow.schedules = (graph.schedules || []).map((schedule) => ({ enabled: true, ...schedule }));
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
     if (!task || !taskByNode(edge.from)) continue;
@@ -1052,6 +1077,16 @@ function renderSidebar() {
   settingsRow.onclick = () => selectPanel("settings");
   panels.append(settingsRow);
 
+  // Only a workflow nobody talks to runs on schedules, so only its sidebar
+  // offers them.
+  if (workflow.input === NONE_INPUT) {
+    const schedulesRow = document.createElement("div");
+    schedulesRow.className = "sb-settings" + (view.panel === "schedules" ? " active" : "");
+    schedulesRow.innerHTML = icon("clock") + "Schedules";
+    schedulesRow.onclick = () => selectPanel("schedules");
+    panels.append(schedulesRow);
+  }
+
   // Shown whether or not the workflow is active: ended jobs are there to be
   // read either way. What the workflow being inactive takes away is Begin
   // chat, which the queue panel itself withholds.
@@ -1156,6 +1191,11 @@ function drawDetail() {
   if (view.panel === "jobs") return renderJobQueue(panel);
   if (view.panel === "run") return renderWorkflowRun(panel, view.jobId);
   if (view.panel === "settings") return renderSettingsPanel(panel);
+  if (view.panel === "schedules") {
+    if (workflow.input === NONE_INPUT) return renderSchedulesPanel(panel);
+    view.panel = "settings";
+    return renderSettingsPanel(panel);
+  }
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
   if (view.panel === "channel") return renderChannelPanel(panel, view.channel);
@@ -1462,6 +1502,22 @@ function syncBaseUrl(task) {
   task.agent.baseUrl = local ? task.agent.baseUrl || localBaseUrl() : "";
 }
 
+function resizeFieldTextarea(input) {
+  // The box is sized border-box. scrollHeight leaves out the border, and
+  // whether it counts the bottom padding differs between browsers, so the
+  // text is measured with that padding off and both are added back.
+  input.style.height = "auto";
+  input.style.paddingBottom = "0";
+  const text = input.scrollHeight;
+  input.style.paddingBottom = "";
+  const padding = parseFloat(getComputedStyle(input).paddingBottom) || 0;
+  const border = input.offsetHeight - input.clientHeight;
+  input.style.height = text + padding + border + "px";
+  // A scrollbar appearing on the container can narrow the text and add wraps.
+  const overflow = input.scrollHeight - input.clientHeight;
+  if (overflow > 0) input.style.height = input.offsetHeight + overflow + "px";
+}
+
 function renderAgentTab(task) {
   if (!task.authored) return renderExistingNodeTab(task);
 
@@ -1547,8 +1603,10 @@ function renderAgentTab(task) {
     '<div id="thinkingControls">' + thinkingControls(task) + "</div></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Interactive</div>" +
     '<select class="prop-input" id="acceptUserSelect">' +
-    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") + ">Yes — this agent can interact with external messages</option>" +
-    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") + ">No — this agent has no access to external messages</option>" +
+    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") +
+    ">Yes — this agent receives what arrives from outside: a person's message or a schedule's</option>" +
+    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
+    ">No — this agent works only from its connections</option>" +
     "</select></div>" +
     "</div>" +
 
@@ -1580,7 +1638,7 @@ function renderAgentTab(task) {
     "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
-    '<textarea class="field-textarea" id="promptInput" style="min-height:110px" spellcheck="false" ' +
+    '<textarea class="field-textarea auto-textarea" id="promptInput" spellcheck="false" ' +
     'placeholder="Describe what the task is and what role the agent plays. This is the agent\'s system prompt, ' +
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
@@ -1808,24 +1866,11 @@ function renderAgentTab(task) {
     renderAgentTab(task);
   };
   const promptInput = document.getElementById("promptInput");
-  const resizePrompt = () => {
-    // The box is sized border-box. scrollHeight leaves out the border, and
-    // whether it counts the bottom padding differs between browsers, so the
-    // text is measured with that padding off and both are added back.
-    // Without them the text overflows the box and is scrolled out of view.
-    promptInput.style.height = "auto";
-    promptInput.style.paddingBottom = "0";
-    const text = promptInput.scrollHeight;
-    promptInput.style.paddingBottom = "";
-    const padding = parseFloat(getComputedStyle(promptInput).paddingBottom) || 0;
-    const border = promptInput.offsetHeight - promptInput.clientHeight;
-    promptInput.style.height = text + padding + border + "px";
-  };
   promptInput.oninput = (e) => {
     task.agent.prompt = e.target.value;
-    resizePrompt();
+    resizeFieldTextarea(promptInput);
   };
-  resizePrompt();
+  resizeFieldTextarea(promptInput);
 
   // More options toggle
   document.getElementById("moreToggle").onclick = () => {
@@ -2419,10 +2464,13 @@ function renderSettingsPanel(panel) {
     esc(workflow.name) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Channel</span>" +
     '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +
-    '<summary class="settings-input">' + esc(CHANNELS[workflow.input] ? CHANNELS[workflow.input].label : "Local") +
+    '<summary class="settings-input">' + esc(inputLabel(workflow.input)) +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
     '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">Local</button>' +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
+    "<hr>" +
+    '<button type="button" data-workflow-input="' + NONE_INPUT + '" ' +
+    'title="Starts conversations at scheduled times instead of receiving chat messages.">Schedule</button>' +
     "</div></details></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
@@ -2447,6 +2495,11 @@ function renderSettingsPanel(panel) {
     '<option value="auto">Auto — automatically approve</option>' +
     '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
+    (workflow.input === NONE_INPUT && workflow.permissions === "ask"
+      ? '<div class="panel-note" style="color:var(--text-warning)">' + icon("alert-triangle") +
+        " Nobody is there to approve a tool call when a schedule starts a run, so this workflow " +
+        "cannot run with Ask. Choose Auto or Plan.</div>"
+      : "") +
     "</div>" +
     renderAllowlistCard() +
     "</div>";
@@ -2504,6 +2557,7 @@ function renderSettingsPanel(panel) {
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
     applyPermissions();      // in app.js: a live session takes it now
+    if (workflow.input === NONE_INPUT) renderDetail();
   };
   wireAllowlistCard();
   loadMissingChannelSettings();
@@ -2512,7 +2566,557 @@ function renderSettingsPanel(panel) {
 document.addEventListener("click", (event) => {
   const inputPicker = document.getElementById("wfInput");
   if (inputPicker && !inputPicker.contains(event.target)) inputPicker.open = false;
+  document.querySelectorAll(".schedule-time-picker[open]").forEach((picker) => {
+    if (!picker.contains(event.target)) picker.open = false;
+  });
 });
+
+/** What a workflow's input is called on screen. */
+function inputLabel(input) {
+  if (CHANNELS[input]) return CHANNELS[input].label;
+  return input === NONE_INPUT ? "Schedule" : "Local";
+}
+
+/* -- schedules ----------------------------------------------------------- */
+
+// What each kind of outcome root records is called on screen.
+const SCHEDULE_OUTCOMES = {
+  running: "Running now",
+  replied: "Last run finished",
+  quiet: "Last run finished with nothing to say",
+  failed: "Last run failed",
+  timed_out: "Last run ran out of time",
+  stopped: "Last run was stopped",
+  skipped: "Last firing skipped",
+  missed: "Last firing missed",
+};
+
+// What root said about each cron expression and time zone typed, by
+// `cron + "|" + timezone`: `{problem, next}`, or `null` while it is being asked.
+const schedulePreviews = new Map();
+let schedulePreviewTimer = null;
+let timeZoneList = null;
+const timeZoneOffsets = new Map();
+let timeZoneOffsetsRequest = null;
+
+/** The browser's own time zone, which a new schedule starts in. */
+function browserTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch (_e) {
+    return "UTC";
+  }
+}
+
+/** Every time zone the browser knows, offered while one is typed. */
+function timeZoneOptions() {
+  if (timeZoneList === null) {
+    const supported = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+    timeZoneList = [...new Set(["UTC", browserTimeZone(), ...supported])].sort();
+  }
+  return timeZoneList;
+}
+
+function formatTimeZoneOffset(minutes) {
+  if (!Number.isInteger(minutes)) throw new Error("A UTC offset must be an integer number of minutes");
+  const absolute = Math.abs(minutes);
+  return "UTC" + (minutes < 0 ? "-" : "+") + String(Math.floor(absolute / 60)).padStart(2, "0") +
+    ":" + String(absolute % 60).padStart(2, "0");
+}
+
+function timeZoneOffsetText(zone, problem = "") {
+  const info = timeZoneOffsets.get(zone);
+  if (info?.problem || (!info && problem)) return "(unavailable)";
+  return info ? "(" + formatTimeZoneOffset(info.minutes) + ")" : "(loading...)";
+}
+
+function timeZoneLabel(zone, problem = "") {
+  return timeZoneOffsetText(zone, problem) + " " + zone;
+}
+
+async function ensureTimeZoneOffsets(names) {
+  while (timeZoneOffsetsRequest) await timeZoneOffsetsRequest;
+  const missing = [...new Set(names)].filter((name) => !timeZoneOffsets.has(name));
+  if (!missing.length) return;
+  const request = (async () => {
+    const result = await requestTimeZoneOffsets(missing);   // in app.js
+    if (!result.offsets || !result.problems) throw new Error("The server did not return time-zone UTC offsets");
+    for (const name of missing) {
+      if (Object.prototype.hasOwnProperty.call(result.problems, name)) {
+        const problem = result.problems[name];
+        if (typeof problem !== "string" || !problem) throw new Error("The server returned an invalid time-zone error for " + name);
+        timeZoneOffsets.set(name, { problem });
+      } else if (Number.isInteger(result.offsets[name])) {
+        timeZoneOffsets.set(name, { minutes: result.offsets[name] });
+      } else {
+        throw new Error("The server did not return a UTC offset for " + name);
+      }
+    }
+  })();
+  timeZoneOffsetsRequest = request;
+  try {
+    await request;
+  } finally {
+    if (timeZoneOffsetsRequest === request) timeZoneOffsetsRequest = null;
+  }
+}
+
+/** A time root sent, in seconds, as the schedule's own wall-clock time. */
+function scheduleTime(seconds, timeZone) {
+  const options = { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+  try {
+    return new Date(seconds * 1000).toLocaleString(undefined, { ...options, timeZone });
+  } catch (_e) {
+    return new Date(seconds * 1000).toLocaleString(undefined, options);
+  }
+}
+
+function newScheduleName() {
+  for (let n = workflow.schedules.length + 1; ; n++) {
+    const name = "schedule-" + n;
+    if (!workflow.schedules.some((schedule) => schedule.name === name)) return name;
+  }
+}
+
+function renderSchedulesPanel(panel) {
+  panel.innerHTML =
+    panelHeader("clock", "Schedules") +
+    '<div class="dt-body">' +
+    '<div class="panel-note">' +
+    "Each enabled schedule starts a new conversation at its set time.</div>" +
+    workflow.schedules.map(scheduleCard).join("") +
+    (workflow.schedules.length ? "" : '<div class="empty" style="padding:6px 0">No schedules yet.</div>') +
+    '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>" +
+    "</div>";
+
+  document.getElementById("addSchedule").onclick = () => {
+    workflow.schedules.push({
+      name: newScheduleName(), cron: "0 7 * * *", timezone: browserTimeZone(), message: "", enabled: true,
+    });
+    renderDetail();
+  };
+  workflow.schedules.forEach(wireScheduleCard);
+}
+
+function scheduleTiming(schedule) {
+  const timing = { repeat: "custom", time: "07:00", day: "1" };
+  const cron = schedule.cron.trim().replace(/\s+/g, " ");
+  const daily = /^([0-5]?\d) ([01]?\d|2[0-3]) \* \* (\*|1-5|[0-7])$/.exec(cron);
+  if (daily) {
+    timing.time = daily[2].padStart(2, "0") + ":" + daily[1].padStart(2, "0");
+    timing.repeat = daily[3] === "*" ? "daily" : daily[3] === "1-5" ? "weekdays" : "weekly";
+    if (timing.repeat === "weekly") timing.day = daily[3] === "7" ? "0" : daily[3];
+  } else if (cron === "0 * * * *") {
+    timing.repeat = "hourly";
+  } else if (cron === "*/15 * * * *") {
+    timing.repeat = "quarter-hour";
+  }
+  return timing;
+}
+
+function cronForTiming(timing) {
+  const [hour, minute] = timing.time.split(":").map(Number);
+  switch (timing.repeat) {
+    case "daily": return `${minute} ${hour} * * *`;
+    case "weekdays": return `${minute} ${hour} * * 1-5`;
+    case "weekly": return `${minute} ${hour} * * ${timing.day}`;
+    case "hourly": return "0 * * * *";
+    case "quarter-hour": return "*/15 * * * *";
+    default: throw new Error("Unknown schedule repeat: " + timing.repeat);
+  }
+}
+
+function scheduleClock(time) {
+  const [hours, minute] = time.split(":");
+  const hour = String(Number(hours) % 12 || 12).padStart(2, "0");
+  const period = Number(hours) < 12 ? "AM" : "PM";
+  return { hour, minute, period, label: hour + ":" + minute + " " + period };
+}
+
+function scheduleTimePicker(time, index) {
+  const clock = scheduleClock(time);
+  const options = (values, selected) => values.map((value) =>
+    '<option value="' + value + '"' + (value === selected ? " selected" : "") + ">" + value + "</option>"
+  ).join("");
+  return '<details class="schedule-time-picker" id="schTimePicker' + index + '">' +
+    '<summary class="settings-input" id="schTime' + index + '" aria-label="Conversation start time: ' + clock.label + '">' +
+    '<span id="schTimeLabel' + index + '">' + clock.label + "</span>" + icon("clock") + "</summary>" +
+    '<div class="schedule-time-popup">' +
+    '<label class="schedule-time-field">Hour<select class="settings-input" id="schHour' + index + '">' +
+    options(Array.from({ length: 12 }, (_, hour) => String(hour + 1).padStart(2, "0")), clock.hour) + "</select></label>" +
+    '<label class="schedule-time-field">Minute<select class="settings-input" id="schMinute' + index + '">' +
+    options(Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, "0")), clock.minute) + "</select></label>" +
+    '<label class="schedule-time-field">AM/PM<select class="settings-input" id="schPeriod' + index + '">' +
+    options(["AM", "PM"], clock.period) + "</select></label></div></details>";
+}
+
+function scheduleCard(schedule, index) {
+  const timing = scheduleTiming(schedule);
+  const timed = ["daily", "weekdays", "weekly"].includes(timing.repeat);
+  return '<div class="panel-card schedule-card">' +
+    '<div class="schedule-header"><div class="schedule-header-main">' +
+    '<input class="settings-input schedule-name" id="schName' + index + '" aria-label="Schedule name" ' +
+    'spellcheck="false" value="' + esc(schedule.name) + '">' +
+    '<div class="schedule-actions">' +
+    '<button class="btn schedule-toggle" type="button" role="switch" id="schOn' + index + '" ' +
+    'aria-label="Scheduled conversations for ' + esc(schedule.name) + '" aria-checked="' + schedule.enabled + '" ' +
+    'title="' + (schedule.enabled ? "Pause this schedule" : "Enable this schedule") + '">' +
+    (schedule.enabled ? "Enabled" : "Paused") + "</button>" +
+    '<button class="btn" type="button" id="schRun' + index + '"' +
+    (session.workflowActive ? ' title="Start a new conversation now without changing scheduled times"' :
+      ' disabled title="First activate the workflow using Run workflow in the sidebar; activation makes it ready without starting a conversation"') + ">" +
+    icon("player-play") + " Start now</button></div></div>" +
+    '<button class="icon-btn" type="button" id="schDelete' + index + '" ' +
+    'aria-label="Delete schedule ' + esc(schedule.name) + '" title="Delete this schedule">' +
+    icon("trash") + "</button></div>" +
+    '<label class="schedule-label" for="schRepeat' + index + '">Repeat</label>' +
+    '<div class="schedule-timing"><select class="settings-input" id="schRepeat' + index + '">' +
+    (timing.repeat === "custom" ? '<option value="" selected disabled>Saved timing</option>' : "") +
+    SCHEDULE_REPEATS.map(([value, label]) =>
+      '<option value="' + value + '"' + (value === timing.repeat ? " selected" : "") + ">" + label + "</option>"
+    ).join("") + "</select>" +
+    (timing.repeat === "weekly"
+      ? '<select class="settings-input" id="schDay' + index + '" aria-label="Day of the week">' +
+        SCHEDULE_WEEKDAYS.map((day, value) =>
+          '<option value="' + value + '"' + (String(value) === timing.day ? " selected" : "") + ">" + day + "</option>"
+        ).join("") + "</select>"
+      : "") +
+    (timing.repeat === "custom"
+      ? '<input class="settings-input mono schedule-cron" id="schCron' + index + '" spellcheck="false" ' +
+        'aria-label="Custom cron expression" value="' + esc(schedule.cron) + '">'
+      : "") +
+    '<div class="schedule-time">' +
+    (timed ? "at " + scheduleTimePicker(timing.time, index) : "") +
+    '<span class="schedule-zone">in <span class="schedule-zone-picker">' +
+    '<span class="schedule-zone-offset" id="schZoneOffset' + index + '">' + esc(timeZoneOffsetText(schedule.timezone)) + "</span>" +
+    '<input class="settings-input" id="schZone' + index + '" role="combobox" aria-label="Time zone" ' +
+    'aria-autocomplete="list" aria-expanded="false" aria-controls="schZoneOptions' + index + '" ' +
+    'aria-describedby="schZoneOffset' + index + '" ' +
+    'autocomplete="off" spellcheck="false" value="' + esc(schedule.timezone) + '">' +
+    '<button class="schedule-zone-toggle" id="schZoneToggle' + index + '" type="button" tabindex="-1" ' +
+    'aria-label="Choose time zone" aria-expanded="false" aria-controls="schZoneOptions' + index + '"></button>' +
+    '<span class="schedule-zone-options" id="schZoneOptions' + index + '" role="listbox" aria-label="Time zones" hidden></span>' +
+    "</span></span></div></div>" +
+    (timing.repeat === "custom"
+      ? '<div class="field-note">Cron: minute, hour, day of month, month, day of week. ' +
+        'For example, 0 7 * * * means every day at 7:00 AM.</div>'
+      : "") +
+    '<details class="schedule-message" id="schMessageSection' + index + '"' + (schedule.message ? " open" : "") + '>' +
+    '<summary>Message (optional)</summary>' +
+    '<textarea class="field-textarea auto-textarea" id="schMessage' + index + '" aria-label="Schedule message" spellcheck="false" ' +
+    'placeholder="Instructions to send the workflow when this schedule runs.">' +
+    esc(schedule.message || "") + "</textarea></details>" +
+    '<div class="schedule-summary">' +
+    '<div class="panel-note" id="schPreview' + index + '">' + schedulePreviewHtml(schedule) + "</div>" +
+    '<div class="panel-note" id="schStatus' + index + '">' + scheduleStatusHtml(schedule, index) + "</div></div></div>";
+}
+
+function wireScheduleCard(schedule, index) {
+  const name = document.getElementById("schName" + index);
+  name.onchange = () => {
+    const asked = portName(name.value, false);
+    if (asked && !workflow.schedules.some((other) => other !== schedule && other.name === asked)) {
+      schedule.name = asked;
+    }
+    renderDetail();
+  };
+  document.getElementById("schOn" + index).onclick = () => {
+    schedule.enabled = !schedule.enabled;
+    renderDetail();
+  };
+  document.getElementById("schRun" + index).onclick = () => runScheduleNow(schedule.name);   // in app.js
+  document.getElementById("schDelete" + index).onclick = () => {
+    workflow.schedules.splice(index, 1);
+    renderDetail();
+  };
+  const timing = scheduleTiming(schedule);
+  document.getElementById("schRepeat" + index).onchange = (e) => {
+    schedule.cron = cronForTiming({ ...scheduleTiming(schedule), repeat: e.target.value });
+    renderDetail();
+  };
+  if (["daily", "weekdays", "weekly"].includes(timing.repeat)) {
+    const picker = document.getElementById("schTimePicker" + index);
+    const summary = document.getElementById("schTime" + index);
+    const hour = document.getElementById("schHour" + index);
+    const minute = document.getElementById("schMinute" + index);
+    const period = document.getElementById("schPeriod" + index);
+    const updateTime = () => {
+      const hours = Number(hour.value) % 12 + (period.value === "PM" ? 12 : 0);
+      const time = String(hours).padStart(2, "0") + ":" + minute.value;
+      schedule.cron = cronForTiming({ ...scheduleTiming(schedule), time });
+      const label = scheduleClock(time).label;
+      document.getElementById("schTimeLabel" + index).textContent = label;
+      summary.setAttribute("aria-label", "Conversation start time: " + label);
+      previewSchedulesSoon();
+    };
+    hour.onchange = minute.onchange = period.onchange = updateTime;
+    picker.onkeydown = (event) => {
+      if (event.key !== "Escape" || !picker.open) return;
+      picker.open = false;
+      summary.focus();
+      event.preventDefault();
+    };
+    picker.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
+    });
+  }
+  if (timing.repeat === "weekly") {
+    document.getElementById("schDay" + index).onchange = (e) => {
+      schedule.cron = cronForTiming({ ...scheduleTiming(schedule), day: e.target.value });
+      renderDetail();
+    };
+  }
+  const typed = (field, key) => {
+    field.oninput = () => {
+      schedule[key] = field.value.trim();
+      previewSchedulesSoon();
+    };
+    field.onchange = () => renderDetail();
+  };
+  if (timing.repeat === "custom") typed(document.getElementById("schCron" + index), "cron");
+  wireScheduleZone(schedule, index);
+  const message = document.getElementById("schMessage" + index);
+  const messageSection = document.getElementById("schMessageSection" + index);
+  message.oninput = (e) => {
+    schedule.message = e.target.value;
+    resizeFieldTextarea(message);
+  };
+  messageSection.addEventListener("toggle", () => {
+    if (messageSection.open) resizeFieldTextarea(message);
+  });
+  if (messageSection.open) resizeFieldTextarea(message);
+  wireScheduleStatus(schedule, index);
+}
+
+function wireScheduleZone(schedule, index) {
+  const input = document.getElementById("schZone" + index);
+  const toggle = document.getElementById("schZoneToggle" + index);
+  const list = document.getElementById("schZoneOptions" + index);
+  const offset = document.getElementById("schZoneOffset" + index);
+  let matches = [];
+  let active = -1;
+  let query = "";
+  let offsetProblem = "";
+  const paintOffset = () => {
+    offset.textContent = timeZoneOffsetText(schedule.timezone, offsetProblem);
+    input.title = timeZoneOffsets.get(schedule.timezone)?.problem || offsetProblem ||
+      "Standard UTC offset. Daylight saving is applied when scheduling.";
+  };
+  const close = () => {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    toggle.setAttribute("aria-expanded", "false");
+  };
+  const highlight = () => {
+    list.querySelectorAll("[data-zone]").forEach((option, position) => {
+      option.toggleAttribute("data-active", position === active);
+    });
+    if (active < 0) {
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    const id = "schZoneOption" + index + "-" + active;
+    input.setAttribute("aria-activedescendant", id);
+    const option = document.getElementById(id);
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+    }
+  };
+  const paintOptions = (preserveActive = false) => {
+    const previous = matches;
+    const highlighted = preserveActive ? matches[active] : schedule.timezone;
+    matches = timeZoneOptions().filter((zone) => timeZoneLabel(zone, offsetProblem).toLowerCase().includes(query.toLowerCase()));
+    active = Math.max(0, matches.indexOf(highlighted));
+    if (!matches.length) active = -1;
+    const options = list.querySelectorAll("[data-zone]");
+    if (preserveActive && !offsetProblem && !list.querySelector(".secrets-error") && matches.length &&
+        options.length === matches.length && matches.every((zone, position) => zone === previous[position])) {
+      options.forEach((option) => {
+        option.textContent = timeZoneLabel(option.dataset.zone);
+        option.title = timeZoneOffsets.get(option.dataset.zone)?.problem || "Standard UTC offset";
+      });
+      highlight();
+      return;
+    }
+    list.innerHTML = (offsetProblem ? '<span class="schedule-zone-empty secrets-error" role="status">' + esc(offsetProblem) + "</span>" : "") +
+      (matches.map((zone, position) =>
+      '<button class="schedule-zone-option" id="schZoneOption' + index + "-" + position + '" ' +
+      'type="button" role="option" tabindex="-1" data-zone="' + esc(zone) + '" ' +
+      'title="' + esc(timeZoneOffsets.get(zone)?.problem || "Standard UTC offset") + '" ' +
+      'aria-selected="' + (zone === schedule.timezone) + '">' + esc(timeZoneLabel(zone, offsetProblem)) + "</button>"
+    ).join("") || '<span class="schedule-zone-empty" role="status">No matching time zones. You can enter a full IANA name.</span>');
+    highlight();
+  };
+  const refreshOffsets = (names) => {
+    ensureTimeZoneOffsets(names).then(() => {
+      if (!input.isConnected) return;
+      offsetProblem = "";
+      paintOffset();
+      if (!list.hidden) paintOptions(true);
+    }).catch((error) => {
+      if (!input.isConnected) return;
+      offsetProblem = "Could not read time-zone UTC offsets: " + (error.message || error);
+      console.warn(offsetProblem);
+      paintOffset();
+      if (!list.hidden) paintOptions(true);
+    });
+  };
+  const open = (search = "") => {
+    query = search;
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    toggle.setAttribute("aria-expanded", "true");
+    paintOptions();
+    refreshOffsets(timeZoneOptions());
+  };
+  const select = (zone) => {
+    input.value = schedule.timezone = zone;
+    close();
+    paintOffset();
+    refreshOffsets([zone]);
+    previewSchedulesSoon();
+    paintScheduleStatus();
+  };
+  input.onfocus = () => open();
+  input.onclick = () => {
+    if (list.hidden) open();
+  };
+  input.oninput = () => {
+    schedule.timezone = input.value.trim();
+    paintOffset();
+    open(input.value.trim());
+    previewSchedulesSoon();
+  };
+  input.onchange = () => {
+    input.value = schedule.timezone = input.value.trim();
+    paintOffset();
+    refreshOffsets([schedule.timezone]);
+    previewSchedulesSoon();
+    paintScheduleStatus();
+  };
+  input.onblur = close;
+  input.onkeydown = (event) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (!list.hidden && event.key === "Escape") event.preventDefault();
+      close();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (list.hidden) open();
+      else if (matches.length) {
+        active = (active + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+        highlight();
+      }
+      event.preventDefault();
+    } else if (event.key === "Enter" && !list.hidden && active >= 0) {
+      select(matches[active]);
+      event.preventDefault();
+    }
+  };
+  toggle.onpointerdown = (event) => event.preventDefault();
+  toggle.onclick = () => {
+    const wasOpen = !list.hidden;
+    input.focus();
+    if (wasOpen) close();
+    else open();
+  };
+  list.onpointerdown = (event) => {
+    if (event.target.closest("[data-zone]")) event.preventDefault();
+  };
+  list.onclick = (event) => {
+    const option = event.target.closest("[data-zone]");
+    if (option) select(option.dataset.zone);
+  };
+  paintOffset();
+  refreshOffsets([schedule.timezone]);
+}
+
+/** The next start time and repeat pattern, or why the schedule cannot fire. */
+function schedulePreviewHtml(schedule) {
+  const key = schedule.cron + "|" + schedule.timezone;
+  if (!schedulePreviews.has(key)) {
+    askSchedulePreview(schedule.cron, schedule.timezone);
+    return "Checking…";
+  }
+  const preview = schedulePreviews.get(key);
+  if (preview === null) return "Checking…";
+  const problem = preview.problem || (preview.next.length ? "" : "No upcoming scheduled time was returned.");
+  if (problem) {
+    return '<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " + esc(problem) + "</span>";
+  }
+  const timing = scheduleTiming(schedule);
+  const repeat = {
+    daily: "every day",
+    weekdays: "on weekdays",
+    weekly: "every " + SCHEDULE_WEEKDAYS[Number(timing.day)],
+    hourly: "every hour",
+    "quarter-hour": "every 15 minutes",
+    custom: "according to the saved timing",
+  }[timing.repeat];
+  return "Scheduled times start on: " + esc(scheduleTime(preview.next[0], schedule.timezone)) +
+    ". Repeat " + repeat + ".";
+}
+
+async function askSchedulePreview(cron, timezone) {
+  const key = cron + "|" + timezone;
+  schedulePreviews.set(key, null);
+  try {
+    schedulePreviews.set(key, await previewSchedule(cron, timezone));   // in app.js
+  } catch (e) {
+    schedulePreviews.delete(key);
+    return;
+  }
+  paintSchedulePreviews();
+}
+
+/** Redraw each card's preview in place, so a box being typed in keeps its caret. */
+function paintSchedulePreviews() {
+  if (view.panel !== "schedules") return;
+  workflow.schedules.forEach((schedule, index) => {
+    const line = document.getElementById("schPreview" + index);
+    if (line) line.innerHTML = schedulePreviewHtml(schedule);
+  });
+}
+
+function previewSchedulesSoon() {
+  clearTimeout(schedulePreviewTimer);
+  schedulePreviewTimer = setTimeout(paintSchedulePreviews, 300);
+}
+
+/** What root last recorded of a schedule: when it next fires, and what became of its last firing. */
+function scheduleStatusHtml(schedule, index) {
+  const row = scheduleStatus(schedule.name);   // in app.js
+  if (!schedule.enabled) return "Off.";
+  const parts = [];
+  if (row && row.disabled) {
+    parts.push('<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " +
+      esc(row.disabled.charAt(0).toUpperCase() + row.disabled.slice(1)) + ".</span> " +
+      '<button class="btn" type="button" id="schResume' + index + '">' + icon("refresh") + " Resume</button>");
+  } else if (row && row.next) {
+    parts.push("Next conversation " + esc(scheduleTime(row.next, schedule.timezone)) + ".");
+  }
+  if (row && row.outcome) {
+    parts.push(esc(SCHEDULE_OUTCOMES[row.outcome] || row.outcome) +
+      (row.detail ? ": " + esc(row.detail) : "") + (row.at ? " · " + esc(whenText(row.at)) : "") + ".");
+  }
+  return parts.join(" ");
+}
+
+function wireScheduleStatus(schedule, index) {
+  const resume = document.getElementById("schResume" + index);
+  if (resume) resume.onclick = () => resumeSchedule(schedule.name);   // in app.js
+}
+
+/** Redraw each card's status in place, for an update root pushed. */
+function paintScheduleStatus() {
+  if (view.panel !== "schedules") return;
+  workflow.schedules.forEach((schedule, index) => {
+    const line = document.getElementById("schStatus" + index);
+    if (!line) return;
+    line.innerHTML = scheduleStatusHtml(schedule, index);
+    wireScheduleStatus(schedule, index);
+  });
+}
 
 /** The chat services a workflow's input can be bound to, keyed by the name
  * `workflow.input` stores. `create` is the first setup step, which is the only
@@ -2960,7 +3564,8 @@ function renderMcpPanel(panel) {
     'placeholder="acme" style="max-width:240px">' +
     '<span class="panel-note" style="margin:0 0 0 8px">Letters, digits and -. Saved in lowercase.</span></span></div>' +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
-    '<button class="btn" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">Add server</button>" +
+    '<button class="btn success" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+    icon("plus") + " Add server</button>" +
     "</span></div>" +
     (mcp.problem ? '<p class="secrets-error">' + esc(mcp.problem) + "</p>" : "") +
     "</div></div>";
@@ -3235,7 +3840,7 @@ function renderAllowlistCard() {
     'Use <code>*</code> and <code>?</code> as wildcards — e.g. <code>*.example.com</code> matches ' +
     'all its subdomains. </p>' +
     '<div class="panel-card">' + rows +
-    '<div style="padding:8px 0"><button class="link-btn" id="allowAddBtn" type="button">' +
+    '<div style="padding:8px 0"><button class="btn success" id="allowAddBtn" type="button">' +
     icon("plus") + " Add host</button></div></div>"
   );
 }

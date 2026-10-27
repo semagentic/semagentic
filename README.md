@@ -94,6 +94,9 @@ A node is usually an agent; it can also be a python function. Nodes able to fire
 run at the same time, each in its own sandbox with its own grant. See
 [The graph](docs/user/users.md#the-graph).
 
+A workflow nobody talks to can start itself on a schedule, from inside the
+running server. See [Running on a schedule](docs/user/users.md#running-on-a-schedule).
+
 Models route to a provider by name prefix:
 
 - `claude-*` → Anthropic

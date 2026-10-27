@@ -402,6 +402,8 @@ from its own snapshot. The authored document is the project's `workflow.yaml`:
       media/                the images the conversation's tasks sent, one file per image
       conversation.json     which conversation the folder holds, and whether it is suspended or ended
       transcript.jsonl      the conversation's events, as Conversations shows them
+    scheduled/mount/<name>/ a scheduled workflow's task workspaces, between its runs
+    schedules.json          when each schedule last fired, what became of it, and its failures in a row
 ```
 
 The editor writes `workflow.yaml` as well, so a workflow authored in the page
@@ -473,7 +475,9 @@ stays readable and multiline.
 | --- | --- |
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
-| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service. A file that says `Prompt` is read as `local`. |
+| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service; `none`, shown as **Schedule**, is a workflow nobody talks to, which only its `schedules` start. |
+| `permissions` | The permission mode every task starts with: `ask` (default), `auto` or `plan`, shown as **Tool's permission** in the editor. A workflow whose `input` is `none` cannot use `ask`, because nobody is there to approve. |
+| `schedules` | The times the workflow starts itself. Only a workflow whose `input` is `none` may have any. Each one has a `name` (lowercase letters, digits, `-` and `_`), a five-field `cron` expression, a `timezone` such as `America/Los_Angeles`, an optional `message`, and `enabled` (default `true`). See [Running on a schedule](#running-on-a-schedule). |
 | `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number from 1 to 60; a fraction or anything outside that is refused. Default 5. |
 | `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number from 60 to 300; a fraction or anything outside that is refused. Default 90. |
 | `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
@@ -1315,6 +1319,76 @@ caller would see. Off, it shows everything the run did: every tool call, every
 nothing from the record, so a run copied while the toggle is on is still the
 whole run, and turning it back off brings the working back as it was.
 
+#### Running on a schedule
+
+A workflow can start new conversations at set times, with nobody talking to it. Set its
+**Channel** to **Schedule**, the last choice below the divider. A **Schedules**
+item then appears under **Workflow** in the sidebar.
+
+A schedule fires from inside the running server, not from the system's cron.
+It fires only while the server is up and the workflow is ready. The sidebar's
+**Run workflow** button activates the workflow, making it ready to receive
+schedule triggers; activation does not start a conversation. Each enabled
+schedule starts a separate conversation at its set time. **Stop workflow**
+deactivates the workflow and disarms its schedules.
+
+To set one up:
+
+1. Write the interactive task's prompt as the whole job. It is the task the
+   schedule's message reaches.
+2. Grant the tools the job needs, and set **Tool's permission** to **Auto** or
+   **Plan**. Nobody is there to approve a tool call, so a workflow with **Ask**
+   is refused when you run it.
+3. Under **Schedules**, press **Add schedule**. Choose how often it repeats,
+   then set the time and, for a weekly schedule, the day. Click the time to
+   choose the hour, minute and AM/PM. Changes apply immediately; click outside
+   the picker or press Escape to close it.
+   The card shows the next start time and repeat pattern, or why it cannot be scheduled.
+4. Choose a time zone using the searchable drop-down, or enter a full IANA time
+   zone name directly. New schedules use your browser's time zone. Times are
+   local to the zone you choose. Labels include its standard UTC offset, such
+   as **(UTC-08:00) America/Los_Angeles**. This offset excludes daylight saving;
+   scheduled times still follow the zone's daylight-saving rules automatically.
+5. Press **Run workflow** in the sidebar to put the workflow in its ready state.
+   **Start now** on a schedule starts a new conversation immediately, using the
+   workflow's tools and permissions; it is not a
+   dry-run test and does not change the next scheduled time.
+
+Each card's **Enabled / Paused** switch controls automatic conversations for that
+schedule, without deleting it or affecting the others. **Start now** is available
+even for a paused schedule while the workflow is ready. Expand **Message
+(optional)** to add instructions sent with each run.
+The message box grows and shrinks with its contents, like an agent's system prompt.
+
+**What the task receives.** One line saying which schedule started the run and
+when, followed by the schedule's **Message** if it has one. The task cannot
+tell a scheduled message from a typed one, so write the message the way a
+person would ask.
+
+**Each run is a conversation of its own.** It is listed under **Conversations**
+with a clock and the schedule's name, and it ends when its work does. Nobody can
+reply to it. A run whose task says nothing still succeeds: "check every hour,
+and report only what changed" works this way.
+
+**What carries over between runs.** Each task's workspace keeps its files from
+one run to the next, so a task can record what it saw last time. What the model
+said does not carry over: every run starts with no memory of the last one.
+
+**Missed and skipped firings.** A firing missed while the server was down, the
+machine was asleep or the workflow was stopped runs once when the workflow next
+runs, if it came due within the last hour. Older ones are recorded as missed.
+Runs never overlap: a firing that comes due while a run is going is skipped. A
+run that takes longer than 60 minutes is stopped.
+
+**Failures.** After three failed runs in a row, the schedule stops firing. Its
+card says so, with a **Resume** button. Each card also shows when the schedule
+next runs and what became of its last firing.
+
+**Limits.** Two firings of one schedule must be at least 5 minutes apart. Day of
+month and day of week combine as in Unix cron: when both are set, a day matching
+either one fires. A time that a daylight-saving change skips does not fire that
+day, and a time it repeats fires once.
+
 The **System** section below it holds what is not this workflow's: **Channels**
 lists install-level input services, with each channel's configuration and
 participants on its own page. **MCP servers** lists the tool servers the
@@ -1916,6 +1990,14 @@ first; it is what creates the store.
 
 **`the agent runtime image 'semagentic/runtime:dev' is not built`** — run the
 `docker build` command in the error.
+
+**A schedule did not fire.** Schedules fire only while the server is up and the
+workflow is running. After a restart, someone has to unlock the keychain in the
+browser and press **Run workflow** again. The schedule's card under
+**Workflow → Schedules** says when it next runs and what became of its last
+firing: *missed* if it came due more than an hour before the workflow ran
+again, *skipped* if a run was still going, or stopped after three failures in a
+row.
 
 **A node cannot reach a host it should be able to.** With the managed proxy,
 the running workflow's egress allowlist decides what its nodes may reach. Add

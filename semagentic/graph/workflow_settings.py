@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
+from ..config import PERMISSION_ASK, PERMISSION_AUTO, PERMISSION_PLAN
 from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
@@ -18,7 +19,74 @@ MAX_SAVED_CONVERSATIONS_CEILING = 256
 
 # The input of a workflow whose conversations are the browser client's own chat.
 INPUT_LOCAL = "local"
-_INPUT_LOCAL_OLD_NAME = "Prompt"
+# The input of a workflow nobody talks to. Its runs are started by its schedules.
+INPUT_NONE = "none"
+
+PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO, PERMISSION_PLAN)
+
+# A schedule's name: the same shape as a task's, because both are written into
+# records and shown as labels.
+_SCHEDULE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class Schedule:
+    """One schedule that starts the workflow, as its author wrote it.
+
+    ``cron`` and ``timezone`` are kept as the strings the author wrote. Whether
+    they name times that exist is decided in :mod:`semagentic.root.cron`: root
+    is the only process that fires a schedule, and this package is copied into
+    the sandbox image, which has no use for a cron parser.
+    """
+
+    name: str
+    # Five fields: minute, hour, day of month, month, day of week.
+    cron: str
+    # An IANA time zone name, such as ``America/Los_Angeles``. The cron
+    # expression's times are wall-clock times there.
+    timezone: str
+    # Added after the line that tells the entry task which schedule started the
+    # run. Blank for a workflow whose entry task's prompt is the whole job.
+    message: str = ""
+    # Off keeps the schedule in the workflow without firing it.
+    enabled: bool = True
+
+    @classmethod
+    def from_data(cls, data, where: str) -> "Schedule":
+        if not isinstance(data, dict):
+            raise GraphError(f"{where}: a schedule must be an object")
+        name = data.get("name")
+        if not isinstance(name, str) or not _SCHEDULE_NAME.match(name):
+            raise GraphError(
+                f"{where}: a schedule's 'name' must be lowercase letters, digits, '-' or '_', "
+                "start with a letter or digit, and be at most 64 characters"
+            )
+        where = f"{where}: schedule '{name}'"
+        cron = data.get("cron")
+        if not isinstance(cron, str) or not cron.strip():
+            raise GraphError(f"{where}: 'cron' must be a cron expression")
+        timezone = data.get("timezone")
+        if not isinstance(timezone, str) or not timezone.strip():
+            raise GraphError(f"{where}: 'timezone' must be a time zone name, such as America/Los_Angeles")
+        message = data.get("message", "")
+        if message is None:
+            message = ""
+        if not isinstance(message, str):
+            raise GraphError(f"{where}: 'message' must be a string")
+        enabled = data.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise GraphError(f"{where}: 'enabled' must be true or false")
+        return cls(name=name, cron=" ".join(cron.split()), timezone=timezone.strip(),
+                   message=message, enabled=enabled)
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "cron": self.cron,
+            "timezone": self.timezone,
+            "message": self.message,
+            "enabled": self.enabled,
+        }
 
 
 @dataclass(frozen=True)
@@ -36,7 +104,8 @@ class WorkflowSettings:
     name: str = ""
     max_parallel: int = DEFAULT_MAX_PARALLEL
     # Where the workflow's conversations come from: ``local``, the chat in the
-    # browser client, or the name of a chat channel such as ``telegram``.
+    # browser client, the name of a chat channel such as ``telegram``, or
+    # ``none`` for a workflow that only its schedules start.
     input: str = INPUT_LOCAL
     # How long a conversation, browser or channel, may wait for its user's next
     # message before it is frozen, in whole minutes. Freezing stops the
@@ -59,13 +128,20 @@ class WorkflowSettings:
     # proxy enforces one policy for the whole run and cannot tell which node a
     # request came from.
     egress_allowlist: Tuple[str, ...] = field(default_factory=tuple)
+    # The permission mode every task starts with: ``ask``, ``auto`` or
+    # ``plan``. Kept with the workflow because a scheduled run has no browser
+    # to send one.
+    permissions: str = PERMISSION_ASK
+    # The times the workflow starts itself. Only a workflow whose input is
+    # ``none`` runs them.
+    schedules: Tuple[Schedule, ...] = field(default_factory=tuple)
 
     @classmethod
     def from_data(cls, data: dict, where: str) -> "WorkflowSettings":
         return cls(
             name=_name(data.get("name"), where),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
-            input=_input(data.get("input", INPUT_LOCAL)),
+            input=str(data.get("input", INPUT_LOCAL)),
             idle_timeout_minutes=_minutes(
                 data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES),
                 "idle_timeout_minutes", IDLE_TIMEOUT_MINUTES_RANGE, where,
@@ -78,6 +154,8 @@ class WorkflowSettings:
                 data.get("max_saved_conversations", DEFAULT_MAX_SAVED_CONVERSATIONS), where
             ),
             egress_allowlist=_egress_allowlist(data.get("egress_allowlist"), where),
+            permissions=_permissions(data.get("permissions", PERMISSION_ASK), where),
+            schedules=_schedules(data.get("schedules"), where),
         )
 
     def to_dict(self) -> dict:
@@ -89,14 +167,30 @@ class WorkflowSettings:
             "suspended_timeout_minutes": self.suspended_timeout_minutes,
             "max_saved_conversations": self.max_saved_conversations,
             "egress_allowlist": list(self.egress_allowlist),
+            "permissions": self.permissions,
+            "schedules": [schedule.to_dict() for schedule in self.schedules],
         }
 
 
-def _input(raw) -> str:
-    """The workflow's input. ``Prompt`` is read as ``local``: workflow files
-    written by earlier versions name the browser's chat that way."""
-    value = str(raw)
-    return INPUT_LOCAL if value == _INPUT_LOCAL_OLD_NAME else value
+def _permissions(raw, where: str) -> str:
+    if raw not in PERMISSION_MODES:
+        raise GraphError(f"{where}: 'permissions' must be one of {', '.join(PERMISSION_MODES)}")
+    return raw
+
+
+def _schedules(raw, where: str) -> Tuple[Schedule, ...]:
+    """The authored schedules, each with a name no other one has. Absent means none."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise GraphError(f"{where}: 'schedules' must be a list")
+    schedules = tuple(Schedule.from_data(entry, where) for entry in raw)
+    seen = set()
+    for schedule in schedules:
+        if schedule.name in seen:
+            raise GraphError(f"{where}: two schedules are called '{schedule.name}'")
+        seen.add(schedule.name)
+    return schedules
 
 
 def _name(raw, where: str) -> str:
