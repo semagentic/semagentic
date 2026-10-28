@@ -2026,9 +2026,22 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .schedule-name { width: 180px; max-width: 100%; font-weight: 500; }
 .schedule-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .schedule-card .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.schedule-toggle::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.schedule-toggle[aria-checked="true"] { color: var(--text-success); }
+.schedule-toggle[aria-checked="true"],
+.schedule-toggle[aria-checked="false"]:not(.schedule-toggle-held):hover,
+.schedule-toggle[aria-checked="false"]:not(.schedule-toggle-held):focus-visible { color: var(--text-success); }
 .schedule-toggle[aria-checked="false"] { color: var(--text-muted); }
+/* Both labels share one grid cell, so the button keeps the wider one's width
+   and does not shrink out from under the pointer when the label changes. */
+.schedule-toggle-labels { display: inline-grid; }
+.schedule-toggle-labels > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 6px; }
+.schedule-toggle[aria-checked="true"] .schedule-toggle-state::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+}
+.schedule-toggle-action { visibility: hidden; justify-content: center; }
+.schedule-toggle:not(.schedule-toggle-held):hover .schedule-toggle-state,
+.schedule-toggle:not(.schedule-toggle-held):focus-visible .schedule-toggle-state { visibility: hidden; }
+.schedule-toggle:not(.schedule-toggle-held):hover .schedule-toggle-action,
+.schedule-toggle:not(.schedule-toggle-held):focus-visible .schedule-toggle-action { visibility: visible; }
 .schedule-label { display: block; color: var(--text-secondary); font-size: 13px; margin-bottom: 5px; }
 .schedule-timing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .schedule-timing .settings-input { width: auto; max-width: 100%; }

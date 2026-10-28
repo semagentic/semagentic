@@ -84,7 +84,7 @@ from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from ..supervisor.workspace import read_graph, reset_project as clear_project
 from ..home import semagentic_home
-from ..graph.workflow_settings import INPUT_NONE, Schedule
+from ..graph.workflow_settings import Schedule
 from . import cron
 from .conversations import ConversationSupervisors, scheduled_message
 from .scheduler import Scheduler
@@ -1039,8 +1039,6 @@ def serve_clients(address: str) -> int:
         # Read from the authored workflow at each firing, the same document the
         # run's folder is given a copy of.
         graph = read_graph()
-        if graph.settings.input != INPUT_NONE:
-            raise EigenError("schedules run only in a workflow whose channel is Schedule")
         problems = graph.problems()
         if problems:
             raise EigenError("this workflow cannot run: " + "; ".join(problems))
@@ -1069,9 +1067,9 @@ def serve_clients(address: str) -> int:
     conversations.on_scheduled_outcome = scheduler.record
 
     def arm_schedules() -> Optional[str]:
-        """Arm the authored workflow's schedules if it runs on them. An error string if it cannot run."""
+        """Arm the authored workflow's schedules if it has any. An error string if it cannot run."""
         graph = read_graph()
-        if graph.settings.input != INPUT_NONE:
+        if not graph.settings.schedules:
             scheduler.disarm()
             return None
         problems = graph.problems()
@@ -1145,10 +1143,6 @@ def serve_clients(address: str) -> int:
             return
         if not workflow_active:
             session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat")
-            return
-        if read_graph().settings.input == INPUT_NONE:
-            session.dispatcher.send_error(
-                request.get("rid"), "this workflow's channel is Schedule: it runs only on its schedules")
             return
         params = request.get("params") or {}
         # Names one browser conversation among possibly several -- the job

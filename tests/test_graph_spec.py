@@ -200,10 +200,10 @@ _DIGEST = {"name": "digest", "cron": "0 7 * * 1-5", "timezone": "America/Los_Ang
 
 
 def _scheduled(**settings) -> GraphSpec:
-    """A one-task workflow that only its schedules start, with nothing wrong with it."""
+    """A one-task Local workflow with a schedule, with nothing wrong with it."""
     authored = {
         "nodes": [{"name": "operator", "spec": {"can_interact": True}, "prompt": "do the work"}],
-        "input": "none",
+        "input": "local",
         "permissions": "auto",
         "schedules": [_DIGEST],
     }
@@ -257,9 +257,8 @@ def test_a_scheduled_workflow_with_nothing_wrong_has_no_problems():
 
 
 @pytest.mark.parametrize("change", [
-    {"schedules": []},
     {"permissions": "ask"},
-    {"input": "local"},
+    {"permissions": "plan"},
     {"input": "telegram"},
 ])
 def test_a_scheduled_workflow_that_cannot_run_unattended_is_reported(change):
@@ -267,14 +266,9 @@ def test_a_scheduled_workflow_that_cannot_run_unattended_is_reported(change):
     assert len(_scheduled(**change).problems()) == 1
 
 
-def test_a_workflow_with_a_channel_and_no_schedules_is_not_held_to_the_scheduled_rules():
-    assert _scheduled(input="local", schedules=[], permissions="ask").problems() == []
-
-
-def test_schedule_validation_uses_the_editor_channel_label():
-    assert "channel is Schedule" in _scheduled(input="local").problems()[0]
-    assert "Choose Schedule" in _scheduled(input="local").problems()[0]
-    assert "channel is Schedule" in _scheduled(schedules=[]).problems()[0]
+@pytest.mark.parametrize("workflow_input", ["local", "telegram"])
+def test_a_workflow_without_schedules_is_not_held_to_the_scheduled_rules(workflow_input):
+    assert _scheduled(input=workflow_input, schedules=[], permissions="ask").problems() == []
 
 
 # -- what a node is ---------------------------------------------------------

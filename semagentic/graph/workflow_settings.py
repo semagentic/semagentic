@@ -19,8 +19,6 @@ MAX_SAVED_CONVERSATIONS_CEILING = 256
 
 # The input of a workflow whose conversations are the browser client's own chat.
 INPUT_LOCAL = "local"
-# The input of a workflow nobody talks to. Its runs are started by its schedules.
-INPUT_NONE = "none"
 
 PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO, PERMISSION_PLAN)
 
@@ -104,8 +102,7 @@ class WorkflowSettings:
     name: str = ""
     max_parallel: int = DEFAULT_MAX_PARALLEL
     # Where the workflow's conversations come from: ``local``, the chat in the
-    # browser client, the name of a chat channel such as ``telegram``, or
-    # ``none`` for a workflow that only its schedules start.
+    # browser client, or the name of a chat channel such as ``telegram``.
     input: str = INPUT_LOCAL
     # How long a conversation, browser or channel, may wait for its user's next
     # message before it is frozen, in whole minutes. Freezing stops the
@@ -133,7 +130,7 @@ class WorkflowSettings:
     # to send one.
     permissions: str = PERMISSION_ASK
     # The times the workflow starts itself. Only a workflow whose input is
-    # ``none`` runs them.
+    # ``local`` runs them.
     schedules: Tuple[Schedule, ...] = field(default_factory=tuple)
 
     @classmethod

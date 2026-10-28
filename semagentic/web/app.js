@@ -2881,8 +2881,7 @@ function renderJobQueue(panel) {
     : '<div class="empty" style="padding:6px 14px">' +
       (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
         CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
-          workflow.input === NONE_INPUT ? "No runs yet. Each run is listed here when a schedule starts it." :
-            "No chats yet. Begin one to send the workflow its first message.") + '</div>';
+          "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +

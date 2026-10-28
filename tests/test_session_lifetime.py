@@ -683,12 +683,12 @@ def test_time_zone_offsets_reject_an_invalid_name_list(monkeypatch, names):
         srv.stop()
 
 
-def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypatch):
+def test_a_scheduled_workflow_runs_on_its_schedules_and_from_a_chat(monkeypatch):
     from support import declare_graph
     from semagentic.root.conversations import ConversationSupervisors
     from test_root_conversations import FakeProcess
 
-    declare_graph({"solo": {"can_interact": True}}, input="none", permissions="auto",
+    declare_graph({"solo": {"can_interact": True}}, input="local", permissions="auto",
                   schedules=[{"name": "digest", "cron": "0 7 * * *", "timezone": "UTC"}])
     FakeProcess.instances = []
     monkeypatch.setattr(
@@ -706,15 +706,17 @@ def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypa
         assert [(row["name"], row["armed"]) for row in listed] == [("digest", True)]
         assert listed[0]["next"] is not None
 
-        tab.send_json({"id": 3, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
-        assert _reply(tab, 3)["ok"] is False
-
-        tab.send_json({"id": 4, "method": "run_schedule_now", "params": {"name": "digest"}})
-        assert _reply(tab, 4)["result"] == {"started": True}
+        tab.send_json({"id": 3, "method": "run_schedule_now", "params": {"name": "digest"}})
+        assert _reply(tab, 3)["result"] == {"started": True}
         params = FakeProcess.instances[0].requests[0]["params"]
         assert list(params["inputs"]) == ["solo:input"]
         assert params["config"] == {"permissions": "auto"}
         assert params["origin"]["channel"] == "schedule"
+
+        tab.send_json({"id": 4, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
+        assert _reply(tab, 4)["ok"] is True
+        assert len(FakeProcess.instances) == 2
+        assert FakeProcess.instances[1].execution_root != FakeProcess.instances[0].execution_root
 
         tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
         assert _reply(tab, 5)["ok"] is True
@@ -728,7 +730,7 @@ def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypa
 def test_a_scheduled_workflow_that_cannot_run_unattended_is_not_started(monkeypatch):
     from support import declare_graph
 
-    declare_graph({"solo": {"can_interact": True}}, input="none",
+    declare_graph({"solo": {"can_interact": True}}, input="local",
                   schedules=[{"name": "digest", "cron": "0 7 * * *", "timezone": "UTC"}])
     srv = _Server(monkeypatch)
     try:

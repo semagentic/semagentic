@@ -229,9 +229,8 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
-A workflow's `input` is `local`, the chat in the browser client, `none`, shown as
-**Schedule** for a workflow only its schedules start, or the name of a built-in
-channel. Selecting a channel is a workflow input binding; channel setup and
+A workflow's `input` is `local`, the chat in the browser client, or the name of
+a built-in channel. Selecting a channel is a workflow input binding; channel setup and
 admission remain install-owned. The built-in channels are the keys of
 `DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
 each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
@@ -494,13 +493,17 @@ it never stores the prefix in the workflow or treats it as a fixed scheduling
 offset. Unknown zones and metadata request failures remain visible. Label
 updates do not replace the input or move focus.
 
-**Only a workflow whose input is `none` runs schedules.** `GraphSpec.problems`
-reports schedules on any other input, a `none` workflow without schedules, and a
-`none` workflow whose `permissions` is `ask`. Nobody is attached when a schedule
-fires, so `ask` would refuse every gated tool call (§5.2 of the architecture).
-`permissions` is in `WorkflowSettings` for this reason: a scheduled run has no
-page to send a permission mode, so root passes the workflow's own as the run's
-`config`. Browser and channel runs are unchanged.
+**Only a Local workflow runs schedules.** A chat channel exists for a person on
+the other end, and a schedule fires with nobody there, so `GraphSpec.problems`
+reports schedules on any input other than `local`. It also reports a workflow
+with schedules whose `permissions` is not `auto`: nobody is attached when a
+schedule fires, so `ask` would refuse every gated tool call (§5.2 of the
+architecture), and `plan` would leave the run unable to act. The editor holds
+**Tool's permission** at Auto while there are schedules, and the check is what
+holds a hand-edited file to the same rule. `permissions` is in
+`WorkflowSettings` for this reason: a scheduled run has no page to send a
+permission mode, so root passes the workflow's own as the run's `config`.
+Browser chats on the same workflow run as they would without schedules.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its firings have been dealt with, its
@@ -514,7 +517,8 @@ timed-out runs in a row stop a schedule until the page sends `resume_schedule`.
 
 **A scheduled run is a conversation that ends with its pass.**
 `ConversationSupervisors.run_scheduled` starts it on the `schedule` channel, in a
-new folder under `conv/`. So the transcript, the record, the images and the
+new folder under `conv/`. That channel records where the conversation came
+from; it is never a workflow's input. So the transcript, the record, the images and the
 trimming are the same as any conversation's. `_is_chat` keeps the relay out of
 it: a `schedule` run is sent no notices and no replies. When the pass ends,
 `_finish_scheduled` ends the conversation, works out the outcome from the node
@@ -523,21 +527,15 @@ is a success. A run still going after an hour is stopped as timed out.
 **Stop workflow** ends a running scheduled run rather than freezing it, because
 the next firing starts afresh anyway.
 
-**The workspaces are moved, not copied.** Between runs the tasks' workspaces wait
-in `.semagentic/scheduled/mount/`. A run's start moves them into its folder,
-clears each task's `memory.json`, and drops the folder of any task no longer in
-the workflow. When the run ends, its child stops with `forget: true` on a
-teardown thread, and that thread moves the workspaces back. Until they are back,
-`run_scheduled` refuses to start another run. This is what keeps runs from
-overlapping without a second lock: there is one set of workspaces, and only one
-run can hold it. A server that dies during a run leaves the workspaces in the
-run's folder, and `restore` marks that run ended and moves them back.
-
-**A run can be steered by the run before it.** Carrying files over is the point,
-and it means a run that fetched something hostile can leave a file that a later
-run reads as instructions. Isolation between conversations does not cover this,
-because the workspaces are shared on purpose. A scheduled workflow should be
-given only the tools and egress its job needs.
+**Each run starts empty.** A run's tasks start with empty workspaces, like any
+new conversation's, and nothing carries over from the run before. Runs are as
+isolated from each other as two people's chats, so a run that fetched something
+hostile cannot leave instructions for the next. `run_scheduled` refuses to
+start a run while the last one's pass is going, and the scheduler records that
+firing as skipped. The ended run's child stops on a teardown thread like any
+ended conversation's. The next run need not wait for it, because it works in a
+folder of its own. A server that dies during a run leaves that run's record
+frozen, and `restore` marks it ended.
 
 The Telegram plugin sends a reply's formatting as message entities, not as
 MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's

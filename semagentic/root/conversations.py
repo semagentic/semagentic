@@ -26,14 +26,10 @@ the platform chooses it. Saved conversations are kept up to the workflow's
 ``max_saved_conversations``, and the least recently active past it are deleted.
 
 **A scheduled run is a conversation that ends with its pass.** It has a folder
-of its own, is listed beside the others and is deleted like them. What carries
-over from one run to the next is the tasks' workspaces. They wait in
-``scheduled/mount/``, outside every conversation, and are moved into a run's
-folder when it starts and back once its containers have stopped. Each task's
-``memory.json`` is cleared at the end of a run, so a run starts with no model
-history and every file the last one left. Moving rather than copying is what
-keeps one run at a time: while a run holds the workspaces, there are none for
-a second one to start in.
+of its own, is listed beside the others and is deleted like them. Its tasks
+start with empty workspaces like any new conversation's, so nothing carries
+over from one run to the next. One scheduled run goes at a time: a firing while
+one is going does not start another.
 """
 
 from __future__ import annotations
@@ -54,7 +50,6 @@ from typing import Optional
 
 from ..constants import WORKSPACE_DIR
 from ..graph import confined
-from ..graph.layout import clear_memory
 from ..graph.media import MAX_IMAGE_BYTES, MEDIA_DIR, Attachment, is_media_id, without_media_links
 from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow
@@ -62,7 +57,7 @@ from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_S
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
 from ..runtime.errors import EigenError
 from ..supervisor.media import MediaStore
-from ..supervisor.workspace import authored_graph_file, conversations_root, scheduled_root
+from ..supervisor.workspace import authored_graph_file, conversations_root
 from ..system_settings import system_settings
 from .scheduler import OUTCOME_FAILED, OUTCOME_QUIET, OUTCOME_REPLIED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT
 from .supervisor_process import SupervisorProcess
@@ -114,10 +109,6 @@ class ConversationSupervisors:
         # Cleared when its pass ends, before its child has stopped.
         self._scheduled: Optional[tuple[str, str]] = None
         self._scheduled_name = ""
-        # True from when a scheduled run takes the standing workspaces until
-        # they are back, which is after its child has stopped. No run starts
-        # while they are out.
-        self._workspaces_out = False
         self._run_limit: Optional[threading.Timer] = None
         # Gives a message its rid when it arrives without one, as a channel's
         # does (:mod:`semagentic.root.request_ids`). A page's request was given
@@ -211,8 +202,7 @@ class ConversationSupervisors:
                 if scheduled_run_cut_short:
                     # A scheduled run the last server stopped without ending,
                     # which has nothing to carry on from: its pass ended with
-                    # that server. Its workspaces go back for the next run.
-                    _return_workspaces(folder)
+                    # that server.
                     record = {**record, "status": "ended", "ended": record["last_active"]}
                 self._jobs[job_id] = {
                     "job_id": job_id,
@@ -692,16 +682,12 @@ class ConversationSupervisors:
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _start(
-        self, message: InboundMessage, folder: Optional[Path], rid: int, *, scheduled: bool = False
-    ) -> SupervisorProcess:
+    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int) -> SupervisorProcess:
         """Start a child for ``message``'s conversation, in ``folder`` if it already has one.
 
         The authored workflow is copied in either way, so a thawed conversation
         runs what is authored now. Its nodes keep what they remember by name,
-        and a node no longer in the workflow loses its folder. ``scheduled``
-        moves the standing workspaces into the new folder first, and back out
-        if the child does not start.
+        and a node no longer in the workflow loses its folder.
         """
         root = folder if folder is not None else self._new_execution_root()
         try:
@@ -709,28 +695,20 @@ class ConversationSupervisors:
         except OSError as e:
             raise EigenError(f"could not snapshot authored workflow: {e}")
         graph = load_workflow(root / "workflow.yaml")
-        if scheduled:
-            _take_workspaces(root)
-        started = False
-        try:
-            if folder is not None or scheduled:
-                _drop_departed_nodes(root, graph)
-            minutes = graph.settings.idle_timeout_minutes
-            self._idle_seconds[(message.channel, message.conversation)] = minutes * SECONDS_PER_MINUTE
-            settings = system_settings()
-            audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
-            child = self.process_factory(
-                str(root),
-                audit_log_path=audit_log_path,
-                log_path=settings.log_path,
-                service=self.service,
-                on_event=lambda event: self._event(child, event),
-            )
-            child.start(rid)
-            started = True
-        finally:
-            if scheduled and not started:
-                _return_workspaces(root)
+        if folder is not None:
+            _drop_departed_nodes(root, graph)
+        minutes = graph.settings.idle_timeout_minutes
+        self._idle_seconds[(message.channel, message.conversation)] = minutes * SECONDS_PER_MINUTE
+        settings = system_settings()
+        audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
+        child = self.process_factory(
+            str(root),
+            audit_log_path=audit_log_path,
+            log_path=settings.log_path,
+            service=self.service,
+            on_event=lambda event: self._event(child, event),
+        )
+        child.start(rid)
         return child
 
     @staticmethod
@@ -809,14 +787,9 @@ class ConversationSupervisors:
         key = (message.channel, message.conversation)
         rid = self.mint_rid()
         with self._idle_lock:
-            if self._workspaces_out:
+            if self._scheduled is not None:
                 return False
-            self._workspaces_out = True
-            try:
-                child = self._start(message, None, rid, scheduled=True)
-            except EigenError:
-                self._workspaces_out = False
-                raise
+            child = self._start(message, None, rid)
             self._children[key] = child
             self._scheduled = key
             self._scheduled_name = message.sender_label
@@ -838,9 +811,7 @@ class ConversationSupervisors:
                           rid: Optional[int] = None) -> None:
         """End the scheduled run ``key``, and report ``outcome``. A run already ended is left alone.
 
-        Its child stops on a thread of its own, told to forget what its tasks
-        remember. The workspaces go back to the standing folder once it has
-        stopped, and only then may another run start.
+        Its child stops on a thread of its own, as an ended conversation's does.
         """
         with self._idle_lock:
             if key != self._scheduled:
@@ -855,10 +826,7 @@ class ConversationSupervisors:
             with self._retiring_lock:
                 child = self._children.pop(key, None)
                 if child is not None:
-                    folder = Path(child.execution_root)
-                    self._spawn(self._stop_scheduled, (child, rid, folder), stops=folder)
-                else:
-                    self._workspaces_out = False
+                    self._spawn(_stop_child, (child, rid), stops=Path(child.execution_root))
             if child is not None:
                 self._pending.pop(child, None)
             self._queues.pop(key, None)
@@ -866,14 +834,6 @@ class ConversationSupervisors:
             self._trim()
         if self.on_scheduled_outcome is not None:
             self.on_scheduled_outcome(name, outcome, detail)
-
-    def _stop_scheduled(self, child: SupervisorProcess, rid: Optional[int], folder: Path) -> None:
-        try:
-            child.close(forget_memory=True, rid=rid)
-        finally:
-            _return_workspaces(folder)
-            with self._idle_lock:
-                self._workspaces_out = False
 
     def app(self, job_id: str, call_id: str, node: str) -> dict:
         """Only an app result actually recorded in the named conversation."""
@@ -988,45 +948,6 @@ def _scheduled_outcome(result, replied: bool) -> tuple[str, str]:
             detail = str(node.get("detail") or "").strip()
             return OUTCOME_FAILED, f"task '{node.get('node')}' failed" + (f": {detail}" if detail else "")
     return (OUTCOME_REPLIED if replied else OUTCOME_QUIET), ""
-
-
-def _take_workspaces(root: Path) -> None:
-    """Move the standing workspaces into the run folder ``root``, with what their tasks remembered cleared.
-
-    The first run finds none, and its tasks start with empty workspaces like
-    any conversation's. Cleared here as well as when a run ends, because a run
-    the server died in never reached its end.
-    """
-    standing = scheduled_root() / WORKSPACE_DIR
-    if not standing.is_dir():
-        return
-    target = Path(root) / WORKSPACE_DIR
-    try:
-        os.replace(standing, target)
-    except OSError as e:
-        raise EigenError(f"could not move the scheduled workflow's workspaces into the run: {e}")
-    for entry in target.iterdir():
-        if entry.is_dir() and not entry.is_symlink():
-            clear_memory(entry)
-
-
-def _return_workspaces(root: Path) -> None:
-    """Move a run's workspaces back to the standing folder, for the next run.
-
-    Left where they are if the standing folder already has workspaces, which
-    happens only if something else put them there: neither set is deleted.
-    A failed move leaves them in the run folder, and the next run starts with
-    empty workspaces rather than not at all.
-    """
-    source = Path(root) / WORKSPACE_DIR
-    standing = scheduled_root() / WORKSPACE_DIR
-    if not source.is_dir() or source.is_symlink() or standing.exists():
-        return
-    try:
-        standing.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(source, standing)
-    except OSError:
-        pass
 
 
 def _saved_limit() -> int:

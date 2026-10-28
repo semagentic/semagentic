@@ -17,8 +17,9 @@ within :data:`CATCH_UP_SECONDS`. Older ones are recorded as missed and not run.
 Several missed firings never become several runs.
 
 **Runs never overlap.** A firing that comes due while the previous run is still
-going is recorded as skipped. The runs share their tasks' workspaces, so two at
-once would work in one folder.
+going is recorded as skipped. Each run is a conversation of its own, so two
+could run side by side, but a run slower than its schedule would then start
+more runs than finish, with nobody watching.
 
 **Failures stop a schedule.** After :data:`FAILURES_BEFORE_DISABLE` failed runs
 in a row the schedule stops firing until someone resumes it, so a broken run

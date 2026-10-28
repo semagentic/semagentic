@@ -402,7 +402,6 @@ from its own snapshot. The authored document is the project's `workflow.yaml`:
       media/                the images the conversation's tasks sent, one file per image
       conversation.json     which conversation the folder holds, and whether it is suspended or ended
       transcript.jsonl      the conversation's events, as Conversations shows them
-    scheduled/mount/<name>/ a scheduled workflow's task workspaces, between its runs
     schedules.json          when each schedule last fired, what became of it, and its failures in a row
 ```
 
@@ -475,9 +474,9 @@ stays readable and multiline.
 | --- | --- |
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
-| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service; `none`, shown as **Schedule**, is a workflow nobody talks to, which only its `schedules` start. |
-| `permissions` | The permission mode every task starts with: `ask` (default), `auto` or `plan`, shown as **Tool's permission** in the editor. A workflow whose `input` is `none` cannot use `ask`, because nobody is there to approve. |
-| `schedules` | The times the workflow starts itself. Only a workflow whose `input` is `none` may have any. Each one has a `name` (lowercase letters, digits, `-` and `_`), a five-field `cron` expression, a `timezone` such as `America/Los_Angeles`, an optional `message`, and `enabled` (default `true`). See [Running on a schedule](#running-on-a-schedule). |
+| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service. |
+| `permissions` | The permission mode every task starts with: `ask` (default), `auto` or `plan`, shown as **Tool's permission** in the editor. A workflow with `schedules` must use `auto`, because nobody is there to approve. |
+| `schedules` | The times the workflow starts itself. Only a workflow whose `input` is `local` may have any. Each one has a `name` (lowercase letters, digits, `-` and `_`), a five-field `cron` expression, a `timezone` such as `America/Los_Angeles`, an optional `message`, and `enabled` (default `true`). See [Running on a schedule](#running-on-a-schedule). |
 | `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number from 1 to 60; a fraction or anything outside that is refused. Default 5. |
 | `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number from 60 to 300; a fraction or anything outside that is refused. Default 90. |
 | `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
@@ -1321,9 +1320,11 @@ whole run, and turning it back off brings the working back as it was.
 
 #### Running on a schedule
 
-A workflow can start new conversations at set times, with nobody talking to it. Set its
-**Channel** to **Schedule**, the last choice below the divider. A **Schedules**
-item then appears under **Workflow** in the sidebar.
+A Local workflow can start new conversations at set times, alongside the chats
+you begin yourself. When a workflow's **Channel** is **Local**, a **Schedules**
+item appears under **Workflow** in the sidebar. A workflow on a chat service
+such as Telegram or Discord has no schedules: that channel is for a person on
+the other end, and a schedule fires with nobody there.
 
 A schedule fires from inside the running server, not from the system's cron.
 It fires only while the server is up and the workflow is ready. The sidebar's
@@ -1336,9 +1337,10 @@ To set one up:
 
 1. Write the interactive task's prompt as the whole job. It is the task the
    schedule's message reaches.
-2. Grant the tools the job needs, and set **Tool's permission** to **Auto** or
-   **Plan**. Nobody is there to approve a tool call, so a workflow with **Ask**
-   is refused when you run it.
+2. Grant the tools the job needs. Nobody is there to approve a tool call, so
+   adding a schedule sets **Tool's permission** to **Auto**, and it cannot be
+   changed while the workflow has any schedules. Chats you begin with the
+   workflow run with **Auto** too.
 3. Under **Schedules**, press **Add schedule**. Choose how often it repeats,
    then set the time and, for a weekly schedule, the day. Click the time to
    choose the hour, minute and AM/PM. Changes apply immediately; click outside
@@ -1370,9 +1372,12 @@ with a clock and the schedule's name, and it ends when its work does. Nobody can
 reply to it. A run whose task says nothing still succeeds: "check every hour,
 and report only what changed" works this way.
 
-**What carries over between runs.** Each task's workspace keeps its files from
-one run to the next, so a task can record what it saw last time. What the model
-said does not carry over: every run starts with no memory of the last one.
+**Nothing carries over between runs.** Each run starts with empty workspaces
+and no memory of the last one, like any new conversation.
+
+**A workflow file edited by hand is checked when you run it.** Schedules on a
+channel other than Local, or a permission mode other than `auto` alongside
+schedules, are refused with the reason.
 
 **Missed and skipped firings.** A firing missed while the server was down, the
 machine was asleep or the workflow was stopped runs once when the workflow next

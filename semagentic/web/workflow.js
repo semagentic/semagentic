@@ -57,12 +57,8 @@ const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
 // The workflow input that is this page's own chat, shown as "Local". Every
-// other input is a chat channel, a key of CHANNELS, or NONE_INPUT.
+// other input is a chat channel, a key of CHANNELS.
 const LOCAL_INPUT = "local";
-
-// The input of a workflow nobody talks to, shown as "Schedule". Its runs are
-// started by its schedules. `workflow_settings.INPUT_NONE`'s own value.
-const NONE_INPUT = "none";
 
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
@@ -276,11 +272,11 @@ const workflow = {
   // the Agent tab. Saved with the workflow, because a scheduled run has no
   // page to send it.
   permissions: "ask",
-  // The workflow's channel: LOCAL_INPUT, NONE_INPUT, or a key of CHANNELS
-  // such as "discord".
+  // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
+  // "discord".
   input: LOCAL_INPUT,
   // The times the workflow starts itself, as `{name, cron, timezone, message,
-  // enabled}`. Only a workflow whose input is NONE_INPUT runs them.
+  // enabled}`. Only a workflow whose input is LOCAL_INPUT runs them.
   schedules: [],
   // The hosts this workflow's tasks may reach through the managed egress
   // proxy, on top of the ones semagentic always allows. It is written into the
@@ -857,6 +853,9 @@ function graphIntoWorkflow(graph) {
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   workflow.permissions = graph.permissions || workflow.permissions;
   workflow.schedules = (graph.schedules || []).map((schedule) => ({ enabled: true, ...schedule }));
+  // A workflow with schedules runs with Auto, which the Settings panel holds
+  // while there are any. A file written with another mode is brought into line.
+  if (workflow.schedules.length) workflow.permissions = "auto";
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
     if (!task || !taskByNode(edge.from)) continue;
@@ -1077,9 +1076,8 @@ function renderSidebar() {
   settingsRow.onclick = () => selectPanel("settings");
   panels.append(settingsRow);
 
-  // Only a workflow nobody talks to runs on schedules, so only its sidebar
-  // offers them.
-  if (workflow.input === NONE_INPUT) {
+  // Only a Local workflow runs on schedules, so only its sidebar offers them.
+  if (workflow.input === LOCAL_INPUT) {
     const schedulesRow = document.createElement("div");
     schedulesRow.className = "sb-settings" + (view.panel === "schedules" ? " active" : "");
     schedulesRow.innerHTML = icon("clock") + "Schedules";
@@ -1192,7 +1190,7 @@ function drawDetail() {
   if (view.panel === "run") return renderWorkflowRun(panel, view.jobId);
   if (view.panel === "settings") return renderSettingsPanel(panel);
   if (view.panel === "schedules") {
-    if (workflow.input === NONE_INPUT) return renderSchedulesPanel(panel);
+    if (workflow.input === LOCAL_INPUT) return renderSchedulesPanel(panel);
     view.panel = "settings";
     return renderSettingsPanel(panel);
   }
@@ -2468,9 +2466,6 @@ function renderSettingsPanel(panel) {
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
     '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">Local</button>' +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
-    "<hr>" +
-    '<button type="button" data-workflow-input="' + NONE_INPUT + '" ' +
-    'title="Starts conversations at scheduled times instead of receiving chat messages.">Schedule</button>' +
     "</div></details></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
@@ -2490,15 +2485,16 @@ function renderSettingsPanel(panel) {
     esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Tool's permission</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
+    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px"' +
+    (workflow.schedules.length ? " disabled" : "") + ">" +
     '<option value="ask">Ask — approval required</option>' +
     '<option value="auto">Auto — automatically approve</option>' +
     '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
-    (workflow.input === NONE_INPUT && workflow.permissions === "ask"
-      ? '<div class="panel-note" style="color:var(--text-warning)">' + icon("alert-triangle") +
-        " Nobody is there to approve a tool call when a schedule starts a run, so this workflow " +
-        "cannot run with Ask. Choose Auto or Plan.</div>"
+    (workflow.schedules.length
+      ? '<div class="panel-note">' + icon("clock") +
+        " Auto while this workflow has schedules: nobody is there to approve a tool call " +
+        "when a schedule starts a run.</div>"
       : "") +
     "</div>" +
     renderAllowlistCard() +
@@ -2557,7 +2553,6 @@ function renderSettingsPanel(panel) {
   document.getElementById("wfPermissions").onchange = (e) => {
     workflow.permissions = e.target.value;
     applyPermissions();      // in app.js: a live session takes it now
-    if (workflow.input === NONE_INPUT) renderDetail();
   };
   wireAllowlistCard();
   loadMissingChannelSettings();
@@ -2573,8 +2568,7 @@ document.addEventListener("click", (event) => {
 
 /** What a workflow's input is called on screen. */
 function inputLabel(input) {
-  if (CHANNELS[input]) return CHANNELS[input].label;
-  return input === NONE_INPUT ? "Schedule" : "Local";
+  return CHANNELS[input] ? CHANNELS[input].label : "Local";
 }
 
 /* -- schedules ----------------------------------------------------------- */
@@ -2693,6 +2687,9 @@ function renderSchedulesPanel(panel) {
     workflow.schedules.push({
       name: newScheduleName(), cron: "0 7 * * *", timezone: browserTimeZone(), message: "", enabled: true,
     });
+    // Nobody is there to approve a tool call when a schedule starts a run.
+    workflow.permissions = "auto";
+    applyPermissions();      // in app.js: a live session takes it now
     renderDetail();
   };
   workflow.schedules.forEach(wireScheduleCard);
@@ -2750,6 +2747,11 @@ function scheduleTimePicker(time, index) {
     options(["AM", "PM"], clock.period) + "</select></label></div></details>";
 }
 
+// The name of the schedule whose switch was just pressed. Its switch shows the
+// new state rather than the next action until the pointer leaves it, because
+// the pointer is still over the switch the press re-rendered.
+let heldScheduleToggle = null;
+
 function scheduleCard(schedule, index) {
   const timing = scheduleTiming(schedule);
   const timed = ["daily", "weekdays", "weekly"].includes(timing.repeat);
@@ -2758,10 +2760,16 @@ function scheduleCard(schedule, index) {
     '<input class="settings-input schedule-name" id="schName' + index + '" aria-label="Schedule name" ' +
     'spellcheck="false" value="' + esc(schedule.name) + '">' +
     '<div class="schedule-actions">' +
-    '<button class="btn schedule-toggle" type="button" role="switch" id="schOn' + index + '" ' +
+    '<button class="btn schedule-toggle' + (heldScheduleToggle === schedule.name ? " schedule-toggle-held" : "") +
+    '" type="button" role="switch" id="schOn' + index + '" ' +
     'aria-label="Scheduled conversations for ' + esc(schedule.name) + '" aria-checked="' + schedule.enabled + '" ' +
     'title="' + (schedule.enabled ? "Pause this schedule" : "Enable this schedule") + '">' +
-    (schedule.enabled ? "Enabled" : "Paused") + "</button>" +
+    // While hovered, the switch shows the action a press takes, as a word, instead of the state.
+    '<span class="schedule-toggle-labels">' +
+    '<span class="schedule-toggle-state">' + (schedule.enabled ? "Enabled" : icon("player-pause") + "Paused") +
+    "</span>" +
+    '<span class="schedule-toggle-action">' + (schedule.enabled ? "Pause" : "Enable") +
+    "</span></span></button>" +
     '<button class="btn" type="button" id="schRun' + index + '"' +
     (session.workflowActive ? ' title="Start a new conversation now without changing scheduled times"' :
       ' disabled title="First activate the workflow using Run workflow in the sidebar; activation makes it ready without starting a conversation"') + ">" +
@@ -2820,9 +2828,15 @@ function wireScheduleCard(schedule, index) {
     }
     renderDetail();
   };
-  document.getElementById("schOn" + index).onclick = () => {
+  const toggle = document.getElementById("schOn" + index);
+  toggle.onclick = () => {
     schedule.enabled = !schedule.enabled;
+    heldScheduleToggle = schedule.name;
     renderDetail();
+  };
+  toggle.onmouseleave = () => {
+    if (heldScheduleToggle === schedule.name) heldScheduleToggle = null;
+    toggle.classList.remove("schedule-toggle-held");
   };
   document.getElementById("schRun" + index).onclick = () => runScheduleNow(schedule.name);   // in app.js
   document.getElementById("schDelete" + index).onclick = () => {

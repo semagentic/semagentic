@@ -15,6 +15,7 @@ function editor() {
   const context = vm.createContext({
     document: {
       addEventListener() {},
+      querySelectorAll: () => [],
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, {
           value: "",
@@ -50,6 +51,7 @@ function editor() {
     previewSchedule: async () => ({ problem: "", next: [] }),
     whenText: () => "",
     runScheduleNow: (name) => runs.push(name),
+    applyPermissions() {},
     requestTimeZoneOffsets: async (timezones) => {
       offsetRequests.push(timezones.slice());
       const standard = { "America/Los_Angeles": -480, "America/New_York": -300, "Europe/Paris": 60, UTC: 0 };
@@ -71,7 +73,7 @@ function editor() {
 function scheduleEditor(cron = "0 7 * * *", overrides = {}) {
   const result = editor();
   const schedule = { name: "daily", cron, timezone: "UTC", message: "", enabled: true, ...overrides };
-  result.run(`workflow.input = NONE_INPUT;
+  result.run(`workflow.input = LOCAL_INPUT;
               workflow.schedules = [${JSON.stringify(schedule)}];
               view.panel = "schedules";
               renderSchedulesPanel(document.getElementById("detailPanel"));`);
@@ -81,7 +83,7 @@ function scheduleEditor(cron = "0 7 * * *", overrides = {}) {
 test("schedules and the permission mode are saved with the workflow and read back", () => {
   const { run } = editor();
   run(`workflow.loaded = true;
-       workflow.input = NONE_INPUT;
+       workflow.input = LOCAL_INPUT;
        workflow.permissions = "auto";
        workflow.schedules = [{name: "digest", cron: "0 7 * * 1-5", timezone: "UTC", message: "", enabled: true}];`);
   const graph = run("JSON.stringify(workflowIntoGraph())");
@@ -94,26 +96,90 @@ test("schedules and the permission mode are saved with the workflow and read bac
     [{ name: "digest", cron: "0 7 * * 1-5", timezone: "UTC", message: "", enabled: true }]);
 });
 
+test("a workflow loaded with schedules runs with Auto whatever mode it was saved with", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow({
+    nodes: [], edges: [], input: "local", permissions: "plan",
+    schedules: [{name: "daily", cron: "0 7 * * *", timezone: "UTC"}]
+  });`);
+
+  assert.equal(run("workflow.permissions"), "auto");
+});
+
+test("a workflow loaded without schedules keeps the mode it was saved with", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow({ nodes: [], edges: [], input: "local", permissions: "plan", schedules: [] });`);
+
+  assert.equal(run("workflow.permissions"), "plan");
+});
+
+test("adding a schedule sets the permission mode to Auto", () => {
+  const { run, element } = editor();
+  run(`workflow.input = LOCAL_INPUT;
+       workflow.permissions = "ask";
+       view.panel = "schedules";
+       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  element("addSchedule").onclick();
+
+  assert.equal(run("workflow.permissions"), "auto");
+});
+
+test("the permission mode cannot be changed while the workflow has schedules", () => {
+  const { run, element } = editor();
+  run(`workflow.schedules = [{name: "daily", cron: "0 7 * * *", timezone: "UTC", message: "", enabled: true}];
+       renderSettingsPanel(document.getElementById("detailPanel"));`);
+  assert.match(element("detailPanel").innerHTML, /<select class="settings-input" id="wfPermissions"[^>]* disabled>/);
+
+  run(`workflow.schedules = [];
+       renderSettingsPanel(document.getElementById("detailPanel"));`);
+  assert.doesNotMatch(element("detailPanel").innerHTML, /id="wfPermissions"[^>]* disabled/);
+});
+
+test("only a Local workflow offers schedules in its sidebar", () => {
+  const { run } = editor();
+  run(`workflow.input = "discord"; view.panel = "schedules";`);
+  run(`drawDetail()`);
+
+  assert.equal(run("view.panel"), "settings");
+});
+
+test("a pressed switch keeps showing its new state until the pointer leaves it", () => {
+  const { run, element } = scheduleEditor();
+  // renderDetail redraws the panel in the page; here the panel is redrawn by hand.
+  run(`renderDetail = () => renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  element("schOn0").onclick();
+
+  assert.equal(run("workflow.schedules[0].enabled"), false);
+  assert.match(element("detailPanel").innerHTML, /class="btn schedule-toggle schedule-toggle-held"/);
+
+  const removed = [];
+  element("schOn0").classList = { remove: (name) => removed.push(name) };
+  element("schOn0").onmouseleave();
+  assert.deepEqual(removed, ["schedule-toggle-held"]);
+  run(`renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  assert.doesNotMatch(element("detailPanel").innerHTML, /schedule-toggle-held/);
+});
+
 test("saved schedules that omit enabled use the server's enabled-by-default behavior", () => {
   const { run } = editor();
   run(`graphIntoWorkflow({
-    nodes: [], edges: [], input: "none", permissions: "auto",
+    nodes: [], edges: [], input: "local", permissions: "auto",
     schedules: [{name: "daily", cron: "0 7 * * *", timezone: "UTC"}]
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), true);
-  assert.match(run("scheduleCard(workflow.schedules[0], 0)"), /aria-checked="true"[^>]*>Enabled/);
+  assert.match(run("scheduleCard(workflow.schedules[0], 0)"), /aria-checked="true"[^>]*>(<[^>]+>)*Enabled/);
 });
 
 test("a saved schedule that is explicitly paused remains paused when loaded", () => {
   const { run } = editor();
   run(`graphIntoWorkflow({
-    nodes: [], edges: [], input: "none", permissions: "auto",
+    nodes: [], edges: [], input: "local", permissions: "auto",
     schedules: [{name: "daily", cron: "0 7 * * *", timezone: "UTC", enabled: false}]
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
-  assert.match(run("scheduleCard(workflow.schedules[0], 0)"), /aria-checked="false"[^>]*>Paused/);
+  assert.match(run("scheduleCard(workflow.schedules[0], 0)"), /aria-checked="false"[^>]*>(<[^>]+>)*Paused/);
 });
 
 test("the add schedule button uses the green action style", () => {
@@ -126,7 +192,7 @@ test("the add schedule button uses the green action style", () => {
 
 test("a schedule added from the panel has a name no other schedule has", () => {
   const { run, element } = editor();
-  run(`workflow.input = NONE_INPUT;
+  run(`workflow.input = LOCAL_INPUT;
        workflow.schedules = [{name: "schedule-2", cron: "0 7 * * *", timezone: "UTC", message: "", enabled: true}];
        view.panel = "schedules";
        renderSchedulesPanel(document.getElementById("detailPanel"));`);
@@ -139,7 +205,7 @@ test("a schedule added from the panel has a name no other schedule has", () => {
 
 test("renaming a schedule to a name another one has keeps the name it had", () => {
   const { run, element } = editor();
-  run(`workflow.input = NONE_INPUT;
+  run(`workflow.input = LOCAL_INPUT;
        workflow.schedules = [
          {name: "daily", cron: "0 7 * * *", timezone: "UTC", message: "", enabled: true},
          {name: "weekly", cron: "0 9 * * 1", timezone: "UTC", message: "", enabled: true}];
@@ -556,7 +622,7 @@ test("the automatic runs switch pauses and enables only its schedule", () => {
   element("schOn0").onclick();
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
-  assert.match(element("detailPanel").innerHTML, /aria-checked="false"[^>]*>Paused/);
+  assert.match(element("detailPanel").innerHTML, /aria-checked="false"[^>]*>(<[^>]+>)*Paused/);
   assert.equal(run("workflow.schedules[0].cron"), "0 7 * * *");
 
   element("schOn0").onclick();
@@ -724,7 +790,7 @@ test("a saved message is sized when its expanded section is first rendered", () 
   const { run, element } = editor();
   element("schMessageSection0").open = true;
   element("schMessage0").scrollHeight = 420;
-  run(`workflow.input = NONE_INPUT;
+  run(`workflow.input = LOCAL_INPUT;
        workflow.schedules = [{name: "daily", cron: "0 7 * * *", timezone: "UTC", message: "Saved instructions", enabled: true}];
        view.panel = "schedules";
        renderSchedulesPanel(document.getElementById("detailPanel"));`);
