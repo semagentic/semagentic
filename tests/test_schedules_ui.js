@@ -15,6 +15,7 @@ function editor() {
   const context = vm.createContext({
     document: {
       addEventListener() {},
+      createElement: (tag) => ({ tag, className: "", innerHTML: "" }),
       querySelectorAll: () => [],
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, {
@@ -35,7 +36,9 @@ function editor() {
           querySelectorAll: () => [],
           querySelector: () => null,
           focus() { this.focused = true; },
+          select() {},
           contains: () => true,
+          append(child) { (this.children ||= []).push(child); },
         });
         return elements.get(id);
       },
@@ -63,6 +66,9 @@ function editor() {
   });
   vm.runInContext(fs.readFileSync(
     path.join(__dirname, "../semagentic/web/workflow.js"), "utf8"), context);
+  // The page as these tests find it: one task, open on its Schedules tab.
+  vm.runInContext(`workflow.tasks = [taskFromNode({name: "research", spec: {description: "Research"}, prompt: "r"})];
+                   view.panel = "task"; view.taskId = "research"; view.tab = "schedules";`, context);
   const run = (code) => vm.runInContext(code, context);
   return {
     run, element: (id) => context.document.getElementById(id), runs, offsetRequests, warnings,
@@ -70,101 +76,319 @@ function editor() {
   };
 }
 
-function scheduleEditor(cron = "0 7 * * *", overrides = {}) {
+// A schedule's timing as the editor holds it: every field, whichever its repeat uses.
+const DAILY = { repeat: "day", every: 1, on: null, at: "07:00", starting: "" };
+
+function scheduleEditor(when = {}, overrides = {}) {
   const result = editor();
-  const schedule = { name: "daily", cron, timezone: "UTC", message: "", enabled: true, ...overrides };
+  const schedule = {
+    name: "daily", task: "research", ...DAILY, ...when, timezone: "UTC", message: "", enabled: true, ...overrides,
+  };
   result.run(`workflow.input = LOCAL_INPUT;
               workflow.schedules = [${JSON.stringify(schedule)}];
-              view.panel = "schedules";
-              renderSchedulesPanel(document.getElementById("detailPanel"));`);
+              renderSchedulesTab(taskByNode("research"));`);
   return result;
 }
 
-test("schedules and the permission mode are saved with the workflow and read back", () => {
+// A chat beside a scheduled chain: `research` has the schedule and sends to
+// `summary`. Both publish, which raises `publish`, and the chat's `operator`
+// uses `summary`'s files and listens to `summary:publish`.
+const CHAIN_GRAPH = {
+  nodes: [
+    { name: "research", spec: { description: "Research", publishes: true,
+      schedules: [{ name: "digest", repeat: "weekday", at: "07:00", timezone: "UTC", message: "", enabled: true }] }, prompt: "r" },
+    { name: "summary", spec: { description: "Summary", publishes: true }, prompt: "s" },
+    { name: "operator", spec: { description: "Operator", can_interact: true, uses_files_from: ["summary"],
+      listens_to: ["summary:publish"] }, prompt: "o" },
+  ],
+  edges: [{ name: "notes", from: "research", to: "summary" }],
+  input: "discord",
+  permissions: "ask",
+};
+
+test("each schedule is saved under its task and read back naming that task", () => {
   const { run } = editor();
-  run(`workflow.loaded = true;
-       workflow.input = LOCAL_INPUT;
-       workflow.permissions = "auto";
-       workflow.schedules = [{name: "digest", cron: "0 7 * * 1-5", timezone: "UTC", message: "", enabled: true}];`);
-  const graph = run("JSON.stringify(workflowIntoGraph())");
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)}); workflow.loaded = true;`);
+  const graph = JSON.parse(run("JSON.stringify(workflowIntoGraph())"));
 
-  run(`workflow.permissions = "ask"; workflow.schedules = [];`);
-  run(`graphIntoWorkflow(${graph})`);
+  assert.equal(graph.schedules, undefined);
+  const specs = Object.fromEntries(graph.nodes.map((node) => [node.name, node.spec]));
+  assert.deepEqual(specs.research.schedules,
+    [{ name: "digest", repeat: "weekday", at: "07:00", timezone: "UTC", message: "", enabled: true }]);
+  assert.deepEqual(specs.summary.schedules, []);
+  assert.deepEqual(specs.operator.listens_to, ["summary:publish"]);
+  assert.deepEqual(specs.operator.uses_files_from, ["summary"]);
+  assert.equal(specs.summary.publishes, true);
 
-  assert.equal(run("workflow.permissions"), "auto");
+  run(`workflow.schedules = []; graphIntoWorkflow(${JSON.stringify(graph)});`);
   assert.deepEqual(JSON.parse(run("JSON.stringify(workflow.schedules)")),
-    [{ name: "digest", cron: "0 7 * * 1-5", timezone: "UTC", message: "", enabled: true }]);
+    [{ enabled: true, every: 1, on: null, at: "07:00", starting: "", name: "digest", repeat: "weekday",
+      timezone: "UTC", message: "", task: "research" }]);
 });
 
-test("a workflow loaded with schedules runs with Auto whatever mode it was saved with", () => {
+test("a workflow loaded with schedules keeps the permission mode it was saved with", () => {
   const { run } = editor();
-  run(`graphIntoWorkflow({
-    nodes: [], edges: [], input: "local", permissions: "plan",
-    schedules: [{name: "daily", cron: "0 7 * * *", timezone: "UTC"}]
-  });`);
-
-  assert.equal(run("workflow.permissions"), "auto");
-});
-
-test("a workflow loaded without schedules keeps the mode it was saved with", () => {
-  const { run } = editor();
-  run(`graphIntoWorkflow({ nodes: [], edges: [], input: "local", permissions: "plan", schedules: [] });`);
+  run(`graphIntoWorkflow(${JSON.stringify({ ...CHAIN_GRAPH, permissions: "plan" })});`);
 
   assert.equal(run("workflow.permissions"), "plan");
 });
 
-test("adding a schedule sets the permission mode to Auto", () => {
+test("a schedule added on a task's Schedules tab starts that task and leaves the permission mode alone", () => {
   const { run, element } = editor();
-  run(`workflow.input = LOCAL_INPUT;
-       workflow.permissions = "ask";
-       view.panel = "schedules";
-       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  run(`graphIntoWorkflow(${JSON.stringify({
+    ...CHAIN_GRAPH,
+    nodes: [...CHAIN_GRAPH.nodes, { name: "watch", spec: { description: "Watch" }, prompt: "w" }],
+  })});
+       renderSchedulesTab(taskByNode("watch"));`);
   element("addSchedule").onclick();
 
-  assert.equal(run("workflow.permissions"), "auto");
+  assert.equal(run("workflow.permissions"), "ask");
+  assert.equal(run("workflow.schedules[1].task"), "watch");
 });
 
-test("the permission mode cannot be changed while the workflow has schedules", () => {
+test("a task's Schedules tab sits immediately left of Test, and the sidebar has no Schedules row", () => {
   const { run, element } = editor();
-  run(`workflow.schedules = [{name: "daily", cron: "0 7 * * *", timezone: "UTC", message: "", enabled: true}];
-       renderSettingsPanel(document.getElementById("detailPanel"));`);
-  assert.match(element("detailPanel").innerHTML, /<select class="settings-input" id="wfPermissions"[^>]* disabled>/);
+  run(`drawDetail();`);
 
-  run(`workflow.schedules = [];
+  const tabs = element("tabBar").children.map((tab) => tab.innerHTML);
+  assert.deepEqual(tabs.slice(-2), ["Schedule", "Test"]);
+  run(`workflow.schedules = [{name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "", enabled: true}];
+       renderSidebar();`);
+  const rows = element("sbWorkflow").children.map((row) => row.innerHTML);
+  assert.ok(rows.some((row) => /Settings/.test(row)), "the Workflow section was drawn");
+  assert.ok(!rows.some((row) => /Schedules/.test(row)));
+});
+
+test("adding a schedule to an interactive task makes it non-interactive", () => {
+  const { run, element } = editor();
+  run(`taskByNode("research").agent.canInteract = true;
+       renderDetail = () => {};
+       renderSchedulesTab(taskByNode("research"));`);
+  element("addSchedule").onclick();
+
+  assert.equal(run(`taskByNode("research").agent.canInteract`), false);
+});
+
+test("a scheduled task loaded as interactive is made non-interactive", () => {
+  const { run } = editor();
+  const graph = { ...CHAIN_GRAPH, nodes: CHAIN_GRAPH.nodes.map((node) =>
+    node.name === "research" ? { ...node, spec: { ...node.spec, can_interact: true } } : node) };
+  run(`graphIntoWorkflow(${JSON.stringify(graph)});`);
+
+  assert.equal(run(`taskByNode("research").agent.canInteract`), false);
+  assert.equal(run(`taskByNode("operator").agent.canInteract`), true);
+});
+
+test("the Interactive control is greyed out while a task has schedules, and only then", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       loadMissingMcpServers = () => {};
+       ensureLocalModelInfo = () => {};
+       refreshThinkingControls = () => {};
+       // Tool tags are coloured by theme.js, which this harness does not load.
+       for (const task of workflow.tasks) task.agent.tools = [];`);
+
+  run(`renderAgentTab(taskByNode("research"));`);
+  assert.match(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
+  run(`renderAgentTab(taskByNode("summary"));`);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
+});
+
+test("the graph marks each task that has a schedule with a clock in its block's corner", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       renderGraph(taskByNode("research"));`);
+
+  const blocks = Object.fromEntries(
+    [...element("graphSvg").innerHTML.matchAll(/<g class="graph-node" data-node="([^"]+)">([\s\S]*?)<\/g>/g)]
+      .map(([, node, markup]) => [node, markup]));
+  assert.deepEqual(Object.keys(blocks).sort(), ["operator", "research", "summary"]);
+  assert.match(blocks.research, /#i-clock/);
+  assert.doesNotMatch(blocks.summary, /#i-clock/);
+  assert.doesNotMatch(blocks.operator, /#i-clock/);
+});
+
+test("the graph draws a dashed line from each task that publishes to each task listening to it", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       taskByNode("operator").agent.listensTo = ["summary:publish", "research:publish"];
+       taskByNode("research").agent.publishes = false;
+       renderGraph(taskByNode("operator"));`);
+
+  // `operator` listens to both, but only `summary` publishes.
+  assert.equal((element("graphSvg").innerHTML.match(/class="graph-published"/g) || []).length, 1);
+  assert.match(element("graphSvg").innerHTML, /class="graph-published"[^>]*stroke-dasharray/);
+});
+
+test("a task's Schedules tab shows only the schedules that start it", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify({
+    ...CHAIN_GRAPH,
+    nodes: [...CHAIN_GRAPH.nodes, { name: "watch", spec: { description: "Watch",
+      schedules: [{ name: "hourly", repeat: "hour", timezone: "UTC" }] }, prompt: "w" }],
+  })});
+       renderSchedulesTab(taskByNode("watch"));`);
+
+  const html = element("tabContent").innerHTML;
+  assert.match(html, /value="hourly"/);
+  assert.doesNotMatch(html, /value="digest"/);
+});
+
+test("the permission mode can be changed while the workflow has schedules", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        renderSettingsPanel(document.getElementById("detailPanel"));`);
+
   assert.doesNotMatch(element("detailPanel").innerHTML, /id="wfPermissions"[^>]* disabled/);
 });
 
-test("only a Local workflow offers schedules in its sidebar", () => {
-  const { run } = editor();
-  run(`workflow.input = "discord"; view.panel = "schedules";`);
-  run(`drawDetail()`);
+function agentTabEditor() {
+  const editorRun = editor();
+  editorRun.run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       loadMissingMcpServers = () => {};
+       ensureLocalModelInfo = () => {};
+       refreshThinkingControls = () => {};
+       for (const task of workflow.tasks) task.agent.tools = [];`);
+  return editorRun;
+}
 
-  assert.equal(run("view.panel"), "settings");
+test("a task is offered every event raised outside its own chain", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
+
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("operator")).map((c) => c.ref))`)),
+    ["research:publish", "summary:publish"]);
+  const operator = run(`listensField(taskByNode("operator"))`);
+  assert.deepEqual([...operator.matchAll(/data-listen="([^"]+)"/g)].map((m) => m[1]), ["summary:publish"]);
+  assert.match(operator, /id="addListenBtn"/);
+  // Its own chain raises all there is, so it has nothing to choose and no field.
+  assert.equal(run(`listensField(taskByNode("summary"))`), "");
+});
+
+test("a task raises publish exactly while it publishes, and listening to it then is marked", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("summary")))`)), ["publish"]);
+
+  run(`taskByNode("summary").agent.publishes = false;`);
+
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("summary")))`)), []);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("operator")).map((c) => c.ref))`)),
+    ["research:publish"]);
+  assert.match(run(`listensField(taskByNode("operator"))`),
+    /class="tool-tag tag-dep tool-unapproved"[^>]*data-listen="summary:publish"/);
+});
+
+test("a task is offered the files of every task that publishes outside its own chain, but not its own", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       taskByNode("operator").agent.publishes = true;`);
+
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(fileChoices(taskByNode("operator")).map((t) => t.node))`)),
+    ["research", "summary"]);
+  const operator = run(`filesField(taskByNode("operator"))`);
+  assert.deepEqual([...operator.matchAll(/data-files="([^"]+)"/g)].map((m) => m[1]), ["summary"]);
+  // `research` is in summary's own chain; `operator` is not.
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(fileChoices(taskByNode("summary")).map((t) => t.node))`)),
+    ["operator"]);
+});
+
+test("+ under Uses files from adds a task's files, and clicking a tag removes them, leaving what it listens to", () => {
+  const { run, element } = agentTabEditor();
+  run(`openDropdown = (_anchor, choices, chosen) => chosen("research");
+       renderAgentTab(taskByNode("operator"));`);
+
+  element("addFilesBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["summary", "research"]);
+
+  element("filesList").onclick({ target: { closest: () => ({ dataset: { files: "summary" } }) } });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["research"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["summary:publish"]);
+});
+
+test("Publishes files may be chosen on any task, and is saved true or false", () => {
+  const { run, element } = agentTabEditor();
+
+  run(`renderAgentTab(taskByNode("operator"));`);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="publishesSelect" disabled/);
+  element("publishesSelect").onchange({ target: { value: "yes" } });
+  assert.equal(run(`nodeSpec(taskByNode("operator")).publishes`), true);
+  element("publishesSelect").onchange({ target: { value: "no" } });
+  assert.equal(run(`nodeSpec(taskByNode("operator")).publishes`), false);
+  assert.equal(JSON.parse(run(`JSON.stringify(nodeSpec(taskByNode("operator")))`)).raises, undefined);
+});
+
+test("a task is not offered its own event to listen to", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       taskByNode("operator").agent.publishes = true;`);
+
+  assert.ok(!JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("operator")).map((c) => c.ref))`))
+    .includes("operator:publish"));
+});
+
+test("+ under Listens to adds an event not yet listened to, and clicking a tag removes it", () => {
+  const { run, element } = agentTabEditor();
+  run(`globalThis.offered = null;
+       openDropdown = (_anchor, choices, chosen) => { offered = choices.map((c) => c.value); chosen("research:publish"); };
+       renderAgentTab(taskByNode("operator"));`);
+
+  element("addListenBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(JSON.parse(run("JSON.stringify(offered)")), ["research:publish"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)),
+    ["summary:publish", "research:publish"]);
+  // The event is about research's files, so listening to it uses them too.
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["summary", "research"]);
+
+  element("listensList").onclick({ target: { closest: () => ({ dataset: { listen: "summary:publish" } }) } });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["research:publish"]);
+});
+
+test("renaming a task takes its schedules and its readers along", async () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
+  await run(`renameTask(taskByNode("summary"), "Brief")`);
+  await run(`renameTask(taskByNode("research"), "Scout")`);
+
+  assert.equal(run("workflow.schedules[0].task"), "scout");
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["brief:publish"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["brief"]);
+});
+
+test("removing a task drops its schedules and its readers stop reading it", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       render = () => {};
+       removeTask("summary");
+       removeTask("research");`);
+
+  assert.equal(run("workflow.schedules.length"), 0);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), []);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), []);
 });
 
 test("a pressed switch keeps showing its new state until the pointer leaves it", () => {
   const { run, element } = scheduleEditor();
   // renderDetail redraws the panel in the page; here the panel is redrawn by hand.
-  run(`renderDetail = () => renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  run(`renderDetail = () => renderSchedulesTab(taskByNode("research"));`);
   element("schOn0").onclick();
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
-  assert.match(element("detailPanel").innerHTML, /class="btn schedule-toggle schedule-toggle-held"/);
+  assert.match(element("tabContent").innerHTML, /class="btn schedule-toggle schedule-toggle-held"/);
 
   const removed = [];
   element("schOn0").classList = { remove: (name) => removed.push(name) };
   element("schOn0").onmouseleave();
   assert.deepEqual(removed, ["schedule-toggle-held"]);
-  run(`renderSchedulesPanel(document.getElementById("detailPanel"));`);
-  assert.doesNotMatch(element("detailPanel").innerHTML, /schedule-toggle-held/);
+  run(`renderSchedulesTab(taskByNode("research"));`);
+  assert.doesNotMatch(element("tabContent").innerHTML, /schedule-toggle-held/);
 });
 
 test("saved schedules that omit enabled use the server's enabled-by-default behavior", () => {
   const { run } = editor();
   run(`graphIntoWorkflow({
-    nodes: [], edges: [], input: "local", permissions: "auto",
-    schedules: [{name: "daily", cron: "0 7 * * *", timezone: "UTC"}]
+    nodes: [{name: "research", spec: {schedules: [{name: "daily", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC"}]}, prompt: "r"}],
+    edges: [], input: "local", permissions: "auto",
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), true);
@@ -174,8 +398,9 @@ test("saved schedules that omit enabled use the server's enabled-by-default beha
 test("a saved schedule that is explicitly paused remains paused when loaded", () => {
   const { run } = editor();
   run(`graphIntoWorkflow({
-    nodes: [], edges: [], input: "local", permissions: "auto",
-    schedules: [{name: "daily", cron: "0 7 * * *", timezone: "UTC", enabled: false}]
+    nodes: [{name: "research", spec: {schedules: [{name: "daily", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", enabled: false}]},
+             prompt: "r"}],
+    edges: [], input: "local", permissions: "auto",
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
@@ -184,18 +409,28 @@ test("a saved schedule that is explicitly paused remains paused when loaded", ()
 
 test("the add schedule button uses the green action style", () => {
   const { run, element } = editor();
-  run(`renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       renderSchedulesTab(taskByNode("summary"));`);
 
-  assert.match(element("detailPanel").innerHTML,
+  assert.match(element("tabContent").innerHTML,
     /<button class="btn success" id="addSchedule" type="button">/);
+});
+
+test("a task that has a schedule is offered no second one", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       renderSchedulesTab(taskByNode("research"));`);
+
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="addSchedule"/);
 });
 
 test("a schedule added from the panel has a name no other schedule has", () => {
   const { run, element } = editor();
   run(`workflow.input = LOCAL_INPUT;
-       workflow.schedules = [{name: "schedule-2", cron: "0 7 * * *", timezone: "UTC", message: "", enabled: true}];
-       view.panel = "schedules";
-       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+       workflow.tasks.push(taskFromNode({name: "watch", spec: {description: "Watch"}, prompt: "w"}));
+       workflow.schedules = [{name: "schedule-2", task: "watch", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "", enabled: true}];
+       renderSchedulesTab(taskByNode("research"));`);
+  assert.match(element("tabContent").innerHTML, /id="addSchedule"/);
   element("addSchedule").onclick();
 
   const names = JSON.parse(run("JSON.stringify(workflow.schedules.map((s) => s.name))"));
@@ -207,10 +442,9 @@ test("renaming a schedule to a name another one has keeps the name it had", () =
   const { run, element } = editor();
   run(`workflow.input = LOCAL_INPUT;
        workflow.schedules = [
-         {name: "daily", cron: "0 7 * * *", timezone: "UTC", message: "", enabled: true},
-         {name: "weekly", cron: "0 9 * * 1", timezone: "UTC", message: "", enabled: true}];
-       view.panel = "schedules";
-       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+         {name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "", enabled: true},
+         {name: "weekly", task: "research", repeat: "week", every: 1, on: "monday", at: "09:00", starting: "", timezone: "UTC", message: "", enabled: true}];
+       renderSchedulesTab(taskByNode("research"));`);
 
   element("schName1").value = "Daily";
   element("schName1").onchange();
@@ -221,79 +455,132 @@ test("renaming a schedule to a name another one has keeps the name it had", () =
   assert.equal(run("workflow.schedules[1].name"), "every-monday");
 });
 
-test("daily schedules show repeat and time controls instead of a cron box", () => {
+test("daily schedules show repeat and time controls", () => {
   const { element } = scheduleEditor();
-  const html = element("detailPanel").innerHTML;
+  const html = element("tabContent").innerHTML;
 
-  assert.match(html, /value="daily" selected/);
+  assert.match(html, /id="schRepeat0">[\s\S]*value="day" selected/);
+  assert.match(html, /id="schEvery0"[\s\S]*value="1" selected/);
   assert.match(html, /class="schedule-time-picker" id="schTimePicker0"/);
   assert.match(html, /id="schTimeLabel0">07:00 AM<\/span>/);
-  assert.doesNotMatch(html, /id="schCron0"|type="checkbox"|type="time"|Run now/);
-  assert.doesNotMatch(html, /<option value="custom"|Custom \(advanced\)/);
+  assert.doesNotMatch(html, /id="schStarting0"|id="schDay0"|id="schDate0"|type="checkbox"|type="time"|Run now/);
   assert.match(html, /role="switch"[^>]*aria-checked="true"/);
-  assert.match(html, /Start a new conversation now without changing scheduled times/);
+  assert.match(html, /Run this schedule's task now without changing scheduled times/);
   assert.match(html, /Start now/);
   assert.match(html, /class="schedule-time">at [\s\S]*id="schTime0"[\s\S]*class="schedule-zone"[\s\S]*id="schZone0"[\s\S]*<\/span><\/span><\/div>/);
   assert.match(html, /id="schZone0" role="combobox"/);
   assert.doesNotMatch(html, /<datalist|list="timeZones"/);
-  assert.doesNotMatch(html, /class="schedule-fields"/);
   assert.match(html, /<\/div><\/div><button class="icon-btn"[^>]*id="schDelete0"/);
   assert.match(html, /<details class="schedule-message" id="schMessageSection0">/);
   assert.match(html, /<textarea class="field-textarea auto-textarea" id="schMessage0"/);
 });
 
-for (const [cron, repeat, time, day] of [
-  ["5 4 * * *", "daily", "04:05", "1"],
-  ["30 18 * * 1-5", "weekdays", "18:30", "1"],
-  ["15 9 * * 4", "weekly", "09:15", "4"],
-  ["0 9 * * 7", "weekly", "09:00", "0"],
-  ["0 * * * *", "hourly", "07:00", "1"],
-  ["*/15 * * * *", "quarter-hour", "07:00", "1"],
-  ["0 9 1 * *", "custom", "07:00", "1"],
-  ["not a cron expression", "custom", "07:00", "1"],
+for (const [when, saved] of [
+  [{ at: "04:05" }, { repeat: "day", at: "04:05" }],
+  [{ repeat: "weekday", at: "18:30" }, { repeat: "weekday", at: "18:30" }],
+  [{ repeat: "week", on: "thursday", at: "09:15" }, { repeat: "week", on: "thursday", at: "09:15" }],
+  [{ repeat: "month", on: 1, at: "09:00" }, { repeat: "month", on: 1, at: "09:00" }],
+  [{ repeat: "hour", at: "" }, { repeat: "hour" }],
+  [{ repeat: "quarter-hour", at: "" }, { repeat: "quarter-hour" }],
+  [{ repeat: "week", every: 2, on: "monday", at: "07:00", starting: "2026-11-02" },
+    { repeat: "week", every: 2, on: "monday", at: "07:00", starting: "2026-11-02" }],
 ]) {
-  test(`saved timing ${cron} is displayed without rewriting it`, () => {
-    const { run } = scheduleEditor(cron);
-    assert.deepEqual(JSON.parse(run("JSON.stringify(scheduleTiming(workflow.schedules[0]))")), { repeat, time, day });
-    assert.equal(run("workflow.schedules[0].cron"), cron);
+  test(`a schedule that repeats ${JSON.stringify(when)} is saved with only the fields it uses`, () => {
+    const { run } = scheduleEditor(when);
+    const { name: _n, timezone: _t, message: _m, enabled: _e, ...timing } =
+      JSON.parse(run("JSON.stringify(scheduleForFile(workflow.schedules[0]))"));
+    assert.deepEqual(timing, saved);
   });
 }
 
-test("changing the repeat preserves the chosen time", () => {
-  const { run, element } = scheduleEditor("5 4 * * *");
-  element("schRepeat0").onchange({ target: { value: "weekdays" } });
+test("changing the repeat keeps the chosen time", () => {
+  const { run, element } = scheduleEditor({ at: "04:05" });
+  element("schRepeat0").onchange({ target: { value: "weekday" } });
 
-  assert.equal(run("workflow.schedules[0].cron"), "5 4 * * 1-5");
+  assert.equal(run("workflow.schedules[0].repeat"), "weekday");
+  assert.equal(run("workflow.schedules[0].at"), "04:05");
 });
 
-test("changing the time and weekday updates the saved cron expression", () => {
-  const { run, element } = scheduleEditor("0 9 * * 1");
+test("changing the time and weekday changes the schedule", () => {
+  const { run, element } = scheduleEditor({ repeat: "week", on: "monday", at: "09:00" });
   element("schHour0").value = "04";
   element("schMinute0").value = "45";
   element("schPeriod0").value = "PM";
   element("schPeriod0").onchange();
-  assert.equal(run("workflow.schedules[0].cron"), "45 16 * * 1");
+  assert.equal(run("workflow.schedules[0].at"), "16:45");
   assert.equal(element("schTimeLabel0").textContent, "04:45 PM");
-  assert.equal(element("schTime0")["aria-label"], "Conversation start time: 04:45 PM");
+  assert.equal(element("schTime0")["aria-label"], "Start time: 04:45 PM");
 
-  element("schDay0").onchange({ target: { value: "5" } });
-  assert.equal(run("workflow.schedules[0].cron"), "45 16 * * 5");
+  element("schDay0").onchange({ target: { value: "friday" } });
+  assert.equal(run("workflow.schedules[0].on"), "friday");
 });
 
-for (const [hour, minute, period, cron] of [
-  ["12", "00", "AM", "0 0 * * *"],
-  ["12", "00", "PM", "0 12 * * *"],
-  ["01", "05", "AM", "5 1 * * *"],
-  ["11", "59", "PM", "59 23 * * *"],
+test("a monthly schedule is offered the days every month has", () => {
+  const { run, element } = scheduleEditor();
+  element("schRepeat0").onchange({ target: { value: "month" } });
+  run(`renderSchedulesTab(taskByNode("research"));`);
+
+  const days = [...element("tabContent").innerHTML.matchAll(/id="schDate0"[^>]*>([\s\S]*?)<\/select>/g)][0][1];
+  assert.equal((days.match(/<option/g) || []).length, 28);
+  element("schDate0").onchange({ target: { value: "15" } });
+  assert.equal(run("workflow.schedules[0].on"), 15);
+});
+
+test("repeating every few days, weeks or months counts from a start date that can be changed", () => {
+  const { run, element } = scheduleEditor({ repeat: "week", on: "monday" });
+  run(`renderDetail = () => renderSchedulesTab(taskByNode("research"));`);
+  element("schEvery0").onchange({ target: { value: "2" } });
+
+  assert.equal(run("workflow.schedules[0].every"), 2);
+  assert.equal(run("workflow.schedules[0].starting"), run("todayIso()"));
+  assert.match(element("tabContent").innerHTML, /id="schStarting0"/);
+  assert.match(element("tabContent").innerHTML, /value="week" selected>weeks</);
+  const counts = element("tabContent").innerHTML.match(/id="schEvery0"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.deepEqual([...counts.matchAll(/value="(\d+)"/g)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  element("schStarting0").value = "2026-11-09";
+  element("schStarting0").onchange();
+  assert.equal(run("workflow.schedules[0].starting"), "2026-11-09");
+
+  element("schRepeat0").onchange({ target: { value: "weekday" } });
+  assert.equal(run("workflow.schedules[0].every"), 1);
+  assert.equal(run("'starting' in scheduleForFile(workflow.schedules[0])"), false);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="schEvery0"|id="schStarting0"/);
+});
+
+test("every few hours asks for the first time and the start, and every hour asks for neither", () => {
+  const { run, element } = scheduleEditor({ repeat: "hour", at: "" });
+  run(`renderDetail = () => renderSchedulesTab(taskByNode("research"));
+       renderSchedulesTab(taskByNode("research"));`);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="schTime0"|id="schStarting0"/);
+  assert.match(element("tabContent").innerHTML, /id="schEvery0"/);
+
+  element("schEvery0").onchange({ target: { value: "3" } });
+  assert.match(element("tabContent").innerHTML, /id="schTime0"[\s\S]*id="schStarting0"/);
+  assert.match(element("tabContent").innerHTML, /value="hour" selected>hours</);
+  const { name: _n, timezone: _t, message: _m, enabled: _e, ...timing } =
+    JSON.parse(run("JSON.stringify(scheduleForFile(workflow.schedules[0]))"));
+  assert.deepEqual(timing, { repeat: "hour", every: 3, at: "07:00", starting: run("todayIso()") });
+});
+
+test("every weekday has no number to choose", () => {
+  const { element } = scheduleEditor({ repeat: "weekday" });
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="schEvery0"/);
+});
+
+for (const [hour, minute, period, at] of [
+  ["12", "00", "AM", "00:00"],
+  ["12", "00", "PM", "12:00"],
+  ["01", "05", "AM", "01:05"],
+  ["11", "59", "PM", "23:59"],
 ]) {
-  test(`the time picker saves ${hour}:${minute} ${period} as a 24-hour cron time`, () => {
+  test(`the time picker saves ${hour}:${minute} ${period} as the 24-hour time ${at}`, () => {
     const { run, element } = scheduleEditor();
     element("schHour0").value = hour;
     element("schMinute0").value = minute;
     element("schPeriod0").value = period;
     element("schHour0").onchange();
 
-    assert.equal(run("workflow.schedules[0].cron"), cron);
+    assert.equal(run("workflow.schedules[0].at"), at);
   });
 }
 
@@ -314,9 +601,9 @@ test("changing the repeat retains the latest time chosen in the open picker", ()
   element("schMinute0").value = "30";
   element("schPeriod0").value = "PM";
   element("schMinute0").onchange();
-  element("schRepeat0").onchange({ target: { value: "weekdays" } });
+  element("schRepeat0").onchange({ target: { value: "weekday" } });
 
-  assert.equal(run("workflow.schedules[0].cron"), "30 17 * * 1-5");
+  assert.equal(run("workflow.schedules[0].at"), "17:30");
 });
 
 test("Escape closes the time picker and restores focus to its time display", () => {
@@ -342,17 +629,17 @@ test("moving focus outside the picker closes it", () => {
 });
 
 test("the time zone changes without rewriting the scheduled time", () => {
-  const { run, element } = scheduleEditor("30 18 * * 1-5");
+  const { run, element } = scheduleEditor({ repeat: "weekday", at: "18:30" });
   element("schZone0").value = "Europe/Paris";
   element("schZone0").oninput();
   element("schZone0").onchange();
 
   assert.equal(run("workflow.schedules[0].timezone"), "Europe/Paris");
-  assert.equal(run("workflow.schedules[0].cron"), "30 18 * * 1-5");
+  assert.equal(run("workflow.schedules[0].at"), "18:30");
 });
 
 function zoneEditor() {
-  const result = scheduleEditor("0 8 * * 1", { timezone: "America/Los_Angeles" });
+  const result = scheduleEditor({ repeat: "week", on: "monday", at: "08:00" }, { timezone: "America/Los_Angeles" });
   result.run(`timeZoneList = ["America/Los_Angeles", "America/New_York", "Europe/Paris", "UTC"];
               renderDetail = () => { throw new Error("Time zone edits must not replace the form"); };`);
   return result;
@@ -377,8 +664,8 @@ test("the selected time zone shows its standard offset without storing the prefi
   ui.element("schZone0").onfocus();
   ui.element("schZone0").onkeydown({ key: "Enter", preventDefault() {} });
   assert.equal(ui.element("schZone0").value, "America/Los_Angeles");
-  assert.equal(ui.run("workflowIntoGraph().schedules[0].timezone"), "America/Los_Angeles");
-  assert.doesNotMatch(ui.run("JSON.stringify(workflowIntoGraph().schedules[0])"), /UTC-08:00|minutes/);
+  assert.equal(ui.run("workflow.schedules[0].timezone"), "America/Los_Angeles");
+  assert.doesNotMatch(ui.run("JSON.stringify(workflow.schedules[0])"), /UTC-08:00|minutes/);
 });
 
 test("all dropdown labels include offsets and shared metadata is requested only once", async () => {
@@ -509,7 +796,7 @@ test("typing filters time zones without replacing the input or schedule name", (
   assert.doesNotMatch(element("schZoneOptions0").innerHTML, /America\/New_York/);
   assert.equal(element("schZone0"), input);
   assert.equal(element("schName0"), name);
-  assert.equal(run("workflow.schedules[0].cron"), "0 8 * * 1");
+  assert.equal(run("workflow.schedules[0].at"), "08:00");
 });
 
 test("ArrowDown and Enter select the next time zone without changing the schedule time", () => {
@@ -520,7 +807,7 @@ test("ArrowDown and Enter select the next time zone without changing the schedul
   input.onkeydown({ key: "Enter", preventDefault() {} });
 
   assert.equal(run("workflow.schedules[0].timezone"), "America/New_York");
-  assert.equal(run("workflow.schedules[0].cron"), "0 8 * * 1");
+  assert.equal(run("workflow.schedules[0].at"), "08:00");
   assert.equal(input.value, "America/New_York");
   assert.equal(element("schZoneOptions0").hidden, true);
   assert.equal(input["aria-activedescendant"], undefined);
@@ -602,19 +889,9 @@ test("interval schedules do not show an irrelevant time control", () => {
   const { run, element } = scheduleEditor();
   element("schRepeat0").onchange({ target: { value: "quarter-hour" } });
 
-  assert.equal(run("workflow.schedules[0].cron"), "*/15 * * * *");
-  assert.doesNotMatch(element("detailPanel").innerHTML, /id="schTime0"|id="schCron0"/);
-});
-
-test("saved non-preset timing is preserved until another repeat is chosen", () => {
-  const { run, element } = scheduleEditor("0 9 1 * *");
-  assert.match(element("detailPanel").innerHTML, /<option value="" selected disabled>Saved timing<\/option>/);
-  assert.doesNotMatch(element("detailPanel").innerHTML, /<option value="custom"|Custom \(advanced\)/);
-  assert.equal(run("workflow.schedules[0].cron"), "0 9 1 * *");
-
-  element("schRepeat0").onchange({ target: { value: "daily" } });
-  assert.equal(run("workflow.schedules[0].cron"), "0 7 * * *");
-  assert.doesNotMatch(element("detailPanel").innerHTML, /id="schCron0"/);
+  assert.equal(run("workflow.schedules[0].repeat"), "quarter-hour");
+  assert.equal(run("'at' in scheduleForFile(workflow.schedules[0])"), false);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="schTime0"|id="schEvery0"/);
 });
 
 test("the automatic runs switch pauses and enables only its schedule", () => {
@@ -622,26 +899,27 @@ test("the automatic runs switch pauses and enables only its schedule", () => {
   element("schOn0").onclick();
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
-  assert.match(element("detailPanel").innerHTML, /aria-checked="false"[^>]*>(<[^>]+>)*Paused/);
-  assert.equal(run("workflow.schedules[0].cron"), "0 7 * * *");
+  assert.match(element("tabContent").innerHTML, /aria-checked="false"[^>]*>(<[^>]+>)*Paused/);
+  assert.equal(run("workflow.schedules[0].at"), "07:00");
 
   element("schOn0").onclick();
   assert.equal(run("workflow.schedules[0].enabled"), true);
 });
 
-test("start now opens a conversation from the named schedule without changing or enabling it", () => {
-  const { run, element, runs } = scheduleEditor("0 7 * * *", { enabled: false });
+test("start now runs the named schedule's task without changing or enabling the schedule", () => {
+  const { run, element, runs } = scheduleEditor({}, { enabled: false });
   element("schRun0").onclick();
 
   assert.deepEqual(runs, ["daily"]);
-  assert.equal(run("workflow.schedules[0].cron"), "0 7 * * *");
+  assert.equal(run("workflow.schedules[0].at"), "07:00");
   assert.equal(run("workflow.schedules[0].enabled"), false);
 });
 
-test("multiple schedules have independent conversation actions", () => {
+test("multiple schedules have independent run actions", () => {
   const { run, element, runs } = scheduleEditor();
-  run(`workflow.schedules.push({name: "evening", cron: "0 18 * * *", timezone: "UTC", message: "", enabled: true});
-       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+  run(`workflow.schedules.push({name: "evening", task: "research", repeat: "day", every: 1, on: null, at: "18:00",
+         starting: "", timezone: "UTC", message: "", enabled: true});
+       renderSchedulesTab(taskByNode("research"));`);
   element("schRun0").onclick();
   element("schRun1").onclick();
   element("schOn1").onclick();
@@ -652,8 +930,8 @@ test("multiple schedules have independent conversation actions", () => {
 });
 
 test("the schedule preview shows only the first start time followed by its repeat pattern", () => {
-  const { run } = scheduleEditor("*/15 * * * *", { timezone: "America/Los_Angeles" });
-  run(`schedulePreviews.set("*/15 * * * *|America/Los_Angeles",
+  const { run } = scheduleEditor({ repeat: "quarter-hour", at: "" }, { timezone: "America/Los_Angeles" });
+  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]),
          {problem: "", next: [1793079000, 1793079900, 1793080800]});
        globalThis.formattedStarts = [];
        scheduleTime = (seconds, zone) => {
@@ -667,18 +945,17 @@ test("the schedule preview shows only the first start time followed by its repea
     [{ seconds: 1793079000, zone: "America/Los_Angeles" }]);
 });
 
-for (const [cron, repeat] of [
-  ["0 7 * * *", "every day"],
-  ["0 7 * * 1-5", "on weekdays"],
-  ["0 9 * * 1", "every Monday"],
-  ["0 9 * * 7", "every Sunday"],
-  ["0 * * * *", "every hour"],
-  ["*/15 * * * *", "every 15 minutes"],
-  ["0 9 1 * *", "according to the saved timing"],
+for (const [when, repeat] of [
+  [{}, "every day"],
+  [{ repeat: "weekday" }, "every weekday"],
+  [{ repeat: "week", on: "monday" }, "every week on Monday"],
+  [{ repeat: "week", every: 2, on: "sunday", starting: "2026-11-01" }, "every 2 weeks on Sunday"],
+  [{ repeat: "month", every: 3, on: 15, starting: "2026-11-01" }, "every 3 months on day 15"],
+  [{ repeat: "hour", at: "" }, "every hour"],
 ]) {
   test(`the schedule preview summarizes ${repeat}`, () => {
-    const { run } = scheduleEditor(cron);
-    run(`schedulePreviews.set(${JSON.stringify(cron + "|UTC")},
+    const { run } = scheduleEditor(when);
+    run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]),
            {problem: "", next: [1793109600, 1793196000, 1793282400]});`);
 
     assert.equal(run("schedulePreviewHtml(workflow.schedules[0])"),
@@ -688,7 +965,7 @@ for (const [cron, repeat] of [
 
 test("a schedule preview problem stays visible instead of a repeat summary", () => {
   const { run } = scheduleEditor();
-  run(`schedulePreviews.set("0 7 * * *|UTC", {problem: "Unknown time zone", next: []});`);
+  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]), {problem: "Unknown time zone", next: []});`);
 
   const html = run("schedulePreviewHtml(workflow.schedules[0])");
   assert.match(html, /Unknown time zone/);
@@ -697,7 +974,7 @@ test("a schedule preview problem stays visible instead of a repeat summary", () 
 
 test("an empty schedule preview reports the missing start time", () => {
   const { run } = scheduleEditor();
-  run(`schedulePreviews.set("0 7 * * *|UTC", {problem: "", next: []});`);
+  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]), {problem: "", next: []});`);
 
   const html = run("schedulePreviewHtml(workflow.schedules[0])");
   assert.match(html, /No upcoming scheduled time was returned/);
@@ -707,10 +984,9 @@ test("an empty schedule preview reports the missing start time", () => {
 test("a stopped workflow does not add an activation message to the schedule", () => {
   const { run, element } = scheduleEditor();
   run(`session.workflowActive = false;
-       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+       renderSchedulesTab(taskByNode("research"));`);
 
-  const html = element("detailPanel").innerHTML;
-  assert.match(html, /Each enabled schedule starts a new conversation at its set time/);
+  const html = element("tabContent").innerHTML;
   assert.match(html, /id="schRun0" disabled title="First activate the workflow using Run workflow in the sidebar/);
   assert.doesNotMatch(html, /Waiting for workflow activation/);
   assert.doesNotMatch(html, /Off until you click Run workflow/);
@@ -791,18 +1067,17 @@ test("a saved message is sized when its expanded section is first rendered", () 
   element("schMessageSection0").open = true;
   element("schMessage0").scrollHeight = 420;
   run(`workflow.input = LOCAL_INPUT;
-       workflow.schedules = [{name: "daily", cron: "0 7 * * *", timezone: "UTC", message: "Saved instructions", enabled: true}];
-       view.panel = "schedules";
-       renderSchedulesPanel(document.getElementById("detailPanel"));`);
+       workflow.schedules = [{name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "Saved instructions", enabled: true}];
+       renderSchedulesTab(taskByNode("research"));`);
 
   assert.equal(element("schMessage0").style.height, "443px");
   assert.equal(run("workflow.schedules[0].message"), "Saved instructions");
 });
 
 test("existing messages stay visible and the side delete action removes the schedule", () => {
-  const { run, element } = scheduleEditor("0 7 * * *", { message: "Check for updates" });
-  assert.match(element("detailPanel").innerHTML, /<details class="schedule-message" id="schMessageSection0" open>/);
-  assert.match(element("detailPanel").innerHTML, /Check for updates/);
+  const { run, element } = scheduleEditor({}, { message: "Check for updates" });
+  assert.match(element("tabContent").innerHTML, /<details class="schedule-message" id="schMessageSection0" open>/);
+  assert.match(element("tabContent").innerHTML, /Check for updates/);
 
   element("schDelete0").onclick();
   assert.equal(run("workflow.schedules.length"), 0);

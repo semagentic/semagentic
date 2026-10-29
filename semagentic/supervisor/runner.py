@@ -12,6 +12,12 @@ outside does not wait its turn. Both are read off the wiring — the author
 declares neither — and a node with no inputs at all fires once, at the start,
 because nothing will ever arrive to fire it later.
 
+**A runner runs part of the graph.** A conversation runs every task outside the
+chains, and a scheduled run runs one chain (``GraphSpec.chain``). The two share
+no edge, so neither part ever waits on a message from the other. A chain's pass
+starts with its scheduled task, which has no inputs and is handed the
+schedule's text as its first turn.
+
 **A node may fire many times in one pass.** That is what makes feedback
 ordinary: a reviewer sending work back to a drafter is an edge like any other,
 and the drafter fires again. Each firing takes one message per port and those
@@ -51,7 +57,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, List, Optional
 
 from ..config import AgentConfig
 from ..graph.envelope import Envelope, read_envelope, write_envelope
@@ -71,6 +77,8 @@ from .workspace import (
     node_queue,
     node_workspace,
     prepare_node_workspace,
+    published_mount,
+    publishing_dir,
     queue_root,
     source_mount,
 )
@@ -206,8 +214,20 @@ class GraphRunner:
         approver: Optional[Callable[[str], Approver]] = None,
         max_parallel: Optional[int] = None,
         proxy=None,
+        tasks: Optional[Iterable[str]] = None,
     ):
         self.graph = graph
+        # The tasks this runner fires. The rest of the graph is read, for the
+        # edges and the checks, but nothing outside these runs.
+        self.tasks: FrozenSet[str] = frozenset(graph.nodes if tasks is None else tasks)
+        # The tasks this runner fires that publish, which are the ones given a
+        # folder to publish in.
+        self.publishers: FrozenSet[str] = graph.publishing_tasks() & self.tasks
+        # The tasks a pass gives a turn of their own, apart from any message on
+        # their ports, and the text of that turn: a scheduled task when its
+        # schedule fires, or a task listening to one that has just published.
+        # Each is taken by that task's next firing.
+        self._openings: Dict[str, str] = {}
         self.backend_factory = backend_factory
         self.gateway = gateway
         self.proxy = proxy
@@ -238,18 +258,29 @@ class GraphRunner:
 
     # -- the run -----------------------------------------------------------
 
-    def run(self, rid: int, seeds: Dict[str, List[str]]) -> dict:
-        """Run every node the graph can reach, and return what came out."""
+    def run(self, rid: int, seeds: Dict[str, List[str]], openings: Optional[Dict[str, str]] = None) -> dict:
+        """Run every node the graph can reach, and return what came out.
+
+        ``openings`` are the tasks this pass starts with a turn of their own,
+        and the text each is given: a scheduled pass's scheduled task, or the
+        tasks listening to a task that has just published. Such a task fires
+        whether or not anything waits on its ports.
+        """
         self._begin_pass()
         # The run's own arguments first. A mistyped endpoint here is the user's
         # command being wrong rather than their graph, and checking the graph
         # first would report a missing input instead of the typo that caused it.
         self._check_seeds(seeds)
+        openings = dict(openings or {})
+        for task in sorted(openings):
+            if task not in self.tasks:
+                raise GraphError(f"'{task}' is not a task this pass can start with")
+        self._openings = openings
 
         # A graph that has not yet been given its first input is not a broken
         # graph: it is a graph waiting for the first prompt or intake event.
         # The initial state is therefore "ready" rather than "running".
-        if not seeds:
+        if not seeds and not openings:
             run_id = uuid.uuid4().hex[:12]
             result = {
                 "run_id": run_id,
@@ -356,7 +387,7 @@ class GraphRunner:
         with a cycle in the graph there is no such moment, and without one the
         two conditions agree anyway.
         """
-        fired: Dict[str, int] = {name: 0 for name in self.graph.nodes}
+        fired: Dict[str, int] = {name: 0 for name in self.tasks}
         running: Dict[Future, str] = {}
 
         with ThreadPoolExecutor(max_workers=self.max_parallel) as pool:
@@ -386,7 +417,7 @@ class GraphRunner:
         two runtimes writing the same mailbox.
         """
         ready = []
-        for name in sorted(self.graph.nodes):
+        for name in sorted(self.tasks):
             if name in busy:
                 continue
             if self._can_fire(name):
@@ -405,11 +436,16 @@ class GraphRunner:
           makes a node with two suppliers a join and a node with one a relay;
         * a node with no input ports at all fires once, at the start, because
           nothing will ever arrive to fire it later.
+
+        Before all three, a turn the pass gave the task itself (``openings``)
+        fires it, the way a message on an open port does.
         """
         spec = self.graph.nodes[name]
         open_ports = {p.name for p in spec.open_inputs()}
         wired = [p.name for p in spec.inputs if p.name not in open_ports]
 
+        if name in self._openings:
+            return True
         if any(self._queued(name, port) for port in open_ports):
             return True
         if wired:
@@ -534,9 +570,10 @@ class GraphRunner:
         is passed rather than re-read so the record of a firing and the messages
         it consumed are the same thing.
         """
-        return self._run_node(rid, spec)
+        prompt = self._openings.pop(spec.name, "")
+        return self._run_node(rid, spec, prompt)
 
-    def _run_node(self, rid: int, spec: NodeSpec) -> Dict[str, List[Envelope]]:
+    def _run_node(self, rid: int, spec: NodeSpec, prompt: str = "") -> Dict[str, List[Envelope]]:
         """Run one turn in this node's retained sandbox and harvest its output."""
         workspace = node_workspace(spec.name)
         mailbox = Mailbox(workspace, spec.name)
@@ -558,7 +595,7 @@ class GraphRunner:
             self._in_turn.add(spec.name)
         stop_reason = None
         try:
-            for event in runtime.backend.run_turn(rid, ""):
+            for event in runtime.backend.run_turn(rid, prompt):
                 event = with_gateway_app(event, self.gateway, runtime.session_id, rid)
                 self.send(spec.name, event)
                 if isinstance(event, dict) and event.get("type") == "turn_done":
@@ -585,6 +622,13 @@ class GraphRunner:
         remember_model(cfg.model)
         cfg.working_dir = str(workspace)
         cfg.source_dir = str(source_mount(spec.name) or "")
+        cfg.published_dirs = {task: str(published_mount(task)) for task in spec.uses_files_from}
+        cfg.publish_dir = ""
+        if spec.name in self.publishers:
+            publishing = publishing_dir(spec.name)
+            if not publishing.is_dir():
+                raise GraphError(f"nothing was prepared for task '{spec.name}' to publish in")
+            cfg.publish_dir = str(publishing)
         cfg.rendering = rendering_for_input(self.graph.settings.input)
         if self.proxy is not None:
             self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)

@@ -92,6 +92,17 @@ class GraphError(EigenError):
     recoverable = True
 
 
+class WorkflowRefused(GraphError):
+    """Run workflow refused because of what is wrong with the workflow.
+
+    ``problems`` names each thing wrong, so a client can list them one by one
+    rather than show the message as one block of text."""
+
+    def __init__(self, problems):
+        super().__init__("this workflow cannot run:\n  " + "\n  ".join(problems))
+        self.problems = list(problems)
+
+
 class SecretStoreError(EigenError):
     """Raised when the OS keychain cannot be accessed.
 

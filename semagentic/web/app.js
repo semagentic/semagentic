@@ -104,9 +104,11 @@ function logStamp() {
 /* -- errors -------------------------------------------------------------- */
 
 class ProtocolError extends Error {
-  constructor(message, fatal) {
+  constructor(message, fatal, problems) {
     super(message);
     this.fatal = Boolean(fatal);
+    // Each thing wrong, when the supervisor refused because of several.
+    this.problems = Array.isArray(problems) ? problems.map(String) : [];
   }
 }
 
@@ -446,7 +448,7 @@ class Connection {
     }
     this.pending.delete(id);
     if (msg.ok) waiter.resolve(msg.result || {});
-    else waiter.reject(new ProtocolError(msg.error || "the request failed", msg.fatal));
+    else waiter.reject(new ProtocolError(msg.error || "the request failed", msg.fatal, msg.problems));
   }
 }
 
@@ -1724,6 +1726,7 @@ async function loadWorkflow(conn) {
       graphIntoWorkflow(await conn.request("load_graph", {}));
       lastSavedGraph = JSON.stringify(workflowIntoGraph());
       saveState("", "");
+      await checkGraphProblems(conn);
     } catch (e) {
       saveState("bad", "could not load the graph: " + (e.message || e));
     }
@@ -2404,13 +2407,115 @@ async function saveWorkflow(conn, graph) {
   return saved;
 }
 
-/** What the background saver reports: nothing, saving, saved, or why not. */
-function saveState(kind, text) {
+/** Put one line of status beside the run button: nothing, saving, saved, or why not.
+ *
+ * The line is one line in a narrow sidebar, so a long one is cut short and
+ * carried whole in its tooltip. An error can be clicked to read it whole in
+ * the detail panel; `open`, when given, is what clicking shows instead.
+ */
+function saveState(kind, text, open = null) {
   const line = el("saveState");
+  runFailureShown = false;
+  if (!open && kind === "bad" && text) {
+    open = () => {
+      shownError = { title: "Error", items: [text] };
+      selectPanel("problems");
+    };
+  }
   if (!line) return;
   line.textContent = text;
+  line.title = text;
   line.dataset.kind = kind;
   line.hidden = !text;
+  line.onclick = open;
+  if (open) line.setAttribute("role", "button");
+  else line.removeAttribute("role");
+}
+
+// The error the Problems panel shows, `{title, items}`, or null. `live` marks
+// the workflow's own problems, which every save replaces.
+let shownError = null;
+// What the last check said would stop the workflow running: one sentence per
+// problem, `[]` when nothing would.
+let graphProblems = [];
+
+/** Take up what root's check of the workflow found, and say how many beside the run button.
+ *
+ * Run on every save and once when the workflow loads, so a problem shows up
+ * while the author is still making it. `saved` is the line to show when there
+ * are none. The Problems panel, when it is showing these, is redrawn with them.
+ */
+function showGraphProblems(problems, saved) {
+  graphProblems = Array.isArray(problems) ? problems.map(String) : [];
+  if (shownError && shownError.live) {
+    shownError.items = graphProblems;
+    if (view.panel === "problems") renderDetail();
+  }
+  const count = graphProblems.length;
+  if (count) {
+    saveState("warn", `${count} problem${count === 1 ? "" : "s"}`, () => {
+      shownError = { title: "Workflow problems", items: graphProblems, live: true };
+      selectPanel("problems");
+    });
+  } else {
+    saveState(saved ? "ok" : "", saved || "");
+  }
+}
+
+/** Ask root what would stop the workflow on disk running. For a workflow just loaded, which no save has checked. */
+async function checkGraphProblems(conn) {
+  try {
+    showGraphProblems((await conn.request("check_graph", {})).problems, "");
+  } catch (e) {
+    console.warn("could not check the workflow:", e.message || e);
+  }
+}
+// Whether the line beside the run button holds the last Run or Stop workflow failure.
+let runFailureShown = false;
+
+/** Record why Run or Stop workflow failed, point the line beside the run button at it, and show it.
+ *
+ * `setState` writes only into a chat, and these buttons are pressed from the
+ * sidebar, usually with no chat on screen. What root refused with can be many
+ * problems long, so the line says how many and the detail panel lists them.
+ */
+function showRunFailure(action, error) {
+  const problems = (error && error.problems) || [];
+  const failure = {
+    title: `Could not ${action} the workflow`,
+    items: problems.length ? problems : [String((error && error.message) || error)],
+  };
+  const count = problems.length;
+  // Short enough to fit the sidebar whole, count included.
+  saveState("bad", `can't ${action} · ` + (count ? `${count} problem${count === 1 ? "" : "s"}` : "why"), () => {
+    shownError = failure;
+    selectPanel("problems");
+  });
+  runFailureShown = true;
+  shownError = failure;
+  view.panel = "problems";
+}
+
+/** Forget the last Run or Stop workflow failure, once one succeeds. Any other status on the line is left alone. */
+function clearRunFailure() {
+  if (!runFailureShown) return;
+  shownError = null;
+  saveState("", "");
+}
+
+/** The error last chosen to read in full, one card per problem. */
+function renderProblemsPanel(panel) {
+  if (!shownError) {
+    view.panel = "jobs";
+    return renderJobQueue(panel);
+  }
+  panel.innerHTML =
+    panelHeader("alert-triangle", shownError.title) +
+    '<div class="dt-body">' +
+    shownError.items.map((item) => '<div class="panel-card run-problem">' + esc(item) + "</div>").join("") +
+    // The workflow's own problems, all fixed while the panel was open.
+    (shownError.items.length ? "" : '<div class="empty">No problems.</div>') +
+    "</div>";
 }
 
 async function autoSave() {
@@ -2425,7 +2530,7 @@ async function autoSave() {
   try {
     const saved = await saveWorkflow(session.conn);
     const count = (saved.nodes || []).length;
-    saveState("ok", `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
+    showGraphProblems(saved.problems, `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
   } catch (e) {
     saveState("bad", String(e.message || e));
   } finally {
@@ -3074,12 +3179,14 @@ async function startWorkflow() {
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "jobs";
+    clearRunFailure();
     showWorkflowState();
   } catch (e) {
     if (started) {
       try { await session.conn.request("stop_workflow", {}); } catch (_error) { /* Preserve the startup error. */ }
     }
     setState("error", "could not start workflow: " + (e.message || e));
+    showRunFailure("start", e);
   }
   render();
 }
@@ -3100,8 +3207,10 @@ async function stopWorkflow() {
     await refreshSchedules();
     view.panel = "task";
     setState("idle", "workflow stopped");
+    clearRunFailure();
   } catch (e) {
     setState("error", "could not stop workflow: " + (e.message || e));
+    showRunFailure("stop", e);
   }
   render();
 }
@@ -3208,10 +3317,10 @@ async function refreshSchedules() {
   }
 }
 
-/** When a cron expression in a time zone next fires, or why it cannot, as root reads it. */
-async function previewSchedule(cron, timezone) {
+/** When a schedule, as the editor holds it, next fires, or why it cannot, as root reads it. */
+async function previewSchedule(schedule) {
   if (!session.conn) throw new Error("not connected");
-  return session.conn.request("preview_schedule", { cron, timezone });
+  return session.conn.request("preview_schedule", { schedule });
 }
 
 async function requestTimeZoneOffsets(timezones) {
@@ -3219,7 +3328,7 @@ async function requestTimeZoneOffsets(timezones) {
   return session.conn.request("time_zone_offsets", { timezones });
 }
 
-/** Start a new conversation from one schedule, without changing its next scheduled time. */
+/** Run one schedule's task now, without changing its next scheduled time. */
 async function runScheduleNow(name) {
   if (!session.conn) return;
   try {
@@ -3227,14 +3336,14 @@ async function runScheduleNow(name) {
     await saveWorkflow(session.conn);
     const result = await session.conn.request("run_schedule_now", { name });
     if (result.started) {
-      setState("idle", "conversation started");
+      setState("idle", "scheduled run started");
       view.panel = "jobs";
       render();
     } else {
-      setState("idle", "a conversation is still running, so another was not started");
+      setState("idle", "this task's last run is still going, so another was not started");
     }
   } catch (e) {
-    setState("error", "could not start the scheduled conversation: " + (e.message || e));
+    setState("error", "could not start the scheduled run: " + (e.message || e));
   }
 }
 

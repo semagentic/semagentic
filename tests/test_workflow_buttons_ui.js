@@ -29,7 +29,9 @@ function editor() {
 }
 
 for (const [id, label, render] of [
-  ["addSchedule", "Add schedule", 'renderSchedulesPanel(document.getElementById("panel")); document.getElementById("panel").innerHTML'],
+  ["addSchedule", "Add schedule", 'workflow.tasks = [{node: "scout", name: "Scout", authored: true, deps: [], ' +
+    'agent: {canInteract: false, usesFilesFrom: [], listensTo: []}}]; ' +
+    'renderSchedulesTab(workflow.tasks[0]); document.getElementById("tabContent").innerHTML'],
   ["allowAddBtn", "Add host", "renderAllowlistCard()"],
   ["mcpAdd", "Add server", 'renderMcpPanel(document.getElementById("panel")); document.getElementById("panel").innerHTML'],
 ]) {
@@ -64,4 +66,14 @@ test("each channel is shown by its label", () => {
   assert.equal(run("inputLabel(LOCAL_INPUT)"), "Local");
   assert.equal(run('inputLabel("telegram")'), "Telegram");
   assert.equal(run('inputLabel("discord")'), "Discord");
+});
+
+test("a new connection is named after the task it leads to, numbered when that task already has one", () => {
+  const run = editor();
+  run(`workflow.tasks = ["task-1", "task-2", "task-3"].map((node) =>
+         ({ node, name: node, authored: true, deps: [], agent: { canInteract: false, usesFilesFrom: [], listensTo: [] } }));`);
+
+  assert.equal(run(`defaultEdgeLabel(taskByNode("task-3"), "task-2")`), "task-3");
+  run(`addDep(taskByNode("task-3"), "task-2", "")`);
+  assert.equal(run(`defaultEdgeLabel(taskByNode("task-3"), "task-1")`), "task-3-2");
 });

@@ -65,7 +65,7 @@ test("an ended chat takes no prompt", async () => {
 });
 
 for (const started of [true, false]) {
-  test(`starting a scheduled conversation reports ${started ? "started" : "busy"} without reactivating the workflow`, async () => {
+  test(`starting a scheduled run reports ${started ? "started" : "busy"} without reactivating the workflow`, async () => {
     const p = page();
     p.run(`
       globalThis.scheduleRequests = [];
@@ -83,13 +83,13 @@ for (const started of [true, false]) {
     assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleRequests)")),
       [{ method: "run_schedule_now", params: { name: "daily" } }]);
     assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleStates.at(-1))")),
-      ["idle", started ? "conversation started" : "a conversation is still running, so another was not started"]);
+      ["idle", started ? "scheduled run started" : "this task's last run is still going, so another was not started"]);
     assert.equal(p.run("session.workflowActive"), true);
     assert.equal(p.run("view.panel"), started ? "jobs" : "run");
   });
 }
 
-test("a scheduled conversation that cannot start reports an explicit error", async () => {
+test("a scheduled run that cannot start reports an explicit error", async () => {
   const p = page();
   p.run(`
     globalThis.scheduleStates = [];
@@ -100,26 +100,124 @@ test("a scheduled conversation that cannot start reports an explicit error", asy
   await p.run(`runScheduleNow("daily")`);
 
   assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleStates.at(-1))")),
-    ["error", "could not start the scheduled conversation: workflow is not ready"]);
+    ["error", "could not start the scheduled run: workflow is not ready"]);
 });
 
 for (const enabled of [true, false]) {
-  test(`starting and completing a scheduled conversation preserves enabled=${enabled}`, async () => {
+  test(`starting and completing a scheduled run preserves enabled=${enabled}`, async () => {
     const p = page();
     p.run(`
-      workflow.schedules = [{name: "daily", cron: "0 7 * * *", timezone: "UTC", enabled: ${enabled}}];
+      workflow.schedules = [{name: "daily", repeat: "day", at: "07:00", timezone: "UTC", enabled: ${enabled}}];
       session.workflowActive = true;
       session.conn.request = async () => ({started: true});
       globalThis.paintScheduleStatus = () => {};
     `);
 
     await p.run(`runScheduleNow("daily")`);
-    p.run(`updateSchedules({schedules: [{name: "daily", armed: true, outcome: "quiet", next: 1793109600}]});`);
+    p.run(`updateSchedules({schedules: [{name: "daily", armed: true, outcome: "published", next: 1793109600}]});`);
 
     assert.equal(p.run("workflow.schedules[0].enabled"), enabled);
-    assert.equal(p.run("session.schedules[0].outcome"), "quiet");
+    assert.equal(p.run("session.schedules[0].outcome"), "published");
   });
 }
+
+test("a refused start is summed up beside the run button and listed in full in the detail panel", async () => {
+  const p = page();
+  const problems = [
+    "task 'task-1': an agent task needs a prompt",
+    "this workflow has no interactive task, so nothing can reach it and nothing it produces can leave",
+  ];
+  p.run(`
+    globalThis.saveStates = [];
+    globalThis.refuseStart = true;
+    // Defined by workflow.js, which this harness does not load.
+    globalThis.CHANNELS = {};
+    esc = (text) => String(text);
+    panelHeader = () => "";
+    const shown = saveState;
+    saveState = (...state) => { saveStates.push(state); shown(...state); };
+    session.conn.request = async (method) => {
+      if (method === "start_workflow" && refuseStart) {
+        throw new ProtocolError("this workflow cannot run", false, ${JSON.stringify(problems)});
+      }
+      return method === "needs_unlock" ? {needed: false} : {};
+    };
+  `);
+
+  await p.run(`startWorkflow()`);
+  const [kind, line, open] = p.run("saveStates.at(-1)");
+  assert.equal(kind, "bad");
+  assert.ok(!problems.some((problem) => line.includes(problem)), "the sidebar line holds no problem text");
+  assert.equal(typeof open, "function");
+  assert.equal(p.run("view.panel"), "problems");
+  p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
+  const html = p.run("problemsPanel.innerHTML");
+  assert.deepEqual([...html.matchAll(/class="panel-card run-problem">([^<]*)</g)].map((m) => m[1]), problems);
+
+  p.run(`refuseStart = false;`);
+  await p.run(`startWorkflow()`);
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(saveStates.at(-1))")), ["", ""]);
+  assert.equal(p.run("shownError"), null);
+  assert.equal(p.run("session.workflowActive"), true);
+});
+
+test("any error on the line beside the run button opens in full in the detail panel", () => {
+  const p = page();
+  const message = "'task-2' already has a source folder at /home/me/bots/gameday/sources/task-2, " +
+    "left by a node of that name. Move or delete it before renaming 'task-1' into it";
+  p.run(`
+    globalThis.line = { dataset: {}, setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } };
+    document.getElementById = (id) => (id === "saveState" ? line : null);
+    esc = (text) => String(text);
+    panelHeader = () => "";
+    selectPanel = (panel) => { view.panel = panel; };
+    saveState("bad", ${JSON.stringify(message)});
+  `);
+
+  assert.equal(p.run("line.role"), "button");
+  p.run("line.onclick()");
+  assert.equal(p.run("view.panel"), "problems");
+  p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
+  assert.deepEqual([...p.run("problemsPanel.innerHTML").matchAll(/class="panel-card run-problem">([^<]*)</g)]
+    .map((m) => m[1]), [message]);
+
+  p.run(`saveState("ok", "saved 2 tasks");`);
+  assert.equal(p.run("line.onclick"), null);
+  assert.equal(p.run("line.role"), undefined);
+});
+
+test("each save says how many problems the workflow has, and the panel lists them until they are fixed", async () => {
+  const p = page();
+  const problem = "task 'task-4' is interactive but is connected to 'task-1', which runs on a schedule";
+  p.run(`
+    globalThis.line = { dataset: {}, setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } };
+    document.getElementById = (id) => (id === "saveState" ? line : null);
+    esc = (text) => String(text);
+    panelHeader = () => "";
+    selectPanel = (panel) => { view.panel = panel; };
+    renderDetail = () => {};
+    workflow.loaded = true;
+    globalThis.edits = 0;
+    workflowIntoGraph = () => ({ edits: edits++ });
+    globalThis.savedProblems = [${JSON.stringify(problem)}];
+    saveWorkflow = async () => ({ nodes: ["task-1", "task-4"], problems: savedProblems });
+  `);
+
+  await p.run("autoSave()");
+  assert.equal(p.run("line.dataset.kind"), "warn");
+  assert.ok(!p.run("line.textContent").includes(problem), "the line says how many, not what");
+  p.run("line.onclick()");
+  assert.equal(p.run("view.panel"), "problems");
+  p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
+  assert.match(p.run("problemsPanel.innerHTML"), /class="panel-card run-problem">task 'task-4'/);
+
+  p.run("savedProblems = [];");
+  await p.run("autoSave()");
+  assert.equal(p.run("line.dataset.kind"), "ok");
+  assert.equal(p.run("line.onclick"), null);
+  p.run(`renderProblemsPanel(problemsPanel);`);
+  assert.doesNotMatch(p.run("problemsPanel.innerHTML"), /run-problem/);
+});
 
 test("time-zone metadata requests preserve IANA names and do not activate the workflow", async () => {
   const p = page();

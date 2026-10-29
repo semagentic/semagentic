@@ -22,6 +22,7 @@ CHANNELS_DIR = "channels"
 CONFIG_FILE = "config.json"
 STATE_FILE = "state.json"
 INVITES_FILE = "invites.json"
+CHATS_FILE = "chats.json"
 DEFAULT_INVITE_DAYS = 7
 DEFAULT_INVITE_USES = 1
 
@@ -48,6 +49,10 @@ def channel_state_path(channel: str) -> Path:
 
 def channel_invites_path(channel: str) -> Path:
     return channel_dir(channel) / INVITES_FILE
+
+
+def channel_chats_path(channel: str) -> Path:
+    return channel_dir(channel) / CHATS_FILE
 
 
 def read_channel_configs() -> list[ChannelSpec]:
@@ -153,6 +158,38 @@ def write_channel_state(channel: str, state: dict) -> Path:
     path = channel_state_path(channel)
     _write_json(path, state)
     return path
+
+
+def read_chats(channel: str) -> list[dict]:
+    """The chats on ``channel`` that the bot has admitted a message from, oldest first.
+
+    Each is ``{"conversation": <chat id>, "label": <what the plugin calls it>}``.
+    An event wakes the tasks that listen to it in each of these. The list is
+    kept apart from the conversations, which come and go, so a chat whose
+    conversation was deleted is still on it.
+    """
+    path = channel_chats_path(channel)
+    if not path.is_file():
+        return []
+    chats = _read_json(path).get("chats")
+    return [
+        {"conversation": str(chat["conversation"]), "label": str(chat.get("label") or "")}
+        for chat in chats if isinstance(chat, dict) and chat.get("conversation")
+    ] if isinstance(chats, list) else []
+
+
+def record_chat(channel: str, conversation: str, label: str = "") -> None:
+    """Add a chat the bot has admitted a message from to ``channel``'s list, or update its label."""
+    chats = read_chats(channel)
+    for chat in chats:
+        if chat["conversation"] == conversation:
+            if not label or chat["label"] == label:
+                return
+            chat["label"] = label
+            break
+    else:
+        chats.append({"conversation": conversation, "label": label})
+    _write_json(channel_chats_path(channel), {"chats": chats})
 
 
 @dataclass(frozen=True)

@@ -456,6 +456,21 @@ class Session:
         graph = read_graph(params.get("graph") or self.graph_path)
         self._workflow_defaults = graph.defaults
         seeds = _seeds_from(params.get("inputs") or {})
+        # A scheduled pass names the task its schedule starts, and runs that
+        # task's chain. Every other pass is a conversation's, and runs the rest.
+        chain = str(params.get("chain") or "")
+        if chain and chain not in graph.scheduled_tasks():
+            raise GraphError(f"this workflow has no task called '{chain}' that runs on a schedule")
+        tasks = graph.chain(chain) if chain else graph.conversation_tasks()
+        # The tasks the pass starts with a turn of their own, given ``opening``
+        # as its text: the scheduled task, or a conversation's tasks woken by
+        # a publish they listen to.
+        opening = str(params.get("opening") or "")
+        wake = [str(task) for task in params.get("wake") or []]
+        for task in wake:
+            if chain or task not in tasks:
+                raise GraphError(f"'{task}' is not a conversation task this pass can wake")
+        openings = {task: opening for task in ([chain] if chain else wake)}
 
         # Before any node starts, so a node's first tool call is already under
         # this workflow's policy. Left until later, a node could egress under
@@ -477,6 +492,7 @@ class Session:
                 approver=approver,
                 max_parallel=max_parallel,
                 proxy=self.proxy,
+                tasks=tasks,
             )
         else:
             # The runner retains node runtimes, but the client request that is
@@ -489,7 +505,7 @@ class Session:
         # none to stop and left only the flag.
         if self._cancelled:
             self._graph_runner.cancel()
-        return self._graph_runner.run(rid, seeds)
+        return self._graph_runner.run(rid, seeds, openings)
 
     def cancel_workflow(self) -> None:
         """Stop the running pass, and any pass after it, from another thread.
@@ -519,10 +535,11 @@ class Session:
             clear_queue()
 
     def workflow_open_inputs(self) -> List[str]:
-        """The open inputs of the workflow currently held by this session."""
-        if self._graph_runner is None:
+        """The open inputs of the part of the workflow this session runs."""
+        runner = self._graph_runner
+        if runner is None:
             return []
-        return self._graph_runner.graph.open_inputs()
+        return [endpoint for endpoint in runner.graph.open_inputs() if endpoint.partition(":")[0] in runner.tasks]
 
     def status(self, rid: int) -> dict:
         """The runtime's status, plus the fact only this process holds.

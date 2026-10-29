@@ -9,7 +9,7 @@ from typing import Mapping, Optional
 from ..relay.message import InboundMessage, OutboundMessage
 from ..relay.spec import ADMIT_ANYONE, ChannelSpec, channel_key
 from ..runtime.errors import EigenError
-from .channel_store import read_channel_config, redeem_invite
+from .channel_store import read_channel_config, record_chat, redeem_invite
 from .memory import system_settings
 from .workspace import read_graph
 
@@ -111,6 +111,12 @@ class ChannelDriver:
         if len(inputs) != 1:
             self._refuse(message, "This workflow does not have exactly one open input.")
             return
+        # Admitted, so the chat is one an event is delivered in. A
+        # list that cannot be written costs that, not this message.
+        try:
+            record_chat(message.channel, message.conversation, message.conversation_label)
+        except EigenError:
+            pass
         self.conversations.submit(message, inputs[0])
 
     def _refuse(self, message: InboundMessage, reason: str) -> None:

@@ -83,6 +83,16 @@ the tree belongs here first.
                                 outside every mount so a node cannot read,
                                 edit or delete work before scheduling.
 
+        publishing/<task>/      ROOT-PREPARED, written by the node. What <task>,
+                                whose `publishes` is on, is writing in this
+                                conversation, started as a copy of its current
+                                version. Bind-mounted read-write at /publish
+                                into that node's sandbox. After each pass that
+                                succeeds, root copies it into the next version
+                                if it changed. After one that fails, and before
+                                each pass, root refills it in place with the
+                                current version.
+
         mount/<name>/           <<< THE MOUNT. This folder, and nothing else in
                                 its run tree, is bind-mounted into node <name>'s
                                 sandbox, where it appears as /workspace. The
@@ -130,6 +140,16 @@ the tree belongs here first.
 
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
+
+    published/<task>/           ROOT-WRITTEN. What task <task>, whose
+                                `publishes` is on, last published from any
+                                conversation. One folder per version, named by
+                                its UTC publish time, and `current`, a relative
+                                link to the newest. Bind-mounted READ-ONLY at
+                                /published/<task> into each node whose
+                                uses_files_from names <task>. Root switches
+                                `current` to publish, which a sandbox already
+                                running sees through its mount.
 
     logs/<id>_log.jsonl         ROOT-WRITTEN execution audit log. The root
                                 routes the child supervisor's stream and its
@@ -196,6 +216,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -399,6 +420,37 @@ def read_workflow_settings(workspace: Path) -> WorkflowSettings:
     if not isinstance(data, dict):
         raise GraphError(f"workflow settings at {path} must be a JSON object")
     return WorkflowSettings.from_data(data, str(path))
+
+
+# A published folder holds one folder per version, named by the UTC time it was
+# published, and a link called ``current`` to the newest. Readers mount the
+# whole folder, so switching the link is what publishes a version to sandboxes
+# that are already running.
+PUBLISHED_CURRENT = "current"
+_PUBLISHED_VERSION = "%Y%m%dT%H%M%SZ"
+# How long a version's name is before any suffix that keeps two in one second apart.
+_PUBLISHED_VERSION_CHARS = len("20000101T000000Z")
+
+
+def published_version_name(moment: datetime) -> str:
+    """The folder name of a version published at ``moment``."""
+    return moment.astimezone(timezone.utc).strftime(_PUBLISHED_VERSION)
+
+
+def published_at(folder: Path) -> Optional[datetime]:
+    """When the version ``folder``'s ``current`` link names was published. ``None`` before the first.
+
+    Read from the link's target, which root names by the time, so a reader in a
+    sandbox needs no clock of its own and no file but the link.
+    """
+    try:
+        name = os.readlink(Path(folder) / PUBLISHED_CURRENT)
+    except OSError:
+        return None
+    try:
+        return datetime.strptime(name[:_PUBLISHED_VERSION_CHARS], _PUBLISHED_VERSION).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def read_prompt(workspace: Path) -> str:

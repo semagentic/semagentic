@@ -32,6 +32,7 @@ from semagentic.graph.spec import (  # noqa: E402
     write_graph,
     write_node,
 )
+from semagentic.graph.events import raised_by  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 
@@ -196,41 +197,86 @@ def test_a_saved_conversations_limit_that_is_not_a_whole_number_to_256_is_refuse
 
 # -- schedules --------------------------------------------------------------
 
-_DIGEST = {"name": "digest", "cron": "0 7 * * 1-5", "timezone": "America/Los_Angeles"}
+_DIGEST = {"name": "digest", "repeat": "weekday", "at": "07:00", "timezone": "America/Los_Angeles"}
 
 
-def _scheduled(**settings) -> GraphSpec:
-    """A one-task Local workflow with a schedule, with nothing wrong with it."""
+def _scheduled(tasks=None, edges=None, **settings) -> GraphSpec:
+    """A chat beside a scheduled chain, with nothing wrong with it.
+
+    ``research`` runs on a schedule and sends its notes to ``summary``, which
+    publishes. The chat's ``operator`` listens to ``summary``. ``tasks`` replaces or
+    adds tasks by name, and ``edges`` replaces the connections.
+    """
+    nodes = {
+        "research": {"schedules": [_DIGEST]},
+        "summary": {"publishes": True},
+        "operator": {"can_interact": True, "uses_files_from": ["summary"], "listens_to": ["summary:publish"]},
+    }
+    nodes.update(tasks or {})
     authored = {
-        "nodes": [{"name": "operator", "spec": {"can_interact": True}, "prompt": "do the work"}],
-        "input": "local",
-        "permissions": "auto",
-        "schedules": [_DIGEST],
+        "nodes": [{"name": name, "spec": spec, "prompt": "do the work"} for name, spec in nodes.items()],
+        "edges": [{"name": "notes", "from": "research", "to": "summary"}] if edges is None else edges,
+        "input": "discord",
+        "permissions": "ask",
     }
     authored.update(settings)
     return GraphSpec.from_authored(authored)
 
 
 def test_a_graph_without_schedules_has_none_and_asks_for_permission():
-    settings = GraphSpec.from_authored({"nodes": []}).settings
+    graph = GraphSpec.from_authored({"nodes": []})
 
-    assert settings.schedules == ()
-    assert settings.permissions == "ask"
+    assert graph.schedules() == []
+    assert graph.settings.permissions == "ask"
 
 
-def test_a_schedule_round_trips_through_the_authored_form():
-    graph = _scheduled(schedules=[{**_DIGEST, "cron": " 0  7 * *   1-5 ", "message": "Summarize."}])
+def test_a_schedule_round_trips_through_the_authored_form_and_names_its_task():
+    every_two_weeks = {**_DIGEST, "repeat": "week", "every": 2, "on": "Monday", "starting": "2026-11-02",
+                       "message": "Summarize."}
+    graph = _scheduled({"research": {"schedules": [every_two_weeks]}})
     again = GraphSpec.from_authored(graph.to_authored())
 
-    assert again.settings.schedules == graph.settings.schedules
-    schedule = again.settings.schedules[0]
-    assert (schedule.cron, schedule.message, schedule.enabled) == ("0 7 * * 1-5", "Summarize.", True)
+    assert again.schedules() == graph.schedules()
+    schedule = again.schedules()[0]
+    assert (schedule.task, schedule.repeat, schedule.every, schedule.on, schedule.at, schedule.starting) == (
+        "research", "week", 2, "monday", "07:00", "2026-11-02")
+    assert [str(ref) for ref in again.nodes["operator"].listens_to] == ["summary:publish"]
+
+
+def test_a_schedule_is_written_with_only_the_fields_its_repeat_uses():
+    hourly = _scheduled({"research": {"schedules": [{"name": "digest", "repeat": "hour", "timezone": "UTC"}]}})
+
+    assert set(hourly.nodes["research"].to_dict()["schedules"][0]) == {"name", "repeat", "timezone", "message", "enabled"}
+
+
+def test_yaml_s_readings_of_an_unquoted_time_and_date_are_taken_as_written():
+    """YAML 1.1 reads ``7:00`` as 420 and ``2026-11-02`` as a date."""
+    import datetime
+
+    graph = _scheduled({"research": {"schedules": [{**_DIGEST, "repeat": "day", "at": 420, "every": 2,
+                                                    "starting": datetime.date(2026, 11, 2)}]}})
+    schedule = graph.schedules()[0]
+
+    assert (schedule.at, schedule.starting) == ("07:00", "2026-11-02")
 
 
 @pytest.mark.parametrize("schedule", [
     {**_DIGEST, "name": "Digest"},
     {**_DIGEST, "name": ""},
-    {**_DIGEST, "cron": ""},
+    {**_DIGEST, "cron": "0 7 * * 1-5"},
+    {**_DIGEST, "repeat": "fortnight"},
+    {**_DIGEST, "at": "7 am"},
+    {**_DIGEST, "at": "24:00"},
+    {**_DIGEST, "repeat": "hour"},
+    {**_DIGEST, "repeat": "hour", "every": 2, "at": "", "starting": "2026-11-02"},
+    {**_DIGEST, "repeat": "weekday", "every": 2, "starting": "2026-11-02"},
+    {**_DIGEST, "repeat": "day", "every": 11, "starting": "2026-11-02"},
+    {**_DIGEST, "every": 2, "starting": "2026-11-02"},
+    {**_DIGEST, "repeat": "day", "every": 2},
+    {**_DIGEST, "repeat": "day", "starting": "2026-11-02"},
+    {**_DIGEST, "repeat": "week", "on": "funday"},
+    {**_DIGEST, "repeat": "month", "on": 29},
+    {**_DIGEST, "on": "monday"},
     {**_DIGEST, "timezone": None},
     {**_DIGEST, "message": 3},
     {**_DIGEST, "enabled": "yes"},
@@ -238,12 +284,72 @@ def test_a_schedule_round_trips_through_the_authored_form():
 ])
 def test_a_schedule_that_is_not_shaped_as_one_is_refused(schedule):
     with pytest.raises(GraphError):
-        _scheduled(schedules=[schedule])
+        _scheduled({"research": {"schedules": [schedule]}})
 
 
-def test_two_schedules_with_one_name_are_refused():
+def test_two_schedules_on_one_task_with_one_name_are_refused():
     with pytest.raises(GraphError):
-        _scheduled(schedules=[_DIGEST, {**_DIGEST, "cron": "0 8 * * *"}])
+        _scheduled({"research": {"schedules": [_DIGEST, {**_DIGEST, "at": "08:00"}]}})
+
+
+@pytest.mark.parametrize("publishes", ["yes", "notify", 1, None])
+def test_a_publishes_that_is_not_true_or_false_is_refused(publishes):
+    with pytest.raises(GraphError):
+        _scheduled({"summary": {"publishes": publishes}})
+
+
+def test_a_task_raises_the_event_of_each_action_it_has_on():
+    graph = _scheduled()
+
+    assert raised_by(graph.nodes["summary"]) == ("publish",)
+    assert raised_by(graph.nodes["research"]) == ()
+
+
+def test_every_task_that_says_so_publishes_including_a_conversation_s():
+    graph = _scheduled({"operator": {"can_interact": True, "uses_files_from": ["summary"],
+                                     "listens_to": ["summary:publish"], "publishes": True}})
+
+    assert graph.publishing_tasks() == {"summary", "operator"}
+    assert graph.problems() == []
+
+
+def test_an_event_wakes_the_conversation_tasks_listening_to_it_and_no_background_task():
+    graph = _scheduled({"watch": {"schedules": [{**_DIGEST, "name": "watch"}], "uses_files_from": ["summary"],
+                                  "listens_to": ["summary:publish"]},
+                        "helper": {"uses_files_from": ["summary"], "listens_to": ["summary:publish"]}},
+                       edges=[{"name": "notes", "from": "research", "to": "summary"},
+                              {"name": "help", "from": "operator", "to": "helper"},
+                              {"name": "back", "from": "helper", "to": "operator"}])
+
+    assert graph.problems() == []
+    assert graph.listeners("summary", "publish") == {"operator", "helper"}
+    assert graph.listeners("summary", "other") == frozenset()
+
+
+def test_a_task_may_use_a_task_s_files_without_listening_to_it():
+    graph = _scheduled({"operator": {"can_interact": True, "uses_files_from": ["summary"]}})
+
+    assert graph.problems() == []
+    assert graph.listeners("summary", "publish") == frozenset()
+
+
+@pytest.mark.parametrize("uses", ["summary", ["Summary"], [3]])
+def test_a_uses_files_from_that_is_not_a_list_of_task_names_is_refused(uses):
+    with pytest.raises(GraphError):
+        _scheduled({"operator": {"can_interact": True, "uses_files_from": uses}})
+
+
+@pytest.mark.parametrize("listens", ["summary:publish", ["summary"], ["Summary:publish"], ["summary:"], [3]])
+def test_a_listens_to_that_is_not_a_list_of_events_is_refused(listens):
+    with pytest.raises(GraphError):
+        _scheduled({"operator": {"can_interact": True, "listens_to": listens}})
+
+
+def test_schedules_in_the_workflow_s_settings_are_refused_unless_there_are_none():
+    with pytest.raises(GraphError):
+        _scheduled(schedules=[_DIGEST])
+
+    assert _scheduled(schedules=[]).problems() == []
 
 
 @pytest.mark.parametrize("authored", ["always", "", None, 1])
@@ -252,23 +358,84 @@ def test_a_permission_mode_that_is_not_one_of_the_three_is_refused(authored):
         GraphSpec.from_authored({"nodes": [], "permissions": authored})
 
 
-def test_a_scheduled_workflow_with_nothing_wrong_has_no_problems():
+def test_a_scheduled_chain_beside_a_chat_on_any_channel_and_permission_mode_has_no_problems():
     assert _scheduled().problems() == []
+    assert _scheduled(input="local", permissions="plan").problems() == []
 
 
-@pytest.mark.parametrize("change", [
-    {"permissions": "ask"},
-    {"permissions": "plan"},
-    {"input": "telegram"},
+def test_a_scheduled_task_s_chain_is_everything_connected_to_it_and_the_rest_is_the_conversation():
+    graph = _scheduled(
+        {"filer": {}},
+        edges=[{"name": "notes", "from": "research", "to": "summary"},
+               {"name": "file", "from": "filer", "to": "summary"}],
+    )
+
+    assert graph.chain("research") == {"research", "summary", "filer"}
+    assert graph.background_tasks() == {"research", "summary", "filer"}
+    assert graph.conversation_tasks() == {"operator"}
+
+
+def test_a_workflow_that_is_only_a_scheduled_chain_needs_no_interactive_task():
+    only_chain = GraphSpec.from_authored({
+        "nodes": [{"name": "research", "spec": {"schedules": [_DIGEST]}, "prompt": "do the work"},
+                  {"name": "summary", "prompt": "do the work"}],
+        "edges": [{"name": "notes", "from": "research", "to": "summary"}],
+    })
+
+    assert only_chain.problems() == []
+
+
+@pytest.mark.parametrize("tasks, edges", [
+    # A connection into the scheduled task.
+    ({}, [{"name": "notes", "from": "research", "to": "summary"},
+          {"name": "again", "from": "summary", "to": "research"}]),
+    # The scheduled task is interactive.
+    ({"research": {"schedules": [_DIGEST], "can_interact": True}}, None),
+    # An interactive task in the chain, when the chat has one of its own.
+    ({"summary": {"publishes": True, "can_interact": True}}, None),
+    # Two scheduled tasks in one chain.
+    ({"watch": {"schedules": [{**_DIGEST, "name": "late"}]}},
+     [{"name": "notes", "from": "research", "to": "summary"}, {"name": "tips", "from": "watch", "to": "summary"}]),
+    # Two schedules with one name, on two tasks.
+    ({"watch": {"schedules": [_DIGEST]}}, None),
+    # Two schedules on one task.
+    ({"research": {"schedules": [_DIGEST, {**_DIGEST, "name": "late"}]}}, None),
+    # Listening to an event its task does not raise.
+    ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
+                   "listens_to": ["summary:publish", "helper:publish"]},
+      "helper": {}},
+     [{"name": "notes", "from": "research", "to": "summary"},
+      {"name": "help", "from": "operator", "to": "helper"}, {"name": "back", "from": "helper", "to": "operator"}]),
+    # Listening to a task that is not there.
+    ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
+                   "listens_to": ["summary:publish", "gone:publish"]}}, None),
+    # Listening to a task in the listener's own chain.
+    ({"research": {"schedules": [_DIGEST], "publishes": True},
+      "summary": {"publishes": True, "listens_to": ["research:publish"]}}, None),
+    # Listening to an event there is not.
+    ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
+                   "listens_to": ["summary:publish", "summary:breaking"]}}, None),
+    # A task that listens to its own event.
+    ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
+                   "listens_to": ["summary:publish", "operator:publish"],
+                   "publishes": True}}, None),
+    # Listening to an event about files without using them.
+    ({"operator": {"can_interact": True, "listens_to": ["summary:publish"]}}, None),
+    # Using the files of a task that publishes nothing.
+    ({"operator": {"can_interact": True, "uses_files_from": ["summary", "helper"],
+                   "listens_to": ["summary:publish"]}, "helper": {}},
+     [{"name": "notes", "from": "research", "to": "summary"},
+      {"name": "help", "from": "operator", "to": "helper"}, {"name": "back", "from": "helper", "to": "operator"}]),
+    # Using its own files.
+    ({"operator": {"can_interact": True, "uses_files_from": ["summary", "operator"],
+                   "listens_to": ["summary:publish"], "publishes": True}}, None),
+    # Using the files of a task in its own chain.
+    ({"research": {"schedules": [_DIGEST], "publishes": True},
+      "summary": {"publishes": True, "uses_files_from": ["research"]}}, None),
 ])
-def test_a_scheduled_workflow_that_cannot_run_unattended_is_reported(change):
+def test_a_scheduled_chain_that_cannot_run_on_its_own_is_reported(tasks, edges):
     """Each change leaves exactly one thing wrong with a workflow that had nothing wrong."""
-    assert len(_scheduled(**change).problems()) == 1
-
-
-@pytest.mark.parametrize("workflow_input", ["local", "telegram"])
-def test_a_workflow_without_schedules_is_not_held_to_the_scheduled_rules(workflow_input):
-    assert _scheduled(input=workflow_input, schedules=[], permissions="ask").problems() == []
+    assert len(_scheduled(tasks, edges).problems()) == 1
 
 
 # -- what a node is ---------------------------------------------------------

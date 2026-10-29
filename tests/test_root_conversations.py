@@ -341,6 +341,9 @@ def test_a_channel_conversation_waiting_on_its_user_freezes_after_the_cutoff(mon
     assert updates[-1]["status"] == "frozen"
     record = json.loads((child.execution_root / conversations_mod.CONVERSATION_FILE).read_text(encoding="utf-8"))
     assert (record["channel"], record["conversation"], record["prompt"]) == ("telegram", "one", "hello")
+    # The cutoff's thread is still trimming after the child is gone. Closing
+    # waits for it, so it does not read the workflow after this test's project.
+    root.close()
 
 
 def test_a_suspended_conversation_is_ended_after_the_suspended_timeout(monkeypatch):

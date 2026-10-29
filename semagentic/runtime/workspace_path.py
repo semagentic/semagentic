@@ -4,11 +4,13 @@ File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
 ``WorkspacePath.check`` so a tool can't read or write outside what this node was
 given.
 
-There are two roots, not one. The workspace is the node's own and is
+There can be several roots. The workspace is the node's own and is
 read-write. The source folder — ``/src``, when the supervisor assigned one — is
 read-only here because it is read-only underneath: it is bind-mounted ``ro``, so
 a write the guard let through would fail at the kernel anyway. The guard refuses
-it first to say why, and a node with no sources has no second root at all.
+it first to say why, and a node with no sources has no such root at all. Each
+published folder a node reads, ``/published/<task>``, is read-only the same way.
+A node that publishes has one more read-write root, ``/publish``.
 
 One directory inside the workspace is reserved: ``spec/``, which holds what the
 node *is* — the spec and prompt the supervisor wrote there for it to read. It is
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 from .errors import SandboxError
 
@@ -41,6 +43,14 @@ class WorkspacePath:
     # given none. Set once beside ``root``, from the same frame.
     source: Optional[Path] = None
 
+    # The read-only published folders this node reads, by the task that
+    # publishes each. Empty for a node that reads none.
+    published: Dict[str, Path] = {}
+
+    # The read-write folder this node publishes in, or ``None`` for a node that
+    # does not publish.
+    publish: Optional[Path] = None
+
     @classmethod
     def set_root(cls, root: str | os.PathLike) -> None:
         cls.root = Path(root).resolve()
@@ -54,6 +64,16 @@ class WorkspacePath:
         directory this node was not given.
         """
         cls.source = Path(source).resolve() if source else None
+
+    @classmethod
+    def set_published(cls, published: Optional[Dict[str, str]]) -> None:
+        """Name the published folders this node reads, or clear them, as :meth:`set_source` does."""
+        cls.published = {task: Path(path).resolve() for task, path in (published or {}).items()}
+
+    @classmethod
+    def set_publish(cls, publish: Optional[str | os.PathLike]) -> None:
+        """Name the folder this node publishes in, or clear it, as :meth:`set_source` does."""
+        cls.publish = Path(publish).resolve() if publish else None
 
     @classmethod
     def check(cls, raw_path: str, *, for_write: bool = False) -> Path:
@@ -75,6 +95,8 @@ class WorkspacePath:
 
         root = cls.root.resolve()
         if not _within(resolved, root):
+            if cls.publish is not None and _within(resolved, cls.publish):
+                return resolved
             source = cls.source
             if source is not None and _within(resolved, source):
                 if for_write:
@@ -83,7 +105,18 @@ class WorkspacePath:
                         f"{raw_path}"
                     )
                 return resolved
-            where = f"root is {root}" if source is None else f"roots are {root} and {source}"
+            for task, folder in sorted(cls.published.items()):
+                if _within(resolved, folder):
+                    if for_write:
+                        raise SandboxError(
+                            f"{folder} holds the files task '{task}' published and is mounted "
+                            f"read-only: {raw_path}"
+                        )
+                    return resolved
+            roots = [root, *([source] if source is not None else []),
+                     *([cls.publish] if cls.publish is not None else []),
+                     *(folder for _, folder in sorted(cls.published.items()))]
+            where = f"root is {root}" if len(roots) == 1 else "roots are " + ", ".join(str(r) for r in roots)
             raise SandboxError(
                 f"path escapes the working directory sandbox: {raw_path} "
                 f"(resolved to {resolved}, {where})"

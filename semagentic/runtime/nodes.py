@@ -35,6 +35,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from ..config import context_mode
 from ..graph.envelope import TEXT, Envelope
+from ..graph.layout import PUBLISHED_CURRENT, published_at
 from ..graph.mailbox import Mailbox
 from ..graph.media import Attachment, media_ref
 from ..graph.spec import NodeKind, NodeSpec
@@ -123,6 +124,9 @@ class AgentNode(Node):
             parts.append(briefing)
         if prompt.strip():
             parts.append(prompt.strip())
+        published = _published_note()
+        if published:
+            parts.append(published)
         return "\n\n".join(parts)
 
     def _briefing(self) -> str:
@@ -364,6 +368,26 @@ def _as_text(value: Any) -> tuple:
         return json.dumps(value, indent=2, sort_keys=True, default=str), "application/json"
     except (TypeError, ValueError) as e:
         raise GraphError(f"a node returned a value that cannot be written as JSON: {e}")
+
+
+def _published_note() -> str:
+    """When each published folder this node reads was last published, for a turn to carry.
+
+    Read at every turn, because a folder is published again while the node's
+    sandbox runs. Said whatever the turn is about, so the node can tell whether
+    what it read earlier is still the latest.
+    """
+    if not WorkspacePath.published:
+        return ""
+    lines = ["# Published files"]
+    for task, folder in sorted(WorkspacePath.published.items()):
+        when = published_at(folder)
+        shown = f"{folder}/{PUBLISHED_CURRENT}/"
+        if when is None:
+            lines.append(f"- {shown}: `{task}` has published nothing yet")
+        else:
+            lines.append(f"- {shown}: published by `{task}` at {when.isoformat(timespec='minutes')}")
+    return "\n".join(lines)
 
 
 def _images_note(envelope: Envelope) -> str:

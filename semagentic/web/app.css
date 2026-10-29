@@ -369,6 +369,10 @@ body {
 /* What the last save did, under the button that did it. */
 .sb-save {
   padding: 2px 14px 0;
+  /* One line. A long status is cut short and carried whole in its tooltip. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.4;
@@ -377,6 +381,9 @@ body {
 
 .sb-save[data-kind="ok"] { color: var(--text-success); }
 .sb-save[data-kind="bad"] { color: var(--text-danger); }
+.sb-save[data-kind="warn"] { color: var(--text-warning); }
+.sb-save[role="button"] { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.run-problem { padding: 8px 12px; margin-bottom: 8px; line-height: 1.45; overflow-wrap: anywhere; }
 
 .run-btn { margin-top: 6px; }
 .run-btn .ic { font-size: 17px; }
@@ -703,6 +710,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* -- tags ---------------------------------------------------------------- */
 
 .tool-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.prop-input:disabled { opacity: 0.45; cursor: default; }
 
 .tool-tag {
   font-size: 13px;
@@ -2045,6 +2053,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .schedule-label { display: block; color: var(--text-secondary); font-size: 13px; margin-bottom: 5px; }
 .schedule-timing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .schedule-timing .settings-input { width: auto; max-width: 100%; }
+.schedule-every, .schedule-on { color: var(--text-secondary); font-size: 13px; }
+.schedule-starting { display: inline-flex; align-items: center; gap: 8px; }
 .schedule-time { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; min-width: 0; color: var(--text-secondary); font-size: 13px; }
 .schedule-time-picker { position: relative; flex: none; color-scheme: var(--native-color-scheme); }
 .schedule-time-picker summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 132px; height: 34px; cursor: pointer; list-style: none; }
@@ -2067,7 +2077,6 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .schedule-zone-option:hover, .schedule-zone-option[data-active] { background: var(--fill-ghost-hover); }
 .schedule-zone-option[aria-selected="true"] { color: var(--text-accent); }
 .schedule-zone-empty { display: block; padding: 6px 8px; color: var(--text-secondary); font-size: 13px; }
-.schedule-timing .schedule-cron { flex: 0 1 220px; min-width: 0; }
 .schedule-message { margin-top: 12px; color: var(--text-secondary); font-size: 13px; }
 .schedule-message summary { cursor: pointer; }
 .schedule-message textarea { margin-top: 6px; }

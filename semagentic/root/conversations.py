@@ -25,11 +25,17 @@ reach them. A chat id is stored in the file and never used in a path, because
 the platform chooses it. Saved conversations are kept up to the workflow's
 ``max_saved_conversations``, and the least recently active past it are deleted.
 
-**A scheduled run is a conversation that ends with its pass.** It has a folder
+**A scheduled run is a conversation that ends with its pass.** It runs one
+scheduled task's chain and nothing else (``GraphSpec.chain``). It has a folder
 of its own, is listed beside the others and is deleted like them. Its tasks
-start with empty workspaces like any new conversation's, so nothing carries
-over from one run to the next. One scheduled run goes at a time: a firing while
-one is going does not start another.
+start with empty workspaces like any new conversation's. What carries over
+from one run to the next is what the chain published (:mod:`.published`). One
+run of a chain goes at a time: a firing while one is going does not start
+another. Runs of two chains may overlap.
+
+A scheduled run publishes only after its child has stopped, so no sandbox is
+still writing in a folder when it becomes the published version. Until then
+the chain counts as running.
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -59,7 +66,10 @@ from ..runtime.errors import EigenError
 from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root
 from ..system_settings import system_settings
-from .scheduler import OUTCOME_FAILED, OUTCOME_QUIET, OUTCOME_REPLIED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT
+from ..graph.events import EVENT_PUBLISH
+from . import published
+from .events import Event
+from .scheduler import OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT
 from .supervisor_process import SupervisorProcess
 
 # The unit a workflow's ``idle_timeout_minutes`` and ``suspended_timeout_minutes`` are counted in.
@@ -81,6 +91,10 @@ _STOP_WAIT_SECONDS = 30.0
 # not a chat service: nothing is sent back through the relay.
 SCHEDULE_CHANNEL = "schedule"
 
+# The channel of a conversation in the browser's chat. Its conversation key is
+# the job id the page gave it.
+BROWSER_CHANNEL = "browser"
+
 
 @dataclass
 class _Pending:
@@ -90,26 +104,54 @@ class _Pending:
     rid: int
     replied: bool = False
     # Settings the pass runs with on top of each task's own, such as the
-    # permission mode a scheduled run takes from its workflow.
+    # permission mode every scheduled run takes.
     config: Optional[dict] = None
+    # A scheduled pass's: the task its schedule starts. Empty for a conversation's.
+    chain: str = ""
+    # A pass an event started: the tasks it wakes, given the message's text as
+    # their turn. Empty for a pass a message to the workflow started.
+    wake: tuple = ()
+
+
+@dataclass
+class _ScheduledRun:
+    """One scheduled run that is going."""
+
+    # The schedule that started it, which is what its outcome is reported under.
+    schedule: str
+    # The scheduled task, the tasks in its chain that publish, and the run's
+    # folder, which they publish from.
+    task: str
+    publishers: frozenset
+    folder: Path
+    # Stops the run when it has gone on too long.
+    timer: Optional[threading.Timer] = None
 
 
 class ConversationSupervisors:
     """Start, freeze, thaw and route one isolated workflow supervisor per conversation."""
 
     def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None, mint_rid=None,
-                 on_scheduled_outcome=None):
+                 on_scheduled_outcome=None, on_events=None):
         self.service = service
         self.relay = relay
         self.process_factory = process_factory
         self.on_job_event = on_job_event
         # Told what became of each scheduled run, by schedule name, outcome and detail.
         self.on_scheduled_outcome = on_scheduled_outcome
-        # The scheduled run that is going, and the schedule that started it.
-        # Cleared when its pass ends, before its child has stopped.
-        self._scheduled: Optional[tuple[str, str]] = None
-        self._scheduled_name = ""
-        self._run_limit: Optional[threading.Timer] = None
+        # Given the events raised by what a pass did, such as a task's
+        # ``publish``, after a pass that an event did not itself start (see
+        # :mod:`.events`). Called on a thread of its own.
+        self.on_events = on_events
+        # The tasks that publish in each running conversation, from the
+        # workflow its child runs. Their folders are in the conversation's.
+        self._publishers: dict[tuple[str, str], frozenset] = {}
+        # The scheduled runs that are going, by conversation key. One leaves
+        # here when its pass ends, before its child has stopped.
+        self._scheduled: dict[tuple[str, str], _ScheduledRun] = {}
+        # The scheduled tasks whose chain is running, or is still being
+        # published after its run. Under ``_idle_lock``.
+        self._chains_running: set[str] = set()
         # Gives a message its rid when it arrives without one, as a channel's
         # does (:mod:`semagentic.root.request_ids`). A page's request was given
         # its rid when root read it, and brings that one.
@@ -350,16 +392,18 @@ class ConversationSupervisors:
         the request that stopped it, when one did.
         """
         for key in list(self._children):
-            if key == self._scheduled:
+            if key in self._scheduled:
                 self._finish_scheduled(key, OUTCOME_STOPPED, "the workflow stopped during the run", rid)
             else:
                 self._freeze(key, rid)
 
-    def submit(self, message: InboundMessage, endpoint: str, rid: Optional[int] = None) -> None:
+    def submit(self, message: InboundMessage, endpoint: str, rid: Optional[int] = None, wake: tuple = ()) -> None:
         """Run one message in its conversation, thawing or starting the conversation first.
 
         ``rid`` is the one the message was given when it arrived, if it has
-        one yet; a message without one is given one here.
+        one yet; a message without one is given one here. ``wake`` makes it an
+        event's message rather than one to the workflow: it goes to those
+        tasks as a turn of their own, and ``endpoint`` is not used.
 
         Raises ``EigenError`` for a browser job that has already ended. Its
         name is the conversation key, so running it again would put a second
@@ -395,15 +439,25 @@ class ConversationSupervisors:
                         job = self._jobs.get(self._job_of[key])
                         if job is not None:
                             job["suspended"] = None
-        pending = _Pending(message, endpoint, rid)
+        pending = _Pending(message, endpoint, rid, wake=tuple(wake))
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
         if child in self._pending:
             self._queues[key].append(pending)
-            if message.channel != "browser":
+            if message.channel != "browser" and not pending.wake:
                 self._notice(message, "Your message is queued.")
             return
         self._run(child, pending)
+
+    def latest_browser_conversation(self) -> str:
+        """The browser conversation most recently active that has not ended, or "" when there is none."""
+        with self._jobs_lock:
+            found = [
+                (self._jobs[job_id]["last_active"], conversation)
+                for (channel, conversation), job_id in self._job_of.items()
+                if channel == "browser" and job_id in self._jobs
+            ]
+        return max(found)[1] if found else ""
 
     def _existing_folder(self, key: tuple[str, str], child: Optional[SupervisorProcess]) -> Optional[Path]:
         """The folder a conversation already has: a frozen one's, or that of a child that died."""
@@ -422,20 +476,77 @@ class ConversationSupervisors:
                 "sender_label": message.sender_label, "conversation": message.conversation,
             },
         }
+        if pending.chain:
+            # The scheduled task has no inputs. The schedule's text is its first turn.
+            params["inputs"] = {}
+            params["chain"] = pending.chain
+            params["opening"] = message.text
+        elif pending.wake:
+            # The event's text is a turn of their own for each task it wakes.
+            params["inputs"] = {}
+            params["wake"] = list(pending.wake)
+            params["opening"] = message.text
         if pending.config:
             params["config"] = dict(pending.config)
-        submitted = child.run_graph({"method": "run_graph", "params": params}, pending.rid)
         key = (message.channel, message.conversation)
+        submitted = self._refresh_publishers(key, child)
+        if submitted:
+            submitted = child.run_graph({"method": "run_graph", "params": params}, pending.rid)
         if not submitted:
             self._pending.pop(child, None)
-            if key == self._scheduled:
+            if key in self._scheduled:
                 self._finish_scheduled(key, OUTCOME_FAILED, "the run's supervisor did not accept its pass")
                 return
             self._notice(message, "Could not start your request. Please try again.", status="waiting_for_input")
             self._arm_idle(key)
             return
-        if _is_chat(message.channel):
+        if _is_chat(message.channel) and not pending.wake:
             self._notice(message, "Working on your request.")
+
+    def _refresh_publishers(self, key: tuple[str, str], child: SupervisorProcess) -> bool:
+        """Start a conversation's publishing folders from the latest version, before a pass. False if one failed.
+
+        Another conversation may have published since this one's last pass.
+        A scheduled run's folders were just staged.
+        """
+        publishers = self._publishers.get(key)
+        if not publishers or key in self._scheduled:
+            return True
+        try:
+            published.refresh(publishers, Path(child.execution_root))
+        except OSError:
+            return False
+        return True
+
+    def _publish_pass(self, key: tuple[str, str], child: SupervisorProcess, pending: _Pending, result) -> None:
+        """Publish what a conversation's pass wrote, or put its folders back when the pass failed.
+
+        Done before the conversation's next pass starts, while none of its
+        sandboxes is working. Each task that put out a new version raises
+        ``publish``, unless an event started the pass, so two tasks that listen
+        to each other cannot keep waking each other.
+        """
+        publishers = self._publishers.get(key)
+        if not publishers:
+            return
+        folder = Path(child.execution_root)
+        try:
+            if _pass_failure(result):
+                published.refresh(publishers, folder)
+                return
+            changed = published.publish(publishers, folder, datetime.now(timezone.utc))
+        except OSError as e:
+            self._job_event(pending.message, {"type": "channel_notice",
+                                              "text": f"What this pass wrote could not be published: {e}"})
+            return
+        if not pending.wake:
+            self._raise(_published_events(changed))
+
+    def _raise(self, events: list) -> None:
+        """Hand ``events`` to ``on_events``, on a thread of its own."""
+        if not events or self.on_events is None:
+            return
+        threading.Thread(target=self.on_events, args=(events,), daemon=True, name="semagentic-events").start()
 
     def close(self) -> None:
         """Freeze every conversation, for the server stopping, and wait for their children to stop.
@@ -464,7 +575,7 @@ class ConversationSupervisors:
         ``rid`` is the request that ended it.
         """
         key = (channel, conversation)
-        if key == self._scheduled:
+        if key in self._scheduled:
             self._finish_scheduled(key, OUTCOME_STOPPED, "the run was ended from the editor", rid)
             return
         with self._idle_lock:
@@ -624,6 +735,7 @@ class ConversationSupervisors:
             child = self._children.pop(key, None)
             if child is not None:
                 self._spawn(_stop_child, (child, rid), stops=Path(child.execution_root))
+        self._publishers.pop(key, None)
         return child
 
     def _discard(self, folder: Path) -> None:
@@ -682,13 +794,18 @@ class ConversationSupervisors:
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int) -> SupervisorProcess:
+    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int, chain: str = "") -> SupervisorProcess:
         """Start a child for ``message``'s conversation, in ``folder`` if it already has one.
 
         The authored workflow is copied in either way, so a thawed conversation
         runs what is authored now. Its nodes keep what they remember by name,
-        and a node no longer in the workflow loses its folder.
+        and a node no longer in the workflow loses its folder. ``chain`` is a
+        scheduled run's scheduled task.
+
+        Each task the child runs that publishes is given its folder to publish
+        in, holding the current version, before the child starts.
         """
+        key = (message.channel, message.conversation)
         root = folder if folder is not None else self._new_execution_root()
         try:
             shutil.copy2(authored_graph_file(), root / "workflow.yaml")
@@ -697,8 +814,15 @@ class ConversationSupervisors:
         graph = load_workflow(root / "workflow.yaml")
         if folder is not None:
             _drop_departed_nodes(root, graph)
+        runs = graph.chain(chain) if chain else graph.conversation_tasks()
+        publishers = graph.publishing_tasks() & runs
+        try:
+            published.stage(publishers, root)
+        except OSError as e:
+            raise EigenError(f"could not prepare the folders this conversation publishes from: {e}")
+        self._publishers[key] = publishers
         minutes = graph.settings.idle_timeout_minutes
-        self._idle_seconds[(message.channel, message.conversation)] = minutes * SECONDS_PER_MINUTE
+        self._idle_seconds[key] = minutes * SECONDS_PER_MINUTE
         settings = system_settings()
         audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
         child = self.process_factory(
@@ -738,11 +862,12 @@ class ConversationSupervisors:
             if pending is not None:
                 message = pending.message
                 key = (message.channel, message.conversation)
-                if key == self._scheduled:
-                    outcome, detail = _scheduled_outcome(event.get("result"), pending.replied)
+                if key in self._scheduled:
+                    outcome, detail = _scheduled_outcome(event.get("result"))
                     self._finish_scheduled(key, outcome, detail)
                     return
-                if _is_chat(message.channel) and not pending.replied:
+                self._publish_pass(key, child, pending, event.get("result"))
+                if _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
                 queued = self._queues[key]
                 if queued:
@@ -776,31 +901,41 @@ class ConversationSupervisors:
 
     # -- scheduled runs -------------------------------------------------------
 
-    def run_scheduled(self, message: InboundMessage, endpoint: str, config: dict, limit_seconds: float) -> bool:
-        """Start one run of the workflow for the schedule ``message`` names. False if the last has not finished.
+    def run_scheduled(self, message: InboundMessage, task: str, config: dict, limit_seconds: float) -> bool:
+        """Start one run of ``task``'s chain for the schedule ``message`` names.
 
-        ``message`` comes from the ``schedule`` channel, with the schedule's
-        name as its sender label. The run ends when its pass does, or after
-        ``limit_seconds``, and its outcome goes to ``on_scheduled_outcome``.
+        False if the chain's last run has not finished. ``message`` comes from
+        the ``schedule`` channel, with the schedule's name as its sender label,
+        and its text is the scheduled task's first turn. The run ends when its
+        pass does, or after ``limit_seconds``, and its outcome goes to
+        ``on_scheduled_outcome`` once what it wrote is published or dropped.
         Raises ``EigenError`` when the run cannot start.
         """
         key = (message.channel, message.conversation)
         rid = self.mint_rid()
         with self._idle_lock:
-            if self._scheduled is not None:
+            if task in self._chains_running:
                 return False
-            child = self._start(message, None, rid)
+            self._chains_running.add(task)
+        with self._idle_lock:
+            try:
+                child = self._start(message, None, rid, chain=task)
+            except EigenError:
+                self._chain_done(task)
+                raise
             self._children[key] = child
-            self._scheduled = key
-            self._scheduled_name = message.sender_label
+            run = _ScheduledRun(schedule=message.sender_label, task=task,
+                                publishers=self._publishers.pop(key, frozenset()),
+                                folder=Path(child.execution_root))
+            self._scheduled[key] = run
             self._open_job(key, child)
             timer = threading.Timer(limit_seconds, self._run_limit_reached, args=(key, limit_seconds))
             timer.daemon = True
-            self._run_limit = timer
+            run.timer = timer
             timer.start()
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
-        self._run(child, _Pending(message, endpoint, rid, config=config))
+        self._run(child, _Pending(message, "", rid, config=config, chain=task))
         return True
 
     def _run_limit_reached(self, key: tuple[str, str], seconds: float) -> None:
@@ -809,31 +944,51 @@ class ConversationSupervisors:
 
     def _finish_scheduled(self, key: tuple[str, str], outcome: str, detail: str = "",
                           rid: Optional[int] = None) -> None:
-        """End the scheduled run ``key``, and report ``outcome``. A run already ended is left alone.
+        """End the scheduled run ``key`` with ``outcome``. A run already ended is left alone.
 
-        Its child stops on a thread of its own, as an ended conversation's does.
+        Its child stops on a thread of its own, as an ended conversation's
+        does. That thread then publishes what the chain wrote, or drops it,
+        and reports the outcome.
         """
         with self._idle_lock:
-            if key != self._scheduled:
+            run = self._scheduled.pop(key, None)
+            if run is None:
                 return
-            name = self._scheduled_name
-            self._scheduled = None
-            self._scheduled_name = ""
-            if self._run_limit is not None:
-                self._run_limit.cancel()
-                self._run_limit = None
+            if run.timer is not None:
+                run.timer.cancel()
             self._idle_seconds.pop(key, None)
             with self._retiring_lock:
                 child = self._children.pop(key, None)
-                if child is not None:
-                    self._spawn(_stop_child, (child, rid), stops=Path(child.execution_root))
+                self._spawn(self._close_scheduled, (child, run, outcome, detail, rid),
+                            stops=Path(child.execution_root) if child is not None else None)
             if child is not None:
                 self._pending.pop(child, None)
             self._queues.pop(key, None)
             self._end_job(key)
             self._trim()
+
+    def _close_scheduled(self, child: Optional[SupervisorProcess], run: _ScheduledRun, outcome: str,
+                         detail: str, rid: Optional[int]) -> None:
+        """Stop a scheduled run's child, then publish what its chain wrote if the run succeeded."""
+        changed = frozenset()
+        try:
+            if child is not None:
+                _stop_child(child, rid)
+            if outcome == OUTCOME_PUBLISHED:
+                try:
+                    changed = published.publish(run.publishers, run.folder, datetime.now(timezone.utc))
+                except OSError as e:
+                    outcome, detail = OUTCOME_FAILED, f"what the run wrote could not be published: {e}"
+            published.discard(run.publishers, run.folder)
+        finally:
+            self._chain_done(run.task)
         if self.on_scheduled_outcome is not None:
-            self.on_scheduled_outcome(name, outcome, detail)
+            self.on_scheduled_outcome(run.schedule, outcome, detail)
+        self._raise(_published_events(changed))
+
+    def _chain_done(self, task: str) -> None:
+        with self._idle_lock:
+            self._chains_running.discard(task)
 
     def app(self, job_id: str, call_id: str, node: str) -> dict:
         """Only an app result actually recorded in the named conversation."""
@@ -935,19 +1090,39 @@ def scheduled_message(schedule_name: str, text: str) -> InboundMessage:
     )
 
 
+def _published_events(changed) -> list:
+    """The ``publish`` event of each task in ``changed``, which has just put out a new version."""
+    now = datetime.now(timezone.utc)
+    return [Event(task, EVENT_PUBLISH, now) for task in sorted(changed)]
+
+
+def new_browser_job_id() -> str:
+    """A job id for a browser conversation root starts itself, in the form the page gives its own."""
+    return f"job-{secrets.token_hex(6)}"
+
+
 def _is_chat(channel: str) -> bool:
     """Whether ``channel`` is a chat service, which is sent notices and replies through the relay."""
-    return channel not in ("browser", SCHEDULE_CHANNEL)
+    return channel not in (BROWSER_CHANNEL, SCHEDULE_CHANNEL)
 
 
-def _scheduled_outcome(result, replied: bool) -> tuple[str, str]:
-    """What became of a scheduled run, from its pass's result, and the detail a page shows with it."""
+def _pass_failure(result) -> str:
+    """Why a pass failed, from its result, or "" when every task it ran succeeded."""
     nodes = (result or {}).get("nodes") if isinstance(result, dict) else None
     for node in nodes if isinstance(nodes, list) else []:
         if isinstance(node, dict) and node.get("status") != "ok":
             detail = str(node.get("detail") or "").strip()
-            return OUTCOME_FAILED, f"task '{node.get('node')}' failed" + (f": {detail}" if detail else "")
-    return (OUTCOME_REPLIED if replied else OUTCOME_QUIET), ""
+            return f"task '{node.get('node')}' failed" + (f": {detail}" if detail else "")
+    return ""
+
+
+def _scheduled_outcome(result) -> tuple[str, str]:
+    """What became of a scheduled run, from its pass's result, and the detail a page shows with it.
+
+    One failed task fails the run, and then nothing the chain wrote is published.
+    """
+    failure = _pass_failure(result)
+    return (OUTCOME_FAILED, failure) if failure else (OUTCOME_PUBLISHED, "")
 
 
 def _saved_limit() -> int:

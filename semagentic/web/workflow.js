@@ -63,14 +63,25 @@ const LOCAL_INPUT = "local";
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
 
+// How often a schedule fires: `Schedule.repeat`'s values, and what each is
+// called after "Every", for one and for more than one.
 const SCHEDULE_REPEATS = [
-  ["daily", "Every day"],
-  ["weekdays", "Weekdays"],
-  ["weekly", "Every week"],
-  ["hourly", "Every hour"],
-  ["quarter-hour", "Every 15 minutes"],
+  ["day", "day", "days"],
+  ["weekday", "weekday", "weekday"],
+  ["week", "week", "weeks"],
+  ["month", "month", "months"],
+  ["hour", "hour", "hours"],
+  ["quarter-hour", "15 minutes", "15 minutes"],
 ];
-const SCHEDULE_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+// The repeats that fire at a time of day, and those that may skip: every
+// second hour, day, week or month, and so on. `TIMED_REPEATS` and `COUNTED_REPEATS`.
+const SCHEDULE_TIMED = ["day", "weekday", "week", "month"];
+const SCHEDULE_COUNTED = ["hour", "day", "week", "month"];
+const SCHEDULE_MAX_EVERY = 10;
+// `WEEKDAYS` and `LAST_MONTH_DAY`: a weekly schedule's days, Monday first, and
+// the last day a monthly one may fire on, which every month has.
+const SCHEDULE_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+const SCHEDULE_LAST_MONTH_DAY = 28;
 
 // What a new task runs with. The same id `AgentConfig` compiles in, so a task
 // left alone behaves as an unconfigured node does.
@@ -267,16 +278,16 @@ const workflow = {
   // Blank until someone names it. Saved blank rather than as the placeholder,
   // so "Untitled workflow" is only ever what the page shows.
   name: "",
-  // Applied to every task's session. A permission mode is a property of the
-  // run rather than of one node's prompt, which is why it is here and not on
-  // the Agent tab. Saved with the workflow, because a scheduled run has no
-  // page to send it.
+  // Applied to every task's session in a conversation. A permission mode is a
+  // property of the run rather than of one node's prompt, which is why it is
+  // here and not on the Agent tab. Tasks a schedule starts always run in auto.
   permissions: "ask",
   // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
   // "discord".
   input: LOCAL_INPUT,
-  // The times the workflow starts itself, as `{name, cron, timezone, message,
-  // enabled}`. Only a workflow whose input is LOCAL_INPUT runs them.
+  // When tasks start on their own, as `{name, task, repeat, every, on, at,
+  // starting, timezone, message, enabled}`, every field kept whichever its
+  // repeat uses. Each is saved under its task's spec by `scheduleForFile`.
   schedules: [],
   // The hosts this workflow's tasks may reach through the managed egress
   // proxy, on top of the ones semagentic always allows. It is written into the
@@ -326,7 +337,7 @@ const view = {
   mcpServer: null,   // which MCP server's page, when panel is "mcpServer"
   taskId: null,      // which task, when panel is "task"
   jobId: null,       // which job's chat, when panel is "run"
-  tab: "agent",      // "agent" | "code" | "graph" | "test"
+  tab: "agent",      // "agent" | "code" | "graph" | "schedules" | "test"
   graphZoom: 1,      // how far the graph tab is zoomed in, 1 being life size
   // Whether the run view is showing only the conversation. A view setting, not
   // a workflow one: it changes what is on screen and nothing about the run.
@@ -422,6 +433,9 @@ function addTask() {
       // at all and would be reported as broken the moment it was made; every
       // task after it is a worker until somebody says otherwise.
       canInteract: !workflow.tasks.some((other) => other.authored && other.agent.canInteract),
+      usesFilesFrom: [],
+      listensTo: [],
+      publishes: false,
     },
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -510,10 +524,144 @@ async function renameTask(task, displayName) {
     for (const dep of other.deps) {
       if (dep.node === from) dep.node = to;
     }
+    other.agent.usesFilesFrom = other.agent.usesFilesFrom.map((name) => (name === from ? to : name));
+    other.agent.listensTo = other.agent.listensTo.map((ref) => {
+      const [source, event] = splitEventRef(ref);
+      return source === from ? eventRef(to, event) : ref;
+    });
+  }
+  for (const schedule of workflow.schedules) {
+    if (schedule.task === from) schedule.task = to;
   }
   if (view.taskId === from) view.taskId = to;
 
   return true;
+}
+
+/** The tasks joined to `node` by connections, followed either way. `GraphSpec._connected`'s rule. */
+function connectedTasks(node) {
+  const seen = new Set();
+  const frontier = [node];
+  while (frontier.length) {
+    const current = frontier.pop();
+    if (seen.has(current) || !taskByNode(current)) continue;
+    seen.add(current);
+    for (const task of workflow.tasks) {
+      for (const dep of task.deps) {
+        if (task.node === current) frontier.push(dep.node);
+        if (dep.node === current) frontier.push(task.node);
+      }
+    }
+  }
+  return seen;
+}
+
+/** The tasks in some scheduled task's chain. `GraphSpec.background_tasks`. */
+function backgroundTasks() {
+  const found = new Set();
+  for (const schedule of workflow.schedules) {
+    for (const node of connectedTasks(schedule.task)) found.add(node);
+  }
+  return found;
+}
+
+/** Whether `task` publishes files: an action, apart from the event it may raise. */
+function publishes(task) {
+  return task.agent.publishes === true;
+}
+
+/** The events there are, each with whether a task has the action on that raises it. `graph.events.EVENT_KINDS`. */
+const EVENT_KINDS = {
+  publish: { performs: publishes, aboutFiles: true },
+};
+
+/** One task's event as a task that listens names it, `<task>:<event>`. */
+function eventRef(node, event) {
+  return node + ":" + event;
+}
+
+/** A `<task>:<event>` split into the task and the event. */
+function splitEventRef(ref) {
+  const at = ref.indexOf(":");
+  return at < 0 ? [ref, ""] : [ref.slice(0, at), ref.slice(at + 1)];
+}
+
+/** The events `task` raises: one for each action it has on. `graph.events.raised_by`. */
+function raisedEvents(task) {
+  return Object.keys(EVENT_KINDS).filter((event) => EVENT_KINDS[event].performs(task));
+}
+
+/** The tasks whose published files `task` may use: every publisher but itself and those in its own scheduled group. */
+function fileChoices(task) {
+  const ownChain = backgroundTasks().has(task.node) ? connectedTasks(task.node) : new Set([task.node]);
+  return workflow.tasks.filter((other) => publishes(other) && !ownChain.has(other.node));
+}
+
+/** The Uses files from field: a tag per task whose published files `task` reads, and `+` to add one.
+ *
+ * Drawn like Depends on and Uses tools. Empty when there is nothing to choose
+ * and nothing chosen. A name kept from the file that no longer publishes is
+ * still drawn, dimmed, so the author can see it and remove it.
+ */
+function filesField(task) {
+  const offered = fileChoices(task);
+  const used = task.agent.usesFilesFrom;
+  if (!offered.length && !used.length) return "";
+  const tags = used.map((name) => {
+    const ok = offered.some((other) => other.node === name);
+    return '<span class="tool-tag tag-dep' + (ok ? "" : " tool-unapproved") + '" data-removable ' +
+      'data-files="' + esc(name) + '" title="' + (ok ? "Click to remove" : "Publishes nothing. Click to remove") +
+      '">' + esc((taskByNode(name) || { name }).name) + "</span>";
+  }).join("");
+  const more = offered.some((other) => !used.includes(other.node));
+  return '<div class="field"><div class="field-label">' + icon("folder") + " Uses files from</div>" +
+    '<div class="tool-list" id="filesList">' + tags +
+    (used.length ? "" : '<span class="empty">none — no external files needed</span>') +
+    (more ? '<button class="add-dep-btn" id="addFilesBtn" title="Read the files another task publishes">+</button>' : "") +
+    "</div></div>";
+}
+
+/** The events `task` may listen to: every one another task raises, but none from its own scheduled group. */
+function eventChoices(task) {
+  const ownChain = backgroundTasks().has(task.node) ? connectedTasks(task.node) : new Set([task.node]);
+  return workflow.tasks
+    .filter((other) => !ownChain.has(other.node))
+    .flatMap((other) => raisedEvents(other).map((event) => ({ task: other, event, ref: eventRef(other.node, event) })));
+}
+
+/** A `<task>:<event>` as Listens to shows it: the task's name, and the event. */
+function eventLabel(ref) {
+  const [node, event] = splitEventRef(ref);
+  return (taskByNode(node) || { name: node }).name + ":" + event;
+}
+
+/** The Listens to field: a tag per event `task` listens to, and `+` to add one.
+ *
+ * Drawn like Depends on and Uses tools. Empty when there is nothing to choose
+ * and nothing chosen. An event kept from the file that is no longer raised is
+ * still drawn, dimmed, so the author can see it and remove it.
+ */
+function listensField(task) {
+  const offered = eventChoices(task);
+  const listened = task.agent.listensTo;
+  if (!offered.length && !listened.length) return "";
+  const tags = listened.map((ref) => {
+    const raised = offered.some((choice) => choice.ref === ref);
+    return '<span class="tool-tag tag-dep' + (raised ? "" : " tool-unapproved") + '" data-removable ' +
+      'data-listen="' + esc(ref) + '" title="' + (raised ? "Click to remove" : "Not raised. Click to remove") +
+      '">' + esc(eventLabel(ref)) + "</span>";
+  }).join("");
+  const more = offered.some((choice) => !listened.includes(choice.ref));
+  return '<div class="field"><div class="field-label">' + icon("bolt") + " Listens to</div>" +
+    '<div class="tool-list" id="listensList">' + tags +
+    (listened.length ? "" : '<span class="empty">none</span>') +
+    (more ? '<button class="add-dep-btn" id="addListenBtn" title="Listen to an event another task raises">+</button>' : "") +
+    "</div></div>";
+}
+
+/** Whether `task` has a schedule, enabled or not. A task that has one is never interactive. */
+function isScheduled(task) {
+  return workflow.schedules.some((schedule) => schedule.task === task.node);
 }
 
 function taskByNode(node) {
@@ -526,6 +674,12 @@ function currentTask() {
 
 function removeTask(node) {
   workflow.tasks = workflow.tasks.filter((t) => t.node !== node);
+  // Its schedules were saved under it, and nothing else publishes what it did.
+  workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== node);
+  for (const task of workflow.tasks) {
+    task.agent.usesFilesFrom = task.agent.usesFilesFrom.filter((name) => name !== node);
+    task.agent.listensTo = task.agent.listensTo.filter((ref) => splitEventRef(ref)[0] !== node);
+  }
   // An edge into a task that is gone is not an edge. Dropping them here is
   // what keeps the graph drawable and the dependency list honest.
   for (const task of workflow.tasks) {
@@ -542,10 +696,9 @@ function removeTask(node) {
 
 // The two communication ports an interactive task has by being one. They are
 // where the workflow meets whatever is outside it, and the names are
-// channel-neutral on purpose: somebody typing is the channel bound to them
-// today, but a schedule firing or a message from another system is the same
-// port. The supervisor adds them from the same flag; they are here so the
-// editor can draw them.
+// channel-neutral on purpose: a prompt typed here and a chat message arrive on
+// the same port. The supervisor adds them from the same flag; they are here so
+// the editor can draw them.
 const COMM_IN = "input";
 const COMM_OUT = "output";
 
@@ -630,17 +783,19 @@ function firstInputPort(task) {
 
 /** A label for a new edge from `node` into `task`, unused at that end.
  *
- * The upstream's name, because that is what the message is: a label is a name
- * for what arrives, and where it came from is the first thing anyone would call
- * it. It is only a default — the author renames it in the picker, and the
- * wiring does not care which they choose, only that two edges meaning one port
- * end up spelled the same.
+ * The destination's name, `task.node`, with a number after it when `task`
+ * already has an input by that name. Unused at that end, because a label `task`
+ * already has would join the new edge to that port rather than give it its own.
+ * It is only a default — the author renames it in the picker, and the wiring
+ * does not care which they choose, only that two edges meaning one port end up
+ * spelled the same.
  */
 function defaultEdgeLabel(task, node) {
   const taken = new Set(inputsOf(task).map((p) => p.name));
-  if (!taken.has(node)) return node;
+  const base = task.node;
+  if (!taken.has(base)) return base;
   for (let n = 2; ; n += 1) {
-    if (!taken.has(node + "-" + n)) return node + "-" + n;
+    if (!taken.has(base + "-" + n)) return base + "-" + n;
   }
 }
 
@@ -744,6 +899,12 @@ function nodeSpec(task) {
     description: task.name,
     config: config,
     can_interact: task.agent.canInteract === true,
+    schedules: workflow.schedules
+      .filter((schedule) => schedule.task === task.node)
+      .map(scheduleForFile),
+    publishes: publishes(task),
+    uses_files_from: task.agent.usesFilesFrom.slice(),
+    listens_to: task.agent.listensTo.slice(),
   };
 }
 
@@ -782,7 +943,6 @@ function workflowIntoGraph() {
     max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
     permissions: workflow.permissions,
-    schedules: workflow.schedules.map((schedule) => ({ ...schedule })),
   };
 }
 
@@ -828,6 +988,12 @@ function taskFromNode(node) {
         : Object.keys(TOOLS),
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
+      // The tasks whose published files this task reads.
+      usesFilesFrom: (spec.uses_files_from || []).slice(),
+      // The events of other tasks this task listens to, each `<task>:<event>`.
+      listensTo: (spec.listens_to || []).slice(),
+      // Whether it publishes files, which raises its `publish` event.
+      publishes: spec.publishes === true,
     },
     deps: [],
     saved: true,
@@ -852,10 +1018,16 @@ function graphIntoWorkflow(graph) {
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
   workflow.permissions = graph.permissions || workflow.permissions;
-  workflow.schedules = (graph.schedules || []).map((schedule) => ({ enabled: true, ...schedule }));
-  // A workflow with schedules runs with Auto, which the Settings panel holds
-  // while there are any. A file written with another mode is brought into line.
-  if (workflow.schedules.length) workflow.permissions = "auto";
+  workflow.schedules = (graph.nodes || []).flatMap((node) =>
+    ((node.spec || {}).schedules || []).map((schedule) => ({
+      enabled: true, every: 1, on: null, at: "", starting: "", ...schedule, task: node.name,
+    }))
+  );
+  // A file edited by hand may have a scheduled task that is interactive. The
+  // Agent tab holds a scheduled task non-interactive, so this one is brought into line.
+  for (const task of workflow.tasks) {
+    if (isScheduled(task)) task.agent.canInteract = false;
+  }
   for (const edge of graph.edges || []) {
     const task = taskByNode(edge.to);
     if (!task || !taskByNode(edge.from)) continue;
@@ -1076,14 +1248,6 @@ function renderSidebar() {
   settingsRow.onclick = () => selectPanel("settings");
   panels.append(settingsRow);
 
-  // Only a Local workflow runs on schedules, so only its sidebar offers them.
-  if (workflow.input === LOCAL_INPUT) {
-    const schedulesRow = document.createElement("div");
-    schedulesRow.className = "sb-settings" + (view.panel === "schedules" ? " active" : "");
-    schedulesRow.innerHTML = icon("clock") + "Schedules";
-    schedulesRow.onclick = () => selectPanel("schedules");
-    panels.append(schedulesRow);
-  }
 
   // Shown whether or not the workflow is active: ended jobs are there to be
   // read either way. What the workflow being inactive takes away is Begin
@@ -1189,11 +1353,7 @@ function drawDetail() {
   if (view.panel === "jobs") return renderJobQueue(panel);
   if (view.panel === "run") return renderWorkflowRun(panel, view.jobId);
   if (view.panel === "settings") return renderSettingsPanel(panel);
-  if (view.panel === "schedules") {
-    if (workflow.input === LOCAL_INPUT) return renderSchedulesPanel(panel);
-    view.panel = "settings";
-    return renderSettingsPanel(panel);
-  }
+  if (view.panel === "problems") return renderProblemsPanel(panel);   // in app.js
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
   if (view.panel === "channel") return renderChannelPanel(panel, view.channel);
@@ -1276,6 +1436,8 @@ function drawDetail() {
     tabs.push({ key: "code", icon: "code", label: "Code" });
   }
   tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
+  // A schedule is saved under the task it starts, so only a task authored here can have one.
+  if (task.authored) tabs.push({ key: "schedules", icon: "clock", label: "Schedule" });
   tabs.push({ key: "test", icon: "flask", label: "Test" });
   if (!tabs.some((t) => t.key === view.tab)) view.tab = "agent";
 
@@ -1294,6 +1456,7 @@ function drawDetail() {
   if (view.tab === "agent") renderAgentTab(task);
   else if (view.tab === "code") renderCodeTab(task);
   else if (view.tab === "graph") renderGraphTab(task);
+  else if (view.tab === "schedules") renderSchedulesTab(task);
   else renderTestTab(task);   // in app.js: the one tab with a session behind it
 }
 
@@ -1600,11 +1763,21 @@ function renderAgentTab(task) {
     '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking</div>" +
     '<div id="thinkingControls">' + thinkingControls(task) + "</div></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Interactive</div>" +
-    '<select class="prop-input" id="acceptUserSelect">' +
+    // A schedule starts this task with nobody on the other end, so it stays
+    // non-interactive for as long as it has one.
+    '<select class="prop-input" id="acceptUserSelect"' +
+    (isScheduled(task) ? ' disabled title="Not while this task has schedules: a schedule starts it, ' +
+      'and nobody is there to reply to"' : "") + ">" +
     '<option value="yes"' + (task.agent.canInteract ? " selected" : "") +
-    ">Yes — this agent receives what arrives from outside: a person's message or a schedule's</option>" +
+    ">Yes — this agent responds to user messages</option>" +
     '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
-    ">No — this agent works only from its connections</option>" +
+    ">No — this agent responds only to internal messages</option>" +
+    "</select></div>" +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("folder") + " Publishes files</div>" +
+    '<select class="prop-input" id="publishesSelect">' +
+    '<option value="no"' + (!publishes(task) ? " selected" : "") + ">No — this agent publishes no files</option>" +
+    '<option value="yes"' + (publishes(task) ? " selected" : "") +
+    ">Yes — this agent publishes files other tasks may read</option>" +
     "</select></div>" +
     "</div>" +
 
@@ -1642,7 +1815,7 @@ function renderAgentTab(task) {
 
     '<div class="field"><div class="field-label">' + icon("arrow-left") + " Depends on</div>" +
     '<div class="tool-list" id="depList">' + depTags + pendingRow +
-    (task.deps.length || pending ? "" : '<span class="empty">nothing — this is an entry point</span>') +
+    (task.deps.length || pending ? "" : '<span class="empty">nothing — this is a workflow entry point</span>') +
     (pending ? "" : '<button class="add-dep-btn" id="addDepBtn" title="Add a dependency">+</button>') +
     "</div>" +
     (pending
@@ -1653,10 +1826,13 @@ function renderAgentTab(task) {
       : "") +
     "</div>" +
 
-    '<div class="field"><div class="field-label">' + icon("tool") + " Tools</div>" +
+    '<div class="field"><div class="field-label">' + icon("tool") + " Uses tools</div>" +
     '<div class="tool-list" id="toolList">' + toolTags +
     (task.agent.tools.length ? "" : '<span class="empty">none — this task can only answer</span>') +
-    '<button class="add-dep-btn" id="addToolBtn" title="Add a tool this task may call">+</button></div></div>';
+    '<button class="add-dep-btn" id="addToolBtn" title="Add a tool this task may call">+</button></div></div>' +
+
+    filesField(task) +
+    listensField(task);
 
   const modelBtn = document.getElementById("modelBtn");
   const custom = document.getElementById("modelCustom");
@@ -1857,12 +2033,66 @@ function renderAgentTab(task) {
     timeoutInput.value = formatCount(task.agent.responseTimeout);
   };
   refreshThinkingControls(task);
+  document.getElementById("publishesSelect").onchange = (e) => {
+    task.agent.publishes = e.target.value === "yes";
+    renderAgentTab(task);
+  };
   document.getElementById("acceptUserSelect").onchange = (e) => {
     task.agent.canInteract = e.target.value === "yes";
     // Redrawn rather than patched: the flag opens two ports, and the ports this
     // task has are drawn from the wiring on every render.
     renderAgentTab(task);
   };
+  const filesList = document.getElementById("filesList");
+  if (filesList) {
+    filesList.onclick = (e) => {
+      const tag = e.target.closest("[data-files]");
+      if (!tag) return;
+      task.agent.usesFilesFrom = task.agent.usesFilesFrom.filter((name) => name !== tag.dataset.files);
+      renderAgentTab(task);
+    };
+  }
+  const addFilesBtn = document.getElementById("addFilesBtn");
+  if (addFilesBtn) {
+    addFilesBtn.onclick = function (e) {
+      e.stopPropagation();
+      const choices = fileChoices(task)
+        .filter((other) => !task.agent.usesFilesFrom.includes(other.node))
+        .map((other) => ({ value: other.node, label: other.name, markup: taskBadge(other, 18) }));
+      openDropdown(this, choices, (node) => {
+        task.agent.usesFilesFrom = [...task.agent.usesFilesFrom, node];
+        renderAgentTab(task);
+      });
+    };
+  }
+  const listensList = document.getElementById("listensList");
+  if (listensList) {
+    listensList.onclick = (e) => {
+      const tag = e.target.closest("[data-listen]");
+      if (!tag) return;
+      task.agent.listensTo = task.agent.listensTo.filter((ref) => ref !== tag.dataset.listen);
+      renderAgentTab(task);
+    };
+  }
+  const addListenBtn = document.getElementById("addListenBtn");
+  if (addListenBtn) {
+    addListenBtn.onclick = function (e) {
+      e.stopPropagation();
+      const choices = eventChoices(task)
+        .filter((choice) => !task.agent.listensTo.includes(choice.ref))
+        .map((choice) => ({ value: choice.ref, label: eventLabel(choice.ref), markup: taskBadge(choice.task, 18) }));
+      openDropdown(this, choices, (ref) => {
+        task.agent.listensTo = [...task.agent.listensTo, ref];
+        // An event about a task's files is no use without them, so listening
+        // to one also uses that task's files, shown in its own field.
+        const [node, event] = splitEventRef(ref);
+        if (EVENT_KINDS[event] && EVENT_KINDS[event].aboutFiles && !task.agent.usesFilesFrom.includes(node)) {
+          task.agent.usesFilesFrom = [...task.agent.usesFilesFrom, node];
+        }
+        renderAgentTab(task);
+      });
+    };
+  }
   const promptInput = document.getElementById("promptInput");
   promptInput.oninput = (e) => {
     task.agent.prompt = e.target.value;
@@ -2235,6 +2465,27 @@ function renderGraph(current) {
   }
   const maxBow = Math.ceil(Math.max(0, ...Object.values(between)) / 2 - 0.5) * EDGE_BOW;
 
+  // Each task that publishes, and each task that uses its files or listens to
+  // its event, once per pair. The two are in different parts of
+  // the graph and may sit in any order, so the dashed line between them takes
+  // a lane round the side like a feedback edge, and never runs through the
+  // tasks between them.
+  const published = [];
+  for (const task of workflow.tasks) {
+    const sources = new Set();
+    for (const node of task.agent.usesFilesFrom) {
+      const source = taskByNode(node);
+      if (source && node !== task.node && publishes(source)) sources.add(node);
+    }
+    for (const ref of task.agent.listensTo) {
+      const [node, event] = splitEventRef(ref);
+      const source = taskByNode(node);
+      if (source && node !== task.node && raisedEvents(source).includes(event)) sources.add(node);
+    }
+    for (const node of sources) published.push([node, task.node]);
+  }
+  backCount += published.length;
+
   // Every feedback edge gets a lane of its own, taken alternately down the right
   // of the tasks and down the left. One side only would put every lane in the
   // same column and stack them however many there are; sharing the two halves
@@ -2320,6 +2571,33 @@ function renderGraph(current) {
   };
   const fanned = (n) =>
     Math.min(nodeH / 2 - 6, Math.ceil(n / 2) * EDGE_FAN) * (n % 2 === 0 ? -1 : 1);
+
+  // A line from `source` to `target` along the next lane: out of the source's
+  // side, along the lane, and into the same side of the target. Squared off
+  // rather than curved, because the lane is the one part that has to be
+  // somewhere exact: it runs clear of every task, and a curve would bow back in
+  // towards whatever it is passing. Where it leaves and where it arrives are
+  // stepped along each task's side, so two lines meeting one task do not run
+  // their last stretch along the same line under one another's arrowhead.
+  const laneRoute = (source, target) => {
+    const from = at[source], to = at[target];
+    const lane = laneOf(backLane);
+    backLane += 1;
+    const exit = fanned(touched(source, lane.side));
+    const entry = fanned(touched(target, lane.side));
+    const y0 = from.y + exit, y1 = to.y + entry;
+    const x0 = from.x + lane.side * (nodeW / 2);
+    const x1 = to.x + lane.side * (nodeW / 2);
+    const r = Math.min(8, Math.abs(y0 - y1) / 2);
+    const up = y1 < y0 ? -1 : 1;
+    const d =
+      `M${x0},${y0} L${(lane.x - lane.side * r).toFixed(1)},${y0} ` +
+      `Q${lane.x.toFixed(1)},${y0} ${lane.x.toFixed(1)},${(y0 + up * r).toFixed(1)} ` +
+      `L${lane.x.toFixed(1)},${(y1 - up * r).toFixed(1)} ` +
+      `Q${lane.x.toFixed(1)},${y1} ${(lane.x - lane.side * r).toFixed(1)},${y1} ` +
+      `L${x1},${y1}`;
+    return { d, lx: lane.x, ly: (y0 + y1) / 2 };
+  };
   for (const task of workflow.tasks) {
     for (const dep of task.deps) {
       const from = at[dep.node], to = at[task.node];
@@ -2341,29 +2619,11 @@ function renderGraph(current) {
         // Squared off rather than curved, because the lane is the one part that
         // has to be somewhere exact: it runs clear of every task, and a curve
         // would bow back in towards whatever it is passing.
-        const lane = laneOf(backLane);
-        backLane += 1;
-
-        // Where it leaves and where it arrives, stepped along each task's side.
-        // Two edges meeting one task at its centre would run their last stretch
-        // along the same line and arrive under one another's arrowhead.
-        const exit = fanned(touched(dep.node, lane.side));
-        const entry = fanned(touched(task.node, lane.side));
-        const y0 = from.y + exit, y1 = to.y + entry;
-        const x0 = from.x + lane.side * (nodeW / 2);
-        const x1 = to.x + lane.side * (nodeW / 2);
-        const r = Math.min(8, Math.abs(y0 - y1) / 2);
-        const up = y1 < y0 ? -1 : 1;
-        markup +=
-          `<path d="M${x0},${y0} L${(lane.x - lane.side * r).toFixed(1)},${y0} ` +
-          `Q${lane.x.toFixed(1)},${y0} ${lane.x.toFixed(1)},${(y0 + up * r).toFixed(1)} ` +
-          `L${lane.x.toFixed(1)},${(y1 - up * r).toFixed(1)} ` +
-          `Q${lane.x.toFixed(1)},${y1} ${(lane.x - lane.side * r).toFixed(1)},${y1} ` +
-          `L${x1},${y1}" ` +
-          'style="' + line + ';stroke-width:0.5" marker-end="url(#arrow)"/>';
+        const route = laneRoute(dep.node, task.node);
+        markup += '<path d="' + route.d + '" style="' + line + ';stroke-width:0.5" marker-end="url(#arrow)"/>';
         // Halfway along the lane, which is clear of every task by construction.
-        lx = lane.x;
-        ly = (y0 + y1) / 2;
+        lx = route.lx;
+        ly = route.ly;
       } else {
         const y0 = from.y + nodeH / 2, y1 = to.y - nodeH / 2, mid = (y0 + y1) / 2;
         markup +=
@@ -2389,6 +2649,14 @@ function renderGraph(current) {
     }
   }
 
+  // A dashed line from each task that publishes files to each task that uses
+  // them. It is not a connection: nothing is sent along it, so it has no name.
+  for (const [source, target] of published) {
+    if (!at[source] || !at[target]) continue;
+    markup += '<path class="graph-published" d="' + laneRoute(source, target).d + '" ' +
+      'style="' + line + ';stroke-width:0.75;stroke-dasharray:4 3" marker-end="url(#arrow)"/>';
+  }
+
   // Placed after every line is drawn, because where one name can go depends on
   // where the others went.
   const taken = [];
@@ -2406,10 +2674,20 @@ function renderGraph(current) {
       `<rect x="${p.x - nodeW / 2}" y="${p.y - nodeH / 2}" width="${nodeW}" height="${nodeH}" ` +
       `rx="${here ? 10 : 8}" style="fill:${here ? tint(task.color) : "var(--surface-1)"};` +
       `stroke:${here ? task.color : "var(--border-strong)"};stroke-width:${here ? 1.5 : 0.5}"/>`;
+    // The top-left corner says how the task is started: by a message from
+    // outside, or by a schedule. A task that is both is a graph problem, and
+    // both are drawn, side by side, so neither hides the other.
+    let corner = p.x - nodeW / 2 + 7;
     if (task.agent.canInteract) {
       markup +=
-        `<svg class="ic" x="${p.x - nodeW / 2 + 7}" y="${p.y - nodeH / 2 + 7}" width="14" height="14" ` +
+        `<svg class="ic" x="${corner}" y="${p.y - nodeH / 2 + 7}" width="14" height="14" ` +
         'style="font-size:14px;color:var(--text-success)"><use href="#i-message-chatbot"/></svg>';
+      corner += 18;
+    }
+    if (isScheduled(task)) {
+      markup +=
+        `<svg class="ic" x="${corner}" y="${p.y - nodeH / 2 + 7}" width="14" height="14" ` +
+        'style="font-size:14px;color:var(--text-accent)"><use href="#i-clock"/></svg>';
     }
     markup +=
       `<svg class="ic" x="${p.x - 9}" y="${p.y - 22}" width="18" height="18" ` +
@@ -2485,16 +2763,15 @@ function renderSettingsPanel(panel) {
     esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     "</span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Tool's permission</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px"' +
-    (workflow.schedules.length ? " disabled" : "") + ">" +
+    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
     '<option value="ask">Ask — approval required</option>' +
     '<option value="auto">Auto — automatically approve</option>' +
     '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
     (workflow.schedules.length
       ? '<div class="panel-note">' + icon("clock") +
-        " Auto while this workflow has schedules: nobody is there to approve a tool call " +
-        "when a schedule starts a run.</div>"
+        " Tasks that a schedule starts always approve automatically: nobody is there to " +
+        "approve a tool call.</div>"
       : "") +
     "</div>" +
     renderAllowlistCard() +
@@ -2576,8 +2853,7 @@ function inputLabel(input) {
 // What each kind of outcome root records is called on screen.
 const SCHEDULE_OUTCOMES = {
   running: "Running now",
-  replied: "Last run finished",
-  quiet: "Last run finished with nothing to say",
+  published: "Last run published",
   failed: "Last run failed",
   timed_out: "Last run ran out of time",
   stopped: "Last run was stopped",
@@ -2585,8 +2861,8 @@ const SCHEDULE_OUTCOMES = {
   missed: "Last firing missed",
 };
 
-// What root said about each cron expression and time zone typed, by
-// `cron + "|" + timezone`: `{problem, next}`, or `null` while it is being asked.
+// What root said about each timing being edited, by `schedulePreviewKey`:
+// `{problem, next}`, or `null` while it is being asked.
 const schedulePreviews = new Map();
 let schedulePreviewTimer = null;
 let timeZoneList = null;
@@ -2672,55 +2948,88 @@ function newScheduleName() {
   }
 }
 
-function renderSchedulesPanel(panel) {
-  panel.innerHTML =
-    panelHeader("clock", "Schedules") +
-    '<div class="dt-body">' +
+/** Whether the Schedules tab of a task is the one on screen, which is where every schedule card is drawn. */
+function schedulesShown() {
+  return view.panel === "task" && view.tab === "schedules";
+}
+
+/** The Schedules tab: the schedules that start `task`.
+ *
+ * Each card keeps its schedule's position in `workflow.schedules` as its index,
+ * so the ids it is drawn with and the list its controls change agree with the
+ * cards of every other task's tab.
+ */
+function renderSchedulesTab(task) {
+  const own = workflow.schedules
+    .map((schedule, index) => ({ schedule, index }))
+    .filter(({ schedule }) => schedule.task === task.node);
+  document.getElementById("tabContent").innerHTML =
     '<div class="panel-note">' +
-    "Each enabled schedule starts a new conversation at its set time.</div>" +
-    workflow.schedules.map(scheduleCard).join("") +
-    (workflow.schedules.length ? "" : '<div class="empty" style="padding:6px 0">No schedules yet.</div>') +
-    '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>" +
-    "</div>";
+    "An enabled schedule starts this task at the set time.</div>" +
+    own.map(({ schedule, index }) => scheduleCard(schedule, index)).join("") +
+    // A task has one schedule. A file edited by hand may give it more, and
+    // all are drawn so the extra ones can be deleted.
+    (own.length ? "" : '<div class="empty" style="padding:6px 0">No schedules yet.</div>' +
+      '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>");
 
-  document.getElementById("addSchedule").onclick = () => {
-    workflow.schedules.push({
-      name: newScheduleName(), cron: "0 7 * * *", timezone: browserTimeZone(), message: "", enabled: true,
-    });
-    // Nobody is there to approve a tool call when a schedule starts a run.
-    workflow.permissions = "auto";
-    applyPermissions();      // in app.js: a live session takes it now
-    renderDetail();
-  };
-  workflow.schedules.forEach(wireScheduleCard);
+  const add = document.getElementById("addSchedule");
+  if (add) {
+    add.onclick = () => {
+      workflow.schedules.push({
+        name: newScheduleName(), task: task.node, repeat: "day", every: 1, on: null, at: "07:00", starting: "",
+        timezone: browserTimeZone(), message: "", enabled: true,
+      });
+      // A schedule starts the task with nobody on the other end.
+      task.agent.canInteract = false;
+      renderDetail();
+    };
+  }
+  own.forEach(({ schedule, index }) => wireScheduleCard(schedule, index));
 }
 
-function scheduleTiming(schedule) {
-  const timing = { repeat: "custom", time: "07:00", day: "1" };
-  const cron = schedule.cron.trim().replace(/\s+/g, " ");
-  const daily = /^([0-5]?\d) ([01]?\d|2[0-3]) \* \* (\*|1-5|[0-7])$/.exec(cron);
-  if (daily) {
-    timing.time = daily[2].padStart(2, "0") + ":" + daily[1].padStart(2, "0");
-    timing.repeat = daily[3] === "*" ? "daily" : daily[3] === "1-5" ? "weekdays" : "weekly";
-    if (timing.repeat === "weekly") timing.day = daily[3] === "7" ? "0" : daily[3];
-  } else if (cron === "0 * * * *") {
-    timing.repeat = "hourly";
-  } else if (cron === "*/15 * * * *") {
-    timing.repeat = "quarter-hour";
-  }
-  return timing;
+/** `schedule` as its file holds it: only the fields its repeat uses. `Schedule.to_dict`.
+ *
+ * The editor keeps every field while one is being changed, so switching from
+ * every week to every day and back finds the weekday as it was.
+ */
+function scheduleForFile(schedule) {
+  const data = { name: schedule.name, repeat: schedule.repeat };
+  const counted = SCHEDULE_COUNTED.includes(schedule.repeat);
+  if (counted && schedule.every > 1) data.every = schedule.every;
+  if (schedule.repeat === "week" || schedule.repeat === "month") data.on = schedule.on;
+  if (scheduleUsesTime(schedule)) data.at = schedule.at;
+  if (counted && schedule.every > 1) data.starting = schedule.starting;
+  data.timezone = schedule.timezone;
+  data.message = schedule.message;
+  data.enabled = schedule.enabled;
+  return data;
 }
 
-function cronForTiming(timing) {
-  const [hour, minute] = timing.time.split(":").map(Number);
-  switch (timing.repeat) {
-    case "daily": return `${minute} ${hour} * * *`;
-    case "weekdays": return `${minute} ${hour} * * 1-5`;
-    case "weekly": return `${minute} ${hour} * * ${timing.day}`;
-    case "hourly": return "0 * * * *";
-    case "quarter-hour": return "*/15 * * * *";
-    default: throw new Error("Unknown schedule repeat: " + timing.repeat);
-  }
+/** Today's date in the browser, as `starting` holds it: the first day a newly counted schedule may fire. */
+function todayIso() {
+  const now = new Date();
+  return now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" +
+    String(now.getDate()).padStart(2, "0");
+}
+
+/** Whether `schedule` asks for a time: a timed repeat's, or the first firing of one every few hours. */
+function scheduleUsesTime(schedule) {
+  return SCHEDULE_TIMED.includes(schedule.repeat) || (schedule.repeat === "hour" && schedule.every > 1);
+}
+
+/** Give `schedule` what `repeat` needs that it does not have yet, keeping what it has. */
+function setScheduleRepeat(schedule, repeat) {
+  schedule.repeat = repeat;
+  if (!SCHEDULE_COUNTED.includes(repeat)) schedule.every = 1;
+  if (scheduleUsesTime(schedule) && !schedule.at) schedule.at = "07:00";
+  if (repeat === "week" && !SCHEDULE_WEEKDAYS.includes(schedule.on)) schedule.on = "monday";
+  if (repeat === "month" && !Number.isInteger(schedule.on)) schedule.on = 1;
+  if (schedule.every > 1 && !schedule.starting) schedule.starting = todayIso();
+}
+
+/** A weekday as the page shows it. */
+function weekdayLabel(day) {
+  return day.charAt(0).toUpperCase() + day.slice(1);
 }
 
 function scheduleClock(time) {
@@ -2736,7 +3045,7 @@ function scheduleTimePicker(time, index) {
     '<option value="' + value + '"' + (value === selected ? " selected" : "") + ">" + value + "</option>"
   ).join("");
   return '<details class="schedule-time-picker" id="schTimePicker' + index + '">' +
-    '<summary class="settings-input" id="schTime' + index + '" aria-label="Conversation start time: ' + clock.label + '">' +
+    '<summary class="settings-input" id="schTime' + index + '" aria-label="Start time: ' + clock.label + '">' +
     '<span id="schTimeLabel' + index + '">' + clock.label + "</span>" + icon("clock") + "</summary>" +
     '<div class="schedule-time-popup">' +
     '<label class="schedule-time-field">Hour<select class="settings-input" id="schHour' + index + '">' +
@@ -2753,8 +3062,11 @@ function scheduleTimePicker(time, index) {
 let heldScheduleToggle = null;
 
 function scheduleCard(schedule, index) {
-  const timing = scheduleTiming(schedule);
-  const timed = ["daily", "weekdays", "weekly"].includes(timing.repeat);
+  const timed = scheduleUsesTime(schedule);
+  const counted = SCHEDULE_COUNTED.includes(schedule.repeat);
+  const options = (values, selected, label) => values.map((value) =>
+    '<option value="' + esc(value) + '"' + (value === selected ? " selected" : "") + ">" + esc(label(value)) + "</option>"
+  ).join("");
   return '<div class="panel-card schedule-card">' +
     '<div class="schedule-header"><div class="schedule-header-main">' +
     '<input class="settings-input schedule-name" id="schName' + index + '" aria-label="Schedule name" ' +
@@ -2762,7 +3074,7 @@ function scheduleCard(schedule, index) {
     '<div class="schedule-actions">' +
     '<button class="btn schedule-toggle' + (heldScheduleToggle === schedule.name ? " schedule-toggle-held" : "") +
     '" type="button" role="switch" id="schOn' + index + '" ' +
-    'aria-label="Scheduled conversations for ' + esc(schedule.name) + '" aria-checked="' + schedule.enabled + '" ' +
+    'aria-label="Scheduled runs for ' + esc(schedule.name) + '" aria-checked="' + schedule.enabled + '" ' +
     'title="' + (schedule.enabled ? "Pause this schedule" : "Enable this schedule") + '">' +
     // While hovered, the switch shows the action a press takes, as a word, instead of the state.
     '<span class="schedule-toggle-labels">' +
@@ -2771,30 +3083,37 @@ function scheduleCard(schedule, index) {
     '<span class="schedule-toggle-action">' + (schedule.enabled ? "Pause" : "Enable") +
     "</span></span></button>" +
     '<button class="btn" type="button" id="schRun' + index + '"' +
-    (session.workflowActive ? ' title="Start a new conversation now without changing scheduled times"' :
-      ' disabled title="First activate the workflow using Run workflow in the sidebar; activation makes it ready without starting a conversation"') + ">" +
+    (session.workflowActive ? ' title="Run this schedule\'s task now without changing scheduled times"' :
+      ' disabled title="First activate the workflow using Run workflow in the sidebar; activation makes it ready without starting a run"') + ">" +
     icon("player-play") + " Start now</button></div></div>" +
     '<button class="icon-btn" type="button" id="schDelete' + index + '" ' +
     'aria-label="Delete schedule ' + esc(schedule.name) + '" title="Delete this schedule">' +
     icon("trash") + "</button></div>" +
     '<label class="schedule-label" for="schRepeat' + index + '">Repeat</label>' +
-    '<div class="schedule-timing"><select class="settings-input" id="schRepeat' + index + '">' +
-    (timing.repeat === "custom" ? '<option value="" selected disabled>Saved timing</option>' : "") +
-    SCHEDULE_REPEATS.map(([value, label]) =>
-      '<option value="' + value + '"' + (value === timing.repeat ? " selected" : "") + ">" + label + "</option>"
-    ).join("") + "</select>" +
-    (timing.repeat === "weekly"
-      ? '<select class="settings-input" id="schDay' + index + '" aria-label="Day of the week">' +
-        SCHEDULE_WEEKDAYS.map((day, value) =>
-          '<option value="' + value + '"' + (String(value) === timing.day ? " selected" : "") + ">" + day + "</option>"
-        ).join("") + "</select>"
+    '<div class="schedule-timing"><span class="schedule-every">Every</span>' +
+    (counted
+      ? '<select class="settings-input" id="schEvery' + index + '" aria-label="How many">' +
+        options(Array.from({ length: SCHEDULE_MAX_EVERY }, (_, n) => n + 1), schedule.every, String) + "</select>"
       : "") +
-    (timing.repeat === "custom"
-      ? '<input class="settings-input mono schedule-cron" id="schCron' + index + '" spellcheck="false" ' +
-        'aria-label="Custom cron expression" value="' + esc(schedule.cron) + '">'
+    '<select class="settings-input" id="schRepeat' + index + '">' +
+    SCHEDULE_REPEATS.map(([value, one, many]) =>
+      '<option value="' + value + '"' + (value === schedule.repeat ? " selected" : "") + ">" +
+      esc(counted && schedule.every > 1 ? many : one) + "</option>"
+    ).join("") + "</select>" +
+    (schedule.repeat === "week"
+      ? '<span class="schedule-on">on</span><select class="settings-input" id="schDay' + index + '" aria-label="Day of the week">' +
+        options(SCHEDULE_WEEKDAYS, schedule.on, weekdayLabel) + "</select>"
+      : "") +
+    (schedule.repeat === "month"
+      ? '<span class="schedule-on">on day</span><select class="settings-input" id="schDate' + index + '" aria-label="Day of the month">' +
+        options(Array.from({ length: SCHEDULE_LAST_MONTH_DAY }, (_, day) => day + 1), schedule.on, String) + "</select>"
       : "") +
     '<div class="schedule-time">' +
-    (timed ? "at " + scheduleTimePicker(timing.time, index) : "") +
+    (timed ? "at " + scheduleTimePicker(schedule.at, index) : "") +
+    (counted && schedule.every > 1
+      ? '<span class="schedule-starting">starting <input class="settings-input" type="date" id="schStarting' + index +
+        '" aria-label="First day it may fire" value="' + esc(schedule.starting) + '"></span>'
+      : "") +
     '<span class="schedule-zone">in <span class="schedule-zone-picker">' +
     '<span class="schedule-zone-offset" id="schZoneOffset' + index + '">' + esc(timeZoneOffsetText(schedule.timezone)) + "</span>" +
     '<input class="settings-input" id="schZone' + index + '" role="combobox" aria-label="Time zone" ' +
@@ -2805,14 +3124,10 @@ function scheduleCard(schedule, index) {
     'aria-label="Choose time zone" aria-expanded="false" aria-controls="schZoneOptions' + index + '"></button>' +
     '<span class="schedule-zone-options" id="schZoneOptions' + index + '" role="listbox" aria-label="Time zones" hidden></span>' +
     "</span></span></div></div>" +
-    (timing.repeat === "custom"
-      ? '<div class="field-note">Cron: minute, hour, day of month, month, day of week. ' +
-        'For example, 0 7 * * * means every day at 7:00 AM.</div>'
-      : "") +
     '<details class="schedule-message" id="schMessageSection' + index + '"' + (schedule.message ? " open" : "") + '>' +
     '<summary>Message (optional)</summary>' +
     '<textarea class="field-textarea auto-textarea" id="schMessage' + index + '" aria-label="Schedule message" spellcheck="false" ' +
-    'placeholder="Instructions to send the workflow when this schedule runs.">' +
+    'placeholder="Instructions to send the task when this schedule runs.">' +
     esc(schedule.message || "") + "</textarea></details>" +
     '<div class="schedule-summary">' +
     '<div class="panel-note" id="schPreview' + index + '">' + schedulePreviewHtml(schedule) + "</div>" +
@@ -2843,12 +3158,18 @@ function wireScheduleCard(schedule, index) {
     workflow.schedules.splice(index, 1);
     renderDetail();
   };
-  const timing = scheduleTiming(schedule);
   document.getElementById("schRepeat" + index).onchange = (e) => {
-    schedule.cron = cronForTiming({ ...scheduleTiming(schedule), repeat: e.target.value });
+    setScheduleRepeat(schedule, e.target.value);
     renderDetail();
   };
-  if (["daily", "weekdays", "weekly"].includes(timing.repeat)) {
+  if (SCHEDULE_COUNTED.includes(schedule.repeat)) {
+    document.getElementById("schEvery" + index).onchange = (e) => {
+      schedule.every = Number(e.target.value);
+      setScheduleRepeat(schedule, schedule.repeat);
+      renderDetail();
+    };
+  }
+  if (scheduleUsesTime(schedule)) {
     const picker = document.getElementById("schTimePicker" + index);
     const summary = document.getElementById("schTime" + index);
     const hour = document.getElementById("schHour" + index);
@@ -2857,10 +3178,10 @@ function wireScheduleCard(schedule, index) {
     const updateTime = () => {
       const hours = Number(hour.value) % 12 + (period.value === "PM" ? 12 : 0);
       const time = String(hours).padStart(2, "0") + ":" + minute.value;
-      schedule.cron = cronForTiming({ ...scheduleTiming(schedule), time });
+      schedule.at = time;
       const label = scheduleClock(time).label;
       document.getElementById("schTimeLabel" + index).textContent = label;
-      summary.setAttribute("aria-label", "Conversation start time: " + label);
+      summary.setAttribute("aria-label", "Start time: " + label);
       previewSchedulesSoon();
     };
     hour.onchange = minute.onchange = period.onchange = updateTime;
@@ -2874,20 +3195,26 @@ function wireScheduleCard(schedule, index) {
       if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
     });
   }
-  if (timing.repeat === "weekly") {
+  if (schedule.repeat === "week") {
     document.getElementById("schDay" + index).onchange = (e) => {
-      schedule.cron = cronForTiming({ ...scheduleTiming(schedule), day: e.target.value });
+      schedule.on = e.target.value;
       renderDetail();
     };
   }
-  const typed = (field, key) => {
-    field.oninput = () => {
-      schedule[key] = field.value.trim();
-      previewSchedulesSoon();
+  if (schedule.repeat === "month") {
+    document.getElementById("schDate" + index).onchange = (e) => {
+      schedule.on = Number(e.target.value);
+      renderDetail();
     };
-    field.onchange = () => renderDetail();
-  };
-  if (timing.repeat === "custom") typed(document.getElementById("schCron" + index), "cron");
+  }
+  const starting = document.getElementById("schStarting" + index);
+  if (starting && SCHEDULE_COUNTED.includes(schedule.repeat) && schedule.every > 1) {
+    starting.onchange = () => {
+      // A date input that was cleared keeps the date it had: counting needs one.
+      if (starting.value) schedule.starting = starting.value;
+      renderDetail();
+    };
+  }
   wireScheduleZone(schedule, index);
   const message = document.getElementById("schMessage" + index);
   const messageSection = document.getElementById("schMessageSection" + index);
@@ -3046,10 +3373,26 @@ function wireScheduleZone(schedule, index) {
 }
 
 /** The next start time and repeat pattern, or why the schedule cannot fire. */
+/** What a preview of `schedule` depends on, as the key it is cached under. */
+function schedulePreviewKey(schedule) {
+  const { name: _name, message: _message, enabled: _enabled, ...when } = scheduleForFile(schedule);
+  return JSON.stringify(when);
+}
+
+/** How often `schedule` repeats, in words, for its preview. */
+function scheduleRepeatText(schedule) {
+  const [, one, many] = SCHEDULE_REPEATS.find(([value]) => value === schedule.repeat) || [];
+  const counted = SCHEDULE_COUNTED.includes(schedule.repeat) && schedule.every > 1;
+  let text = "every " + (counted ? schedule.every + " " + many : one);
+  if (schedule.repeat === "week") text += " on " + weekdayLabel(String(schedule.on));
+  if (schedule.repeat === "month") text += " on day " + schedule.on;
+  return text;
+}
+
 function schedulePreviewHtml(schedule) {
-  const key = schedule.cron + "|" + schedule.timezone;
+  const key = schedulePreviewKey(schedule);
   if (!schedulePreviews.has(key)) {
-    askSchedulePreview(schedule.cron, schedule.timezone);
+    askSchedulePreview(schedule);
     return "Checking…";
   }
   const preview = schedulePreviews.get(key);
@@ -3058,24 +3401,15 @@ function schedulePreviewHtml(schedule) {
   if (problem) {
     return '<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " + esc(problem) + "</span>";
   }
-  const timing = scheduleTiming(schedule);
-  const repeat = {
-    daily: "every day",
-    weekdays: "on weekdays",
-    weekly: "every " + SCHEDULE_WEEKDAYS[Number(timing.day)],
-    hourly: "every hour",
-    "quarter-hour": "every 15 minutes",
-    custom: "according to the saved timing",
-  }[timing.repeat];
   return "Scheduled times start on: " + esc(scheduleTime(preview.next[0], schedule.timezone)) +
-    ". Repeat " + repeat + ".";
+    ". Repeat " + esc(scheduleRepeatText(schedule)) + ".";
 }
 
-async function askSchedulePreview(cron, timezone) {
-  const key = cron + "|" + timezone;
+async function askSchedulePreview(schedule) {
+  const key = schedulePreviewKey(schedule);
   schedulePreviews.set(key, null);
   try {
-    schedulePreviews.set(key, await previewSchedule(cron, timezone));   // in app.js
+    schedulePreviews.set(key, await previewSchedule(scheduleForFile(schedule)));   // in app.js
   } catch (e) {
     schedulePreviews.delete(key);
     return;
@@ -3085,7 +3419,7 @@ async function askSchedulePreview(cron, timezone) {
 
 /** Redraw each card's preview in place, so a box being typed in keeps its caret. */
 function paintSchedulePreviews() {
-  if (view.panel !== "schedules") return;
+  if (!schedulesShown()) return;
   workflow.schedules.forEach((schedule, index) => {
     const line = document.getElementById("schPreview" + index);
     if (line) line.innerHTML = schedulePreviewHtml(schedule);
@@ -3107,7 +3441,7 @@ function scheduleStatusHtml(schedule, index) {
       esc(row.disabled.charAt(0).toUpperCase() + row.disabled.slice(1)) + ".</span> " +
       '<button class="btn" type="button" id="schResume' + index + '">' + icon("refresh") + " Resume</button>");
   } else if (row && row.next) {
-    parts.push("Next conversation " + esc(scheduleTime(row.next, schedule.timezone)) + ".");
+    parts.push("Next run " + esc(scheduleTime(row.next, schedule.timezone)) + ".");
   }
   if (row && row.outcome) {
     parts.push(esc(SCHEDULE_OUTCOMES[row.outcome] || row.outcome) +
@@ -3123,7 +3457,7 @@ function wireScheduleStatus(schedule, index) {
 
 /** Redraw each card's status in place, for an update root pushed. */
 function paintScheduleStatus() {
-  if (view.panel !== "schedules") return;
+  if (!schedulesShown()) return;
   workflow.schedules.forEach((schedule, index) => {
     const line = document.getElementById("schStatus" + index);
     if (!line) return;

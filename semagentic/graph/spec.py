@@ -31,11 +31,11 @@ import re
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
-from ..config import PERMISSION_AUTO
 from ..runtime.errors import GraphError
-from .workflow_settings import INPUT_LOCAL, WorkflowSettings
+from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
+from .workflow_settings import Schedule, WorkflowSettings, schedules_from
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -86,9 +86,8 @@ class NodeKind(str, Enum):
 
 # What a node's two communication ports are called. They are where the workflow
 # meets whatever is outside it, and the names are deliberately channel-neutral:
-# a prompt typed by a person is the channel bound to them today, but a schedule
-# firing or a message arriving from somewhere else is the same port and the same
-# envelope. The node cannot tell which, and does not need to.
+# a prompt typed in the browser and a chat message arrive on the same port as
+# the same envelope. The node cannot tell which, and does not need to.
 COMM_IN = "input"
 COMM_OUT = "output"
 
@@ -96,6 +95,7 @@ COMM_OUT = "output"
 # what decides a task has outputs at all, and so is what can tell that a task
 # granted no way to use them will never say anything.
 EMIT_TOOL = "Emit"
+
 
 
 @dataclass(frozen=True)
@@ -176,6 +176,23 @@ class NodeSpec:
     outputs: Tuple[Port, ...] = ()
     config: dict = field(default_factory=dict)
     can_interact: bool = False      # whether a counterpart may be bound to this node
+    # When this task starts on its own: at most one schedule, kept as a list
+    # because that is how the file holds it. A task with one is scheduled: it
+    # and every task connected to it run apart from every conversation, once
+    # per firing (``GraphSpec.chain``).
+    schedules: Tuple[Schedule, ...] = ()
+    # The tasks whose published files this task reads, each mounted
+    # read-only. Reading wakes nothing: the task reads them when its own work
+    # calls for it.
+    uses_files_from: Tuple[str, ...] = ()
+    # The events of other tasks this task listens to (``graph.events``). When
+    # one is raised, a conversation task that listens takes a turn in every
+    # chat (``GraphSpec.listeners``). Listening grants nothing to read.
+    listens_to: Tuple[EventRef, ...] = ()
+    # Whether this task publishes files: an action. Root gives it a folder to
+    # write in, and publishes what is there when the work it was part of
+    # finishes. A task that publishes raises ``publish`` (``graph.events``).
+    publishes: bool = False
 
     # -- accessors ---------------------------------------------------------
 
@@ -264,6 +281,10 @@ class NodeSpec:
             outputs=outputs,
             config=config,
             can_interact=bool(data.get("can_interact", False)),
+            schedules=schedules_from(data.get("schedules"), f"task '{name}'"),
+            uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
+            listens_to=_listens_to(data.get("listens_to"), name),
+            publishes=_publishes(data.get("publishes", False), name),
         )
 
     @staticmethod
@@ -314,6 +335,10 @@ class NodeSpec:
             "entrypoint": self.entrypoint,
             "config": self.config,
             "can_interact": self.can_interact,
+            "schedules": [schedule.to_dict() for schedule in self.schedules],
+            "publishes": self.publishes,
+            "uses_files_from": list(self.uses_files_from),
+            "listens_to": [str(ref) for ref in self.listens_to],
         }
 
     def to_workspace_dict(self) -> dict:
@@ -435,6 +460,57 @@ class Edge:
         return f"{self.source} -{self.name}-> {self.target}"
 
 
+def _uses_files_from(raw, name: str) -> Tuple[str, ...]:
+    """The task names a task reads the published files of, each once. Absent means none.
+
+    Each is checked as a name here, because it becomes a folder name. Whether it
+    names a task that publishes is the graph's to say (:meth:`GraphSpec.problems`).
+    """
+    if raw is None:
+        return ()
+    if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
+        raise GraphError(f"task '{name}': 'uses_files_from' must be a list of task names")
+    names: List[str] = []
+    for entry in raw:
+        if not valid_node_name(entry):
+            raise GraphError(f"task '{name}': 'uses_files_from' entry {entry!r} is not a task name")
+        if entry not in names:
+            names.append(entry)
+    return tuple(names)
+
+
+def _listens_to(raw, name: str) -> Tuple[EventRef, ...]:
+    """The events a task listens to, each once, from ``<task>:<event>`` entries. Absent means none.
+
+    Each half is checked as a name here, because the task's half becomes a
+    folder name. Whether that task raises that event is the graph's to say
+    (:meth:`GraphSpec.problems`).
+    """
+    if raw is None:
+        return ()
+    if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
+        raise GraphError(f"task '{name}': 'listens_to' must be a list of events, each <task>:<event>")
+    refs: List[EventRef] = []
+    for entry in raw:
+        task, sep, event = entry.partition(":") if isinstance(entry, str) else ("", "", "")
+        if not sep or not valid_node_name(task) or not valid_node_name(event):
+            raise GraphError(
+                f"task '{name}': 'listens_to' entry {entry!r} is not an event. Name one as "
+                f"<task>:<event>, such as research:{EVENT_PUBLISH}"
+            )
+        ref = EventRef(task, event)
+        if ref not in refs:
+            refs.append(ref)
+    return tuple(refs)
+
+
+def _publishes(raw, name: str) -> bool:
+    """Whether a task publishes, refused rather than read loosely when it is not true or false."""
+    if not isinstance(raw, bool):
+        raise GraphError(f"task '{name}': 'publishes' must be true or false")
+    return raw
+
+
 def _node_end(raw, side: str) -> str:
     """One end of an edge, which is a task name and nothing more.
 
@@ -494,6 +570,74 @@ class GraphSpec:
             for edge in self.edges_from(node):
                 frontier.append(edge.target)
         return seen
+
+    def _connected(self, start: str) -> set:
+        """Every task joined to ``start`` by edges, followed either way."""
+        seen = set()
+        frontier = [start]
+        while frontier:
+            node = frontier.pop()
+            if node in seen or node not in self.nodes:
+                continue
+            seen.add(node)
+            for edge in self.edges:
+                if edge.source == node:
+                    frontier.append(edge.target)
+                elif edge.target == node:
+                    frontier.append(edge.source)
+        return seen
+
+    # -- what runs apart from the conversations ----------------------------
+
+    def schedules(self) -> List[Schedule]:
+        """Every task's schedules, each naming the task it starts, in task order."""
+        return [
+            replace(schedule, task=name)
+            for name, spec in sorted(self.nodes.items())
+            for schedule in spec.schedules
+        ]
+
+    def scheduled_tasks(self) -> List[str]:
+        """The tasks that have at least one schedule, enabled or not."""
+        return [name for name, spec in sorted(self.nodes.items()) if spec.schedules]
+
+    def chain(self, task: str) -> FrozenSet[str]:
+        """The tasks that run when ``task``'s schedule fires: ``task`` and every task connected to it.
+
+        Connected either way along the edges. A chain shares no edge with the
+        rest of the workflow, because an edge between the two would join them
+        into one chain, so what runs on a schedule and what serves a
+        conversation never send each other messages.
+        """
+        return frozenset(self._connected(task))
+
+    def background_tasks(self) -> FrozenSet[str]:
+        """Every task in some scheduled task's chain."""
+        found: set = set()
+        for task in self.scheduled_tasks():
+            found |= self.chain(task)
+        return frozenset(found)
+
+    def publishing_tasks(self) -> FrozenSet[str]:
+        """The tasks that publish. These are the tasks root publishes for."""
+        return frozenset(name for name, spec in self.nodes.items() if spec.publishes)
+
+    def listeners(self, task: str, event: str) -> FrozenSet[str]:
+        """The conversation tasks listening to ``task``'s ``event``: the ones it starts a turn for, in every chat.
+
+        A background task may listen too, to read the files, but it runs only
+        when its chain's schedule fires, so an event does not start it.
+        """
+        ref = EventRef(task, event)
+        return frozenset(
+            name for name in self.conversation_tasks() if ref in self.nodes[name].listens_to
+        )
+
+
+
+    def conversation_tasks(self) -> FrozenSet[str]:
+        """The tasks a conversation runs: every task not in a chain."""
+        return frozenset(self.nodes) - self.background_tasks()
 
     def returns_on(self, node: str, port: str) -> Tuple[str, ...]:
         """The input ports of ``node`` that what it sends on ``port`` may return on.
@@ -617,7 +761,11 @@ class GraphSpec:
         # it. Such a graph may still fire, which is exactly why this is checked
         # rather than left to be noticed: it runs, and then nobody is told
         # anything.
-        if self.nodes and not any(spec.can_interact for spec in self.nodes.values()):
+        #
+        # Only the conversation part needs one. Work a schedule starts leaves
+        # through the files it publishes.
+        conversation = self.conversation_tasks()
+        if conversation and not any(self.nodes[name].can_interact for name in conversation):
             found.append(
                 "this workflow has no interactive task, so nothing can reach it and "
                 "nothing it produces can leave. Turn on 'can_interact' for the task the "
@@ -625,6 +773,8 @@ class GraphSpec:
             )
 
         found.extend(self._schedule_problems())
+        found.extend(self._file_problems())
+        found.extend(self._event_problems())
 
         if seeded is not None:
             open_now = set(self.open_inputs())
@@ -638,28 +788,133 @@ class GraphSpec:
         return found
 
     def _schedule_problems(self) -> List[str]:
-        """Whether the workflow's schedules agree with its input and permission mode.
+        """Whether each scheduled task's chain can run on its own, apart from every conversation.
 
-        Schedules run only in a workflow whose input is ``local``: a chat
-        channel is there for a person on the other end, and a schedule fires
-        with nobody there. For the same reason a scheduled run's tasks start in
-        ``auto``, since a task asking to approve a tool call, or waiting on a
-        plan to be approved, would wait for nobody.
+        A firing starts the scheduled task with nothing in its inbox, so no edge
+        may lead into it. Nothing in its chain may be interactive, because the
+        chain has nobody on the other end. And a chain has one scheduled task:
+        each firing is a fresh run, so a task waiting on two scheduled tasks
+        would wait in every run for the one whose schedule did not fire.
+
+        A task has one schedule. Two would start the same chain, and a firing
+        that comes due while that chain is running is skipped, so the second
+        adds only skipped firings.
+
+        A schedule's name is unique across the workflow, because root keeps
+        what became of each schedule under its name.
         """
-        settings = self.settings
-        if not settings.schedules:
-            return []
         found: List[str] = []
-        if settings.input != INPUT_LOCAL:
-            found.append(
-                "schedules run only in a workflow whose channel is Local. Choose Local as "
-                "the channel, or remove the schedules"
-            )
-        if settings.permissions != PERMISSION_AUTO:
-            found.append(
-                "this workflow runs on its schedules with nobody there to approve a tool "
-                "call, so its permission mode must be 'auto'"
-            )
+        owner: Dict[str, str] = {}
+        for schedule in self.schedules():
+            if schedule.name in owner:
+                found.append(
+                    f"tasks '{owner[schedule.name]}' and '{schedule.task}' both have a schedule "
+                    f"called '{schedule.name}'. Give one of them another name"
+                )
+            else:
+                owner[schedule.name] = schedule.task
+
+        scheduled = self.scheduled_tasks()
+        for task in scheduled:
+            count = len(self.nodes[task].schedules)
+            if count > 1:
+                found.append(f"task '{task}' has {count} schedules, and a task has one. Delete all but one")
+            senders = self.upstream(task)
+            if senders:
+                found.append(
+                    f"task '{task}' runs on a schedule, so no task may send it messages. "
+                    f"Remove the connections into it from {', '.join(repr(s) for s in senders)}"
+                )
+            chain = self.chain(task)
+            for other in scheduled:
+                if other > task and other in chain:
+                    found.append(
+                        f"tasks '{task}' and '{other}' both run on schedules and are connected. "
+                        "Put both schedules on one of them, or disconnect them"
+                    )
+            for name in sorted(chain):
+                if not self.nodes[name].can_interact:
+                    continue
+                if name == task:
+                    found.append(
+                        f"task '{task}' runs on a schedule, so it cannot be interactive. "
+                        "Turn off 'can_interact'"
+                    )
+                else:
+                    found.append(
+                        f"task '{name}' is interactive but is connected to '{task}', which runs "
+                        "on a schedule. Turn off 'can_interact', or disconnect it"
+                    )
+        return found
+
+    def _event_problems(self) -> List[str]:
+        """Whether every event listened to is one its task raises, by having that event's action on.
+
+        A task does not listen to itself: it is the one raising the event. A
+        task in a scheduled chain does not listen to a task in the same chain:
+        within a chain, work travels on the connections. A task listening to an
+        event about a task's files uses those files.
+        """
+        found: List[str] = []
+        background = self.background_tasks()
+        for name in sorted(self.nodes):
+            spec = self.nodes[name]
+            for ref in spec.listens_to:
+                source = self.nodes.get(ref.task)
+                if source is None:
+                    found.append(f"task '{name}' listens to '{ref}', but there is no task called '{ref.task}'")
+                elif ref.task == name:
+                    found.append(f"task '{name}' listens to its own event '{ref}'. Take it out of its 'listens_to'")
+                elif ref.event not in EVENT_KINDS:
+                    known = ", ".join(sorted(EVENT_KINDS))
+                    found.append(
+                        f"task '{name}' listens to '{ref}', but there is no event '{ref.event}' (there is: {known})"
+                    )
+                elif ref.event not in raised_by(source):
+                    action = EVENT_KINDS[ref.event].action_key
+                    found.append(
+                        f"task '{name}' listens to '{ref}', but '{ref.task}' does not raise '{ref.event}', "
+                        f"because its '{action}' is off. Turn on '{action}' for it"
+                    )
+                elif name in background and ref.task in self._connected(name):
+                    found.append(
+                        f"task '{name}' listens to '{ref}', but the two are connected and run "
+                        "together. Send what it needs on a connection instead"
+                    )
+                elif EVENT_KINDS[ref.event].about_files and ref.task not in spec.uses_files_from:
+                    found.append(
+                        f"task '{name}' listens to '{ref}', which is about the files '{ref.task}' "
+                        f"publishes, but does not use them. Add '{ref.task}' to its 'uses_files_from'"
+                    )
+        return found
+
+    def _file_problems(self) -> List[str]:
+        """Whether every task named in a ``uses_files_from`` publishes, and may be read by that task.
+
+        A task does not use its own files: it already has them. A task in a
+        scheduled chain does not use the files of a task in the same chain,
+        because it would read what that task published last run, not this
+        one: within a chain, work travels on the connections.
+        """
+        found: List[str] = []
+        background = self.background_tasks()
+        for name in sorted(self.nodes):
+            for source in self.nodes[name].uses_files_from:
+                spec = self.nodes.get(source)
+                if spec is None:
+                    found.append(f"task '{name}' uses the files of '{source}', but there is no task called '{source}'")
+                elif source == name:
+                    found.append(f"task '{name}' uses its own files. Take '{name}' out of its 'uses_files_from'")
+                elif not spec.publishes:
+                    found.append(
+                        f"task '{name}' uses the files of '{source}', but '{source}' publishes nothing. "
+                        "Turn on 'publishes' for it"
+                    )
+                elif name in background and source in self._connected(name):
+                    found.append(
+                        f"task '{name}' uses the files of '{source}', but the two are connected and run "
+                        "together. Send what it needs on a connection instead"
+                    )
         return found
 
 
@@ -741,6 +996,7 @@ class GraphSpec:
         describes the graph, not the nodes in it — a node's objective is its
         own, and reading one is :func:`load_node`.
         """
+        background = self.background_tasks()
         return {
             "nodes": [
                 {
@@ -752,6 +1008,11 @@ class GraphSpec:
                     "open_inputs": [p.name for p in spec.open_inputs()],
                     "open_outputs": [p.name for p in spec.open_outputs()],
                     "can_interact": spec.can_interact,
+                    "scheduled": bool(spec.schedules),
+                    "background": name in background,
+                    "publishes": spec.publishes,
+                    "uses_files_from": list(spec.uses_files_from),
+                    "listens_to": [str(ref) for ref in spec.listens_to],
                 }
                 for name, spec in sorted(self.nodes.items())
             ],

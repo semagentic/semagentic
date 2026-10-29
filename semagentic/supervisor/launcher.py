@@ -16,15 +16,19 @@ from ..logger import NO_LOG_FLAG, discarding
 from ..runtime.errors import EigenError
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
-# Three paths inside the container. The runtime source is copied into the image
+# The paths inside the container. The runtime source is copied into the image
 # at _APP and run from there. The agent's own workspace folder is bind-mounted
 # read-write at _WORKSPACE. A node given sources to run gets them at _SOURCE,
-# read-only; a node with none has no such path at all. Those two are the only
-# host paths mounted, which is what limits how much of the user's disk the agent
-# can reach (architecture §1.1).
+# read-only; a node with none has no such path at all. A node that reads
+# another task's published files gets each read-only under _PUBLISHED, named
+# by that task, and a node that publishes gets its own read-write at _PUBLISH.
+# Those are the only host paths mounted, which is what limits how much of the
+# user's disk the agent can reach (architecture §1.1).
 _APP = "/app"
 _WORKSPACE = "/workspace"
 _SOURCE = "/src"
+_PUBLISHED = "/published"
+_PUBLISH = "/publish"
 
 # The hostname the container uses to reach this machine. The --add-host flag in
 # _argv points it at the Docker bridge address, which is where the tool gateway
@@ -137,7 +141,9 @@ class ContainerLauncher(Launcher):
 
     ``/src`` is mounted ``ro`` because one folder serves every run of the node
     and two conversations may be running it at once: writable, they would be
-    writing over each other's inputs in a folder no run root cleans up.
+    writing over each other's inputs in a folder no run root cleans up. Each
+    ``/published/<task>`` is ``ro`` for the same reason, and because only root
+    replaces what is published.
 
     ``docker run -i`` gives stdin, stdout and stderr as ordinary pipes, the
     same three streams every other launcher returns, so the backend driving the
@@ -176,6 +182,8 @@ class ContainerLauncher(Launcher):
             cfg,
             working_dir=_WORKSPACE,
             source_dir=_SOURCE if cfg.source_dir else "",
+            published_dirs={task: f"{_PUBLISHED}/{task}" for task in cfg.published_dirs},
+            publish_dir=_PUBLISH if cfg.publish_dir else "",
         )
         if network is not None:
             # The gateway's address is left as it is. On a session network the
@@ -286,6 +294,14 @@ class ContainerLauncher(Launcher):
         # never shown a directory with nothing to run.
         if cfg.source_dir:
             argv += ["-v", f"{os.path.abspath(cfg.source_dir)}:{_SOURCE}:ro"]
+
+        # Each folder named by the task that publishes it. The folder is
+        # mounted rather than one version in it, so a sandbox that is already
+        # running sees each new version as root publishes it.
+        for task, path in sorted(cfg.published_dirs.items()):
+            argv += ["-v", f"{os.path.abspath(path)}:{_PUBLISHED}/{task}:ro"]
+        if cfg.publish_dir:
+            argv += ["-v", f"{os.path.abspath(cfg.publish_dir)}:{_PUBLISH}"]
 
         if network is not None:
             # This session's own network, and nothing else on it but the proxy.

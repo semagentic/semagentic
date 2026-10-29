@@ -392,9 +392,16 @@ class Dispatcher:
         """Send a successful command result to the attached client."""
         self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
-    def send_error(self, rid, error: str) -> None:
-        """Send a recoverable command error to the attached client."""
-        self._send({"rid": rid, "type": "result", "ok": False, "error": error})
+    def send_error(self, rid, error: str, problems: Optional[List[str]] = None) -> None:
+        """Send a recoverable command error to the attached client.
+
+        ``problems`` is each thing wrong, when the error is a list of them, so
+        the client can show them one by one rather than as one block of text.
+        """
+        frame = {"rid": rid, "type": "result", "ok": False, "error": error}
+        if problems:
+            frame["problems"] = list(problems)
+        self._send(frame)
 
     def close_workflow(self, job_id: str) -> None:
         """End one job's conversation.
@@ -942,7 +949,7 @@ class Dispatcher:
                     with self._send_lock:
                         self._workflow_run_id = uuid.uuid4().hex[:12]
                         self._workflow_transcript = []
-                self._workflow_status = "running" if params.get("inputs") else "ready"
+                self._workflow_status = "running" if params.get("inputs") or params.get("chain") or params.get("wake") else "ready"
 
                 inputs = params.get("inputs") or {}
                 if inputs:

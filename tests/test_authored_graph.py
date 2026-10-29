@@ -99,6 +99,15 @@ def test_the_communication_ports_survive_the_round_trip():
     assert spec.output_names() == ["output"]
 
 
+def test_a_save_reports_what_would_stop_the_graph_it_wrote_from_running():
+    """The editor saves as the author types, so this is how it says what is wrong as they go."""
+    interactive = {"kind": "agent", "can_interact": True, "config": {}}
+
+    assert save_graph(_graph(_node(spec=interactive)))["problems"] == []
+    # The same check Run workflow makes: an agent with no prompt is one problem.
+    assert len(save_graph(_graph(_node(spec=interactive, prompt="")))["problems"]) == 1
+
+
 def test_saving_the_same_node_again_replaces_it():
     """A node's name is its identity, so authoring is an edit and not an append."""
     save_graph(_graph(_node()))
@@ -311,7 +320,6 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "max_saved_conversations": 64,
         "egress_allowlist": [],
         "permissions": "ask",
-        "schedules": [],
     }
 
 

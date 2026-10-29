@@ -94,8 +94,11 @@ A node is usually an agent; it can also be a python function. Nodes able to fire
 run at the same time, each in its own sandbox with its own grant. See
 [The graph](docs/user/users.md#the-graph).
 
-A Local workflow can also start itself on a schedule, from inside the running
-server. See [Running on a schedule](docs/user/users.md#running-on-a-schedule).
+A task can also start on a schedule, from inside the running server. A task can
+publish files for other tasks to use, and the tasks listening to its `publish`
+event post in every chat when new files are out. See
+[Running on a schedule](docs/user/users.md#running-on-a-schedule) and
+[Publishing files](docs/user/users.md#publishing-files).
 
 Models route to a provider by name prefix:
 

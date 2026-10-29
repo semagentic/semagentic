@@ -61,6 +61,7 @@ from ..runtime.errors import (
     EigenError,
     GraphError,
     PeerGoneError,
+    WorkflowRefused,
 )
 from ..egress import effective_allowlist
 from ..supervisor.backends import (
@@ -71,8 +72,8 @@ from ..supervisor.backends import (
 )
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
-    create_invite, ensure_channel, read_channel_config, read_channel_configs,
-    read_channel_state, set_channel_admission, set_channel_rendering, write_channel_state,
+    create_invite, ensure_channel, read_channel_config, read_channel_configs, read_channel_state,
+    read_chats, set_channel_admission, set_channel_rendering, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.memory import load_system_settings
@@ -84,9 +85,11 @@ from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
 from ..supervisor.workspace import read_graph, reset_project as clear_project
 from ..home import semagentic_home
-from ..graph.workflow_settings import Schedule
-from . import cron
-from .conversations import ConversationSupervisors, scheduled_message
+from ..config import PERMISSION_AUTO
+from ..graph.workflow_settings import INPUT_LOCAL, Schedule
+from . import recurrence
+from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser_job_id, scheduled_message
+from .events import EventDelivery
 from .scheduler import Scheduler
 from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
 from .project_file import ProjectFile, load_project_file, read_project, write_project_file
@@ -117,12 +120,12 @@ SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_o
 
 
 def scheduled_prompt(schedule: Schedule, fired_at: float) -> str:
-    """What the entry task receives when ``schedule`` starts a run at ``fired_at``.
+    """What the scheduled task receives when ``schedule`` starts a run at ``fired_at``.
 
     The time is the schedule's own wall-clock time, so a task working out
     "since the last run" reads it in the zone its author thinks in.
     """
-    when = datetime.fromtimestamp(fired_at, tz=cron.time_zone(schedule.timezone))
+    when = datetime.fromtimestamp(fired_at, tz=recurrence.time_zone(schedule.timezone))
     line = f'This run was started by the schedule "{schedule.name}" at {when.isoformat(timespec="minutes")}.'
     message = schedule.message.strip()
     return f"{line}\n\n{message}" if message else line
@@ -663,7 +666,11 @@ class Root:
         if locked:
             self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow")
             return
-        error = self.workflow_starter() if self.workflow_starter is not None else None
+        try:
+            error = self.workflow_starter() if self.workflow_starter is not None else None
+        except WorkflowRefused as refused:
+            self.dispatcher.send_error(rid, str(refused), problems=refused.problems)
+            return
         if error:
             self.dispatcher.send_error(rid, error)
             return
@@ -1042,21 +1049,38 @@ def serve_clients(address: str) -> int:
         problems = graph.problems()
         if problems:
             raise EigenError("this workflow cannot run: " + "; ".join(problems))
-        open_inputs = graph.open_inputs()
-        if len(open_inputs) != 1:
-            raise EigenError("this workflow does not have exactly one open input")
+        if schedule.task not in graph.scheduled_tasks():
+            raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'")
+        # Nobody is there to approve a tool call, whatever the workflow's mode.
         return conversations.run_scheduled(
             scheduled_message(schedule.name, scheduled_prompt(schedule, fired_at)),
-            open_inputs[0],
-            {"permissions": graph.settings.permissions},
+            schedule.task,
+            {"permissions": PERMISSION_AUTO},
             SCHEDULED_RUN_LIMIT_SECONDS,
         )
 
+    def event_targets(channel: str) -> list:
+        """The chats an event is delivered in, for a workflow whose input is ``channel``.
+
+        A chat service's are the chats it has admitted a message from, reached
+        only while its relay runs. The browser's is its most recently active
+        conversation, or a new one when it has none.
+        """
+        if channel == INPUT_LOCAL:
+            return [(BROWSER_CHANNEL, conversations.latest_browser_conversation() or new_browser_job_id())]
+        if channel_running(channel):
+            return [(channel, chat["conversation"]) for chat in read_chats(channel)]
+        return []
+
+    event_delivery = EventDelivery(conversations, graph=read_graph, targets=event_targets,
+                                    active=lambda: workflow_active)
+    conversations.on_events = event_delivery.deliver
+
     def schedule_listing() -> dict:
         try:
-            schedules = read_graph().settings.schedules
+            schedules = read_graph().schedules()
         except EigenError:
-            schedules = ()
+            schedules = []
         return {"active": workflow_active, "schedules": scheduler.status(schedules)}
 
     def push_schedules() -> None:
@@ -1067,16 +1091,19 @@ def serve_clients(address: str) -> int:
     conversations.on_scheduled_outcome = scheduler.record
 
     def arm_schedules() -> Optional[str]:
-        """Arm the authored workflow's schedules if it has any. An error string if it cannot run."""
+        """Arm the authored workflow's schedules if it has any. An error string if one cannot be armed.
+
+        Raises :class:`WorkflowRefused` when the workflow itself cannot run.
+        """
         graph = read_graph()
-        if not graph.settings.schedules:
+        if not graph.schedules():
             scheduler.disarm()
             return None
         problems = graph.problems()
         if problems:
-            return "this workflow cannot run:\n  " + "\n  ".join(problems)
+            raise WorkflowRefused(problems)
         try:
-            scheduler.arm(graph.settings.schedules)
+            scheduler.arm(graph.schedules())
         except GraphError as e:
             return str(e)
         return None
@@ -1107,28 +1134,31 @@ def serve_clients(address: str) -> int:
                 now = datetime.now(timezone.utc)
                 for name in dict.fromkeys(names):
                     try:
-                        offsets[name] = cron.standard_offset_minutes(name, now)
+                        offsets[name] = recurrence.standard_offset_minutes(name, now)
                     except GraphError as e:
                         problems[name] = str(e)
                 session.dispatcher.send_result(rid, {"offsets": offsets, "problems": problems})
             elif method == "preview_schedule":
-                expression = str(params.get("cron") or "")
-                zone_name = str(params.get("timezone") or "")
-                now = datetime.now(timezone.utc)
-                problem = cron.problem(expression, zone_name, now)
-                upcoming = [] if problem else [
-                    moment.timestamp() for moment in cron.upcoming(
-                        cron.parse(expression), cron.time_zone(zone_name), now, _PREVIEW_COUNT)
-                ]
+                # The schedule as the editor holds it, which may be one it has
+                # not saved yet.
+                upcoming: list = []
+                try:
+                    schedule = Schedule.from_data(params.get("schedule"), "this schedule")
+                    problem = recurrence.problem(schedule)
+                    if not problem:
+                        upcoming = [moment.timestamp() for moment in recurrence.upcoming(
+                            recurrence.recurrence(schedule), datetime.now(timezone.utc), _PREVIEW_COUNT)]
+                except GraphError as e:
+                    problem = str(e)
                 session.dispatcher.send_result(rid, {"problem": problem, "next": upcoming})
             elif method == "run_schedule_now":
                 if not workflow_active:
                     raise EigenError("start the workflow before running a schedule")
                 name = str(params.get("name") or "")
-                schedule = next((s for s in read_graph().settings.schedules if s.name == name), None)
+                schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
                     raise EigenError(f"this workflow has no schedule called '{name}'")
-                problem = cron.problem(schedule.cron, schedule.timezone, datetime.now(timezone.utc))
+                problem = recurrence.problem(schedule)
                 if problem:
                     raise EigenError(f"schedule '{name}': {problem}")
                 session.dispatcher.send_result(rid, {"started": scheduler.run_now(schedule)})
@@ -1249,6 +1279,8 @@ def serve_clients(address: str) -> int:
         nonlocal workflow_active
         try:
             error = arm_schedules()
+        except WorkflowRefused:
+            raise
         except EigenError as e:
             error = str(e)
         if error:
