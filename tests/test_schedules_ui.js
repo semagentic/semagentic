@@ -208,7 +208,7 @@ test("the graph marks each task that has a schedule with a clock in its block's 
   assert.doesNotMatch(blocks.operator, /#i-clock/);
 });
 
-test("the graph draws a dashed line from each task that publishes to each task listening to it", () => {
+test("the graph draws a dashed line with a bolt from each task that raises an event to each task listening to it", () => {
   const { run, element } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        taskByNode("operator").agent.listensTo = ["summary:publish", "research:publish"];
@@ -216,8 +216,19 @@ test("the graph draws a dashed line from each task that publishes to each task l
        renderGraph(taskByNode("operator"));`);
 
   // `operator` listens to both, but only `summary` publishes.
-  assert.equal((element("graphSvg").innerHTML.match(/class="graph-published"/g) || []).length, 1);
-  assert.match(element("graphSvg").innerHTML, /class="graph-published"[^>]*stroke-dasharray/);
+  const html = element("graphSvg").innerHTML;
+  assert.equal((html.match(/class="graph-event-line"[^>]*stroke-dasharray/g) || []).length, 1);
+  assert.equal((html.match(/class="graph-event"[\s\S]*?#i-bolt/g) || []).length, 1);
+});
+
+test("the graph draws no line for a task that only uses another's files", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       taskByNode("operator").agent.listensTo = [];
+       taskByNode("operator").agent.usesFilesFrom = ["summary"];
+       renderGraph(taskByNode("operator"));`);
+
+  assert.doesNotMatch(element("graphSvg").innerHTML, /class="graph-event/);
 });
 
 test("a task's Schedules tab shows only the schedules that start it", () => {
@@ -248,6 +259,8 @@ function agentTabEditor() {
        loadMissingMcpServers = () => {};
        ensureLocalModelInfo = () => {};
        refreshThinkingControls = () => {};
+       // Tool tags are coloured by theme.js, which this harness does not load.
+       activeTheme = () => "dark";
        for (const task of workflow.tasks) task.agent.tools = [];`);
   return editorRun;
 }
@@ -316,6 +329,41 @@ test("Publishes files may be chosen on any task, and is saved true or false", ()
   element("publishesSelect").onchange({ target: { value: "no" } });
   assert.equal(run(`nodeSpec(taskByNode("operator")).publishes`), false);
   assert.equal(JSON.parse(run(`JSON.stringify(nodeSpec(taskByNode("operator")))`)).raises, undefined);
+});
+
+test("adding a task under Uses files from grants Read and Ls once, whether by + or by listening to its publish", () => {
+  const { run, element } = agentTabEditor();
+  run(`openDropdown = (_anchor, _choices, chosen) => chosen("research");
+       taskByNode("operator").agent.usesFilesFrom = [];
+       taskByNode("operator").agent.listensTo = [];
+       taskByNode("research").agent.publishes = true;
+       renderAgentTab(taskByNode("operator"));`);
+
+  element("addFilesBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+
+  run(`taskByNode("operator").agent.usesFilesFrom = [];
+       taskByNode("operator").agent.tools = [];
+       openDropdown = (_anchor, _choices, chosen) => chosen("research:publish");
+       renderAgentTab(taskByNode("operator"));`);
+  element("addListenBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["research"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+
+  // Using the same files again grants nothing twice.
+  run(`useFilesFrom(taskByNode("operator"), "research");`);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+});
+
+test("turning Publishes files on grants Read, Write and Ls once, and turning it off keeps them", () => {
+  const { run, element } = agentTabEditor();
+  run(`taskByNode("operator").agent.tools = ["Write"];
+       renderAgentTab(taskByNode("operator"));`);
+
+  element("publishesSelect").onchange({ target: { value: "yes" } });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Write", "Read", "Ls"]);
+  element("publishesSelect").onchange({ target: { value: "no" } });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Write", "Read", "Ls"]);
 });
 
 test("a task is not offered its own event to listen to", () => {

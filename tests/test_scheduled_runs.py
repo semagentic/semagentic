@@ -165,6 +165,21 @@ def test_a_run_that_succeeds_publishes_what_every_task_in_its_chain_wrote():
     assert child.closed
 
 
+def test_a_run_that_succeeds_without_changing_what_was_published_is_unchanged():
+    registry = _Registry()
+    first = registry.start()
+    registry.finish(first)
+    second = registry.start()
+    (_staging(second, "research") / "notes.md").write_text("rates rose", encoding="utf-8")
+    registry.finish(second)
+    third = registry.start()
+    registry.finish(third)
+
+    assert [outcome for _, outcome, _ in registry.outcomes] == [
+        scheduler_mod.OUTCOME_UNCHANGED, scheduler_mod.OUTCOME_PUBLISHED, scheduler_mod.OUTCOME_UNCHANGED,
+    ]
+
+
 def test_a_run_starts_from_what_its_chain_last_published():
     registry = _Registry()
     first = registry.start()

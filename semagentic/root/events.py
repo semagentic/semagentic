@@ -1,8 +1,9 @@
 """Raised events, and delivering each to the tasks that listen to it in every chat.
 
 Root raises an event when an action it carries out for a task has happened:
-:mod:`semagentic.root.conversations` raises ``publish`` for each task that put
-out a new version. What happens next is the same for every event, and is here.
+:mod:`semagentic.root.conversations` raises ``publish`` for each publishing
+task that ran in a pass that succeeded, whether or not its files changed. What
+happens next is the same for every event, and is here.
 
 **Only an event its task still raises is delivered.** The task must have the
 event's action on in the authored workflow as it is when the event is
@@ -52,7 +53,8 @@ class Event:
 # reads, so the text points there rather than naming a path, which depends on
 # how its sandbox was started.
 _MEANINGS = {
-    EVENT_PUBLISH: "It published a new version of its files. Its folder is listed under Published files below.",
+    EVENT_PUBLISH: "It published its files, which may be unchanged. Its folder, and when its files last changed, "
+                   "are listed under Published files below.",
 }
 
 

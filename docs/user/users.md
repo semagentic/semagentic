@@ -495,7 +495,7 @@ The remaining node fields are:
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
 | `can_interact` | Whether this node is the workflow's way in and out. Default `false`. Turning it on gives it an `input` port and an `output` port. |
 | `schedules` | When this node starts on its own: a list of at most one schedule. A schedule has a `name` (lowercase letters, digits, `-` and `_`, unique in the workflow), a `repeat` (`quarter-hour`, `hour`, `day`, `weekday`, `week` or `month`), a `timezone` such as `America/Los_Angeles`, an optional `message`, and `enabled` (default `true`). A `day`, `weekday`, `week` or `month` schedule has `at`, a 24-hour time such as `"07:00"`. A `week` schedule has `on`, a weekday such as `monday`, and a `month` schedule has `on`, a day from 1 to 28. An `hour`, `day`, `week` or `month` schedule may have `every`, from 1 (the default) to 10, to fire on every second, third, and so on, and then has `starting`, the date counting starts from. An `hour` schedule whose `every` is more than 1 also has `at`: its first firing on `starting`. See [Running on a schedule](#running-on-a-schedule). |
-| `publishes` | Whether this node publishes files, shown as **Publishes files** in the editor: `true` or `false`. A node that publishes raises the event `publish` each time it puts out a new version. Default `false`. See [Publishing files](#publishing-files). |
+| `publishes` | Whether this node publishes files, shown as **Publishes files** in the editor: `true` or `false`. A node that publishes raises the event `publish` each time it runs and its work succeeds, whether or not its files changed. Default `false`. See [Publishing files](#publishing-files). |
 | `uses_files_from` | The names of nodes whose published files this node reads, shown as **Uses files from** in the editor. Each must be a node whose `publishes` is `true`, other than this node, and outside its own background run. Reading wakes nothing. Default none. |
 | `listens_to` | The events of other nodes this node listens to, each `<node>:<event>` such as `research:publish`, shown as **Listens to** in the editor. When one is raised, the node takes a turn in every chat. Each must name an event that node raises, not this node's own, and not one from its own background run. A node listening to `<node>:publish` must also list `<node>` in `uses_files_from`. Default none. |
 | `prompt` | The complete prompt for an agent node. Function nodes need none. |
@@ -1378,9 +1378,11 @@ To set one up:
    as **(UTC-08:00) America/Los_Angeles**. This offset excludes daylight saving;
    scheduled times still follow the zone's daylight-saving rules automatically.
 5. On each background task whose files conversations should use, set
-   **Publishes files** to **Yes**.
+   **Publishes files** to **Yes**. This also adds `Read`, `Write` and `Ls`
+   under **Uses tools**, since the task writes what it publishes as files.
 6. On each conversation task that should read the results, click `+` under
-   **Uses files from** and pick the background task. To also have it take a
+   **Uses files from** and pick the background task. This also adds `Read`
+   and `Ls` under **Uses tools**. To also have it take a
    turn in every chat when new results are published, click `+` under
    **Listens to** and pick the background task's `publish`. See
    [Publishing files](#publishing-files).
@@ -1461,8 +1463,8 @@ A task that only answers questions from the files, and should not post when
 new ones arrive, uses the files and listens to nothing.
 
 **Publishes files** is an action, and `publish` is the event it raises. The
-event is named by its action: it means a new version of the task's files went
-out. Nothing else needs turning on: every task that publishes raises it, and
+event is named by its action: it means the task ran and published its files,
+which may be unchanged. Nothing else needs turning on: every task that publishes raises it, and
 only the tasks listening to it are woken.
 
 **A task writes what it publishes in `/publish`.** Any task may publish,
@@ -1470,10 +1472,11 @@ whether it runs on a schedule or in a conversation. The folder starts with the
 latest version published. A pass is the work one message starts: a chat
 message, a schedule firing, or an event. When a pass finishes without an
 error, root publishes what is in `/publish` as the next version, if it
-changed, and raises `publish`. When any task in the pass
-fails, nothing is published and `/publish` goes back to the latest version. A
-pass that changed nothing publishes nothing, so a schedule that found nothing
-new raises nothing.
+changed. Either way, each task in the pass that publishes raises `publish`, so
+its listeners hear of every run. When any task in the pass fails, nothing is
+published, `/publish` goes back to the latest version, and no event is raised.
+A pass that changed nothing makes no new version, so readers keep the files
+and the time they were last published.
 
 **Conversations that publish the same task take turns.** Each conversation
 writes its own `/publish`. Before each pass, it is brought up to the latest
@@ -1497,8 +1500,8 @@ another task raises is offered, but never the task's own, and none from its
 own background run. Picking a `publish` event also adds that task under **Uses
 files from**, because the event is about its files. A tag with a dashed border
 names an event that is no longer raised; click a tag to stop listening. In the
-**Graph** tab, a dashed line runs from each task that publishes to each task
-that uses its files or listens to it.
+**Graph** tab, a dashed line with a bolt halfway along it runs from each task
+that raises an event to each task that listens to it.
 
 **An event wakes its listeners in every chat.** When an event is raised, root
 gives each conversation task listening to it a turn in every chat of the
@@ -2133,7 +2136,9 @@ row.
 **A conversation still reads old published files.** Nothing is published until
 every task in the pass finishes without an error, and a pass that changed
 nothing publishes nothing. For a background task, the schedule's card shows
-why the last run failed.
+why the last run failed, or says **Last run published nothing new** when the
+run finished but left `/publish` as it was. A task needs `Write` to put files
+there.
 
 **An event reached no chat.** Only chats the bot has admitted a message from
 are reached, so someone has to write to the bot from a new group first. The

@@ -555,7 +555,9 @@ inputs fires once at the start would run the scheduled task in every
 conversation. The scheduled task's first turn is the schedule's text, passed as
 `opening`, because it has no input port to deliver it on. When the pass ends,
 `_finish_scheduled` ends the conversation and works out the outcome from the
-node results: `published` when every task finished, `failed` when any did not.
+node results: `failed` when any task did not finish. When every task finished,
+`_close_scheduled` publishes, and records `published` if a new version went
+out and `unchanged` if no publishing folder differed from its current version.
 A run still going after an hour is stopped as timed out. **Stop workflow** ends
 a running scheduled run rather than freezing it, because the next firing starts
 afresh anyway.
@@ -587,7 +589,8 @@ because several conversations may run the same task at once.
   message starts. When any task in it fails, nothing is published and `refresh`
   puts each folder back to the current version. A folder that matches the
   current version publishes nothing, and `publish` returns only the tasks
-  that put out a new version, so a pass that found nothing new raises nothing.
+  that put out a new version. The event is raised from a different set (see
+  below), so a pass that found nothing new still raises `publish`.
 - A sandbox already running must see a new version. A reader mounts the whole
   `published/<task>/` folder. A version is a folder in it, named by its UTC
   publish time, and `current` is a relative link to the newest. Replacing the
@@ -621,7 +624,8 @@ left by a server that stopped is ever published.
 **An action raises its event, and nothing declares it.** `graph/events.py`
 holds the events there are, each named by the action that causes it and with
 the spec flag that turns that action on: `publish`, raised when a task that
-publishes has put out a new version. A task raises the event of every action it
+publishes has run and its pass succeeded, whether or not its files changed. A
+task raises the event of every action it
 has on (`raised_by`). Declaring it would add nothing: who is woken is decided by
 the listener's opt-in, and a declaration on the source could only make a
 listener that is never woken. A second event caused by an action is a new entry
@@ -653,8 +657,10 @@ run that replaces it is going; work within a chain travels on its edges.
 
 **Raising and delivering are apart.** `ConversationSupervisors` raises an
 `Event` (source, name, time) for what it carried out: after a pass or a
-scheduled run publishes, `publish` for each task that put out a new version.
-It hands the events to `on_events` on a thread of its own. `root/events.py`'s
+scheduled run publishes, `publish` for each publishing task that ran in it,
+taken from the pass result's node list (`_ran`). A listener hears of every run
+of what it listens to, so it never has to infer a run from a version that did
+not change. A failed pass raises nothing. It hands the events to `on_events` on a thread of its own. `root/events.py`'s
 `EventDelivery` decides who hears it, the same way for every event: an event
 whose source no longer has its action on, in the authored workflow at
 delivery, reaches nobody.
@@ -3335,7 +3341,7 @@ asserted in prose:
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_scheduled_runs.py` | That a scheduled run runs its chain from the schedule's text, starts in a folder of its own with only what its chain published, publishes every task's files when it succeeds and none when a task fails or it times out, that two runs of one chain never overlap while two chains may, and that a run the server died in is ended. |
 | `tests/test_published.py` | That a version is staged as a copy, goes out by switching `current` only when it changed, keeps the one before it, and follows no link a task left; that a publishing folder is refilled in place and the later of two conversations wins; that readers get each folder read-only and publishers theirs read-write; that a conversation's runner runs no chain task and a chain's runs only its own; that a woken listener takes a turn with nothing on its ports; that the node is told the folders and when each was published; and that a rename moves the folder and its listeners. |
-| `tests/test_conversation_publishing.py` | That a conversation task that publishes is staged before its child starts, publishes and raises `publish` after a pass that succeeds and changed something, and is put back after one that fails; that a conversation starts from another's publish; that an event's message wakes its listeners with no notices for a person and raises no event; that a scheduled run raises `publish`; that delivery wakes an event's listeners in every chat and reaches nobody for an undeclared event, an event nobody listens to, or a stopped workflow; and the chat list and the browser's latest conversation. |
+| `tests/test_conversation_publishing.py` | That a conversation task that publishes is staged before its child starts, publishes and raises `publish` after a pass that succeeds, changed or not, raises nothing for a publisher that did not run, and is put back after one that fails; that a conversation starts from another's publish; that an event's message wakes its listeners with no notices for a person and raises no event; that a scheduled run raises `publish` whether or not it changed anything, and a failed one raises nothing; that delivery wakes an event's listeners in every chat and reaches nobody for an undeclared event, an event nobody listens to, or a stopped workflow; and the chat list and the browser's latest conversation. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, that the outcome is the sink outputs, and that a tool result's interactive app is sent on as the gateway holds it for that node's session. |

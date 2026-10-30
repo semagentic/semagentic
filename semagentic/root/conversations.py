@@ -69,7 +69,7 @@ from ..system_settings import system_settings
 from ..graph.events import EVENT_PUBLISH
 from . import published
 from .events import Event
-from .scheduler import OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT
+from .scheduler import OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT, OUTCOME_UNCHANGED
 from .supervisor_process import SupervisorProcess
 
 # The unit a workflow's ``idle_timeout_minutes`` and ``suspended_timeout_minutes`` are counted in.
@@ -522,9 +522,10 @@ class ConversationSupervisors:
         """Publish what a conversation's pass wrote, or put its folders back when the pass failed.
 
         Done before the conversation's next pass starts, while none of its
-        sandboxes is working. Each task that put out a new version raises
-        ``publish``, unless an event started the pass, so two tasks that listen
-        to each other cannot keep waking each other.
+        sandboxes is working. Each publishing task that ran in the pass raises
+        ``publish``, whether or not its files changed, unless an event started
+        the pass, so two tasks that listen to each other cannot keep waking
+        each other.
         """
         publishers = self._publishers.get(key)
         if not publishers:
@@ -540,7 +541,7 @@ class ConversationSupervisors:
                                               "text": f"What this pass wrote could not be published: {e}"})
             return
         if not pending.wake:
-            self._raise(_published_events(changed))
+            self._raise(_published_events(changed | (publishers & _ran(result))))
 
     def _raise(self, events: list) -> None:
         """Hand ``events`` to ``on_events``, on a thread of its own."""
@@ -864,7 +865,7 @@ class ConversationSupervisors:
                 key = (message.channel, message.conversation)
                 if key in self._scheduled:
                     outcome, detail = _scheduled_outcome(event.get("result"))
-                    self._finish_scheduled(key, outcome, detail)
+                    self._finish_scheduled(key, outcome, detail, ran=_ran(event.get("result")))
                     return
                 self._publish_pass(key, child, pending, event.get("result"))
                 if _is_chat(message.channel) and not pending.replied and not pending.wake:
@@ -943,12 +944,14 @@ class ConversationSupervisors:
         self._finish_scheduled(key, OUTCOME_TIMED_OUT, f"the run was stopped after {minutes} minutes")
 
     def _finish_scheduled(self, key: tuple[str, str], outcome: str, detail: str = "",
-                          rid: Optional[int] = None) -> None:
+                          rid: Optional[int] = None, ran: frozenset = frozenset()) -> None:
         """End the scheduled run ``key`` with ``outcome``. A run already ended is left alone.
 
         Its child stops on a thread of its own, as an ended conversation's
         does. That thread then publishes what the chain wrote, or drops it,
-        and reports the outcome.
+        and reports the outcome. ``ran`` is the tasks that ran in the run's
+        pass, each of which raises ``publish`` if it publishes and the run
+        succeeded.
         """
         with self._idle_lock:
             run = self._scheduled.pop(key, None)
@@ -959,7 +962,7 @@ class ConversationSupervisors:
             self._idle_seconds.pop(key, None)
             with self._retiring_lock:
                 child = self._children.pop(key, None)
-                self._spawn(self._close_scheduled, (child, run, outcome, detail, rid),
+                self._spawn(self._close_scheduled, (child, run, outcome, detail, rid, ran),
                             stops=Path(child.execution_root) if child is not None else None)
             if child is not None:
                 self._pending.pop(child, None)
@@ -968,15 +971,18 @@ class ConversationSupervisors:
             self._trim()
 
     def _close_scheduled(self, child: Optional[SupervisorProcess], run: _ScheduledRun, outcome: str,
-                         detail: str, rid: Optional[int]) -> None:
+                         detail: str, rid: Optional[int], ran: frozenset) -> None:
         """Stop a scheduled run's child, then publish what its chain wrote if the run succeeded."""
-        changed = frozenset()
+        raised = frozenset()
         try:
             if child is not None:
                 _stop_child(child, rid)
             if outcome == OUTCOME_PUBLISHED:
                 try:
                     changed = published.publish(run.publishers, run.folder, datetime.now(timezone.utc))
+                    if not changed:
+                        outcome = OUTCOME_UNCHANGED
+                    raised = changed | (run.publishers & ran)
                 except OSError as e:
                     outcome, detail = OUTCOME_FAILED, f"what the run wrote could not be published: {e}"
             published.discard(run.publishers, run.folder)
@@ -984,7 +990,7 @@ class ConversationSupervisors:
             self._chain_done(run.task)
         if self.on_scheduled_outcome is not None:
             self.on_scheduled_outcome(run.schedule, outcome, detail)
-        self._raise(_published_events(changed))
+        self._raise(_published_events(raised))
 
     def _chain_done(self, task: str) -> None:
         with self._idle_lock:
@@ -1090,10 +1096,19 @@ def scheduled_message(schedule_name: str, text: str) -> InboundMessage:
     )
 
 
-def _published_events(changed) -> list:
-    """The ``publish`` event of each task in ``changed``, which has just put out a new version."""
+def _published_events(tasks) -> list:
+    """The ``publish`` event of each of ``tasks``, which has just published."""
     now = datetime.now(timezone.utc)
-    return [Event(task, EVENT_PUBLISH, now) for task in sorted(changed)]
+    return [Event(task, EVENT_PUBLISH, now) for task in sorted(tasks)]
+
+
+def _ran(result) -> frozenset:
+    """The tasks that ran in a pass and succeeded, from its result."""
+    nodes = (result or {}).get("nodes") if isinstance(result, dict) else None
+    return frozenset(
+        node["node"] for node in (nodes if isinstance(nodes, list) else [])
+        if isinstance(node, dict) and node.get("status") == "ok" and isinstance(node.get("node"), str)
+    )
 
 
 def new_browser_job_id() -> str:

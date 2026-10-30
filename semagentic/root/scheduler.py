@@ -60,6 +60,9 @@ _LONGEST_WAIT_SECONDS = 60.0
 OUTCOME_RUNNING = "running"
 # Every task in the run finished, and what they wrote is published.
 OUTCOME_PUBLISHED = "published"
+# Every task in the run finished, and nothing it wrote differed from what was
+# already published, so no new version went out.
+OUTCOME_UNCHANGED = "unchanged"
 OUTCOME_FAILED = "failed"
 OUTCOME_TIMED_OUT = "timed_out"
 # The workflow or the server stopped during the run, or someone ended it.
@@ -70,7 +73,7 @@ OUTCOME_SKIPPED = "skipped"
 OUTCOME_MISSED = "missed"
 
 _FAILURES = frozenset({OUTCOME_FAILED, OUTCOME_TIMED_OUT})
-_SUCCESSES = frozenset({OUTCOME_PUBLISHED})
+_SUCCESSES = frozenset({OUTCOME_PUBLISHED, OUTCOME_UNCHANGED})
 
 
 class Scheduler:

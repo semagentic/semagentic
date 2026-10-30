@@ -3,7 +3,7 @@
 An action is something a task does that root carries out for it, such as
 publishing files. An event is the fact that an action happened, and it is
 specific to that action: ``publish`` is raised when a task that publishes has
-put out a new version of its files. A task raises the event of every action it
+run and its work succeeded, whether or not its files changed. A task raises the event of every action it
 has on, so nothing declares it. A task that hears one names it
 ``<task>:<event>`` in ``listens_to``, and only that opt-in decides who is
 woken.
@@ -22,7 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Dict, Tuple
 
-# Raised when a task that publishes has put out a new version of its files.
+# Raised when a task that publishes has run and its work succeeded, whether or
+# not its files changed.
 EVENT_PUBLISH = "publish"
 
 

@@ -565,6 +565,30 @@ function backgroundTasks() {
   return found;
 }
 
+/** The file tools a task needs to publish, granted when Publishes files is turned on.
+ *
+ * `Ls` because the folder starts holding the last version, and nothing else
+ * names the files in it.
+ */
+const PUBLISH_TOOLS = ["Read", "Write", "Ls"];
+
+/** The file tools a task needs to read another's published files, granted when it starts using them.
+ *
+ * `Ls` because nothing else tells the reader what the files are called.
+ */
+const READ_TOOLS = ["Read", "Ls"];
+
+/** Add each of `names` to `task`'s tools that it does not have yet. */
+function grantTools(task, names) {
+  task.agent.tools = [...task.agent.tools, ...names.filter((name) => !task.agent.tools.includes(name))];
+}
+
+/** Have `task` use the files `node` publishes, and grant the tools that reading them takes. */
+function useFilesFrom(task, node) {
+  if (!task.agent.usesFilesFrom.includes(node)) task.agent.usesFilesFrom = [...task.agent.usesFilesFrom, node];
+  grantTools(task, READ_TOOLS);
+}
+
 /** Whether `task` publishes files: an action, apart from the event it may raise. */
 function publishes(task) {
   return task.agent.publishes === true;
@@ -2035,6 +2059,10 @@ function renderAgentTab(task) {
   refreshThinkingControls(task);
   document.getElementById("publishesSelect").onchange = (e) => {
     task.agent.publishes = e.target.value === "yes";
+    // Publishing is writing files into a folder, which a task without file
+    // tools cannot do, so turning it on also grants them, shown in Uses tools.
+    // Turning it off leaves them, since the task may use them for other work.
+    if (task.agent.publishes) grantTools(task, PUBLISH_TOOLS);
     renderAgentTab(task);
   };
   document.getElementById("acceptUserSelect").onchange = (e) => {
@@ -2060,7 +2088,7 @@ function renderAgentTab(task) {
         .filter((other) => !task.agent.usesFilesFrom.includes(other.node))
         .map((other) => ({ value: other.node, label: other.name, markup: taskBadge(other, 18) }));
       openDropdown(this, choices, (node) => {
-        task.agent.usesFilesFrom = [...task.agent.usesFilesFrom, node];
+        useFilesFrom(task, node);
         renderAgentTab(task);
       });
     };
@@ -2086,9 +2114,7 @@ function renderAgentTab(task) {
         // An event about a task's files is no use without them, so listening
         // to one also uses that task's files, shown in its own field.
         const [node, event] = splitEventRef(ref);
-        if (EVENT_KINDS[event] && EVENT_KINDS[event].aboutFiles && !task.agent.usesFilesFrom.includes(node)) {
-          task.agent.usesFilesFrom = [...task.agent.usesFilesFrom, node];
-        }
+        if (EVENT_KINDS[event] && EVENT_KINDS[event].aboutFiles) useFilesFrom(task, node);
         renderAgentTab(task);
       });
     };
@@ -2465,26 +2491,21 @@ function renderGraph(current) {
   }
   const maxBow = Math.ceil(Math.max(0, ...Object.values(between)) / 2 - 0.5) * EDGE_BOW;
 
-  // Each task that publishes, and each task that uses its files or listens to
-  // its event, once per pair. The two are in different parts of
-  // the graph and may sit in any order, so the dashed line between them takes
-  // a lane round the side like a feedback edge, and never runs through the
-  // tasks between them.
-  const published = [];
+  // Each task that raises an event, and each task that listens to it, once per
+  // pair. The two are in different parts of the graph and may sit in any order,
+  // so the dashed line between them takes a lane round the side like a feedback
+  // edge, and never runs through the tasks between them.
+  const listening = [];
   for (const task of workflow.tasks) {
     const sources = new Set();
-    for (const node of task.agent.usesFilesFrom) {
-      const source = taskByNode(node);
-      if (source && node !== task.node && publishes(source)) sources.add(node);
-    }
     for (const ref of task.agent.listensTo) {
       const [node, event] = splitEventRef(ref);
       const source = taskByNode(node);
       if (source && node !== task.node && raisedEvents(source).includes(event)) sources.add(node);
     }
-    for (const node of sources) published.push([node, task.node]);
+    for (const node of sources) listening.push([node, task.node]);
   }
-  backCount += published.length;
+  backCount += listening.length;
 
   // Every feedback edge gets a lane of its own, taken alternately down the right
   // of the tasks and down the left. One side only would put every lane in the
@@ -2649,17 +2670,30 @@ function renderGraph(current) {
     }
   }
 
-  // A dashed line from each task that publishes files to each task that uses
-  // them. It is not a connection: nothing is sent along it, so it has no name.
-  for (const [source, target] of published) {
+  // A dashed line from each task that raises an event to each task that listens
+  // to it. It is not a connection: nothing is sent along it, so it has no name.
+  // A bolt sits halfway along the lane instead, on a plate that breaks the line
+  // under it. Its place is taken before the names are placed, so no name is put
+  // on top of it.
+  const taken = [];
+  for (const [source, target] of listening) {
     if (!at[source] || !at[target]) continue;
-    markup += '<path class="graph-published" d="' + laneRoute(source, target).d + '" ' +
+    const route = laneRoute(source, target);
+    markup += '<path class="graph-event-line" d="' + route.d + '" ' +
       'style="' + line + ';stroke-width:0.75;stroke-dasharray:4 3" marker-end="url(#arrow)"/>';
+    const size = 16;
+    markup +=
+      '<g class="graph-event">' +
+      `<rect x="${(route.lx - size / 2).toFixed(1)}" y="${(route.ly - size / 2).toFixed(1)}" ` +
+      `width="${size}" height="${size}" rx="${size / 2}" ` +
+      'style="fill:var(--surface-1);stroke:var(--border-strong);stroke-width:0.5"/>' +
+      `<svg class="ic" x="${(route.lx - 5).toFixed(1)}" y="${(route.ly - 5).toFixed(1)}" width="10" height="10" ` +
+      'style="font-size:10px;color:var(--text-warning)"><use href="#i-bolt"/></svg></g>';
+    taken.push({ x: route.lx, y: route.ly, w: size });
   }
 
   // Placed after every line is drawn, because where one name can go depends on
   // where the others went.
-  const taken = [];
   for (const label of wanted) {
     const spot = placeLabel(label.lx, label.ly, label.w, taken, at, nodeW, nodeH, width);
     taken.push(spot);
@@ -2854,6 +2888,7 @@ function inputLabel(input) {
 const SCHEDULE_OUTCOMES = {
   running: "Running now",
   published: "Last run published",
+  unchanged: "Last run published nothing new",
   failed: "Last run failed",
   timed_out: "Last run ran out of time",
   stopped: "Last run was stopped",

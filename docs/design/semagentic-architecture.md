@@ -556,7 +556,9 @@ work one message starts: a chat message, a schedule's firing, or an event.
 
 **An action raises an event, and the event is declared apart from the action.**
 Publishing is an action: root carries it out for the task. `publish` is the event it
-causes, raised when the task has put out a new version of its files. The event is
+causes, raised when the task has run in a pass that succeeded, whether or not its
+files changed. A listener therefore hears of every run, and never has to infer a
+run from a version that did not change. The event is
 specific to its action and is named by it, and it can be declared only while its
 action is on. A task declares the events it raises in `raises`, so whether it
 publishes and whether anyone may hear about it are said separately. The events
@@ -573,8 +575,9 @@ listener is given says when each folder was last published, so it can tell wheth
 what it read earlier is still the latest.
 
 **Root raises events, and delivers each to its listeners in every chat.** Raising
-and delivering are separate. After a pass publishes, root raises `publish` for each
-task that put out a new version. Delivering an event is the same whatever the
+and delivering are separate. After a pass that succeeded, root raises `publish` for
+each publishing task that ran in it, changed or not. A failed pass raises nothing.
+Delivering an event is the same whatever the
 event: an event its task does not declare reaches nobody. Otherwise each
 conversation task listening to it gets a turn of its own in every chat of the
 workflow's input: on a chat service, every chat the bot has admitted a message

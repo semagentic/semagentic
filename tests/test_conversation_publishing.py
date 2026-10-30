@@ -97,13 +97,23 @@ def test_a_pass_that_succeeds_publishes_and_raises_publish():
     registry.root.close()
 
 
-def test_a_pass_that_changed_nothing_publishes_nothing_and_raises_nothing():
+def test_a_pass_that_changed_nothing_publishes_nothing_and_still_raises_publish():
     registry = _Registry()
     child = registry.chat()
 
     _pass_complete(child)
 
     assert not _current().exists()
+    assert registry.raised == [[("keeper", "publish")]]
+    registry.root.close()
+
+
+def test_a_task_that_publishes_but_did_not_run_in_the_pass_raises_nothing():
+    registry = _Registry()
+    child = registry.chat()
+
+    child.emit({"type": "pass_complete", "result": {"nodes": [{"node": "operator", "status": "ok", "detail": ""}]}})
+
     assert registry.raised == []
     registry.root.close()
 
@@ -117,6 +127,7 @@ def test_a_pass_that_failed_publishes_nothing_and_its_folder_goes_back():
 
     assert not _current().exists()
     assert list(_staging(child).iterdir()) == []
+    assert registry.raised == []
     registry.root.close()
 
 
@@ -180,6 +191,29 @@ def test_a_scheduled_run_that_published_raises_publish():
     registry.root.wait_for_ended()
 
     assert registry.raised == [[("scout", "publish")]]
+
+
+def test_a_scheduled_run_that_changed_nothing_still_raises_publish():
+    registry = _Registry()
+    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", {}, 3600.0)
+    child = FakeProcess.instances[-1]
+
+    child.emit({"type": "pass_complete", "result": {"nodes": [{"node": "scout", "status": "ok", "detail": ""}]}})
+    registry.root.wait_for_ended()
+
+    assert registry.raised == [[("scout", "publish")]]
+
+
+def test_a_scheduled_run_that_failed_raises_nothing():
+    registry = _Registry()
+    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", {}, 3600.0)
+    child = FakeProcess.instances[-1]
+    (_staging(child, "scout") / "prices.md").write_text("up", encoding="utf-8")
+
+    child.emit({"type": "pass_complete", "result": {"nodes": [{"node": "scout", "status": "failed", "detail": ""}]}})
+    registry.root.wait_for_ended()
+
+    assert registry.raised == []
 
 
 def test_the_browser_s_latest_conversation_is_the_one_last_active():
