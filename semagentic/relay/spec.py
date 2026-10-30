@@ -61,25 +61,25 @@ class ChannelSpec:
     @classmethod
     def from_dict(cls, data: dict) -> "ChannelSpec":
         if not isinstance(data, dict):
-            raise EigenError("a channel spec must be an object")
+            raise EigenError("a channel spec must be an object", code="relay.spec.channel_spec_must_object")
         channel = str(data.get("channel") or "").strip().lower()
         if not channel:
-            raise EigenError("a channel spec needs a channel")
+            raise EigenError("a channel spec needs a channel", code="relay.spec.channel_spec_needs_channel")
         secret_key = str(data.get("secret_key") or "").strip()
         if not secret_key:
-            raise EigenError(f"channel {channel} needs a secret_key")
+            raise EigenError(f"channel {channel} needs a secret_key", code="relay.spec.channel_needs_secret_key")
         allow_from = data.get("allow_from") or ()
         if isinstance(allow_from, str) or not isinstance(allow_from, (list, tuple)):
-            raise EigenError(f"channel {channel}: allow_from must be a list")
+            raise EigenError(f"channel {channel}: allow_from must be a list", code="relay.spec.channel_allow_must_list")
         hosts = data.get("provider_hosts") or DEFAULT_PROVIDER_HOSTS.get(channel, ())
         if isinstance(hosts, str) or not isinstance(hosts, (list, tuple)):
-            raise EigenError(f"channel {channel}: provider_hosts must be a list")
+            raise EigenError(f"channel {channel}: provider_hosts must be a list", code="relay.spec.channel_provider_hosts_must")
         admission = data.get("admission") or DEFAULT_ADMISSION.get(channel, ADMIT_INVITED)
         if admission not in ADMISSIONS:
-            raise EigenError(f"channel {channel}: admission must be one of {', '.join(ADMISSIONS)}")
+            raise EigenError(f"channel {channel}: admission must be one of {', '.join(ADMISSIONS)}", code="relay.spec.channel_admission_must")
         rendering = data.get("rendering") or RENDER_STATIC
         if rendering not in RENDERINGS:
-            raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}")
+            raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="relay.spec.channel_rendering_must")
         return cls(
             channel=channel,
             secret_key=secret_key,
@@ -108,7 +108,7 @@ def default_channel_spec(channel: str) -> ChannelSpec:
     """The spec a built-in channel starts with: its own secret, hosts and admission, and nobody invited."""
     name = str(channel or "").strip().lower()
     if name not in DEFAULT_SECRET_KEYS:
-        raise EigenError(f"unknown channel: {channel}")
+        raise EigenError(f"unknown channel: {channel}", code="relay.spec.unknown_channel")
     return ChannelSpec(
         channel=name,
         secret_key=DEFAULT_SECRET_KEYS[name],

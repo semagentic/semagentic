@@ -40,20 +40,20 @@ class GatewayToolDescriptor:
     def from_wire(row: Any) -> "GatewayToolDescriptor":
         if not isinstance(row, dict):
             raise GatewayCatalogError(
-                f"gateway tool descriptor must be an object, got {type(row).__name__}"
+                f"gateway tool descriptor must be an object, got {type(row).__name__}", code="runtime.gateway_catalog.gateway_tool_descriptor_must"
             )
 
         name = row.get("name")
         if not isinstance(name, str) or not name:
-            raise GatewayCatalogError("gateway tool descriptor is missing a name")
+            raise GatewayCatalogError("gateway tool descriptor is missing a name", code="runtime.gateway_catalog.gateway_tool_descriptor_missing")
 
         description = row.get("description")
         if not isinstance(description, str) or not description:
-            raise GatewayCatalogError(f"gateway tool {name!r} is missing a description")
+            raise GatewayCatalogError(f"gateway tool {name!r} is missing a description", code="runtime.gateway_catalog.gateway_tool_missing_description")
 
         input_schema = row.get("input_schema")
         if not isinstance(input_schema, dict):
-            raise GatewayCatalogError(f"gateway tool {name!r} is missing an input schema")
+            raise GatewayCatalogError(f"gateway tool {name!r} is missing an input schema", code="runtime.gateway_catalog.gateway_tool_missing_input")
 
         return GatewayToolDescriptor(
             name=name,
@@ -84,7 +84,7 @@ class GatewayToolCatalog:
         if not tools:
             raise GatewayCatalogError(
                 "the gateway offered no credentialed tools; an empty catalog is "
-                "not a valid session state"
+                "not a valid session state", code="runtime.gateway_catalog.gateway_offered_no_credentialed"
             )
         self._tools = tools
 
@@ -92,7 +92,7 @@ class GatewayToolCatalog:
     def from_wire(rows: Any) -> "GatewayToolCatalog":
         if not isinstance(rows, list):
             raise GatewayCatalogError(
-                f"gateway tool catalog must be a list, got {type(rows).__name__}"
+                f"gateway tool catalog must be a list, got {type(rows).__name__}", code="runtime.gateway_catalog.gateway_tool_catalog_must"
             )
         return GatewayToolCatalog(GatewayToolDescriptor.from_wire(row) for row in rows)
 
@@ -117,7 +117,7 @@ class GatewayToolCatalog:
             # A known transport failure means the session cannot start, which
             # GatewayCatalogError already says. An *unknown* error is not
             # translated — it propagates to the fatal boundary as itself.
-            raise GatewayCatalogError(f"cannot reach the tool gateway: {e}") from e
+            raise GatewayCatalogError(f"cannot reach the tool gateway: {e}", code="runtime.gateway_catalog.cannot_reach_tool_gateway") from e
         return GatewayToolCatalog.from_wire(rows)
 
     def has(self, name: str) -> bool:

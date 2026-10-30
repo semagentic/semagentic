@@ -74,7 +74,7 @@ class McpAdmin:
 
     def handle(self, method: str, params, rid) -> dict:
         if not isinstance(params, dict):
-            raise EigenError("MCP server settings must be an object")
+            raise EigenError("MCP server settings must be an object", code="mcp.admin.mcp_server_settings_must")
         if method == "list_mcp_servers":
             return {"servers": [self._entry(spec, rid) for spec in read_servers()]}
         if method == "save_mcp_server":
@@ -82,7 +82,7 @@ class McpAdmin:
         name = params.get("name")
         spec = read_server(name) if isinstance(name, str) else None
         if spec is None:
-            raise EigenError(f"there is no MCP server called {name!r}")
+            raise EigenError(f"there is no MCP server called {name!r}", code="mcp.admin.no_mcp_server_called")
         if method == "remove_mcp_server":
             # Taken out of every task first. A task that still named the
             # server's tools would be given them again by a server added later
@@ -96,7 +96,7 @@ class McpAdmin:
             return self._review(spec, rid)
         if method == "approve_mcp_server":
             return self._approve(spec, params.get("hash"), rid)
-        raise EigenError(f"unknown MCP request: {method}")
+        raise EigenError(f"unknown MCP request: {method}", code="mcp.admin.unknown_mcp_request")
 
     def _entry(self, spec: McpServerSpec, rid) -> dict:
         """One server as a client lists it, with its approved tools as a review shows them.
@@ -160,7 +160,7 @@ class McpAdmin:
                 self.proxy.end_session(session_id)
         tools, fingerprint = result.get("tools"), result.get("hash")
         if not isinstance(tools, list) or not isinstance(fingerprint, str):
-            raise EigenError(f"the review of MCP server {spec.name} came back malformed")
+            raise EigenError(f"the review of MCP server {spec.name} came back malformed", code="mcp.admin.review_mcp_server_came")
         with _lock:
             _reviewed[spec.name] = (spec, result)
         approved = approved_tools(spec)
@@ -187,13 +187,13 @@ class McpAdmin:
         parts = split_tool_name(tool)
         spec = read_server(parts[0]) if parts is not None else None
         if spec is None or not isinstance(fingerprint, str):
-            raise EigenError("the interactive map's server is unavailable")
+            raise EigenError("the interactive map's server is unavailable", code="mcp.admin.interactive_map_server_unavailable")
         approved = approved_tools(spec)
         if (
             approved is None or approved["hash"] != fingerprint
             or app.get("context") != app_context(spec.to_dict(), fingerprint)
         ):
-            raise EigenError("the interactive map's approval changed; regenerate the map")
+            raise EigenError("the interactive map's approval changed; regenerate the map", code="mcp.admin.interactive_map_approval_changed")
         self._check_egress(spec)
         session_id = f"mcp-app/{secrets.token_hex(8)}"
         proxy_url = ""
@@ -212,7 +212,7 @@ class McpAdmin:
             reviewed = _reviewed.get(spec.name)
         if reviewed is None or reviewed[0] != spec or reviewed[1].get("hash") != fingerprint:
             raise EigenError(
-                f"MCP server {spec.name} has changed since it was reviewed. Review it again before approving"
+                f"MCP server {spec.name} has changed since it was reviewed. Review it again before approving", code="mcp.admin.mcp_server_changed_since"
             )
         approve_server(spec, reviewed[1]["tools"])
         return self._entry(spec, rid)
@@ -229,5 +229,5 @@ class McpAdmin:
         if not host_allowed(spec.host, effective_allowlist(read_graph().settings.egress_allowlist)):
             raise EigenError(
                 f"{spec.host} is not in the workflow's host allowed list, so no task could reach MCP server "
-                f"{spec.name}. Add {spec.host} under Workflow → Settings, then review the server"
+                f"{spec.name}. Add {spec.host} under Workflow → Settings, then review the server", code="mcp.admin.not_workflow_host_allowed"
             )

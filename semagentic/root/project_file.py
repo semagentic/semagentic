@@ -59,7 +59,7 @@ from ..mcp.spec import McpServerSpec
 from ..mcp.store import read_servers
 from ..graph.rendering import RENDERINGS
 from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, default_channel_spec
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, error_code
 from ..supervisor.channel_store import read_channel_config
 from ..supervisor.workspace import read_graph
 
@@ -94,22 +94,22 @@ def load_project_file(path) -> ProjectFile:
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except OSError as e:
-        raise EigenError(f"could not read the project file at {path}: {e}")
+        raise EigenError(f"could not read the project file at {path}: {e}", code="root.project_file.could_not_read_project")
     except yaml.YAMLError as e:
-        raise EigenError(f"{path} is not valid YAML ({e})")
+        raise EigenError(f"{path} is not valid YAML ({e})", code="root.project_file.not_valid_yaml")
     where = str(path)
     if not isinstance(raw, dict):
-        raise EigenError(f"{where} must hold a YAML object")
+        raise EigenError(f"{where} must hold a YAML object", code="root.project_file.must_hold_yaml_object")
     if raw.get("format") != FORMAT:
-        raise EigenError(f"{where}: 'format' must be '{FORMAT}'")
+        raise EigenError(f"{where}: 'format' must be '{FORMAT}'", code="root.project_file.format_must")
     version = raw.get("version")
     if version != VERSION:
-        raise EigenError(f"{where}: unsupported project file version {version!r}; expected {VERSION}")
+        raise EigenError(f"{where}: unsupported project file version {version!r}; expected {VERSION}", code="root.project_file.unsupported_project_file_version")
     unknown = sorted(str(key) for key in raw if key not in _KEYS)
     if unknown:
-        raise EigenError(f"{where}: this version does not know {', '.join(unknown)}")
+        raise EigenError(f"{where}: this version does not know {', '.join(unknown)}", code="root.project_file.version_does_not_know")
     if "workflow" not in raw:
-        raise EigenError(f"{where}: a project file needs a 'workflow'")
+        raise EigenError(f"{where}: a project file needs a 'workflow'", code="root.project_file.project_file_needs_workflow")
     return ProjectFile(
         graph=graph_from_document(raw["workflow"], f"{where}: workflow"),
         channels=_channels_from_document(raw.get("channels", {}), where),
@@ -157,45 +157,45 @@ def write_project_file(project: ProjectFile, path) -> Path:
     try:
         destination.write_text(dump_project_file(project), encoding="utf-8", newline="\n")
     except OSError as e:
-        raise EigenError(f"could not write the project file at {destination}: {e}")
+        raise EigenError(f"could not write the project file at {destination}: {e}", code="root.project_file.could_not_write_project")
     return destination
 
 
 def _servers_from_document(raw: Any, where: str) -> Tuple[McpServerSpec, ...]:
     if not isinstance(raw, dict):
-        raise EigenError(f"{where}: 'mcp_servers' must be an object keyed by server name")
+        raise EigenError(f"{where}: 'mcp_servers' must be an object keyed by server name", code="root.project_file.mcp_servers_must_object")
     servers = []
     for name, settings in raw.items():
         if not isinstance(settings, dict):
-            raise EigenError(f"{where}: MCP server {name} must be an object")
+            raise EigenError(f"{where}: MCP server {name} must be an object", code="root.project_file.mcp_server_must_object")
         if "name" in settings:
-            raise EigenError(f"{where}: MCP server {name}: the name is the key it is listed under")
+            raise EigenError(f"{where}: MCP server {name}: the name is the key it is listed under", code="root.project_file.mcp_server_name_key")
         try:
             servers.append(McpServerSpec.from_dict({"name": name, **settings}))
         except EigenError as e:
-            raise EigenError(f"{where}: {e}")
+            raise EigenError(f"{where}: {e}", code=error_code(e))
     return tuple(servers)
 
 
 def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
     if not isinstance(raw, dict):
-        raise EigenError(f"{where}: 'channels' must be an object keyed by channel name")
+        raise EigenError(f"{where}: 'channels' must be an object keyed by channel name", code="root.project_file.channels_must_object_keyed")
     channels = {}
     for channel, settings in raw.items():
         if channel not in DEFAULT_SECRET_KEYS:
-            raise EigenError(f"{where}: unknown channel: {channel}")
+            raise EigenError(f"{where}: unknown channel: {channel}", code="root.project_file.unknown_channel")
         if not isinstance(settings, dict):
-            raise EigenError(f"{where}: channel {channel} must be an object")
+            raise EigenError(f"{where}: channel {channel} must be an object", code="root.project_file.channel_must_object")
         unknown = sorted(str(key) for key in settings if key not in _CHANNEL_KEYS)
         if unknown:
-            raise EigenError(f"{where}: channel {channel}: this version does not know {', '.join(unknown)}")
+            raise EigenError(f"{where}: channel {channel}: this version does not know {', '.join(unknown)}", code="root.project_file.channel_version_does_not")
         admission = settings.get("admission")
         if admission not in ADMISSIONS:
-            raise EigenError(f"{where}: channel {channel}: admission must be one of {', '.join(ADMISSIONS)}")
+            raise EigenError(f"{where}: channel {channel}: admission must be one of {', '.join(ADMISSIONS)}", code="root.project_file.channel_admission_must")
         # Optional, so a file written before the setting existed still loads,
         # with the channel's default.
         rendering = settings.get("rendering", default_channel_spec(channel).rendering)
         if rendering not in RENDERINGS:
-            raise EigenError(f"{where}: channel {channel}: rendering must be one of {', '.join(RENDERINGS)}")
+            raise EigenError(f"{where}: channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="root.project_file.channel_rendering_must")
         channels[channel] = ChannelSettings(admission=admission, rendering=rendering)
     return channels

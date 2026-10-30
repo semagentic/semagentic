@@ -35,6 +35,7 @@ from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from ..runtime.errors import GraphError
 from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
+from .problems import Problem, problem_details
 from .workflow_settings import Schedule, WorkflowSettings, schedules_from
 
 # What a name may be. A node's name is a folder under the workspace root and a
@@ -128,10 +129,10 @@ class Port:
         if isinstance(data, str):
             return Port(name=data)
         if not isinstance(data, dict):
-            raise GraphError(f"a port must be a name or an object, not {type(data).__name__}")
+            raise GraphError(f"a port must be a name or an object, not {type(data).__name__}", code="graph.spec.port_must_name_object")
         name = data.get("name")
         if not isinstance(name, str) or not name:
-            raise GraphError("a port needs a name")
+            raise GraphError("a port needs a name", code="graph.spec.port_needs_name")
         return Port(
             name=name,
             description=str(data.get("description", "")),
@@ -242,13 +243,13 @@ class NodeSpec:
         move.
         """
         if not isinstance(data, dict):
-            raise GraphError(f"task '{name}': the spec must be a JSON object")
+            raise GraphError(f"task '{name}': the spec must be a JSON object", code="graph.spec.task_spec_must_json")
 
         for key in ("prompt", "prompt_file"):
             if key in data:
                 raise GraphError(
                     f"task '{name}': '{key}' is not read from a spec file. A task's "
-                    f"prompt is the file prompts/{name}.md, found by the task's name."
+                    f"prompt is the file prompts/{name}.md, found by the task's name.", code="graph.spec.task_not_read_spec"
                 )
 
         raw_kind = str(data.get("kind", NodeKind.AGENT.value))
@@ -256,11 +257,11 @@ class NodeSpec:
             kind = NodeKind(raw_kind)
         except ValueError:
             kinds = ", ".join(k.value for k in NodeKind)
-            raise GraphError(f"task '{name}': unknown kind '{raw_kind}' (expected one of: {kinds})")
+            raise GraphError(f"task '{name}': unknown kind '{raw_kind}' (expected one of: {kinds})", code="graph.spec.task_unknown_kind_expected")
 
         config = data.get("config") or {}
         if not isinstance(config, dict):
-            raise GraphError(f"task '{name}': 'config' must be an object")
+            raise GraphError(f"task '{name}': 'config' must be an object", code="graph.spec.task_config_must_object")
 
         # The derived ports, when this is the copy written into a node's
         # workspace rather than the authored file. Read back rather than
@@ -270,7 +271,7 @@ class NodeSpec:
             inputs = tuple(Port.from_data(p) for p in (data.get("inputs") or []))
             outputs = tuple(Port.from_data(p) for p in (data.get("outputs") or []))
         except GraphError as e:
-            raise GraphError(f"task '{name}': {e}")
+            raise GraphError(f"task '{name}': {e}", code="graph.spec.task")
 
         return NodeSpec(
             name=name,
@@ -304,7 +305,7 @@ class NodeSpec:
         way.
         """
         if not isinstance(data, dict):
-            raise GraphError(f"a task must be an object, not {type(data).__name__}")
+            raise GraphError(f"a task must be an object, not {type(data).__name__}", code="graph.spec.task_must_object_not")
         raw = data.get("spec") or {}
         name = str(data.get("name") or "")
         if isinstance(raw, dict):
@@ -313,7 +314,7 @@ class NodeSpec:
                     raise GraphError(
                         f"task '{name}': '{key}' is not authored. A task's ports are the "
                         "names of the edges that reach it, plus the two that "
-                        "'can_interact' opens onto whatever is outside the workflow"
+                        "'can_interact' opens onto whatever is outside the workflow", code="graph.spec.task_not_authored_task"
                     )
         spec = NodeSpec.from_dict(name, raw)
         spec.prompt = str(data.get("prompt") or "")
@@ -360,28 +361,36 @@ class NodeSpec:
         """What is wrong with this node on its own, without reference to a graph."""
         found: List[str] = []
         if not valid_node_name(self.name):
-            found.append(
+            found.append(Problem(
+                "task_name_invalid",
                 f"task '{self.name}': a name must be lowercase letters, digits, '-' or '_', "
-                "start with a letter or digit, and be at most 64 characters"
-            )
+                "start with a letter or digit, and be at most 64 characters",
+                task=self.name,
+            ))
 
         if check_prompt and self.kind is NodeKind.AGENT and not self.prompt.strip():
-            found.append(
+            found.append(Problem(
+                "prompt_missing",
                 f"task '{self.name}': an agent task needs a prompt — write one in "
                 f"prompts/{self.name}.md. Its own objective is the whole of its system "
-                "prompt, so there is no default to fall back on"
-            )
+                "prompt, so there is no default to fall back on",
+                task=self.name,
+            ))
         if self.kind is NodeKind.FUNCTION and not self.entrypoint.strip():
-            found.append(
+            found.append(Problem(
+                "entrypoint_missing",
                 f"task '{self.name}': a function task needs an entrypoint, as "
-                "'<path in the task's workspace>:<callable>'"
-            )
+                "'<path in the task's workspace>:<callable>'",
+                task=self.name,
+            ))
         if self.kind is NodeKind.FUNCTION and ":" not in self.entrypoint:
             if self.entrypoint.strip():
-                found.append(
+                found.append(Problem(
+                    "entrypoint_no_callable",
                     f"task '{self.name}': entrypoint '{self.entrypoint}' names no callable "
-                    "(expected '<path>:<callable>')"
-                )
+                    "(expected '<path>:<callable>')",
+                    task=self.name, entrypoint=self.entrypoint,
+                ))
 
         found.extend(self._tool_grant_problems())
         return found
@@ -405,16 +414,20 @@ class NodeSpec:
         disallowed = self.config.get("disallowed_tools")
         ports = ", ".join(self.output_names())
         if isinstance(allowed, list) and EMIT_TOOL not in allowed:
-            return [
+            return [Problem(
+                "emit_not_allowed",
                 f"task '{self.name}': 'allowed_tools' does not include '{EMIT_TOOL}', so it "
                 f"cannot produce anything on {ports}. Add '{EMIT_TOOL}', or remove "
-                "'allowed_tools' to give it every tool"
-            ]
+                "'allowed_tools' to give it every tool",
+                task=self.name, ports=ports,
+            )]
         if isinstance(disallowed, list) and EMIT_TOOL in disallowed:
-            return [
+            return [Problem(
+                "emit_withheld",
                 f"task '{self.name}': 'disallowed_tools' withholds '{EMIT_TOOL}', so it cannot "
-                f"produce anything on {ports}"
-            ]
+                f"produce anything on {ports}",
+                task=self.name, ports=ports,
+            )]
         return []
 
 
@@ -443,10 +456,10 @@ class Edge:
     @staticmethod
     def from_dict(data: dict) -> "Edge":
         if not isinstance(data, dict):
-            raise GraphError("an edge must be a JSON object with 'name', 'from' and 'to'")
+            raise GraphError("an edge must be a JSON object with 'name', 'from' and 'to'", code="graph.spec.edge_must_json_object")
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
-            raise GraphError("an edge needs a 'name', which is the port at both of its ends")
+            raise GraphError("an edge needs a 'name', which is the port at both of its ends", code="graph.spec.edge_needs_name_port")
         return Edge(
             name=name.strip(),
             source=_node_end(data.get("from"), "from"),
@@ -469,11 +482,11 @@ def _uses_files_from(raw, name: str) -> Tuple[str, ...]:
     if raw is None:
         return ()
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
-        raise GraphError(f"task '{name}': 'uses_files_from' must be a list of task names")
+        raise GraphError(f"task '{name}': 'uses_files_from' must be a list of task names", code="graph.spec.task_uses_files_must")
     names: List[str] = []
     for entry in raw:
         if not valid_node_name(entry):
-            raise GraphError(f"task '{name}': 'uses_files_from' entry {entry!r} is not a task name")
+            raise GraphError(f"task '{name}': 'uses_files_from' entry {entry!r} is not a task name", code="graph.spec.task_uses_files_entry")
         if entry not in names:
             names.append(entry)
     return tuple(names)
@@ -489,14 +502,14 @@ def _listens_to(raw, name: str) -> Tuple[EventRef, ...]:
     if raw is None:
         return ()
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
-        raise GraphError(f"task '{name}': 'listens_to' must be a list of events, each <task>:<event>")
+        raise GraphError(f"task '{name}': 'listens_to' must be a list of events, each <task>:<event>", code="graph.spec.task_listens_must_list")
     refs: List[EventRef] = []
     for entry in raw:
         task, sep, event = entry.partition(":") if isinstance(entry, str) else ("", "", "")
         if not sep or not valid_node_name(task) or not valid_node_name(event):
             raise GraphError(
                 f"task '{name}': 'listens_to' entry {entry!r} is not an event. Name one as "
-                f"<task>:<event>, such as research:{EVENT_PUBLISH}"
+                f"<task>:<event>, such as research:{EVENT_PUBLISH}", code="graph.spec.task_listens_entry_not"
             )
         ref = EventRef(task, event)
         if ref not in refs:
@@ -507,7 +520,7 @@ def _listens_to(raw, name: str) -> Tuple[EventRef, ...]:
 def _publishes(raw, name: str) -> bool:
     """Whether a task publishes, refused rather than read loosely when it is not true or false."""
     if not isinstance(raw, bool):
-        raise GraphError(f"task '{name}': 'publishes' must be true or false")
+        raise GraphError(f"task '{name}': 'publishes' must be true or false", code="graph.spec.task_publishes_must_true")
     return raw
 
 
@@ -519,12 +532,12 @@ def _node_end(raw, side: str) -> str:
     so, because the fix is to move the port name onto the edge.
     """
     if not isinstance(raw, str) or not raw.strip():
-        raise GraphError(f"an edge's '{side}' must name a task")
+        raise GraphError(f"an edge's '{side}' must name a task", code="graph.spec.edge_must_name_task")
     end = raw.strip()
     if ":" in end:
         raise GraphError(
             f"an edge's '{side}' is a task name, not '{end}': the port is the edge's "
-            "own name, carried by both of its ends"
+            "own name, carried by both of its ends", code="graph.spec.edge_task_name_not"
         )
     return end
 
@@ -723,20 +736,25 @@ class GraphSpec:
         # and that no two edges are the same edge.
         seen = set()
         for edge in self.edges:
+            # The values every problem with a connection carries: its name and both ends.
+            ends = {"connection": edge.name, "source": edge.source, "target": edge.target}
             if edge in seen:
-                found.append(f"duplicate connection: {edge}")
+                found.append(Problem("connection_duplicate", f"duplicate connection: {edge}", **ends))
             seen.add(edge)
 
             if not valid_port_name(edge.name):
-                found.append(
+                found.append(Problem(
+                    "connection_name_invalid",
                     f"connection {edge}: '{edge.name}' is not a connection name. A name must be "
                     "lowercase letters, digits, '-' or '_', start with a letter or digit, and be "
-                    "at most 64 characters"
-                )
-            if edge.source not in self.nodes:
-                found.append(f"connection {edge}: no task named '{edge.source}'")
-            if edge.target not in self.nodes:
-                found.append(f"connection {edge}: no task named '{edge.target}'")
+                    "at most 64 characters",
+                    **ends,
+                ))
+            for end in (edge.source, edge.target):
+                if end not in self.nodes:
+                    found.append(Problem(
+                        "connection_no_task", f"connection {edge}: no task named '{end}'", missing=end, **ends,
+                    ))
 
         # An edge named like a communication port is two intentions on one port:
         # the graph says it is fed from inside, `can_interact` says it is fed
@@ -749,11 +767,13 @@ class GraphSpec:
             ):
                 clash = {p.name for p in declared} & {p.name for p in wired}
                 for port in sorted(clash):
-                    found.append(
+                    found.append(Problem(
+                        "port_clash",
                         f"task '{name}': '{port}' is both its communication {side} port and "
                         f"the name of a connection reaching it. Rename the connection, or "
-                        f"turn off 'can_interact'"
-                    )
+                        f"turn off 'can_interact'",
+                        task=name, port=port, side=side,
+                    ))
 
         # A workflow with no interactive task has no interface. Nothing outside
         # it has anywhere to deliver, and nothing it produces has anywhere to go
@@ -766,11 +786,12 @@ class GraphSpec:
         # through the files it publishes.
         conversation = self.conversation_tasks()
         if conversation and not any(self.nodes[name].can_interact for name in conversation):
-            found.append(
+            found.append(Problem(
+                "no_interactive_task",
                 "this workflow has no interactive task, so nothing can reach it and "
                 "nothing it produces can leave. Turn on 'can_interact' for the task the "
-                "work arrives at and leaves from"
-            )
+                "work arrives at and leaves from",
+            ))
 
         found.extend(self._schedule_problems())
         found.extend(self._file_problems())
@@ -781,10 +802,12 @@ class GraphSpec:
             for endpoint in sorted(set(seeded)):
                 if endpoint not in open_now:
                     where = ", ".join(sorted(open_now)) or "none"
-                    found.append(
+                    found.append(Problem(
+                        "input_not_open",
                         f"this pass was given '{endpoint}', which is not one of this "
-                        f"workflow's open inputs ({where})"
-                    )
+                        f"workflow's open inputs ({where})",
+                        endpoint=endpoint, inputs=where,
+                    ))
         return found
 
     def _schedule_problems(self) -> List[str]:
@@ -807,10 +830,12 @@ class GraphSpec:
         owner: Dict[str, str] = {}
         for schedule in self.schedules():
             if schedule.name in owner:
-                found.append(
+                found.append(Problem(
+                    "schedule_name_duplicate",
                     f"tasks '{owner[schedule.name]}' and '{schedule.task}' both have a schedule "
-                    f"called '{schedule.name}'. Give one of them another name"
-                )
+                    f"called '{schedule.name}'. Give one of them another name",
+                    task=owner[schedule.name], other=schedule.task, schedule=schedule.name,
+                ))
             else:
                 owner[schedule.name] = schedule.task
 
@@ -818,33 +843,45 @@ class GraphSpec:
         for task in scheduled:
             count = len(self.nodes[task].schedules)
             if count > 1:
-                found.append(f"task '{task}' has {count} schedules, and a task has one. Delete all but one")
+                found.append(Problem(
+                    "schedule_too_many",
+                    f"task '{task}' has {count} schedules, and a task has one. Delete all but one",
+                    task=task, count=count,
+                ))
             senders = self.upstream(task)
             if senders:
-                found.append(
+                found.append(Problem(
+                    "scheduled_has_senders",
                     f"task '{task}' runs on a schedule, so no task may send it messages. "
-                    f"Remove the connections into it from {', '.join(repr(s) for s in senders)}"
-                )
+                    f"Remove the connections into it from {', '.join(repr(s) for s in senders)}",
+                    task=task, senders=",".join(senders),
+                ))
             chain = self.chain(task)
             for other in scheduled:
                 if other > task and other in chain:
-                    found.append(
+                    found.append(Problem(
+                        "scheduled_tasks_connected",
                         f"tasks '{task}' and '{other}' both run on schedules and are connected. "
-                        "Put both schedules on one of them, or disconnect them"
-                    )
+                        "Put both schedules on one of them, or disconnect them",
+                        task=task, other=other,
+                    ))
             for name in sorted(chain):
                 if not self.nodes[name].can_interact:
                     continue
                 if name == task:
-                    found.append(
+                    found.append(Problem(
+                        "scheduled_interactive",
                         f"task '{task}' runs on a schedule, so it cannot be interactive. "
-                        "Turn off 'can_interact'"
-                    )
+                        "Turn off 'can_interact'",
+                        task=task,
+                    ))
                 else:
-                    found.append(
+                    found.append(Problem(
+                        "interactive_in_scheduled_run",
                         f"task '{name}' is interactive but is connected to '{task}', which runs "
-                        "on a schedule. Turn off 'can_interact', or disconnect it"
-                    )
+                        "on a schedule. Turn off 'can_interact', or disconnect it",
+                        task=name, scheduled=task,
+                    ))
         return found
 
     def _event_problems(self) -> List[str]:
@@ -861,31 +898,47 @@ class GraphSpec:
             spec = self.nodes[name]
             for ref in spec.listens_to:
                 source = self.nodes.get(ref.task)
+                # The values every problem with a listened-to event carries.
+                about = {"task": name, "source": ref.task, "event": ref.event}
                 if source is None:
-                    found.append(f"task '{name}' listens to '{ref}', but there is no task called '{ref.task}'")
+                    found.append(Problem(
+                        "listens_no_task",
+                        f"task '{name}' listens to '{ref}', but there is no task called '{ref.task}'", **about,
+                    ))
                 elif ref.task == name:
-                    found.append(f"task '{name}' listens to its own event '{ref}'. Take it out of its 'listens_to'")
+                    found.append(Problem(
+                        "listens_own_event",
+                        f"task '{name}' listens to its own event '{ref}'. Take it out of its 'listens_to'", **about,
+                    ))
                 elif ref.event not in EVENT_KINDS:
                     known = ", ".join(sorted(EVENT_KINDS))
-                    found.append(
-                        f"task '{name}' listens to '{ref}', but there is no event '{ref.event}' (there is: {known})"
-                    )
+                    found.append(Problem(
+                        "listens_unknown_event",
+                        f"task '{name}' listens to '{ref}', but there is no event '{ref.event}' (there is: {known})",
+                        known=known, **about,
+                    ))
                 elif ref.event not in raised_by(source):
                     action = EVENT_KINDS[ref.event].action_key
-                    found.append(
+                    found.append(Problem(
+                        "listens_event_not_raised",
                         f"task '{name}' listens to '{ref}', but '{ref.task}' does not raise '{ref.event}', "
-                        f"because its '{action}' is off. Turn on '{action}' for it"
-                    )
+                        f"because its '{action}' is off. Turn on '{action}' for it",
+                        action=action, **about,
+                    ))
                 elif name in background and ref.task in self._connected(name):
-                    found.append(
+                    found.append(Problem(
+                        "listens_within_run",
                         f"task '{name}' listens to '{ref}', but the two are connected and run "
-                        "together. Send what it needs on a connection instead"
-                    )
+                        "together. Send what it needs on a connection instead",
+                        **about,
+                    ))
                 elif EVENT_KINDS[ref.event].about_files and ref.task not in spec.uses_files_from:
-                    found.append(
+                    found.append(Problem(
+                        "listens_without_files",
                         f"task '{name}' listens to '{ref}', which is about the files '{ref.task}' "
-                        f"publishes, but does not use them. Add '{ref.task}' to its 'uses_files_from'"
-                    )
+                        f"publishes, but does not use them. Add '{ref.task}' to its 'uses_files_from'",
+                        **about,
+                    ))
         return found
 
     def _file_problems(self) -> List[str]:
@@ -902,19 +955,31 @@ class GraphSpec:
             for source in self.nodes[name].uses_files_from:
                 spec = self.nodes.get(source)
                 if spec is None:
-                    found.append(f"task '{name}' uses the files of '{source}', but there is no task called '{source}'")
+                    found.append(Problem(
+                        "files_no_task",
+                        f"task '{name}' uses the files of '{source}', but there is no task called '{source}'",
+                        task=name, source=source,
+                    ))
                 elif source == name:
-                    found.append(f"task '{name}' uses its own files. Take '{name}' out of its 'uses_files_from'")
+                    found.append(Problem(
+                        "files_own",
+                        f"task '{name}' uses its own files. Take '{name}' out of its 'uses_files_from'",
+                        task=name, source=source,
+                    ))
                 elif not spec.publishes:
-                    found.append(
+                    found.append(Problem(
+                        "files_not_published",
                         f"task '{name}' uses the files of '{source}', but '{source}' publishes nothing. "
-                        "Turn on 'publishes' for it"
-                    )
+                        "Turn on 'publishes' for it",
+                        task=name, source=source,
+                    ))
                 elif name in background and source in self._connected(name):
-                    found.append(
+                    found.append(Problem(
+                        "files_within_run",
                         f"task '{name}' uses the files of '{source}', but the two are connected and run "
-                        "together. Send what it needs on a connection instead"
-                    )
+                        "together. Send what it needs on a connection instead",
+                        task=name, source=source,
+                    ))
         return found
 
 
@@ -937,26 +1002,26 @@ class GraphSpec:
         with two sets of files.
         """
         if not isinstance(data, dict):
-            raise GraphError(f"a workflow must be an object, not {type(data).__name__}")
+            raise GraphError(f"a workflow must be an object, not {type(data).__name__}", code="graph.spec.workflow_must_object_not")
 
         raw_nodes = data.get("nodes")
         if raw_nodes is None:
             raw_nodes = []
         if not isinstance(raw_nodes, list):
-            raise GraphError("a workflow's 'nodes' must be a list of tasks")
+            raise GraphError("a workflow's 'nodes' must be a list of tasks", code="graph.spec.workflow_nodes_must_list")
         nodes: Dict[str, NodeSpec] = {}
         for raw in raw_nodes:
             spec = NodeSpec.from_authored(raw)
             if spec.name in nodes:
                 raise GraphError(
                     f"two tasks are called '{spec.name}'. A task's name is its identity: "
-                    "one name is one spec, one prompt and one workspace"
+                    "one name is one spec, one prompt and one workspace", code="graph.spec.two_tasks_called_task"
                 )
             nodes[spec.name] = spec
 
         raw_edges = data.get("edges") or []
         if not isinstance(raw_edges, list):
-            raise GraphError("a workflow's 'edges' must be a list")
+            raise GraphError("a workflow's 'edges' must be a list", code="graph.spec.workflow_edges_must_list")
 
         return GraphSpec(
             nodes=nodes,
@@ -997,6 +1062,7 @@ class GraphSpec:
         own, and reading one is :func:`load_node`.
         """
         background = self.background_tasks()
+        problems = self.problems()
         return {
             "nodes": [
                 {
@@ -1017,7 +1083,9 @@ class GraphSpec:
                 for name, spec in sorted(self.nodes.items())
             ],
             "edges": [edge.to_dict() for edge in self.edges],
-            "problems": self.problems(),
+            "problems": problems,
+            # The same problems with their codes, for a client that says them its own way.
+            "problem_details": problem_details(problems),
             "open_inputs": self.open_inputs(),
             "outputs": [f"{node}:{port}" for node, port in self.sink_outputs()],
         }
@@ -1042,9 +1110,9 @@ def load_node(path: Path, prompts_dir: Optional[Path] = None) -> NodeSpec:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise GraphError(f"could not read the spec for task '{name}' at {path}: {e}")
+        raise GraphError(f"could not read the spec for task '{name}' at {path}: {e}", code="graph.spec.could_not_read_spec")
     except json.JSONDecodeError as e:
-        raise GraphError(f"task '{name}': {path} is not valid JSON ({e})")
+        raise GraphError(f"task '{name}': {path} is not valid JSON ({e})", code="graph.spec.task_not_valid_json")
 
     spec = NodeSpec.from_dict(name, data)
 
@@ -1054,7 +1122,7 @@ def load_node(path: Path, prompts_dir: Optional[Path] = None) -> NodeSpec:
         try:
             spec.prompt = prompt_path.read_text(encoding="utf-8")
         except OSError as e:
-            raise GraphError(f"task '{name}': could not read {prompt_path}: {e}")
+            raise GraphError(f"task '{name}': could not read {prompt_path}: {e}", code="graph.spec.task_could_not_read")
     return spec
 
 
@@ -1072,24 +1140,24 @@ def load_graph(
         try:
             data = json.loads(graph_file.read_text(encoding="utf-8"))
         except OSError as e:
-            raise GraphError(f"could not read the workflow at {graph_file}: {e}")
+            raise GraphError(f"could not read the workflow at {graph_file}: {e}", code="graph.spec.could_not_read_workflow")
         except json.JSONDecodeError as e:
-            raise GraphError(f"{graph_file} is not valid JSON ({e})")
+            raise GraphError(f"{graph_file} is not valid JSON ({e})", code="graph.spec.not_valid_json")
     if not isinstance(data, dict):
-        raise GraphError(f"{graph_file} must hold a JSON object")
+        raise GraphError(f"{graph_file} must hold a JSON object", code="graph.spec.must_hold_json_object")
 
     named = data.get("nodes")
     if named is None:
         paths = sorted(nodes_dir.glob("*.json")) if nodes_dir.is_dir() else []
     else:
         if not isinstance(named, list):
-            raise GraphError(f"{graph_file}: 'nodes' must be a list of task names")
+            raise GraphError(f"{graph_file}: 'nodes' must be a list of task names", code="graph.spec.nodes_must_list_task")
         paths = []
         for name in named:
             path = nodes_dir / f"{name}.json"
             if not path.is_file():
                 raise GraphError(
-                    f"the workflow names task '{name}', but there is no spec for it at {path}"
+                    f"the workflow names task '{name}', but there is no spec for it at {path}", code="graph.spec.workflow_names_task_no"
                 )
             paths.append(path)
 
@@ -1100,7 +1168,7 @@ def load_graph(
 
     raw_edges = data.get("edges") or []
     if not isinstance(raw_edges, list):
-        raise GraphError(f"{graph_file}: 'edges' must be a list")
+        raise GraphError(f"{graph_file}: 'edges' must be a list", code="graph.spec.edges_must_list")
     edges = tuple(Edge.from_dict(e) for e in raw_edges)
 
     return GraphSpec(
@@ -1146,7 +1214,7 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
     """
     problems = spec.problems(check_prompt=False)
     if problems:
-        raise GraphError("; ".join(problems))
+        raise GraphError("; ".join(problems), code="graph.spec.node_problems")
 
     try:
         nodes_dir.mkdir(parents=True, exist_ok=True)
@@ -1157,7 +1225,7 @@ def write_node(spec: NodeSpec, nodes_dir: Path, prompts_dir: Path) -> Path:
         )
         (prompts_dir / f"{spec.name}.md").write_text(spec.prompt, encoding="utf-8")
     except OSError as e:
-        raise GraphError(f"could not write task '{spec.name}' under {nodes_dir}: {e}")
+        raise GraphError(f"could not write task '{spec.name}' under {nodes_dir}: {e}", code="graph.spec.could_not_write_task")
     return path
 
 
@@ -1189,7 +1257,7 @@ def delete_node(
     if not valid_node_name(name):
         raise GraphError(
             f"'{name}' is not a task name. A name is lowercase letters, digits, '-' or "
-            "'_', starting with a letter or digit"
+            "'_', starting with a letter or digit", code="graph.spec.not_task_name_name"
         )
 
     removed = []
@@ -1199,7 +1267,7 @@ def delete_node(
                 path.unlink()
                 removed.append(str(path))
     except OSError as e:
-        raise GraphError(f"could not delete task '{name}': {e}")
+        raise GraphError(f"could not delete task '{name}': {e}", code="graph.spec.could_not_delete_task")
 
     edges_removed = _forget_in_graph(graph_file, name)
     return {"name": name, "removed": removed, "edges_removed": edges_removed}
@@ -1242,7 +1310,7 @@ def _forget_in_graph(graph_file: Path, name: str) -> int:
     try:
         graph_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError as e:
-        raise GraphError(f"could not update the workflow at {graph_file}: {e}")
+        raise GraphError(f"could not update the workflow at {graph_file}: {e}", code="graph.spec.could_not_update_workflow")
     return dropped
 
 
@@ -1278,7 +1346,7 @@ def write_graph(
         p for name in sorted(graph.nodes) for p in graph.nodes[name].problems(check_prompt=False)
     ]
     if problems:
-        raise GraphError("; ".join(problems))
+        raise GraphError("; ".join(problems), code="graph.spec.node_problems")
 
     for name in sorted(graph.nodes):
         write_node(graph.nodes[name], nodes_dir, prompts_dir)
@@ -1292,5 +1360,5 @@ def write_graph(
         graph_file.parent.mkdir(parents=True, exist_ok=True)
         graph_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError as e:
-        raise GraphError(f"could not write the workflow at {graph_file}: {e}")
+        raise GraphError(f"could not write the workflow at {graph_file}: {e}", code="graph.spec.could_not_write_workflow")
     return graph_file

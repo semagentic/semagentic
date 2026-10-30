@@ -125,7 +125,7 @@ class DiscordChannel(ChannelPlugin):
     def send(self, message: OutboundMessage) -> None:
         # A snowflake, checked because it becomes part of the request path.
         if not message.conversation.isdigit():
-            raise ProviderError("Discord conversation id is not a channel id")
+            raise ProviderError("Discord conversation id is not a channel id", code="plugins.discord.discord_conversation_id_not")
         for index, chunk in enumerate(discord_chunks(discord_markdown(message.text))):
             body = {
                 "content": chunk,
@@ -187,7 +187,7 @@ class DiscordChannel(ChannelPlugin):
         try:
             payload = json.loads(response.body or "{}")
         except json.JSONDecodeError as e:
-            raise ProviderError("Discord returned invalid JSON") from e
+            raise ProviderError("Discord returned invalid JSON", code="plugins.discord.discord_returned_invalid_json") from e
         return payload if isinstance(payload, dict) else {}
 
     # -- the gateway -------------------------------------------------------
@@ -231,7 +231,7 @@ class DiscordChannel(ChannelPlugin):
             hello = self._receive(sock)
             interval = _heartbeat_seconds(hello)
             if interval is None:
-                raise ProviderError("Discord gateway did not open with a heartbeat interval")
+                raise ProviderError("Discord gateway did not open with a heartbeat interval", code="plugins.discord.discord_gateway_did_not")
             # ``stop`` may have run while this was connecting, with no socket
             # yet to close. Identifying now would start a session nobody reads.
             if ctx.stopping.is_set():
@@ -375,12 +375,12 @@ class DiscordChannel(ChannelPlugin):
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as e:
-            raise ProviderError("Discord gateway sent invalid JSON") from e
+            raise ProviderError("Discord gateway sent invalid JSON", code="plugins.discord.discord_gateway_sent_invalid") from e
         return payload if isinstance(payload, dict) else {}
 
     def _require_context(self) -> ChannelContext:
         if self._ctx is None:
-            raise ProviderError("Discord channel is not configured")
+            raise ProviderError("Discord channel is not configured", code="plugins.discord.discord_channel_not_configured")
         return self._ctx
 
 

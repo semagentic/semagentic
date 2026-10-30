@@ -105,7 +105,7 @@ def ensure_channel(channel: str) -> ChannelSpec:
 def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
     spec = read_channel_config(channel)
     if spec is None:
-        raise EigenError(f"channel {channel} is not configured")
+        raise EigenError(f"channel {channel} is not configured", code="supervisor.channel_store.channel_not_configured")
     value = str(sender)
     allow_from = list(spec.allow_from)
     if value not in allow_from:
@@ -118,7 +118,7 @@ def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
 def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
     """Store who may drive a workflow through a built-in channel."""
     if admission not in ADMISSIONS:
-        raise EigenError(f"admission must be one of {', '.join(ADMISSIONS)}")
+        raise EigenError(f"admission must be one of {', '.join(ADMISSIONS)}", code="supervisor.channel_store.admission_must")
     updated = replace(ensure_channel(channel), admission=admission)
     write_channel_config(updated)
     return updated
@@ -127,7 +127,7 @@ def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
 def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
     """Store how a workflow driven through a built-in channel is told to show visuals."""
     if rendering not in RENDERINGS:
-        raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}")
+        raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}", code="supervisor.channel_store.rendering_must")
     updated = replace(ensure_channel(channel), rendering=rendering)
     write_channel_config(updated)
     return updated
@@ -154,7 +154,7 @@ def read_channel_state(channel: str) -> dict:
 
 def write_channel_state(channel: str, state: dict) -> Path:
     if not isinstance(state, dict):
-        raise EigenError("channel state must be an object")
+        raise EigenError("channel state must be an object", code="supervisor.channel_store.channel_state_must_object")
     path = channel_state_path(channel)
     _write_json(path, state)
     return path
@@ -324,7 +324,7 @@ def _channel_name(channel: str) -> str:
     name = str(channel or "").strip().lower()
     if not _CHANNEL.match(name):
         raise EigenError(
-            "a channel name is lowercase letters, digits, '-' or '_', starting with a letter or digit"
+            "a channel name is lowercase letters, digits, '-' or '_', starting with a letter or digit", code="supervisor.channel_store.channel_name_lowercase_letters"
         )
     return name
 
@@ -333,11 +333,11 @@ def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise EigenError(f"could not read {path}: {e}")
+        raise EigenError(f"could not read {path}: {e}", code="supervisor.channel_store.could_not_read")
     except json.JSONDecodeError as e:
-        raise EigenError(f"{path} is not valid JSON: {e}")
+        raise EigenError(f"{path} is not valid JSON: {e}", code="supervisor.channel_store.not_valid_json")
     if not isinstance(data, dict):
-        raise EigenError(f"{path} must hold a JSON object")
+        raise EigenError(f"{path} must hold a JSON object", code="supervisor.channel_store.must_hold_json_object")
     return data
 
 
@@ -348,7 +348,7 @@ def _write_json(path: Path, data: dict) -> None:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         os.replace(tmp, path)
     except OSError as e:
-        raise EigenError(f"could not write {path}: {e}")
+        raise EigenError(f"could not write {path}: {e}", code="supervisor.channel_store.could_not_write")
 
 
 def _new_code(length: int = 8) -> str:

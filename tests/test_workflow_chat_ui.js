@@ -16,6 +16,7 @@ function page({ refuse = false } = {}) {
     workflow: { recentModels: [], input: "local", permissions: "auto" },
     view: { panel: "run", jobId: "job-1" },
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
   const source = fs.readFileSync(path.join(__dirname, "../semagentic/web/app.js"), "utf8");
   vm.runInContext(source.slice(0, source.lastIndexOf("/* -- wiring")), context);
   context.runGraph = async (params) => {
@@ -93,14 +94,16 @@ test("a scheduled run that cannot start reports an explicit error", async () => 
   const p = page();
   p.run(`
     globalThis.scheduleStates = [];
-    session.conn.request = async () => { throw new Error("workflow is not ready"); };
+    session.conn.request = async () => { throw ProtocolError.fromReply({ error: "workflow is not ready", code: "root.scheduler.not_ready" }); };
     setState = (...state) => scheduleStates.push(state);
   `);
 
   await p.run(`runScheduleNow("daily")`);
 
-  assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleStates.at(-1))")),
-    ["error", "could not start the scheduled run: workflow is not ready"]);
+  const [kind, text] = JSON.parse(p.run("JSON.stringify(scheduleStates.at(-1))"));
+  assert.equal(kind, "error");
+  // Said as the server's error, with the code it was raised under.
+  assert.ok(text.includes(p.run(`serverErrorText("workflow is not ready", "root.scheduler.not_ready")`)));
 });
 
 for (const enabled of [true, false]) {
@@ -152,7 +155,9 @@ test("a refused start is summed up beside the run button and listed in full in t
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
   const html = p.run("problemsPanel.innerHTML");
-  assert.deepEqual([...html.matchAll(/class="panel-card run-problem">([^<]*)</g)].map((m) => m[1]), problems);
+  // Root's sentences carry no code here, so each is shown tidied.
+  assert.deepEqual([...html.matchAll(/class="panel-card run-problem">([^<]*)</g)].map((m) => m[1]),
+    problems.map((problem) => p.run(`friendlyError(${JSON.stringify(problem)})`)));
 
   p.run(`refuseStart = false;`);
   await p.run(`startWorkflow()`);
@@ -179,14 +184,14 @@ test("any error on the line beside the run button opens in full in the detail pa
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
   assert.deepEqual([...p.run("problemsPanel.innerHTML").matchAll(/class="panel-card run-problem">([^<]*)</g)]
-    .map((m) => m[1]), [message]);
+    .map((m) => m[1]), [p.run(`friendlyError(${JSON.stringify(message)})`)]);
 
   p.run(`saveState("ok", "saved 2 tasks");`);
   assert.equal(p.run("line.onclick"), null);
   assert.equal(p.run("line.role"), undefined);
 });
 
-test("each save says how many problems the workflow has, and the panel lists them until they are fixed", async () => {
+test("each save updates the Errors row, whose panel lists the problems until they are fixed", async () => {
   const p = page();
   const problem = "task 'task-4' is interactive but is connected to 'task-1', which runs on a schedule";
   p.run(`
@@ -196,6 +201,9 @@ test("each save says how many problems the workflow has, and the panel lists the
     panelHeader = () => "";
     selectPanel = (panel) => { view.panel = panel; };
     renderDetail = () => {};
+    // Defined by workflow.js, which this harness does not load.
+    globalThis.sidebarDrawn = 0;
+    renderSidebar = () => { sidebarDrawn += 1; };
     workflow.loaded = true;
     globalThis.edits = 0;
     workflowIntoGraph = () => ({ edits: edits++ });
@@ -204,17 +212,17 @@ test("each save says how many problems the workflow has, and the panel lists the
   `);
 
   await p.run("autoSave()");
-  assert.equal(p.run("line.dataset.kind"), "warn");
-  assert.ok(!p.run("line.textContent").includes(problem), "the line says how many, not what");
-  p.run("line.onclick()");
+  assert.equal(p.run("line.dataset.kind"), "ok");
+  assert.equal(p.run("line.onclick"), null);
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(graphProblems)")), [problem]);
+  assert.ok(p.run("sidebarDrawn") > 0, "the sidebar is redrawn to count them");
+  p.run("openWorkflowErrors()");
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
-  assert.match(p.run("problemsPanel.innerHTML"), /class="panel-card run-problem">task 'task-4'/);
+  assert.ok(p.run("problemsPanel.innerHTML").includes(p.run(`friendlyError(${JSON.stringify(problem)})`)));
 
   p.run("savedProblems = [];");
   await p.run("autoSave()");
-  assert.equal(p.run("line.dataset.kind"), "ok");
-  assert.equal(p.run("line.onclick"), null);
   p.run(`renderProblemsPanel(problemsPanel);`);
   assert.doesNotMatch(p.run("problemsPanel.innerHTML"), /run-problem/);
 });

@@ -91,7 +91,7 @@ def _seeds_from(raw) -> dict:
     ordinary case and making the caller wrap it in a list would be ceremony.
     """
     if not isinstance(raw, dict):
-        raise GraphError("'inputs' must be an object keyed by 'node:port'")
+        raise GraphError("'inputs' must be an object keyed by 'node:port'", code="supervisor.session.inputs_must_object_keyed")
     seeds = {}
     for endpoint, value in raw.items():
         values = value if isinstance(value, list) else [value]
@@ -262,7 +262,7 @@ class Session:
         if port is None:
             raise GraphError(
                 f"task '{spec.name}' has no input port to be given anything on. "
-                "Make it interactive, or open an input on it"
+                "Make it interactive, or open an input on it", code="supervisor.session.task_no_input_port"
             )
         workspace = node_workspace(spec.name)
         empty_inbox(workspace)
@@ -316,7 +316,7 @@ class Session:
         spec = graph.nodes.get(name)
         if spec is None:
             known = ", ".join(sorted(graph.nodes)) or "none"
-            raise GraphError(f"this graph has no node called '{name}' (it has: {known})")
+            raise GraphError(f"this graph has no node called '{name}' (it has: {known})", code="supervisor.session.graph_no_node_called")
         return spec
 
     def _cfg_for(self, spec: NodeSpec, defaults: Optional[dict] = None) -> AgentConfig:
@@ -460,7 +460,7 @@ class Session:
         # task's chain. Every other pass is a conversation's, and runs the rest.
         chain = str(params.get("chain") or "")
         if chain and chain not in graph.scheduled_tasks():
-            raise GraphError(f"this workflow has no task called '{chain}' that runs on a schedule")
+            raise GraphError(f"this workflow has no task called '{chain}' that runs on a schedule", code="supervisor.session.workflow_no_task_called")
         tasks = graph.chain(chain) if chain else graph.conversation_tasks()
         # The tasks the pass starts with a turn of their own, given ``opening``
         # as its text: the scheduled task, or a conversation's tasks woken by
@@ -469,7 +469,7 @@ class Session:
         wake = [str(task) for task in params.get("wake") or []]
         for task in wake:
             if chain or task not in tasks:
-                raise GraphError(f"'{task}' is not a conversation task this pass can wake")
+                raise GraphError(f"'{task}' is not a conversation task this pass can wake", code="supervisor.session.not_conversation_task_pass")
         openings = {task: opening for task in ([chain] if chain else wake)}
 
         # Before any node starts, so a node's first tool call is already under
@@ -479,7 +479,7 @@ class Session:
         apply_workflow_allowlist(self.proxy, graph.settings)
 
         if self.backend_factory is None:
-            raise GraphError("running a workflow requires a backend factory for its node runtimes")
+            raise GraphError("running a workflow requires a backend factory for its node runtimes", code="supervisor.session.running_workflow_requires_backend")
         max_parallel = params.get("max_parallel") or graph.settings.max_parallel
 
         if self._graph_runner is None:

@@ -62,7 +62,7 @@ def main() -> int:
                 _emit({"type": "stopped"})
                 return EXIT_OK
             else:
-                raise TransportError(f"unknown relay command: {kind}")
+                raise TransportError(f"unknown relay command: {kind}", code="relay.__main__.unknown_relay_command")
         except EigenError as error:
             if not error.recoverable:
                 raise

@@ -728,6 +728,22 @@ Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
 
+The editor lists these under **Actions allowed** by a label of their own. A task's
+activity, `allowed_tools`, and the permission rules use the tool's name.
+
+| Action | Tool |
+| --- | --- |
+| Run shell commands | `Bash` |
+| Read files | `Read` |
+| Write files | `Write` |
+| Change files | `Edit` |
+| List files in folder | `Ls` |
+| Find files | `Glob` |
+| Search content in files | `Grep` |
+| Keep to-do list | `TodoWrite` |
+| Search web | `WebSearch` |
+| Fetch web page content | `WebFetch` |
+
 The tools of an [MCP server](#mcp-servers) run there too. Each is named
 `mcp__<server>__<tool>`.
 
@@ -992,11 +1008,14 @@ outgrows the model's window: `compaction` summarises the oldest turns and keeps
 the recent ones, which is also what lets an overflow be retried, and `default`
 sends the history as it stands and leaves the outcome to the provider.
 
-**Uses tools** left empty gives the task no tool but `Emit`, so it can answer and do
-nothing else. Each tool you add is one more it may call. The editor always
-writes the list, as `allowed_tools` in the node's spec. Hover a tool in the `+`
-menu for one line on what it does. The menu's **MCP servers** group lists the
-approved tools of each [MCP server](#mcp-servers), drawn with a box icon. **Depends on** is authored by
+A task's tools are in two fields. **Actions allowed** holds the built-in tools,
+and **MCP tools** holds the tools of [MCP servers](#mcp-servers), drawn with a
+box icon. **MCP tools** appears once a server is added. Both left empty give
+the task no tool but `Emit`, so it can answer and do nothing else. Each tool
+you add is one more it may call. The editor always writes the list, as
+`allowed_tools` in the node's spec, under each tool's own name (see
+[Tools the model can call](#tools-the-model-can-call)). Hover an action in
+the `+` menu for one line on what it does. **Depends on** is authored by
 picking a task from the `+` menu and cleared by clicking a tag. The connection's
 name is typed in the tag before you press Enter, and it is corrected as you
 type: letters are lowercased and lose their accents, and spaces and other
@@ -1378,11 +1397,12 @@ To set one up:
    as **(UTC-08:00) America/Los_Angeles**. This offset excludes daylight saving;
    scheduled times still follow the zone's daylight-saving rules automatically.
 5. On each background task whose files conversations should use, set
-   **Publishes files** to **Yes**. This also adds `Read`, `Write` and `Ls`
-   under **Uses tools**, since the task writes what it publishes as files.
+   **Publishes files** to **Yes**. This also adds **Read files**, **Write
+   files** and **List files in folder** under **Actions allowed**, since the task
+   writes what it publishes as files.
 6. On each conversation task that should read the results, click `+` under
-   **Uses files from** and pick the background task. This also adds `Read`
-   and `Ls` under **Uses tools**. To also have it take a
+   **Uses files from** and pick the background task. This also adds **Read
+   files** and **List files in folder** under **Actions allowed**. To also have it take a
    turn in every chat when new results are published, click `+` under
    **Listens to** and pick the background task's `publish`. See
    [Publishing files](#publishing-files).
@@ -1409,9 +1429,10 @@ it found in `/publish`.
 
 **The editor checks the workflow as you edit it.** Each save, every few seconds
 after a change, and opening the workflow both ask root for the same check **Run
-workflow** makes. When it finds problems, the line above **Run workflow** says
-how many in amber, and clicking it lists them; the list follows your edits
-while it is open. A workflow file edited by hand is checked the same way when
+workflow** makes. When it finds problems, an **Errors** row appears under
+**Workflow** in the sidebar with how many, and clicking it lists them; the list follows
+your edits while it is open. Each says what to change in the editor. Hover one
+to see the check's own wording, which is what the command line prints. A workflow file edited by hand is checked the same way when
 the editor opens it, and again when you run it. These are refused with the
 reason: a connection into a task that has a schedule, an interactive
 task in a background run, two tasks with schedules in one background run, a
@@ -1737,7 +1758,7 @@ transport, and OAuth sign-in are not.
    While any server waits to be reviewed, the **MCP servers** row in the
    sidebar shows an eye icon.
 5. **Give each task the tools it needs.** Open the task and click `+` under
-   **Uses tools**. Each approved server is one row under **MCP servers**, such as
+   **MCP tools**. Each approved server is one row, such as
    `acme (10 tools)`. Picking it opens a second menu of the server's tools.
    Tick the ones the task needs, or **All 10 tools** for every one. Hovering a
    tool shows the first sentence of the description you approved. The menu
@@ -1797,7 +1818,7 @@ send it only what it needs over an edge.
 
 | Message | What to do |
 | --- | --- |
-| `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **Uses tools**. |
+| `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **MCP tools**. |
 | `the secret ACME_API_KEY for MCP server acme is not stored` | Add it under **Custom** in **Manage secrets**. |
 | `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header or in a query parameter. |
 | `cannot reach MCP server acme: the proxy refused its host` | Add the host under **Allowed hosts** in **Workflow → Settings**. |
@@ -1936,7 +1957,7 @@ They are resolved in this order, highest first:
 1. What the client asked for, for that session or run — the editor's
    **Tool's permission** picker sends exactly this
 2. `config` in that node's entry in the project's `workflow.yaml` — where the
-   editor's **Model**, **Temperature** and **Uses tools** are written, because those
+   editor's **Model**, **Temperature**, **Actions allowed** and **MCP tools** are written, because those
    are the node's own rather than the run's
 3. `defaults` in the project's `workflow.yaml` — what every node starts from
 4. Compiled-in defaults
@@ -2108,6 +2129,10 @@ its duration is unknown, and blank says so rather than a negative number
 pretending otherwise.
 
 ## Troubleshooting
+
+**`Server error: … (code: …)`** — the server reported an error the editor has
+no message of its own for, so it shows the server's words. The code names the
+place in the server that raised it; include it when you report the error.
 
 **`keyring is not installed for /path/to/python`** — the dependencies went into a
 different interpreter than the one running Semagentic. The message names both;

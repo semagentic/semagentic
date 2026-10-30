@@ -63,7 +63,12 @@ function editor() {
     setTimeout: () => 0,
     clearTimeout() {},
     mcpApps: { clear() {} },
+    // Defined by app.js, which this harness does not load.
+    graphProblems: [],
+    shownError: null,
   });
+  vm.runInContext(fs.readFileSync(
+    path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(
     path.join(__dirname, "../semagentic/web/workflow.js"), "utf8"), context);
   // The page as these tests find it: one task, open on its Schedules tab.
@@ -159,6 +164,28 @@ test("a task's Schedules tab sits immediately left of Test, and the sidebar has 
   assert.ok(!rows.some((row) => /Schedules/.test(row)));
 });
 
+test("the Workflow section has an Errors row while the workflow has problems, which counts them and opens them", () => {
+  const { run, element } = editor();
+  run(`graphProblems = ["one", "two"];
+       globalThis.opened = 0;
+       openWorkflowErrors = () => { opened += 1; };
+       renderSidebar();`);
+  // This harness's elements keep their children across redraws, so the row drawn last is the one on screen.
+  const errorsRow = () => element("sbWorkflow").children.findLast((row) => /Errors/.test(row.innerHTML));
+  const errors = errorsRow();
+
+  assert.match(errors.innerHTML, /class="sb-count"[^>]*>2</);
+  errors.onclick();
+  assert.equal(run("opened"), 1);
+
+  // This harness's elements keep their children across redraws, so count the rows drawn by this one.
+  const before = element("sbWorkflow").children.length;
+  run(`graphProblems = []; renderSidebar();`);
+  const drawn = element("sbWorkflow").children.slice(before);
+  assert.ok(drawn.length > 0, "the Workflow section was drawn");
+  assert.ok(!drawn.some((row) => /Errors/.test(row.innerHTML)));
+});
+
 test("adding a schedule to an interactive task makes it non-interactive", () => {
   const { run, element } = editor();
   run(`taskByNode("research").agent.canInteract = true;
@@ -219,6 +246,7 @@ test("the graph draws a dashed line with a bolt from each task that raises an ev
   const html = element("graphSvg").innerHTML;
   assert.equal((html.match(/class="graph-event-line"[^>]*stroke-dasharray/g) || []).length, 1);
   assert.equal((html.match(/class="graph-event"[\s\S]*?#i-bolt/g) || []).length, 1);
+  assert.match(html, /class="graph-event"[\s\S]*?<text[^>]*>publish<\/text>/);
 });
 
 test("the graph draws no line for a task that only uses another's files", () => {
@@ -353,6 +381,43 @@ test("adding a task under Uses files from grants Read and Ls once, whether by + 
   // Using the same files again grants nothing twice.
   run(`useFilesFrom(taskByNode("operator"), "research");`);
   assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+});
+
+test("Actions allowed holds the built-in tools and MCP tools each server's, each with a + of its own", () => {
+  const { run, element } = agentTabEditor();
+  run(`mcp.servers = [
+         { name: "acme", approved: true, tools: [{ name: "mcp__acme__search", description: "" }] },
+         { name: "beta", approved: false, tools: [] },
+       ];
+       taskByNode("operator").agent.tools = ["Bash", "mcp__acme__search"];
+       renderAgentTab(taskByNode("operator"));`);
+  const html = element("tabContent").innerHTML;
+  const list = (id) => html.match(new RegExp('id="' + id + '">([\\s\\S]*?)</div>'))[1];
+
+  assert.match(list("toolList"), /data-tool="Bash"/);
+  assert.doesNotMatch(list("toolList"), /data-mcp-server/);
+  assert.match(list("mcpToolList"), /data-mcp-server="acme"/);
+  assert.doesNotMatch(list("mcpToolList"), /data-tool=/);
+
+  run(`openDropdown = (_anchor, choices) => { offered = choices.filter((c) => c.value !== undefined).map((c) => c.value); };`);
+  const offered = () => JSON.parse(run(`JSON.stringify(offered)`));
+  element("addToolBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(offered(), JSON.parse(run(`JSON.stringify(Object.keys(TOOLS).filter((name) => name !== "Bash"))`)));
+  element("addMcpToolBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(offered(), ["server:acme", "review:beta"]);
+
+  // The editor's labels are its own: what is saved is the runtime's names.
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(nodeSpec(taskByNode("operator")).config.allowed_tools)`)),
+    ["Emit", "Bash", "mcp__acme__search"]);
+});
+
+test("MCP tools is not shown while there is no MCP server and the task has none of their tools", () => {
+  const { run, element } = agentTabEditor();
+  run(`mcp.servers = [];
+       taskByNode("operator").agent.tools = ["Read"];
+       renderAgentTab(taskByNode("operator"));`);
+
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="mcpToolList"/);
 });
 
 test("turning Publishes files on grants Read, Write and Ls once, and turning it off keeps them", () => {
@@ -789,9 +854,9 @@ test("a failed offset request is visible and never displayed as UTC zero", async
   await ui.settle();
 
   assert.equal(ui.element("schZoneOffset0").textContent, "(unavailable)");
-  assert.match(ui.element("schZoneOptions0").innerHTML, /Could not read time-zone UTC offsets: connection lost/);
+  assert.match(ui.element("schZoneOptions0").innerHTML, /Could not read time-zone UTC offsets: connection lost/i);
   assert.doesNotMatch(ui.element("schZoneOptions0").innerHTML, /UTC\+00:00/);
-  assert.ok(ui.warnings.some((message) => message.includes("connection lost")));
+  assert.ok(ui.warnings.some((message) => /connection lost/i.test(message)));
 
   ui.run(`requestTimeZoneOffsets = async (names) => ({
     offsets: Object.fromEntries(names.map((name) => [name, {"America/Los_Angeles": -480, "America/New_York": -300, "Europe/Paris": 60, UTC: 0}[name]])),

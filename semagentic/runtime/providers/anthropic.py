@@ -14,7 +14,7 @@ import json
 from typing import Iterator, List
 
 from ...constants import ANTHROPIC_BASE_URL
-from ..errors import EigenError, ProviderError
+from ..errors import EigenError, ProviderError, error_code
 from ..types import (
     Image,
     Message,
@@ -105,17 +105,17 @@ class AnthropicProvider(Provider):
             if req.thinking_budget == 0 and not thinking.can_disable:
                 raise ProviderError(
                     f"{req.model} requires always-on adaptive thinking; "
-                    "leave thinking_budget unset and thinking enabled"
+                    "leave thinking_budget unset and thinking enabled", code="providers.anthropic.requires_always_adaptive_thinking"
                 )
             if req.thinking_budget and not thinking.supports_budget:
                 raise ProviderError(
                     f"{req.model} requires adaptive thinking without a numeric budget; "
-                    "leave thinking_budget unset"
+                    "leave thinking_budget unset", code="providers.anthropic.requires_adaptive_thinking_without"
                 )
         if req.model == "claude-opus-5-5":
             if req.temperature is not None and req.temperature != 1:
                 raise ProviderError(
-                    f"{req.model} does not support custom temperature; leave temperature unset"
+                    f"{req.model} does not support custom temperature; leave temperature unset", code="providers.anthropic.does_not_support_custom"
                 )
         body = {
             "model": req.model,
@@ -196,10 +196,10 @@ class AnthropicProvider(Provider):
                 finished = True
 
             elif etype == "error":
-                raise ProviderError(f"anthropic stream error: {ev.get('error')}")
+                raise ProviderError(f"anthropic stream error: {ev.get('error')}", code="providers.anthropic.stream_error")
 
         if not finished:
-            raise ProviderError("anthropic stream ended before the response finished")
+            raise ProviderError("anthropic stream ended before the response finished", code="providers.anthropic.anthropic_stream_ended_before")
         yield MessageStop(stop_reason=stop_reason, usage=usage)
 
     def list_models(self, rid: int) -> List[str]:
@@ -207,7 +207,7 @@ class AnthropicProvider(Provider):
             data = _requester.post_json(f"{self.base_url}/v1/models", self._headers(), method="GET", rid=rid)
             return sorted(m["id"] for m in data.get("data", []))
         except EigenError as e:
-            raise ProviderError(str(e)) from e
+            raise ProviderError(str(e), code=error_code(e)) from e
 
 
 def _apply_usage(usage: Usage, data: dict) -> None:

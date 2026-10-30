@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from typing import Iterator, List
 
 from ...constants import OPENAI_BASE_URL
-from ..errors import EigenError, ProviderError
+from ..errors import EigenError, ProviderError, error_code
 from ..types import (
     Message,
     Role,
@@ -171,10 +171,10 @@ class OpenAIProvider(Provider):
             # Exhausted credits and server faults both come this way, so these
             # are the provider's refusal of the call, not an empty answer.
             if et == "error":
-                raise ProviderError(f"openai stream error: {_responses_error_text(ev.get('error') or ev)}")
+                raise ProviderError(f"openai stream error: {_responses_error_text(ev.get('error') or ev)}", code="providers.openai.stream_error")
             if et == "response.failed":
                 response = ev.get("response") or {}
-                raise ProviderError(f"openai response failed: {_responses_error_text(response.get('error') or {})}")
+                raise ProviderError(f"openai response failed: {_responses_error_text(response.get('error') or {})}", code="providers.openai.response_failed")
 
             if et == "response.output_text.delta":
                 delta = str(ev.get("delta") or "")
@@ -277,7 +277,7 @@ class OpenAIProvider(Provider):
                 continue
 
         if not finished:
-            raise ProviderError("openai stream ended before the response finished")
+            raise ProviderError("openai stream ended before the response finished", code="providers.openai.openai_stream_ended_before")
 
         yield MessageStop(stop_reason=stop_reason, usage=usage)
 
@@ -286,7 +286,7 @@ class OpenAIProvider(Provider):
             data = _gateway_json(f"{self.base_url}/models", self._headers(), method="GET", rid=rid)
             return sorted(m["id"] for m in data.get("data", []))
         except EigenError as e:
-            raise ProviderError(str(e)) from e
+            raise ProviderError(str(e), code=error_code(e)) from e
 
     def get_model_max_context(self, model: str, rid: int) -> int | None:
         """Best-effort context-length discovery from OpenAI-compatible `/models`.

@@ -62,7 +62,7 @@ def time_zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):
-        raise GraphError(f"'{name}' is not a time zone this machine knows, such as America/Los_Angeles")
+        raise GraphError(f"'{name}' is not a time zone this machine knows, such as America/Los_Angeles", code="root.recurrence.not_time_zone_machine")
 
 
 def standard_offset_minutes(name: str, now: datetime) -> int:
@@ -70,7 +70,7 @@ def standard_offset_minutes(name: str, now: datetime) -> int:
     local = now.astimezone(time_zone(name))
     offset, daylight = local.utcoffset(), local.dst()
     if offset is None or daylight is None:
-        raise GraphError(f"could not determine the standard UTC offset for '{name}'")
+        raise GraphError(f"could not determine the standard UTC offset for '{name}'", code="root.recurrence.could_not_determine_standard")
     return int((offset - daylight).total_seconds() // 60)
 
 
@@ -131,7 +131,7 @@ def next_after(rule: Recurrence, after: datetime) -> datetime:
                 if candidate is not None and candidate > after:
                     return candidate
         day += timedelta(days=1)
-    raise GraphError("this schedule names no time that comes, so it never fires")
+    raise GraphError("this schedule names no time that comes, so it never fires", code="root.recurrence.schedule_names_no_time")
 
 
 def upcoming(rule: Recurrence, after: datetime, count: int) -> List[datetime]:

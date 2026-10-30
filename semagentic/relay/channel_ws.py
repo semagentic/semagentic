@@ -48,7 +48,7 @@ class ChannelSocket:
         try:
             self._conn.send_text(text)
         except (OSError, ValueError) as e:
-            raise ProviderError(f"connection to the channel provider failed: {e}") from e
+            raise ProviderError(f"connection to the channel provider failed: {e}", code="relay.channel_ws.connection_channel_provider_failed") from e
 
     def receive_text(self) -> Optional[str]:
         """The next message, or ``None`` once the connection has ended.
@@ -62,7 +62,7 @@ class ChannelSocket:
         except (OSError, ValueError):
             return None
         except WebSocketError as e:
-            raise ProviderError(f"the channel provider sent a frame this end could not read: {e}") from e
+            raise ProviderError(f"the channel provider sent a frame this end could not read: {e}", code="relay.channel_ws.channel_provider_sent_frame") from e
 
     def close(self, code: int = 1000) -> None:
         """Close the connection, once, from any thread."""
@@ -93,7 +93,7 @@ class ChannelWebSocket:
     ) -> ChannelSocket:
         target = urlsplit(url)
         if target.scheme not in ("ws", "wss") or not target.hostname:
-            raise ProviderError("a channel WebSocket needs a ws:// or wss:// URL")
+            raise ProviderError("a channel WebSocket needs a ws:// or wss:// URL", code="relay.channel_ws.channel_websocket_needs_ws")
         secure = target.scheme == "wss"
         host = target.hostname
         port = target.port or (443 if secure else 80)
@@ -114,7 +114,7 @@ class ChannelWebSocket:
                 sock.close()
                 raise
         except OSError as e:
-            raise ProviderError(f"cannot reach channel provider {host}: {e}") from e
+            raise ProviderError(f"cannot reach channel provider {host}: {e}", code="relay.channel_ws.cannot_reach_channel_provider") from e
         return ChannelSocket(sock, WebSocketConnection(reader, writer, client=True))
 
 
@@ -122,7 +122,7 @@ def _tunnel(proxy_url: str, host: str, port: int, timeout: float) -> socket.sock
     """A connection to ``host:port`` through the proxy, as this channel's identity."""
     proxy = urlsplit(proxy_url)
     if not proxy.hostname:
-        raise ProviderError("the channel's proxy URL has no host")
+        raise ProviderError("the channel's proxy URL has no host", code="relay.channel_ws.channel_proxy_url_no")
     sock = socket.create_connection((proxy.hostname, proxy.port or 3128), timeout=timeout)
     try:
         lines = [f"CONNECT {host}:{port} HTTP/1.1", f"Host: {host}:{port}"]
@@ -132,7 +132,7 @@ def _tunnel(proxy_url: str, host: str, port: int, timeout: float) -> socket.sock
         sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
         status = _status(_read_head(sock))
         if status != 200:
-            raise ProviderError(f"the egress proxy refused the connection to {host} (HTTP {status})")
+            raise ProviderError(f"the egress proxy refused the connection to {host} (HTTP {status})", code="relay.channel_ws.egress_proxy_refused_connection")
     except (OSError, ProviderError):
         sock.close()
         raise
@@ -148,10 +148,10 @@ def _read_head(sock: socket.socket) -> bytes:
     head = bytearray()
     while not head.endswith(b"\r\n\r\n"):
         if len(head) >= _MAX_HEAD_BYTES:
-            raise ProviderError("the egress proxy's response was too large")
+            raise ProviderError("the egress proxy's response was too large", code="relay.channel_ws.egress_proxy_response_too")
         byte = sock.recv(1)
         if not byte:
-            raise ProviderError("the egress proxy closed the connection")
+            raise ProviderError("the egress proxy closed the connection", code="relay.channel_ws.egress_proxy_closed_connection")
         head += byte
     return bytes(head)
 
@@ -192,8 +192,8 @@ def _upgrade(reader, writer, target: SplitResult, headers: Mapping[str, str]) ->
         if name.strip().lower() == "sec-websocket-accept":
             accepted = value.strip()
     else:
-        raise ProviderError("the channel provider sent too many response headers")
+        raise ProviderError("the channel provider sent too many response headers", code="relay.channel_ws.channel_provider_sent_too")
     if status != 101:
-        raise ProviderError(f"the channel provider refused the WebSocket (HTTP {status})")
+        raise ProviderError(f"the channel provider refused the WebSocket (HTTP {status})", code="relay.channel_ws.channel_provider_refused_websocket")
     if accepted != accept_key(key):
-        raise ProviderError("the channel provider's WebSocket handshake did not match the request")
+        raise ProviderError("the channel provider's WebSocket handshake did not match the request", code="relay.channel_ws.channel_provider_websocket_handshake")

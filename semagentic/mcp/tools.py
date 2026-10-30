@@ -117,24 +117,24 @@ class SessionGrant:
         if data is None:
             return cls()
         if not isinstance(data, dict):
-            raise GatewaySessionError("register_session: 'tools' must be an object")
+            raise GatewaySessionError("register_session: 'tools' must be an object", code="mcp.tools.register_session_tools_must")
         grant = cls(allowed=_names(data.get("allowed")), disallowed=_names(data.get("disallowed")))
         servers = data.get("mcp_servers")
         servers = [] if servers is None else servers
         if not isinstance(servers, list):
-            raise GatewaySessionError("register_session: 'mcp_servers' must be a list")
+            raise GatewaySessionError("register_session: 'mcp_servers' must be a list", code="mcp.tools.register_session_mcp_servers")
         try:
             for entry in servers:
                 grant._add_server(entry)
             if data.get("review") is not None:
                 grant.review = McpServerSpec.from_dict(data["review"])
         except EigenError as e:
-            raise GatewaySessionError(f"register_session: {e}")
+            raise GatewaySessionError(f"register_session: {e}", code="mcp.tools.register_session")
         return grant
 
     def _add_server(self, entry: Any) -> None:
         if not isinstance(entry, dict) or not isinstance(entry.get("hash"), str):
-            raise GatewaySessionError("an MCP server grant needs a server, a hash and its tools")
+            raise GatewaySessionError("an MCP server grant needs a server, a hash and its tools", code="mcp.tools.mcp_server_grant_needs")
         server = McpServerSpec.from_dict(entry.get("server"))
         self._hashes[server.name] = entry["hash"]
         for item in entry.get("tools") or []:
@@ -144,7 +144,7 @@ class SessionGrant:
                 or not isinstance(item.get("description"), str)
                 or not isinstance(item.get("input_schema"), dict)
             ):
-                raise GatewaySessionError(f"MCP server {server.name}: a granted tool is malformed")
+                raise GatewaySessionError(f"MCP server {server.name}: a granted tool is malformed", code="mcp.tools.mcp_server_granted_tool")
             name = tool_name(server.name, item["name"])
             if self.permits(name):
                 self.tools[name] = McpTool(
@@ -248,7 +248,7 @@ def _names(value: Any) -> Optional[FrozenSet[str]]:
     if value is None:
         return None
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
-        raise GatewaySessionError("register_session: a tool list must be a list of names")
+        raise GatewaySessionError("register_session: a tool list must be a list of names", code="mcp.tools.register_session_tool_list")
     return frozenset(value)
 
 

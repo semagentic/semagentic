@@ -33,6 +33,7 @@ from semagentic.graph.spec import (  # noqa: E402
     write_node,
 )
 from semagentic.graph.events import raised_by  # noqa: E402
+from semagentic.graph.problems import Problem  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 
@@ -221,6 +222,29 @@ def _scheduled(tasks=None, edges=None, **settings) -> GraphSpec:
     }
     authored.update(settings)
     return GraphSpec.from_authored(authored)
+
+
+def test_each_problem_carries_the_code_of_its_kind_and_the_values_in_it():
+    graph = _scheduled({
+        "research": {"schedules": [_DIGEST], "can_interact": True},
+        "operator": {"can_interact": True, "uses_files_from": ["research", "ghost"],
+                     "listens_to": ["summary:publish", "ghost:publish"]},
+        "blank": {"can_interact": True},
+    })
+    graph.nodes["blank"].prompt = ""
+
+    problems = graph.problems()
+    found = {(p.code, tuple(sorted(p.params.items()))) for p in problems}
+
+    assert all(isinstance(p, Problem) and p.code for p in problems)
+    assert ("prompt_missing", (("task", "blank"),)) in found
+    assert ("scheduled_interactive", (("task", "research"),)) in found
+    assert ("files_not_published", (("source", "research"), ("task", "operator"))) in found
+    assert ("files_no_task", (("source", "ghost"), ("task", "operator"))) in found
+    assert ("listens_no_task", (("event", "publish"), ("source", "ghost"), ("task", "operator"))) in found
+    # Still the sentence, for everything that reports problems as text.
+    assert graph.describe()["problems"] == problems
+    assert [d["code"] for d in graph.describe()["problem_details"]] == [p.code for p in problems]
 
 
 def test_a_graph_without_schedules_has_none_and_asks_for_permission():

@@ -30,7 +30,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
 from ..logger import log_message
-from .errors import FatalError, GatewayClientError, RequesterError
+from .errors import FatalError, GatewayClientError, RequesterError, error_code, reply_code
 from .gateway_link import GatewayLink
 from .types import ToolResultContent
 
@@ -144,7 +144,7 @@ class SocketGatewayLink(GatewayLink):
                 sock = socket.create_connection((self.host, self.port), timeout=self._timeout)
             except OSError as e:
                 raise GatewayClientError(
-                    f"cannot reach the tool gateway at {self.host}:{self.port}: {e}"
+                    f"cannot reach the tool gateway at {self.host}:{self.port}: {e}", code="runtime.socket_gateway_link.cannot_reach_tool_gateway"
                 )
         self._sock = sock
         self._reader = sock.makefile("r", encoding="utf-8")
@@ -183,12 +183,12 @@ class SocketGatewayLink(GatewayLink):
         parsed = urlparse(self._proxy)
         host, port = parsed.hostname, parsed.port or 3128
         if not host:
-            raise GatewayClientError(f"the egress proxy address is not a URL: {self._proxy}")
+            raise GatewayClientError(f"the egress proxy address is not a URL: {self._proxy}", code="runtime.socket_gateway_link.egress_proxy_address_not")
 
         try:
             sock = socket.create_connection((host, port), timeout=self._timeout)
         except OSError as e:
-            raise GatewayClientError(f"cannot reach the egress proxy at {host}:{port}: {e}")
+            raise GatewayClientError(f"cannot reach the egress proxy at {host}:{port}: {e}", code="runtime.socket_gateway_link.cannot_reach_egress_proxy")
 
         target = f"{self.host}:{self.port}"
         request = [f"CONNECT {target} HTTP/1.1", f"Host: {target}"]
@@ -203,7 +203,7 @@ class SocketGatewayLink(GatewayLink):
             head = self._read_head(sock)
         except OSError as e:
             sock.close()
-            raise GatewayClientError(f"the egress proxy did not complete the tunnel: {e}")
+            raise GatewayClientError(f"the egress proxy did not complete the tunnel: {e}", code="runtime.socket_gateway_link.egress_proxy_did_not")
 
         status = head.split("\r\n", 1)[0]
         if " 200 " not in f" {status} ":
@@ -211,7 +211,7 @@ class SocketGatewayLink(GatewayLink):
             # The proxy's own refusal, not the gateway's: a session whose run has
             # ended is refused here, and says so, rather than timing out.
             raise GatewayClientError(
-                f"the egress proxy refused a tunnel to the tool gateway: {status.strip()}"
+                f"the egress proxy refused a tunnel to the tool gateway: {status.strip()}", code="runtime.socket_gateway_link.egress_proxy_refused_tunnel"
             )
         return sock
 
@@ -252,7 +252,7 @@ class SocketGatewayLink(GatewayLink):
         self._raise_for_status(resp, "gateway describe failed")
         tools = resp.get("tools")
         if not isinstance(tools, list):
-            raise GatewayClientError("gateway describe returned no tool list")
+            raise GatewayClientError("gateway describe returned no tool list", code="runtime.socket_gateway_link.gateway_describe_returned_no")
         return tools
 
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
@@ -289,11 +289,11 @@ class SocketGatewayLink(GatewayLink):
         try:
             resp = self._call(payload)
         except GatewayClientError as e:
-            raise RequesterError(str(e)) from e
+            raise RequesterError(str(e), code=error_code(e)) from e
         if not resp.get("ok", False):
             if resp.get("fatal") is True:
-                raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
-            raise RequesterError(str(resp.get("error", "gateway provider proxy failed")))
+                raise FatalError(str(resp.get("error", "gateway reported a fatal error")), code=reply_code(resp))
+            raise RequesterError(str(resp.get("error", "gateway provider proxy failed")), code=reply_code(resp))
         return resp.get("headers", {}), resp.get("body", "")
 
     def http_stream(
@@ -356,7 +356,7 @@ class SocketGatewayLink(GatewayLink):
                     self._sock.settimeout(chunk_timeout + STREAM_TIMEOUT_GRACE_SECS)
                 self._send(payload)
             except GatewayClientError as e:
-                raise RequesterError(str(e)) from e
+                raise RequesterError(str(e), code=error_code(e)) from e
 
             while True:
                 frame = self._receive()
@@ -366,8 +366,8 @@ class SocketGatewayLink(GatewayLink):
                 drained = True
                 if not frame.get("ok", False):
                     if frame.get("fatal") is True:
-                        raise FatalError(str(frame.get("error", "gateway reported a fatal error")))
-                    raise RequesterError(str(frame.get("error", "gateway provider proxy failed")))
+                        raise FatalError(str(frame.get("error", "gateway reported a fatal error")), code=reply_code(frame))
+                    raise RequesterError(str(frame.get("error", "gateway provider proxy failed")), code=reply_code(frame))
                 return
         finally:
             if not drained:
@@ -401,38 +401,38 @@ class SocketGatewayLink(GatewayLink):
         if resp.get("ok"):
             return
         if resp.get("fatal") is True:
-            raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
-        raise GatewayClientError(str(resp.get("error", default)))
+            raise FatalError(str(resp.get("error", "gateway reported a fatal error")), code=reply_code(resp))
+        raise GatewayClientError(str(resp.get("error", default)), code=reply_code(resp))
 
     def _send(self, payload: dict) -> None:
         """Write one request. The caller holds the lock and has connected."""
         frame = {**payload, "session_id": self._session_id, "token": self._token}
         if self._writer is None:
-            raise GatewayClientError("the tool gateway connection is not open for writing")
+            raise GatewayClientError("the tool gateway connection is not open for writing", code="runtime.socket_gateway_link.tool_gateway_connection_not")
         try:
             log_message(_AGENT, _GATEWAY, frame, "send")
             self._writer.write(json.dumps(frame, ensure_ascii=True) + "\n")
             self._writer.flush()
         except OSError as e:
             self.close()
-            raise GatewayClientError(f"failed to write gateway request: {e}")
+            raise GatewayClientError(f"failed to write gateway request: {e}", code="runtime.socket_gateway_link.failed_write_gateway_request")
 
     def _receive(self) -> dict:
         """Read the next frame off the link. The caller holds the lock."""
         if self._reader is None:
-            raise GatewayClientError("the tool gateway connection is not open for reading")
+            raise GatewayClientError("the tool gateway connection is not open for reading", code="runtime.socket_gateway_link.tool_gateway_connection_not_2")
         try:
             line = self._reader.readline()
         except OSError as e:
             self.close()
-            raise GatewayClientError(f"failed to read gateway response: {e}")
+            raise GatewayClientError(f"failed to read gateway response: {e}", code="runtime.socket_gateway_link.failed_read_gateway_response")
         if not line:
             self.close()
-            raise GatewayClientError("the tool gateway closed the connection")
+            raise GatewayClientError("the tool gateway closed the connection", code="runtime.socket_gateway_link.tool_gateway_closed_connection")
         try:
             resp = json.loads(line)
         except json.JSONDecodeError:
-            raise GatewayClientError("gateway returned invalid JSON")
+            raise GatewayClientError("gateway returned invalid JSON", code="runtime.socket_gateway_link.gateway_returned_invalid_json")
         log_message(_GATEWAY, _AGENT, resp, "receive")
         return resp
 
@@ -457,5 +457,5 @@ class SocketGatewayLink(GatewayLink):
             self._lock.release()
 
         if resp.get("rid") != payload.get("rid"):
-            raise GatewayClientError("gateway response id mismatch")
+            raise GatewayClientError("gateway response id mismatch", code="runtime.socket_gateway_link.gateway_response_id_mismatch")
         return resp

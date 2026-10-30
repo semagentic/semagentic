@@ -27,7 +27,7 @@ from typing import IO, Optional
 
 from ..config import AgentConfig
 from ..logger import NO_LOG_FLAG, child_output, log_fatal, log_message
-from .errors import EXIT_FATAL, EXIT_OK, EigenError
+from .errors import EXIT_FATAL, EXIT_OK, EigenError, error_code
 from .server import RuntimeServer
 from .socket_gateway_link import GatewayEndpoint
 
@@ -161,7 +161,7 @@ def main(argv=None) -> int:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
-            _send(session.writer, {"rid": None, "ok": False, "error": "invalid JSON request"})
+            _send(session.writer, {"rid": None, "ok": False, "error": "invalid JSON request", "code": "runtime.invalid_json_request"})
             continue
 
         log_message(_SUPERVISOR, _AGENT, req, "receive")
@@ -182,7 +182,7 @@ def main(argv=None) -> int:
 
         verb = verbs.get(method)
         if verb is None:
-            _send(session.writer, {"rid": rid, "ok": False, "error": f"unknown method: {method}"})
+            _send(session.writer, {"rid": rid, "ok": False, "error": f"unknown method: {method}", "code": "runtime.unknown_method"})
             continue
 
         try:
@@ -190,16 +190,16 @@ def main(argv=None) -> int:
             _send(session.writer, {"rid": rid, "ok": True, "result": result})
         except EigenError as e:
             if e.recoverable:
-                _send(session.writer, {"rid": rid, "ok": False, "error": str(e)})
+                _send(session.writer, {"rid": rid, "ok": False, "error": str(e), "code": error_code(e)})
                 continue
             log_fatal(_AGENT, str(e))
-            _send(session.writer, {"rid": rid, "ok": False, "fatal": True, "error": str(e)})
+            _send(session.writer, {"rid": rid, "ok": False, "fatal": True, "error": str(e), "code": error_code(e)})
             return EXIT_FATAL
         except Exception as e:
             # Unknown, so unrecoverable by definition — this process is in a
             # state nobody reasoned about.
             log_fatal(_AGENT, f"unknown: {e!r}")
-            _send(session.writer, {"rid": rid, "ok": False, "fatal": True, "error": f"unknown: {e!r}"})
+            _send(session.writer, {"rid": rid, "ok": False, "fatal": True, "error": f"unknown: {e!r}", "code": "runtime.unexpected"})
             return EXIT_FATAL
 
 

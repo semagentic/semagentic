@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Iterator
 
 from .. import gateway_link
-from ..errors import ProviderError, RequesterError
+from ..errors import ProviderError, RequesterError, error_code
 
 
 @dataclass
@@ -82,11 +82,11 @@ class HttpRequester:
                 if line:
                     yield line
         except RequesterError as e:
-            raise ProviderError(str(e)) from e
+            raise ProviderError(str(e), code=error_code(e)) from e
 
     def post_json(self, url: str, headers: dict, body: dict | None = None, *, method: str = "POST", timeout: float = 60.0, rid: int) -> dict:
         try:
             _, body_text = self.request(method=method, url=url, headers=headers, body=body, timeout=timeout, rid=rid)
         except RequesterError as e:
-            raise ProviderError(str(e)) from e
+            raise ProviderError(str(e), code=error_code(e)) from e
         return json.loads(body_text)

@@ -195,14 +195,14 @@ def parse_address(text: str) -> Tuple[str, int]:
     """
     raw = (text or "").strip()
     if not raw:
-        raise EigenError("no supervisor address was given")
+        raise EigenError("no supervisor address was given", code="supervisor.transport.no_supervisor_address_given")
 
     if "://" in raw:
         scheme, _, raw = raw.partition("://")
         if scheme.lower() != "tcp":
             raise EigenError(
                 f"unsupported supervisor address scheme '{scheme}': the supervisor "
-                f"speaks JSON lines over a socket, so the address is tcp://host:port"
+                f"speaks JSON lines over a socket, so the address is tcp://host:port", code="supervisor.transport.unsupported_supervisor_address_scheme"
             )
     raw = raw.strip("/")
 
@@ -211,7 +211,7 @@ def parse_address(text: str) -> Tuple[str, int]:
         # its port, since the address is itself full of colons.
         host, closed, rest = raw[1:].partition("]")
         if not closed:
-            raise EigenError(f"malformed supervisor address: {text!r}")
+            raise EigenError(f"malformed supervisor address: {text!r}", code="supervisor.transport.malformed_supervisor_address")
         port_text = rest.lstrip(":")
     else:
         host, sep, port_text = raw.rpartition(":")
@@ -220,18 +220,18 @@ def parse_address(text: str) -> Tuple[str, int]:
 
     host = host.strip()
     if not host:
-        raise EigenError(f"malformed supervisor address: {text!r}")
+        raise EigenError(f"malformed supervisor address: {text!r}", code="supervisor.transport.malformed_supervisor_address")
     if not port_text:
         return host, DEFAULT_SUPERVISOR_PORT
     try:
         port = int(port_text)
     except ValueError:
-        raise EigenError(f"supervisor port is not a number: {port_text!r}")
+        raise EigenError(f"supervisor port is not a number: {port_text!r}", code="supervisor.transport.supervisor_port_not_number")
     # Zero is allowed and means "whichever port the OS hands out", which a
     # listener asks for and reports back. A client given it reaches nothing,
     # and says so at the connect.
     if not 0 <= port < 65536:
-        raise EigenError(f"supervisor port is out of range: {port}")
+        raise EigenError(f"supervisor port is out of range: {port}", code="supervisor.transport.supervisor_port_out_range")
     return host, port
 
 
@@ -371,7 +371,7 @@ class _SocketTransport(Transport):
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as e:
-            raise TransportError(f"invalid JSON from the {self.peer}: {e}")
+            raise TransportError(f"invalid JSON from the {self.peer}: {e}", code="supervisor.transport.invalid_json")
         if self.stamp is not None and isinstance(payload, dict) and payload.get("method") not in (None, "log"):
             self.stamp(payload)
         if not is_unlogged(payload):
@@ -430,7 +430,7 @@ class _JsonLinesTransport(_SocketTransport):
 
     def send(self, payload: dict) -> None:
         if self._writer is None:
-            raise EigenError(f"the {self.peer} connection is not open")
+            raise EigenError(f"the {self.peer} connection is not open", code="supervisor.transport.connection_not_open")
         try:
             self._writer.write(self._encode(payload) + "\n")
             self._writer.flush()
@@ -439,7 +439,7 @@ class _JsonLinesTransport(_SocketTransport):
 
     def receive(self) -> Optional[dict]:
         if self._reader is None:
-            raise EigenError(f"the {self.peer} connection is not open")
+            raise EigenError(f"the {self.peer} connection is not open", code="supervisor.transport.connection_not_open")
         try:
             line = self._reader.readline()
         except OSError:
@@ -494,7 +494,7 @@ class ClientSideRemoteTransport(_JsonLinesTransport):
                 (self.host, self.port), timeout=self._connect_timeout
             )
         except OSError as e:
-            raise EigenError(f"cannot reach the supervisor at {self.host}:{self.port}: {e}")
+            raise EigenError(f"cannot reach the supervisor at {self.host}:{self.port}: {e}", code="supervisor.transport.cannot_reach_supervisor")
         self._attach(sock)
 
     def disconnect_reason(self) -> str:
@@ -556,7 +556,7 @@ class ServerSideWebSocketTransport(_SocketTransport):
 
     def send(self, payload: dict) -> None:
         if self._sock is None:
-            raise EigenError(f"the {self.peer} connection is not open")
+            raise EigenError(f"the {self.peer} connection is not open", code="supervisor.transport.connection_not_open")
         try:
             self._ws.send_text(self._encode(payload))
         except (OSError, WebSocketError) as e:
@@ -564,7 +564,7 @@ class ServerSideWebSocketTransport(_SocketTransport):
 
     def receive(self) -> Optional[dict]:
         if self._sock is None:
-            raise EigenError(f"the {self.peer} connection is not open")
+            raise EigenError(f"the {self.peer} connection is not open", code="supervisor.transport.connection_not_open")
         try:
             text = self._ws.receive_text()
         except (OSError, ValueError):
@@ -647,7 +647,7 @@ class SupervisorListener:
                 f"the supervisor will not listen on '{self.host}': the client "
                 f"protocol has no authentication of its own, so it binds loopback "
                 f"only. Reach it from another machine with an SSH tunnel, e.g. "
-                f"ssh -N -L {self.port}:127.0.0.1:{self.port} user@this-host"
+                f"ssh -N -L {self.port}:127.0.0.1:{self.port} user@this-host", code="supervisor.transport.supervisor_will_not_listen"
             )
         # Minted here rather than taken from the environment: it is this
         # listener's for this run, and a token that outlived a run would be one
@@ -658,7 +658,7 @@ class SupervisorListener:
                 (self.host, self.port), family=_family_for(self.host), backlog=backlog
             )
         except OSError as e:
-            raise EigenError(f"cannot listen on {self.host}:{self.port}: {e}")
+            raise EigenError(f"cannot listen on {self.host}:{self.port}: {e}", code="supervisor.transport.cannot_listen")
         # What the OS actually gave out, which is the whole address when the
         # port asked for was 0.
         self.host, self.port = self._sock.getsockname()[:2]

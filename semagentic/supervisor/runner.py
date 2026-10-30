@@ -65,7 +65,7 @@ from ..graph.layout import outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import GraphSpec, NodeSpec
 from ..runtime.agent import MAX_TOKENS, SENT_NOTHING, Approver
-from ..runtime.errors import EigenError, GraphError
+from ..runtime.errors import EigenError, GraphError, error_code
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
@@ -116,7 +116,7 @@ def _enqueue(
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise GraphError(f"could not create the message queue at {root}: {e}")
+        raise GraphError(f"could not create the message queue at {root}: {e}", code="supervisor.runner.could_not_create_message")
     write_envelope(node_queue(node, port), envelope, payload=payload, root=root)
 
 
@@ -274,7 +274,7 @@ class GraphRunner:
         openings = dict(openings or {})
         for task in sorted(openings):
             if task not in self.tasks:
-                raise GraphError(f"'{task}' is not a task this pass can start with")
+                raise GraphError(f"'{task}' is not a task this pass can start with", code="supervisor.runner.not_task_pass_can")
         self._openings = openings
 
         # A graph that has not yet been given its first input is not a broken
@@ -294,7 +294,7 @@ class GraphRunner:
 
         problems = self.graph.problems(seeded=tuple(seeds))
         if problems:
-            raise GraphError("this workflow cannot run:\n  " + "\n  ".join(problems))
+            raise GraphError("this workflow cannot run:\n  " + "\n  ".join(problems), code="supervisor.runner.workflow_cannot_run")
 
         # Names this run in the result, so a caller showing several can tell
         # them apart. Nothing on disk is keyed by it.
@@ -356,7 +356,7 @@ class GraphRunner:
                 where = ", ".join(sorted(open_now)) or "none"
                 raise GraphError(
                     f"nothing in this workflow has an open input at '{endpoint}' "
-                    f"(it has: {where})"
+                    f"(it has: {where})", code="supervisor.runner.nothing_workflow_open_input"
                 )
 
     def _sow(self, seeds: Dict[str, List[str]]) -> None:
@@ -504,8 +504,9 @@ class GraphRunner:
             # A runtime stopped by a cancel reports only that its output ended,
             # which would read as a crash.
             detail = "the workflow was stopped" if self._cancelled else str(e)
+            code = "runner.workflow_stopped" if self._cancelled else error_code(e)
             self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=detail, fired=firings)
-            self.send(name, {"type": "agent_finished", "status": FAILED, "detail": detail})
+            self.send(name, {"type": "agent_finished", "status": FAILED, "detail": detail, "code": code})
             return
 
         previous = self.outcomes.get(name)
@@ -591,7 +592,7 @@ class GraphRunner:
             self.send(spec.name, {"type": "agent_started"})
         with self._cancel_lock:
             if self._cancelled:
-                raise GraphError("the workflow was stopped")
+                raise GraphError("the workflow was stopped", code="supervisor.runner.workflow_stopped")
             self._in_turn.add(spec.name)
         stop_reason = None
         try:
@@ -607,13 +608,13 @@ class GraphRunner:
         if stop_reason == SENT_NOTHING:
             # A failure: the task that sent it the message is left waiting for
             # an answer that will not come.
-            raise GraphError("finished without answering: it did not call Emit, even after a reminder")
+            raise GraphError("finished without answering: it did not call Emit, even after a reminder", code="supervisor.runner.finished_without_answering_did")
         if stop_reason == MAX_TOKENS and spec.output_names():
             # The same failure, but one the author can fix, so the setting is named.
             raise GraphError(
                 f"finished without answering: the response reached the output limit of "
                 f"{self.config_for(spec).max_tokens} tokens before it called Emit. Raise "
-                "Default output tokens under More options (max_tokens in the task's spec)"
+                "Default output tokens under More options (max_tokens in the task's spec)", code="supervisor.runner.finished_without_answering_response"
             )
         return mailbox.harvest(spec.output_names())
 
@@ -627,7 +628,7 @@ class GraphRunner:
         if spec.name in self.publishers:
             publishing = publishing_dir(spec.name)
             if not publishing.is_dir():
-                raise GraphError(f"nothing was prepared for task '{spec.name}' to publish in")
+                raise GraphError(f"nothing was prepared for task '{spec.name}' to publish in", code="supervisor.runner.nothing_prepared_task_publish")
             cfg.publish_dir = str(publishing)
         cfg.rendering = rendering_for_input(self.graph.settings.input)
         if self.proxy is not None:

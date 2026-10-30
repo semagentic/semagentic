@@ -365,7 +365,7 @@ class RuntimeServer:
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         if self.node is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         try:
             for ev in self.node.run(rid, prompt):
                 yield serialize_agent_event(ev)
@@ -392,12 +392,12 @@ class RuntimeServer:
 
     def clear_history(self) -> None:
         if self.node is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         self.node.clear_history()
 
     def update_config(self, cfg: AgentConfig) -> None:
         if self.node is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
 
         model_changed = cfg.model != self.cfg.model
         self.cfg = cfg
@@ -408,7 +408,7 @@ class RuntimeServer:
 
     def status(self) -> SessionStatus:
         if self.node is None or self.cfg is None or self.spec is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         return SessionStatus(
             model=self.cfg.model,
             permissions=self.cfg.permissions,
@@ -421,6 +421,6 @@ class RuntimeServer:
 
     def list_models(self, rid: int) -> List[str]:
         if self.cfg is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         provider = build_provider(self.cfg.model, self.cfg)
         return provider.list_models(rid=rid)

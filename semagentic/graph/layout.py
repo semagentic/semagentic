@@ -360,7 +360,7 @@ def prepare_workspace(
             json.dumps((settings or WorkflowSettings()).to_dict(), indent=2, sort_keys=True) + "\n",
         )
     except OSError as e:
-        raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}")
+        raise GraphError(f"could not prepare the workspace for node '{spec.name}' at {workspace}: {e}", code="graph.layout.could_not_prepare_workspace")
     return workspace
 
 
@@ -398,11 +398,11 @@ def read_node_spec(workspace: Path) -> NodeSpec:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise GraphError(f"this workspace has no node spec at {path}: {e}")
+        raise GraphError(f"this workspace has no node spec at {path}: {e}", code="graph.layout.workspace_no_node_spec")
     except json.JSONDecodeError as e:
-        raise GraphError(f"the node spec at {path} is not valid JSON ({e})")
+        raise GraphError(f"the node spec at {path} is not valid JSON ({e})", code="graph.layout.node_spec_not_valid")
     if not isinstance(data, dict):
-        raise GraphError(f"the node spec at {path} must be a JSON object")
+        raise GraphError(f"the node spec at {path} must be a JSON object", code="graph.layout.node_spec_must_json")
     spec = NodeSpec.from_dict(str(data.get("name") or Path(workspace).name), data)
     spec.prompt = read_prompt(workspace)
     return spec
@@ -414,11 +414,11 @@ def read_workflow_settings(workspace: Path) -> WorkflowSettings:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise GraphError(f"could not read workflow settings at {path}: {e}")
+        raise GraphError(f"could not read workflow settings at {path}: {e}", code="graph.layout.could_not_read_workflow")
     except json.JSONDecodeError as e:
-        raise GraphError(f"workflow settings at {path} are not valid JSON ({e})")
+        raise GraphError(f"workflow settings at {path} are not valid JSON ({e})", code="graph.layout.workflow_settings_not_valid")
     if not isinstance(data, dict):
-        raise GraphError(f"workflow settings at {path} must be a JSON object")
+        raise GraphError(f"workflow settings at {path} must be a JSON object", code="graph.layout.workflow_settings_must_json")
     return WorkflowSettings.from_data(data, str(path))
 
 

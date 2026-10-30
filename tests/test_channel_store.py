@@ -116,7 +116,7 @@ def test_telegram_editor_commands_create_private_one_use_invite():
     root.gateway = SimpleNamespace(secret_present=lambda rid, name: name == "TELEGRAM_BOT_TOKEN" and token["present"])
     root.dispatcher = SimpleNamespace(
         send_result=lambda rid, result: responses.append(result),
-        send_error=lambda rid, error: responses.append({"error": error}),
+        send_error=lambda rid, error, code="": responses.append({"error": error, "code": code}),
         _send=lambda frame, record=True: responses.append((frame, record)),
     )
     root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "telegram"}})
@@ -169,7 +169,7 @@ def test_editor_commands_name_their_channel():
     root.channel_running = lambda channel: channel == "discord"
     root.dispatcher = SimpleNamespace(
         send_result=lambda rid, result: responses.append(result),
-        send_error=lambda rid, error: responses.append({"error": error}),
+        send_error=lambda rid, error, code="": responses.append({"error": error, "code": code}),
         _send=lambda frame, record=True: responses.append((frame, record)),
     )
 
@@ -249,7 +249,7 @@ def test_the_editor_reads_and_sets_who_is_admitted():
     root.gateway = SimpleNamespace(secret_present=lambda rid, name: True)
     root.dispatcher = SimpleNamespace(
         send_result=lambda rid, result: responses.append(result),
-        send_error=lambda rid, error: responses.append({"error": error}),
+        send_error=lambda rid, error, code="": responses.append({"error": error, "code": code}),
     )
 
     # Before anything is stored, each channel answers with its default.
@@ -277,7 +277,7 @@ def test_the_editor_reads_and_sets_how_visuals_are_shown():
     root.gateway = SimpleNamespace(secret_present=lambda rid, name: True)
     root.dispatcher = SimpleNamespace(
         send_result=lambda rid, result: responses.append(result),
-        send_error=lambda rid, error: responses.append({"error": error}),
+        send_error=lambda rid, error, code="": responses.append({"error": error, "code": code}),
     )
 
     root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "telegram"}})

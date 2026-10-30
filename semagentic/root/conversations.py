@@ -418,7 +418,7 @@ class ConversationSupervisors:
             child = self._children.get(key)
             if child is None or not child.is_running():
                 if message.channel == "browser" and key not in self._job_of and message.conversation in self._jobs:
-                    raise EigenError("this chat has ended; begin a new one")
+                    raise EigenError("this chat has ended; begin a new one", code="root.conversations.chat_ended_begin_new")
                 folder = self._existing_folder(key, child)
                 if folder is not None:
                     # Under the lock, so the conversation cannot be trimmed
@@ -811,7 +811,7 @@ class ConversationSupervisors:
         try:
             shutil.copy2(authored_graph_file(), root / "workflow.yaml")
         except OSError as e:
-            raise EigenError(f"could not snapshot authored workflow: {e}")
+            raise EigenError(f"could not snapshot authored workflow: {e}", code="root.conversations.could_not_snapshot_authored")
         graph = load_workflow(root / "workflow.yaml")
         if folder is not None:
             _drop_departed_nodes(root, graph)
@@ -820,7 +820,7 @@ class ConversationSupervisors:
         try:
             published.stage(publishers, root)
         except OSError as e:
-            raise EigenError(f"could not prepare the folders this conversation publishes from: {e}")
+            raise EigenError(f"could not prepare the folders this conversation publishes from: {e}", code="root.conversations.could_not_prepare_folders")
         self._publishers[key] = publishers
         minutes = graph.settings.idle_timeout_minutes
         self._idle_seconds[key] = minutes * SECONDS_PER_MINUTE
@@ -846,7 +846,7 @@ class ConversationSupervisors:
             except FileExistsError:
                 continue
             return candidate
-        raise EigenError("could not allocate a unique execution root")
+        raise EigenError("could not allocate a unique execution root", code="root.conversations.could_not_allocate_unique")
 
     def _event(self, child: SupervisorProcess, frame: dict) -> None:
         if frame.get("type") != "workflow_event":
@@ -1008,9 +1008,9 @@ class ConversationSupervisors:
             ):
                 app = event["app"]
                 if app.get("tool") != event.get("name") or "error" in app:
-                    raise EigenError("this tool result has no available interactive map")
+                    raise EigenError("this tool result has no available interactive map", code="root.conversations.tool_result_no_available")
                 return app
-        raise EigenError("this conversation has no such interactive map")
+        raise EigenError("this conversation has no such interactive map", code="root.conversations.conversation_no_such_interactive")
 
     def media(self, job_id: str, media_id: str) -> dict:
         """One stored image of a conversation, as its type and its bytes in base64.
@@ -1024,7 +1024,7 @@ class ConversationSupervisors:
             folder = self._folders.get(job_id)
             events = list(job["events"]) if job is not None else []
         if job is None or folder is None:
-            raise EigenError(f"no conversation {job_id}")
+            raise EigenError(f"no conversation {job_id}", code="root.conversations.no_conversation")
         named = any(
             isinstance(event, dict) and event.get("type") == "output"
             and any(
@@ -1034,15 +1034,15 @@ class ConversationSupervisors:
             for event in events
         )
         if not named or not is_media_id(media_id):
-            raise EigenError(f"conversation {job_id} has no image {media_id}")
+            raise EigenError(f"conversation {job_id} has no image {media_id}", code="root.conversations.conversation_no_image")
         found = MediaStore(Path(folder) / MEDIA_DIR).find(media_id)
         if found is None:
-            raise EigenError(f"the image {media_id} is no longer stored")
+            raise EigenError(f"the image {media_id} is no longer stored", code="root.conversations.image_no_longer_stored")
         path, content_type = found
         try:
             data = confined.read_bytes(Path(folder), path, limit=MAX_IMAGE_BYTES)
         except OSError as e:
-            raise EigenError(f"could not read the image {media_id}: {e}")
+            raise EigenError(f"could not read the image {media_id}: {e}", code="root.conversations.could_not_read_image")
         return {"content_type": content_type, "data": base64.b64encode(data).decode("ascii")}
 
 

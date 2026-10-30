@@ -22,7 +22,7 @@ class ChannelRegistry:
         try:
             return self._factories[channel]()
         except KeyError as e:
-            raise ReportedError(f"unknown relay channel: {channel}") from e
+            raise ReportedError(f"unknown relay channel: {channel}", code="relay.registry.unknown_relay_channel") from e
 
 
 def default_registry() -> ChannelRegistry:

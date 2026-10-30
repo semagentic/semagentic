@@ -742,8 +742,11 @@ def test_a_workflow_whose_scheduled_task_cannot_run_on_its_own_is_not_started(mo
         tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
         reply = _reply(tab, 1)
         assert reply["ok"] is False
-        # Each problem on its own, for the page to list.
+        # Each problem on its own, for the page to list, and with its code for the page to say its own way.
         assert isinstance(reply["problems"], list) and len(reply["problems"]) == 1
+        assert [detail["code"] for detail in reply["problem_details"]] == ["scheduled_interactive"]
+        # And the refusal names where it was raised, as every error reply does.
+        assert reply["code"] == "workflow.refused"
         _close(tab)
     finally:
         srv.stop()

@@ -62,6 +62,7 @@ from ..runtime.errors import (
     GraphError,
     PeerGoneError,
     WorkflowRefused,
+    error_code,
 )
 from ..egress import effective_allowlist
 from ..supervisor.backends import (
@@ -518,16 +519,16 @@ class Root:
             if not isinstance(params, dict) or any(
                 not isinstance(params.get(key), str) for key in ("job_id", "call_id", "node")
             ):
-                raise EigenError("get_mcp_app needs a job_id, call_id and node")
+                raise EigenError("get_mcp_app needs a job_id, call_id and node", code="root.server.get_mcp_app_needs")
             if params["job_id"]:
                 if self.app is None:
-                    raise EigenError("this server keeps no app conversations")
+                    raise EigenError("this server keeps no app conversations", code="root.server.server_keeps_no_app")
                 app = self.app(params["job_id"], params["call_id"], params["node"])
             else:
                 app = self.dispatcher.app_result(params["node"], params["call_id"])
             result = self.mcp.read_app(app, rid)
         except EigenError as error:
-            self.dispatcher.send_error(rid, str(error))
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         self.dispatcher._send({
             "rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result,
@@ -547,12 +548,12 @@ class Root:
             job_id = params.get("job_id") if isinstance(params, dict) else None
             media_id = params.get("id") if isinstance(params, dict) else None
             if not isinstance(job_id, str) or not isinstance(media_id, str):
-                raise EigenError("get_media needs a job_id and an id")
+                raise EigenError("get_media needs a job_id and an id", code="root.server.get_media_needs_job")
             if self.media is None:
-                raise EigenError("this server keeps no conversations")
+                raise EigenError("this server keeps no conversations", code="root.server.server_keeps_no_conversations")
             result = self.media(job_id, media_id)
         except EigenError as error:
-            self.dispatcher.send_error(rid, str(error))
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result},
                               record=False)
@@ -563,15 +564,15 @@ class Root:
         params = request.get("params") or {}
         try:
             if not isinstance(params, dict):
-                raise EigenError("channel settings must be an object")
+                raise EigenError("channel settings must be an object", code="root.server.channel_settings_must_object")
             channel = params.get("channel")
             if not isinstance(channel, str) or channel not in DEFAULT_SECRET_KEYS:
-                raise EigenError(f"unknown channel: {channel}")
+                raise EigenError(f"unknown channel: {channel}", code="root.server.unknown_channel")
             spec = read_channel_config(channel)
             if method == "create_channel_invite":
                 label = params.get("label", "")
                 if not isinstance(label, str) or len(label) > 120:
-                    raise EigenError("invite label must be at most 120 characters")
+                    raise EigenError("invite label must be at most 120 characters", code="root.server.invite_label_must_most")
                 ensure_channel(channel)
                 code, invite = create_invite(channel, label=label.strip())
                 self.dispatcher._send({
@@ -582,12 +583,12 @@ class Root:
             if method == "set_channel_admission":
                 admission = params.get("admission")
                 if not isinstance(admission, str):
-                    raise EigenError("admission must be a string")
+                    raise EigenError("admission must be a string", code="root.server.admission_must_string")
                 spec = set_channel_admission(channel, admission)
             if method == "set_channel_rendering":
                 rendering = params.get("rendering")
                 if not isinstance(rendering, str):
-                    raise EigenError("rendering must be a string")
+                    raise EigenError("rendering must be a string", code="root.server.rendering_must_string")
                 spec = set_channel_rendering(channel, rendering)
             state = read_channel_state(channel)
             self.dispatcher.send_result(rid, {
@@ -601,20 +602,20 @@ class Root:
                 "detail": state.get("detail", ""),
             })
         except EigenError as error:
-            self.dispatcher.send_error(rid, str(error))
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
 
     def _handle_local_model_info(self, request: dict) -> None:
         rid = request.get("rid")
         params = request.get("params") or {}
         try:
             if not isinstance(params, dict):
-                raise EigenError("model info must be asked for with an object")
+                raise EigenError("model info must be asked for with an object", code="root.server.model_info_must_asked")
             result = local_model_info(
                 self.gateway, self.proxy, params.get("model"), params.get("base_url"),
                 params.get("max_tokens"), rid,
             )
         except EigenError as error:
-            self.dispatcher.send_error(rid, str(error))
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         self.dispatcher.send_result(rid, result)
 
@@ -623,7 +624,7 @@ class Root:
         try:
             result = self.mcp.handle(request.get("method"), request.get("params") or {}, rid)
         except EigenError as error:
-            self.dispatcher.send_error(rid, str(error))
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         self.dispatcher.send_result(rid, result)
 
@@ -632,15 +633,16 @@ class Root:
         if self.project_reset_guard is not None:
             error = self.project_reset_guard()
             if error:
-                self.dispatcher.send_error(rid, error)
+                self.dispatcher.send_error(rid, error, code="root.server.reset_refused")
                 return
         if self.session.started:
-            self.dispatcher.send_error(rid, "end the session before resetting the project")
+            self.dispatcher.send_error(rid, "end the session before resetting the project",
+                                       code="root.server.session_still_open")
             return
         try:
             result = self.reset_project()
         except EigenError as e:
-            self.dispatcher.send_error(rid, str(e))
+            self.dispatcher.send_error(rid, str(e), code=error_code(e))
             return
         if self.project_reset_done is not None:
             self.project_reset_done()
@@ -661,25 +663,29 @@ class Root:
         try:
             locked = self.dispatcher.keychain_locked(rid)
         except EigenError as error:
-            self.dispatcher.send_error(rid, str(error))
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         if locked:
-            self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow")
+            self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow",
+                                       code="root.server.keychain_locked")
             return
         try:
             error = self.workflow_starter() if self.workflow_starter is not None else None
         except WorkflowRefused as refused:
-            self.dispatcher.send_error(rid, str(refused), problems=refused.problems)
+            self.dispatcher.send_error(rid, str(refused), problems=refused.problems, code=error_code(refused))
+            return
+        except EigenError as failed:
+            self.dispatcher.send_error(rid, str(failed), code=error_code(failed))
             return
         if error:
-            self.dispatcher.send_error(rid, error)
+            self.dispatcher.send_error(rid, error, code="root.server.start_refused")
             return
         self.dispatcher.send_result(rid, {"active": True})
 
     def _handle_stop_workflow(self, request: dict) -> None:
         error = self.workflow_stopper(request.get("rid")) if self.workflow_stopper is not None else None
         if error:
-            self.dispatcher.send_error(request.get("rid"), error)
+            self.dispatcher.send_error(request.get("rid"), error, code="root.server.stop_refused")
             return
         self.dispatcher.send_result(request.get("rid"), {"active": False})
 
@@ -1048,9 +1054,9 @@ def serve_clients(address: str) -> int:
         graph = read_graph()
         problems = graph.problems()
         if problems:
-            raise EigenError("this workflow cannot run: " + "; ".join(problems))
+            raise EigenError("this workflow cannot run: " + "; ".join(problems), code="root.server.workflow_cannot_run")
         if schedule.task not in graph.scheduled_tasks():
-            raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'")
+            raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'", code="root.server.no_task_workflow_schedule")
         # Nobody is there to approve a tool call, whatever the workflow's mode.
         return conversations.run_scheduled(
             scheduled_message(schedule.name, scheduled_prompt(schedule, fired_at)),
@@ -1090,23 +1096,20 @@ def serve_clients(address: str) -> int:
     scheduler = Scheduler(start_scheduled_run, semagentic_home() / SCHEDULES_FILE, on_change=push_schedules)
     conversations.on_scheduled_outcome = scheduler.record
 
-    def arm_schedules() -> Optional[str]:
-        """Arm the authored workflow's schedules if it has any. An error string if one cannot be armed.
+    def arm_schedules() -> None:
+        """Arm the authored workflow's schedules if it has any.
 
-        Raises :class:`WorkflowRefused` when the workflow itself cannot run.
+        Raises :class:`WorkflowRefused` when the workflow itself cannot run, and
+        :class:`GraphError` when a schedule cannot be armed.
         """
         graph = read_graph()
         if not graph.schedules():
             scheduler.disarm()
-            return None
+            return
         problems = graph.problems()
         if problems:
             raise WorkflowRefused(problems)
-        try:
-            scheduler.arm(graph.schedules())
-        except GraphError as e:
-            return str(e)
-        return None
+        scheduler.arm(graph.schedules())
 
     def workflow_saved() -> None:
         # While it runs, a saved change to the schedules applies from now. One
@@ -1128,7 +1131,7 @@ def serve_clients(address: str) -> int:
             elif method == "time_zone_offsets":
                 names = params.get("timezones")
                 if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-                    raise EigenError("timezones must be a list of time-zone names")
+                    raise EigenError("timezones must be a list of time-zone names", code="root.server.timezones_must_list_time")
                 offsets: dict[str, int] = {}
                 problems: dict[str, str] = {}
                 now = datetime.now(timezone.utc)
@@ -1153,26 +1156,27 @@ def serve_clients(address: str) -> int:
                 session.dispatcher.send_result(rid, {"problem": problem, "next": upcoming})
             elif method == "run_schedule_now":
                 if not workflow_active:
-                    raise EigenError("start the workflow before running a schedule")
+                    raise EigenError("start the workflow before running a schedule", code="root.server.start_workflow_before_running")
                 name = str(params.get("name") or "")
                 schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
-                    raise EigenError(f"this workflow has no schedule called '{name}'")
+                    raise EigenError(f"this workflow has no schedule called '{name}'", code="root.server.workflow_no_schedule_called")
                 problem = recurrence.problem(schedule)
                 if problem:
-                    raise EigenError(f"schedule '{name}': {problem}")
+                    raise EigenError(f"schedule '{name}': {problem}", code="root.server.schedule")
                 session.dispatcher.send_result(rid, {"started": scheduler.run_now(schedule)})
             elif method == "resume_schedule":
                 scheduler.resume(str(params.get("name") or ""))
                 session.dispatcher.send_result(rid, schedule_listing())
         except EigenError as e:
-            session.dispatcher.send_error(rid, str(e))
+            session.dispatcher.send_error(rid, str(e), code=error_code(e))
 
     def route_browser_workflow(request: dict) -> None:
         if session is None:
             return
         if not workflow_active:
-            session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat")
+            session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat",
+                                          code="root.server.workflow_not_running")
             return
         params = request.get("params") or {}
         # Names one browser conversation among possibly several -- the job
@@ -1182,7 +1186,8 @@ def serve_clients(address: str) -> int:
         inputs = params.get("inputs") or {}
         endpoints = list(inputs)
         if len(endpoints) > 1:
-            session.dispatcher.send_error(request.get("rid"), "a workflow conversation has one open input")
+            session.dispatcher.send_error(request.get("rid"), "a workflow conversation has one open input",
+                                          code="root.server.not_one_open_input")
             return
         if endpoints:
             values = inputs[endpoints[0]]
@@ -1192,7 +1197,8 @@ def serve_clients(address: str) -> int:
         else:
             open_inputs = read_graph().open_inputs()
             if len(open_inputs) != 1:
-                session.dispatcher.send_error(request.get("rid"), "this workflow does not have exactly one open input")
+                session.dispatcher.send_error(request.get("rid"), "this workflow does not have exactly one open input",
+                                              code="root.server.not_one_open_input")
                 return
             text = ""
             endpoint = open_inputs[0]
@@ -1211,7 +1217,7 @@ def serve_clients(address: str) -> int:
         try:
             conversations.submit(message, endpoint, rid)
         except EigenError as e:
-            session.dispatcher.send_error(rid, str(e))
+            session.dispatcher.send_error(rid, str(e), code=error_code(e))
             return
         session.dispatcher.send_result(rid, {"job_id": job_id})
 
@@ -1277,14 +1283,9 @@ def serve_clients(address: str) -> int:
 
     def start_workflow() -> Optional[str]:
         nonlocal workflow_active
-        try:
-            error = arm_schedules()
-        except WorkflowRefused:
-            raise
-        except EigenError as e:
-            error = str(e)
-        if error:
-            return error
+        # A workflow that cannot run, or a schedule that cannot be armed, raises
+        # and leaves the workflow stopped.
+        arm_schedules()
         workflow_active = True
         configure_channels()
         return None

@@ -122,7 +122,7 @@ class Scheduler:
                 continue
             reason = recurrence.problem(schedule)
             if reason:
-                raise GraphError(f"schedule '{schedule.name}': {reason}")
+                raise GraphError(f"schedule '{schedule.name}': {reason}", code="root.scheduler.schedule")
             armed[schedule.name] = (schedule, recurrence.recurrence(schedule))
         with self._lock:
             names = {schedule.name for schedule in schedules}

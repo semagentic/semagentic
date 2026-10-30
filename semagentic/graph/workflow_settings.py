@@ -84,34 +84,34 @@ class Schedule:
     @classmethod
     def from_data(cls, data, where: str) -> "Schedule":
         if not isinstance(data, dict):
-            raise GraphError(f"{where}: a schedule must be an object")
+            raise GraphError(f"{where}: a schedule must be an object", code="graph.workflow_settings.schedule_must_object")
         name = data.get("name")
         if not isinstance(name, str) or not _SCHEDULE_NAME.match(name):
             raise GraphError(
                 f"{where}: a schedule's 'name' must be lowercase letters, digits, '-' or '_', "
-                "start with a letter or digit, and be at most 64 characters"
+                "start with a letter or digit, and be at most 64 characters", code="graph.workflow_settings.schedule_name_must_lowercase"
             )
         where = f"{where}: schedule '{name}'"
         if "cron" in data:
             raise GraphError(
                 f"{where}: 'cron' is not a schedule field. Say when it fires with 'repeat', "
-                "'every', 'on' and 'at'"
+                "'every', 'on' and 'at'", code="graph.workflow_settings.cron_not_schedule_field"
             )
         repeat = data.get("repeat")
         if repeat not in REPEATS:
-            raise GraphError(f"{where}: 'repeat' must be one of {', '.join(REPEATS)}")
+            raise GraphError(f"{where}: 'repeat' must be one of {', '.join(REPEATS)}", code="graph.workflow_settings.repeat_must")
         timezone = data.get("timezone")
         if not isinstance(timezone, str) or not timezone.strip():
-            raise GraphError(f"{where}: 'timezone' must be a time zone name, such as America/Los_Angeles")
+            raise GraphError(f"{where}: 'timezone' must be a time zone name, such as America/Los_Angeles", code="graph.workflow_settings.timezone_must_time_zone")
         every = _every(data.get("every", 1), repeat, where)
         message = data.get("message", "")
         if message is None:
             message = ""
         if not isinstance(message, str):
-            raise GraphError(f"{where}: 'message' must be a string")
+            raise GraphError(f"{where}: 'message' must be a string", code="graph.workflow_settings.message_must_string")
         enabled = data.get("enabled", True)
         if not isinstance(enabled, bool):
-            raise GraphError(f"{where}: 'enabled' must be true or false")
+            raise GraphError(f"{where}: 'enabled' must be true or false", code="graph.workflow_settings.enabled_must_true_false")
         return cls(
             name=name,
             repeat=repeat,
@@ -141,9 +141,9 @@ class Schedule:
 
 def _every(raw, repeat: str, where: str) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_EVERY:
-        raise GraphError(f"{where}: 'every' must be a whole number from 1 to {MAX_EVERY}")
+        raise GraphError(f"{where}: 'every' must be a whole number from 1 to {MAX_EVERY}", code="graph.workflow_settings.must_whole_number")
     if raw > 1 and repeat not in COUNTED_REPEATS:
-        raise GraphError(f"{where}: 'every' may be more than 1 only for {', '.join(COUNTED_REPEATS)}")
+        raise GraphError(f"{where}: 'every' may be more than 1 only for {', '.join(COUNTED_REPEATS)}", code="graph.workflow_settings.may_more")
     return raw
 
 
@@ -151,14 +151,14 @@ def _on(raw, repeat: str, where: str) -> Optional[Union[str, int]]:
     """A weekly schedule's weekday, or a monthly schedule's day. Refused for the other repeats."""
     if repeat == "week":
         if not isinstance(raw, str) or raw.strip().lower() not in WEEKDAYS:
-            raise GraphError(f"{where}: 'on' must be a weekday, such as monday")
+            raise GraphError(f"{where}: 'on' must be a weekday, such as monday", code="graph.workflow_settings.must_weekday_such_monday")
         return raw.strip().lower()
     if repeat == "month":
         if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= LAST_MONTH_DAY:
-            raise GraphError(f"{where}: 'on' must be a day of the month from 1 to {LAST_MONTH_DAY}")
+            raise GraphError(f"{where}: 'on' must be a day of the month from 1 to {LAST_MONTH_DAY}", code="graph.workflow_settings.must_day_month")
         return raw
     if raw is not None:
-        raise GraphError(f"{where}: 'on' is only for a schedule that repeats every week or month")
+        raise GraphError(f"{where}: 'on' is only for a schedule that repeats every week or month", code="graph.workflow_settings.schedule_repeats_week_month")
     return None
 
 
@@ -172,7 +172,7 @@ def _at(raw, repeat: str, every: int, where: str) -> str:
         if raw not in (None, ""):
             raise GraphError(
                 f"{where}: 'at' is not used by a schedule that repeats every {repeat}"
-                + (", unless its 'every' is more than 1" if repeat == "hour" else "")
+                + (", unless its 'every' is more than 1" if repeat == "hour" else ""), code="graph.workflow_settings.not_used_schedule_repeats"
             )
         return ""
     if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw < 24 * 60:
@@ -180,7 +180,7 @@ def _at(raw, repeat: str, every: int, where: str) -> str:
     if isinstance(raw, str) and re.match(r"^\d:[0-5]\d$", raw.strip()):
         raw = "0" + raw.strip()
     if not isinstance(raw, str) or not _TIME.match(raw.strip()):
-        raise GraphError(f"{where}: 'at' must be a 24-hour time such as \"07:00\"")
+        raise GraphError(f"{where}: 'at' must be a 24-hour time such as \"07:00\"", code="graph.workflow_settings.must_hour_time_such")
     return raw.strip()
 
 
@@ -191,14 +191,14 @@ def _starting(raw, every: int, where: str) -> str:
     """
     if every == 1:
         if raw not in (None, ""):
-            raise GraphError(f"{where}: 'starting' is only for a schedule whose 'every' is more than 1")
+            raise GraphError(f"{where}: 'starting' is only for a schedule whose 'every' is more than 1", code="graph.workflow_settings.starting_schedule_whose_more")
         return ""
     if isinstance(raw, date_type):
         return raw.isoformat()
     try:
         return date_type.fromisoformat(str(raw).strip()).isoformat()
     except ValueError:
-        raise GraphError(f"{where}: 'starting' must be a date such as 2026-11-02, the first day it may fire")
+        raise GraphError(f"{where}: 'starting' must be a date such as 2026-11-02, the first day it may fire", code="graph.workflow_settings.starting_must_date_such")
 
 
 @dataclass(frozen=True)
@@ -282,7 +282,7 @@ class WorkflowSettings:
 
 def _permissions(raw, where: str) -> str:
     if raw not in PERMISSION_MODES:
-        raise GraphError(f"{where}: 'permissions' must be one of {', '.join(PERMISSION_MODES)}")
+        raise GraphError(f"{where}: 'permissions' must be one of {', '.join(PERMISSION_MODES)}", code="graph.workflow_settings.permissions_must")
     return raw
 
 
@@ -291,12 +291,12 @@ def schedules_from(raw, where: str) -> Tuple[Schedule, ...]:
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise GraphError(f"{where}: 'schedules' must be a list")
+        raise GraphError(f"{where}: 'schedules' must be a list", code="graph.workflow_settings.schedules_must_list")
     schedules = tuple(Schedule.from_data(entry, where) for entry in raw)
     seen = set()
     for schedule in schedules:
         if schedule.name in seen:
-            raise GraphError(f"{where}: two schedules are called '{schedule.name}'")
+            raise GraphError(f"{where}: two schedules are called '{schedule.name}'", code="graph.workflow_settings.two_schedules_called")
         seen.add(schedule.name)
     return schedules
 
@@ -311,7 +311,7 @@ def _no_workflow_schedules(raw, where: str) -> None:
         return
     raise GraphError(
         f"{where}: 'schedules' belong to the task they start, not to the workflow's settings. "
-        "Move each schedule into the 'schedules' list of the task it should start"
+        "Move each schedule into the 'schedules' list of the task it should start", code="graph.workflow_settings.schedules_belong_task_they"
     )
 
 
@@ -320,7 +320,7 @@ def _name(raw, where: str) -> str:
     if raw is None:
         return ""
     if not isinstance(raw, str):
-        raise GraphError(f"{where}: 'name' must be a string")
+        raise GraphError(f"{where}: 'name' must be a string", code="graph.workflow_settings.name_must_string")
     return raw.strip()
 
 
@@ -329,7 +329,7 @@ def _max_parallel(raw, where: str) -> int:
     try:
         return max(1, int(raw))
     except (TypeError, ValueError):
-        raise GraphError(f"{where}: 'max_parallel' must be a whole number")
+        raise GraphError(f"{where}: 'max_parallel' must be a whole number", code="graph.workflow_settings.max_parallel_must_whole")
 
 
 def _minutes(raw, key: str, bounds: Tuple[int, int], where: str) -> int:
@@ -342,7 +342,7 @@ def _minutes(raw, key: str, bounds: Tuple[int, int], where: str) -> int:
     low, high = bounds
     count = _whole_number(raw)
     if count is None or not low <= count <= high:
-        raise GraphError(f"{where}: '{key}' must be a whole number of minutes from {low} to {high}")
+        raise GraphError(f"{where}: '{key}' must be a whole number of minutes from {low} to {high}", code="graph.workflow_settings.must_whole_number_minutes")
     return count
 
 
@@ -351,7 +351,7 @@ def _max_saved_conversations(raw, where: str) -> int:
     count = _whole_number(raw)
     if count is None or not 1 <= count <= MAX_SAVED_CONVERSATIONS_CEILING:
         raise GraphError(
-            f"{where}: 'max_saved_conversations' must be a whole number from 1 to {MAX_SAVED_CONVERSATIONS_CEILING}"
+            f"{where}: 'max_saved_conversations' must be a whole number from 1 to {MAX_SAVED_CONVERSATIONS_CEILING}", code="graph.workflow_settings.max_saved_conversations_must"
         )
     return count
 
@@ -429,17 +429,17 @@ def _egress_allowlist(raw, where: str) -> Tuple[str, ...]:
     if raw is None:
         return ()
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
-        raise GraphError(f"{where}: 'egress_allowlist' must be a list of host patterns")
+        raise GraphError(f"{where}: 'egress_allowlist' must be a list of host patterns", code="graph.workflow_settings.egress_allowlist_must_list")
     entries: List[str] = []
     for entry in raw:
         if not isinstance(entry, str):
-            raise GraphError(f"{where}: every 'egress_allowlist' entry must be a host pattern")
+            raise GraphError(f"{where}: every 'egress_allowlist' entry must be a host pattern", code="graph.workflow_settings.egress_allowlist_entry_must")
         host = _host_pattern(entry)
         problem = host_pattern_problem(host) if host else ""
         if problem:
             raise GraphError(
                 f"{where}: egress_allowlist entry {entry.strip()!r} is not a host name: it {problem}. "
-                "An entry is a host such as mcp.example.com, with * and ? as wildcards"
+                "An entry is a host such as mcp.example.com, with * and ? as wildcards", code="graph.workflow_settings.egress_allowlist_entry_not"
             )
         entries.append(entry)
     return tuple(normalized_allowlist(entries))

@@ -199,18 +199,26 @@ const URL_ASK_NONE = "a URL, if this model is served here";
 // would run, end its turn and deliver nothing.
 const EMIT_TOOL = "Emit";
 
+// The built-in tools, shown under Actions allowed. A key is the name the runtime
+// knows the tool by and the one saved in `allowed_tools`; `label` is what the
+// editor shows instead.
 const TOOLS = {
-  Bash:      { icon: "terminal-2",    bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
-  Read:      { icon: "file-search",   bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
-  Write:     { icon: "file-pencil",   bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
-  Edit:      { icon: "file-pencil",   bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
-  Ls:        { icon: "folder",        bg: "#57550a", fg: "#fbfae2", about: "List the contents of a folder." },
-  Glob:      { icon: "file-search",   bg: "#735d21", fg: "#f9eccb", about: "Find files by name pattern." },
-  Grep:      { icon: "search",        bg: "#58692b", fg: "#eef3df", about: "Search the contents of files for a pattern." },
-  TodoWrite: { icon: "align-left",    bg: "#72243e", fg: "#fbeaf0", about: "Keep a checklist for work with several steps." },
-  WebSearch: { icon: "world-search",  bg: "#0c447c", fg: "#e6f1fb", about: "Search the web for current information." },
-  WebFetch:  { icon: "plug",          bg: "#246b7b", fg: "#d8f0f5", about: "Fetch a web page and return its text." },
+  Bash:      { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
+  Read:      { label: "Read files",              icon: "file-search",  bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
+  Write:     { label: "Write files",             icon: "file-pencil",  bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
+  Edit:      { label: "Change files",            icon: "file-pencil",  bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
+  Ls:        { label: "List files in folder",    icon: "folder",       bg: "#57550a", fg: "#fbfae2", about: "List the contents of a folder." },
+  Glob:      { label: "Find files",              icon: "file-search",  bg: "#735d21", fg: "#f9eccb", about: "Find files by name pattern." },
+  Grep:      { label: "Search content in files", icon: "search",       bg: "#58692b", fg: "#eef3df", about: "Search the contents of files for a pattern." },
+  TodoWrite: { label: "Keep to-do list",         icon: "align-left",   bg: "#72243e", fg: "#fbeaf0", about: "Keep a checklist for work with several steps." },
+  WebSearch: { label: "Search web",              icon: "world-search", bg: "#0c447c", fg: "#e6f1fb", about: "Search the web for current information." },
+  WebFetch:  { label: "Fetch web page content",  icon: "file-text",    bg: "#246b7b", fg: "#d8f0f5", about: "Fetch a web page and return its text." },
 };
+
+/** What the editor calls built-in tool `name`. */
+function toolLabel(name) {
+  return (TOOLS[name] || {}).label || name;
+}
 
 // What a new task is given to look like. Cycled rather than chosen, so two
 // tasks made in a row are told apart at a glance without anyone picking.
@@ -623,7 +631,7 @@ function fileChoices(task) {
 
 /** The Uses files from field: a tag per task whose published files `task` reads, and `+` to add one.
  *
- * Drawn like Depends on and Uses tools. Empty when there is nothing to choose
+ * Drawn like Depends on and Actions allowed. Empty when there is nothing to choose
  * and nothing chosen. A name kept from the file that no longer publishes is
  * still drawn, dimmed, so the author can see it and remove it.
  */
@@ -661,7 +669,7 @@ function eventLabel(ref) {
 
 /** The Listens to field: a tag per event `task` listens to, and `+` to add one.
  *
- * Drawn like Depends on and Uses tools. Empty when there is nothing to choose
+ * Drawn like Depends on and Actions allowed. Empty when there is nothing to choose
  * and nothing chosen. An event kept from the file that is no longer raised is
  * still drawn, dimmed, so the author can see it and remove it.
  */
@@ -1283,6 +1291,18 @@ function renderSidebar() {
   jobsRow.onclick = () => selectPanel("jobs");
   panels.append(jobsRow);
 
+  // What would stop the workflow running, as root's last check found it, and
+  // how many. Shown only while there is something to fix.
+  if (graphProblems.length) {
+    const errorsRow = document.createElement("div");
+    errorsRow.className = "sb-settings" + (view.panel === "problems" && shownError && shownError.live ? " active" : "");
+    errorsRow.innerHTML = icon("alert-triangle") + "Errors" +
+      '<span class="sb-count" title="' + graphProblems.length + (graphProblems.length === 1 ? " error" : " errors") +
+      '">' + graphProblems.length + "</span>";
+    errorsRow.onclick = () => openWorkflowErrors();
+    panels.append(errorsRow);
+  }
+
   const systemPanels = document.getElementById("sbSystem");
   systemPanels.innerHTML = "";
   for (const entry of SYSTEM_PANELS) {
@@ -1433,7 +1453,7 @@ function drawDetail() {
       render();
     } catch (e) {
       nameInput.value = task.name;
-      saveState("bad", String(e.message || e));
+      saveState("bad", errorText(e));
     }
   };
   // Return is how a one-line box says "done". Blurring is what commits it, and
@@ -1708,22 +1728,31 @@ function renderAgentTab(task) {
 
   loadMissingMcpServers();
   ensureLocalModelInfo(task);
-  // A built-in tool is one tag. A server's tools are one tag between them,
-  // drawn where the first of them is in the list.
-  const drawnServers = new Set();
-  const toolTags = task.agent.tools.map((name) => {
-    if (isMcpTool(name)) {
-      const server = mcpToolServer(name);
-      if (drawnServers.has(server)) return "";
-      drawnServers.add(server);
-      return mcpServerTag(task, server);
-    }
+  // A built-in tool is one tag, under Actions allowed. A server's tools are one
+  // tag between them, under MCP tools.
+  const builtIn = task.agent.tools.filter((name) => !isMcpTool(name));
+  const servers = [...new Set(task.agent.tools.filter(isMcpTool).map(mcpToolServer))];
+  const toolTags = builtIn.map((name) => {
     const tool = toolSwatch(name);
     return (
       '<span class="tool-tag" data-removable data-tool="' + esc(name) + '" title="Click to remove" ' +
-      'style="background:' + tool.bg + ";color:" + tool.fg + '">' + icon(tool.icon) + esc(name) + "</span>"
+      'style="background:' + tool.bg + ";color:" + tool.fg + '">' + icon(tool.icon) + esc(toolLabel(name)) + "</span>"
     );
   }).join("");
+  const mcpTags = servers.map((server) => mcpServerTag(task, server)).join("");
+  // The MCP servers the `+` under MCP tools offers: an approved one opens a
+  // menu of its tools, and one that is not approved opens its page.
+  const mcpOffered = (mcp.servers || []).filter((server) => server.approved && server.tools.length);
+  const mcpUnapproved = (mcp.servers || []).filter((server) => !server.approved);
+  const mcpField = servers.length || mcpOffered.length || mcpUnapproved.length
+    ? '<div class="field"><div class="field-label">' + icon(MCP_ICON) + " MCP tools</div>" +
+      '<div class="tool-list" id="mcpToolList">' + mcpTags +
+      (servers.length ? "" : '<span class="empty">none</span>') +
+      (mcpOffered.length || mcpUnapproved.length
+        ? '<button class="add-dep-btn" id="addMcpToolBtn" title="Add tools from an MCP server">+</button>'
+        : "") +
+      "</div></div>"
+    : "";
 
   // A dependency is drawn as the task it names and the label the edge carries,
   // because the label is the port at both ends and two dependencies sharing one
@@ -1850,10 +1879,15 @@ function renderAgentTab(task) {
       : "") +
     "</div>" +
 
-    '<div class="field"><div class="field-label">' + icon("tool") + " Uses tools</div>" +
+    '<div class="field"><div class="field-label">' + icon("hand-click") + " Actions allowed</div>" +
     '<div class="tool-list" id="toolList">' + toolTags +
-    (task.agent.tools.length ? "" : '<span class="empty">none — this task can only answer</span>') +
-    '<button class="add-dep-btn" id="addToolBtn" title="Add a tool this task may call">+</button></div></div>' +
+    (builtIn.length ? "" : '<span class="empty">' +
+      (task.agent.tools.length ? "none" : "none — this task can only answer") + "</span>") +
+    (builtIn.length < Object.keys(TOOLS).length
+      ? '<button class="add-dep-btn" id="addToolBtn" title="Add an action this task may take">+</button>'
+      : "") +
+    "</div></div>" +
+    mcpField +
 
     filesField(task) +
     listensField(task);
@@ -2060,7 +2094,7 @@ function renderAgentTab(task) {
   document.getElementById("publishesSelect").onchange = (e) => {
     task.agent.publishes = e.target.value === "yes";
     // Publishing is writing files into a folder, which a task without file
-    // tools cannot do, so turning it on also grants them, shown in Uses tools.
+    // tools cannot do, so turning it on also grants them, shown in Actions allowed.
     // Turning it off leaves them, since the task may use them for other work.
     if (task.agent.publishes) grantTools(task, PUBLISH_TOOLS);
     renderAgentTab(task);
@@ -2134,7 +2168,7 @@ function renderAgentTab(task) {
     icon.textContent = section.hidden ? "▶" : "▼";
   };
 
-  document.getElementById("toolList").onclick = (e) => {
+  const removeTool = (e) => {
     const tag = e.target.closest("[data-tool], [data-mcp-server]");
     if (!tag) return;
     const server = tag.dataset.mcpServer;
@@ -2142,6 +2176,9 @@ function renderAgentTab(task) {
       server ? !(isMcpTool(t) && mcpToolServer(t) === server) : t !== tag.dataset.tool);
     renderAgentTab(task);
   };
+  document.getElementById("toolList").onclick = removeTool;
+  const mcpToolList = document.getElementById("mcpToolList");
+  if (mcpToolList) mcpToolList.onclick = removeTool;
   document.getElementById("depList").onclick = (e) => {
     const tag = e.target.closest("[data-dep]");
     if (!tag) return;
@@ -2149,43 +2186,51 @@ function renderAgentTab(task) {
     renderAgentTab(task);
   };
 
-  document.getElementById("addToolBtn").onclick = function (e) {
-    e.stopPropagation();
-    const choices = Object.keys(TOOLS)
-      .filter((name) => !task.agent.tools.includes(name))
-      .map((name) => ({ value: name, label: name, markup: icon(TOOLS[name].icon), title: toolDescription(name) }));
-    // Every configured server is one row of the menu. An approved one opens
-    // a second menu of its tools, to tick the ones this task may call. One
-    // that is not approved is the way to its page: its tools are not known
-    // until it has been reviewed.
-    const offered = (mcp.servers || []).filter((server) => server.approved && server.tools.length);
-    const unapproved = (mcp.servers || []).filter((server) => !server.approved);
-    if (offered.length || unapproved.length) choices.push({ heading: "MCP servers" });
-    offered.forEach((server) => choices.push({
-      value: MCP_SERVER_CHOICE + server.name,
-      label: server.name + " (" + mcpGrantCount(task, server) + ")",
-      markup: icon(MCP_ICON),
-      title: "Choose which of this server's tools the task may call.",
-    }));
-    unapproved.forEach((server) => choices.push({
-      value: MCP_REVIEW_CHOICE + server.name,
-      label: server.name + " — review to use its tools",
-      markup: icon(MCP_ICON),
-      title: "Review this server to see its tools.",
-    }));
-    openDropdown(this, choices, (name) => {
-      if (name.startsWith(MCP_REVIEW_CHOICE)) {
-        selectMcpServer(name.slice(MCP_REVIEW_CHOICE.length));
-        return;
-      }
-      if (name.startsWith(MCP_SERVER_CHOICE)) {
-        openMcpToolMenu(this, task, mcpServer(name.slice(MCP_SERVER_CHOICE.length)));
-        return;
-      }
-      task.agent.tools.push(name);
-      renderAgentTab(task);
-    }, null, true);
-  };
+  const addToolBtn = document.getElementById("addToolBtn");
+  if (addToolBtn) {
+    addToolBtn.onclick = function (e) {
+      e.stopPropagation();
+      const choices = Object.keys(TOOLS)
+        .filter((name) => !task.agent.tools.includes(name))
+        .map((name) => ({ value: name, label: toolLabel(name), markup: icon(TOOLS[name].icon), title: toolDescription(name) }));
+      openDropdown(this, choices, (name) => {
+        task.agent.tools.push(name);
+        renderAgentTab(task);
+      }, null, true);
+    };
+  }
+  const addMcpToolBtn = document.getElementById("addMcpToolBtn");
+  if (addMcpToolBtn) {
+    addMcpToolBtn.onclick = function (e) {
+      e.stopPropagation();
+      // Every configured server is one row of the menu. An approved one opens
+      // a second menu of its tools, to tick the ones this task may call. One
+      // that is not approved is the way to its page: its tools are not known
+      // until it has been reviewed.
+      const choices = [];
+      mcpOffered.forEach((server) => choices.push({
+        value: MCP_SERVER_CHOICE + server.name,
+        label: server.name + " (" + mcpGrantCount(task, server) + ")",
+        markup: icon(MCP_ICON),
+        title: "Choose which of this server's tools the task may call.",
+      }));
+      mcpUnapproved.forEach((server) => choices.push({
+        value: MCP_REVIEW_CHOICE + server.name,
+        label: server.name + " — review to use its tools",
+        markup: icon(MCP_ICON),
+        title: "Review this server to see its tools.",
+      }));
+      openDropdown(this, choices, (name) => {
+        if (name.startsWith(MCP_REVIEW_CHOICE)) {
+          selectMcpServer(name.slice(MCP_REVIEW_CHOICE.length));
+          return;
+        }
+        if (name.startsWith(MCP_SERVER_CHOICE)) {
+          openMcpToolMenu(this, task, mcpServer(name.slice(MCP_SERVER_CHOICE.length)));
+        }
+      }, null, true);
+    };
+  }
 
   // Naming the task is the first half of adding a dependency; naming the
   // connection is the second. The name is the port at both ends, so it is asked
@@ -2495,15 +2540,18 @@ function renderGraph(current) {
   // pair. The two are in different parts of the graph and may sit in any order,
   // so the dashed line between them takes a lane round the side like a feedback
   // edge, and never runs through the tasks between them.
+  // Each pair carries the names of the events listened to between them.
   const listening = [];
   for (const task of workflow.tasks) {
-    const sources = new Set();
+    const sources = new Map();
     for (const ref of task.agent.listensTo) {
       const [node, event] = splitEventRef(ref);
       const source = taskByNode(node);
-      if (source && node !== task.node && raisedEvents(source).includes(event)) sources.add(node);
+      if (!source || node === task.node || !raisedEvents(source).includes(event)) continue;
+      if (!sources.has(node)) sources.set(node, []);
+      if (!sources.get(node).includes(event)) sources.get(node).push(event);
     }
-    for (const node of sources) listening.push([node, task.node]);
+    for (const [node, events] of sources) listening.push([node, task.node, events]);
   }
   backCount += listening.length;
 
@@ -2617,7 +2665,7 @@ function renderGraph(current) {
       `L${lane.x.toFixed(1)},${(y1 - up * r).toFixed(1)} ` +
       `Q${lane.x.toFixed(1)},${y1} ${(lane.x - lane.side * r).toFixed(1)},${y1} ` +
       `L${x1},${y1}`;
-    return { d, lx: lane.x, ly: (y0 + y1) / 2 };
+    return { d, lx: lane.x, ly: (y0 + y1) / 2, side: lane.side };
   };
   for (const task of workflow.tasks) {
     for (const dep of task.deps) {
@@ -2671,12 +2719,13 @@ function renderGraph(current) {
   }
 
   // A dashed line from each task that raises an event to each task that listens
-  // to it. It is not a connection: nothing is sent along it, so it has no name.
-  // A bolt sits halfway along the lane instead, on a plate that breaks the line
-  // under it. Its place is taken before the names are placed, so no name is put
-  // on top of it.
+  // to it. It is not a connection: nothing is sent along it, so it has no port
+  // name. A bolt sits halfway along the lane instead, on a plate that breaks the
+  // line under it, with the names of the events beside it on the side away from
+  // the tasks, where the room beyond the lanes is. Its place is taken before the
+  // port names are placed, so none is put on top of it.
   const taken = [];
-  for (const [source, target] of listening) {
+  for (const [source, target, events] of listening) {
     if (!at[source] || !at[target]) continue;
     const route = laneRoute(source, target);
     markup += '<path class="graph-event-line" d="' + route.d + '" ' +
@@ -2688,8 +2737,15 @@ function renderGraph(current) {
       `width="${size}" height="${size}" rx="${size / 2}" ` +
       'style="fill:var(--surface-1);stroke:var(--border-strong);stroke-width:0.5"/>' +
       `<svg class="ic" x="${(route.lx - 5).toFixed(1)}" y="${(route.ly - 5).toFixed(1)}" width="10" height="10" ` +
-      'style="font-size:10px;color:var(--text-warning)"><use href="#i-bolt"/></svg></g>';
+      'style="font-size:10px;color:var(--text-warning)"><use href="#i-bolt"/></svg>' +
+      `<text x="${(route.lx + route.side * (size / 2 + 4)).toFixed(1)}" y="${(route.ly + 3).toFixed(1)}" ` +
+      `text-anchor="${route.side > 0 ? "start" : "end"}" ` +
+      'style="font-size:9px;font-family:var(--font-mono);fill:var(--text-secondary)">' +
+      esc(events.join(", ")) + "</text></g>";
     taken.push({ x: route.lx, y: route.ly, w: size });
+    // Estimated from the character count, as a port name's plate is.
+    const nameW = events.join(", ").length * 5.2;
+    taken.push({ x: route.lx + route.side * (size / 2 + 4 + nameW / 2), y: route.ly, w: nameW });
   }
 
   // Placed after every line is drawn, because where one name can go depends on
@@ -3333,7 +3389,7 @@ function wireScheduleZone(schedule, index) {
       if (!list.hidden) paintOptions(true);
     }).catch((error) => {
       if (!input.isConnected) return;
-      offsetProblem = "Could not read time-zone UTC offsets: " + (error.message || error);
+      offsetProblem = "Could not read time-zone UTC offsets: " + errorText(error);
       console.warn(offsetProblem);
       paintOffset();
       if (!list.hidden) paintOptions(true);
@@ -3434,7 +3490,7 @@ function schedulePreviewHtml(schedule) {
   if (preview === null) return "Checking…";
   const problem = preview.problem || (preview.next.length ? "" : "No upcoming scheduled time was returned.");
   if (problem) {
-    return '<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " + esc(problem) + "</span>";
+    return '<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " + esc(friendlyError(problem)) + "</span>";
   }
   return "Scheduled times start on: " + esc(scheduleTime(preview.next[0], schedule.timezone)) +
     ". Repeat " + esc(scheduleRepeatText(schedule)) + ".";
@@ -3650,7 +3706,7 @@ async function loadChannelSettings(channel) {
     info.settings = await session.conn.request("get_channel", { channel });
     info.error = "";
   } catch (error) {
-    info.error = String(error.message || error);
+    info.error = errorText(error);
   } finally {
     info.loading = false;
     if (view.panel === "channel" || view.panel === "channels" || view.panel === "settings") render();
@@ -3685,7 +3741,7 @@ function wireChannelSettings(channel) {
       info.settings = await session.conn.request("set_channel_admission", { channel, admission: event.target.value });
       info.error = "";
     } catch (error) {
-      info.error = String(error.message || error);
+      info.error = errorText(error);
     }
     render();
   };
@@ -3694,7 +3750,7 @@ function wireChannelSettings(channel) {
       info.settings = await session.conn.request("set_channel_rendering", { channel, rendering: event.target.value });
       info.error = "";
     } catch (error) {
-      info.error = String(error.message || error);
+      info.error = errorText(error);
     }
     render();
   };
@@ -3706,7 +3762,7 @@ function wireChannelSettings(channel) {
       channelInvite = { channel, code: invite.code };
       info.error = "";
     } catch (error) {
-      info.error = String(error.message || error);
+      info.error = errorText(error);
     }
     render();
   };
@@ -3858,7 +3914,7 @@ async function loadMcpServers() {
     mcp.servers = (await session.conn.request("list_mcp_servers", {})).servers || [];
     mcp.error = "";
   } catch (error) {
-    mcp.error = String(error.message || error);
+    mcp.error = errorText(error);
   } finally {
     mcp.loading = false;
     // The sidebar marks a server waiting for review, so it is redrawn whatever
@@ -3888,7 +3944,7 @@ async function mcpRequest(method, params, label) {
   try {
     return await session.conn.request(method, params);
   } catch (error) {
-    mcp.problem = String(error.message || error);
+    mcp.problem = errorText(error);
     return null;
   } finally {
     mcp.busy = "";
@@ -3950,7 +4006,7 @@ function renderMcpPanel(panel) {
     '<button class="btn success" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
     icon("plus") + " Add server</button>" +
     "</span></div>" +
-    (mcp.problem ? '<p class="secrets-error">' + esc(mcp.problem) + "</p>" : "") +
+    (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div></div>";
 
   panel.querySelectorAll("[data-open-mcp]").forEach((row) => {
@@ -4122,7 +4178,7 @@ function renderMcpServerPanel(panel, name) {
     '<span class="panel-note" style="display:block;margin:5px 0 0">Changing the URL or the secret withdraws the ' +
     "approval, and the server has to be reviewed again.</span>" +
     "</span></div>" +
-    (mcp.problem ? '<p class="secrets-error">' + esc(mcp.problem) + "</p>" : "") +
+    (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div>" +
     renderMcpReview(server) +
     "</div>";

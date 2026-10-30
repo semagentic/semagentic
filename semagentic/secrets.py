@@ -114,10 +114,10 @@ def check_custom_secret_name(name: str) -> str:
     if not isinstance(name, str) or not _CUSTOM_NAME.match(name) or len(name) > CUSTOM_NAME_MAX_CHARS:
         raise SecretStoreError(
             f"{name!r} is not a secret name: use capital letters, digits and '_', starting "
-            f"with a letter, at most {CUSTOM_NAME_MAX_CHARS} characters"
+            f"with a letter, at most {CUSTOM_NAME_MAX_CHARS} characters", code="secrets.not_secret_name_use"
         )
     if name in SECRET_NAMES:
-        raise SecretStoreError(f"{name} is a built-in secret and cannot be added as a custom one")
+        raise SecretStoreError(f"{name} is a built-in secret and cannot be added as a custom one", code="secrets.built_secret_cannot_added")
     return name
 
 
@@ -165,7 +165,7 @@ def _get_keyring():
         raise SecretStoreError(
             f"keyring is not installed for {sys.executable}{detail}\n"
             f"Install the project dependencies into that interpreter:\n"
-            f"    {sys.executable} -m pip install -r requirements.txt"
+            f"    {sys.executable} -m pip install -r requirements.txt", code="secrets.keyring_not_installed_install"
         )
     return keyring
 
@@ -265,15 +265,15 @@ def _load_win_vault_keyring() -> Any:
     try:
         from keyring.backends import Windows as windows_backend
     except ImportError as e:
-        raise SecretStoreError(f"{WINDOWS_BACKEND_HINT}\n({e})") from e
+        raise SecretStoreError(f"{WINDOWS_BACKEND_HINT}\n({e})", code="secrets.windows_backend_missing") from e
 
     cls = getattr(windows_backend, "WinVaultKeyring", None)
     if cls is None:
-        raise SecretStoreError(WINDOWS_BACKEND_HINT)
+        raise SecretStoreError(WINDOWS_BACKEND_HINT, code="secrets.windows_backend_missing")
     # ``viable`` is False when pywin32-ctypes is missing or the Win32 API is
     # not reachable. Without this check keyring silently falls back elsewhere.
     if not getattr(cls, "viable", True):
-        raise SecretStoreError(WINDOWS_BACKEND_HINT)
+        raise SecretStoreError(WINDOWS_BACKEND_HINT, code="secrets.windows_backend_missing")
     return cls()
 
 
@@ -300,7 +300,7 @@ class WindowsKeyringSecret(KeyringSecret):
             raise SecretStoreError(
                 f"secret {secret_name!r} is {size} bytes when UTF-16 encoded, "
                 f"which exceeds the Windows Credential Manager limit of "
-                f"{WINDOWS_MAX_BLOB_BYTES} bytes"
+                f"{WINDOWS_MAX_BLOB_BYTES} bytes", code="secrets.secret_bytes_utf_encoded"
             )
 
 
@@ -320,7 +320,7 @@ def _load_crypt_file_keyring(file_name: Optional[str] = None) -> Any:
     try:
         from keyrings.cryptfile.cryptfile import CryptFileKeyring
     except ImportError as e:
-        raise SecretStoreError(f"{CRYPTFILE_BACKEND_HINT}\n({e})") from e
+        raise SecretStoreError(f"{CRYPTFILE_BACKEND_HINT}\n({e})", code="secrets.cryptfile_backend_missing") from e
     backend = CryptFileKeyring()
     if file_name:
         backend.file_path = os.path.join(os.path.dirname(backend.file_path), file_name)
@@ -441,7 +441,7 @@ def unlock_secret_store(passphrase: str) -> None:
     """
     backend = _encrypted_file_keyring()
     if backend is None:
-        raise SecretStoreError("the active secret store does not take a passphrase")
+        raise SecretStoreError("the active secret store does not take a passphrase", code="secrets.active_secret_store_does")
     try:
         backend.keyring_key = passphrase
     except SecretStoreError:
@@ -452,7 +452,7 @@ def unlock_secret_store(passphrase: str) -> None:
         # corrupt file is indistinguishable from a mistyped passphrase, since
         # both are a decryption that did not verify. Say what is known, and
         # keep the backend's own words for the case where it was not a typo.
-        raise SecretStoreError(f"the keychain did not open with that passphrase ({e})")
+        raise SecretStoreError(f"the keychain did not open with that passphrase ({e})", code="secrets.keychain_did_not_open")
 
 
 def default_secret_backend() -> Secret:
@@ -603,7 +603,7 @@ def _custom_values(values: dict) -> dict:
         if value:
             custom[check_custom_secret_name(name)] = value
     if len(custom) > MAX_CUSTOM_SECRETS:
-        raise SecretStoreError(f"at most {MAX_CUSTOM_SECRETS} custom secrets can be stored")
+        raise SecretStoreError(f"at most {MAX_CUSTOM_SECRETS} custom secrets can be stored", code="secrets.most_custom_secrets_can")
     return custom
 
 
@@ -619,7 +619,7 @@ def _restart_encrypted_store(passphrase: str) -> None:
     """
     backend = _encrypted_file_keyring()
     if backend is None:
-        raise SecretStoreError("the active secret store does not take a passphrase")
+        raise SecretStoreError("the active secret store does not take a passphrase", code="secrets.active_secret_store_does")
     try:
         path = backend.file_path
     except Exception:
@@ -628,7 +628,7 @@ def _restart_encrypted_store(passphrase: str) -> None:
         try:
             os.remove(path)
         except OSError as e:
-            raise SecretStoreError(f"could not replace the encrypted keychain file: {e}")
+            raise SecretStoreError(f"could not replace the encrypted keychain file: {e}", code="secrets.could_not_replace_encrypted")
     # A cached key from an earlier unlock in this process would otherwise make
     # `_init_keyring` think the store is already open under the old passphrase.
     # Set directly rather than through `del backend.keyring_key`: the deleter
@@ -661,7 +661,7 @@ def set_secrets(values: dict, passphrase: str) -> bool:
     custom = _custom_values(values)
     if secret_store_takes_passphrase():
         if not passphrase:
-            raise SecretStoreError("a passphrase is required to store secrets in the OS keychain")
+            raise SecretStoreError("a passphrase is required to store secrets in the OS keychain", code="secrets.passphrase_required_store_secrets")
         _restart_encrypted_store(passphrase)
 
     for env_name, secret_name in SECRET_NAMES.items():

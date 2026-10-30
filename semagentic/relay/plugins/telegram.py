@@ -114,15 +114,15 @@ class TelegramChannel(ChannelPlugin):
         try:
             payload = json.loads(response.body or "{}")
         except json.JSONDecodeError as e:
-            raise ProviderError("Telegram returned invalid JSON") from e
+            raise ProviderError("Telegram returned invalid JSON", code="plugins.telegram.telegram_returned_invalid_json") from e
         if not isinstance(payload, dict) or not payload.get("ok", False):
             description = str(payload.get("description") or "Telegram request failed") if isinstance(payload, dict) else "Telegram request failed"
-            raise ProviderError(description)
+            raise ProviderError(description, code="plugins.telegram.request_refused")
         return payload
 
     def _require_context(self) -> ChannelContext:
         if self._ctx is None:
-            raise ProviderError("Telegram channel is not configured")
+            raise ProviderError("Telegram channel is not configured", code="plugins.telegram.telegram_channel_not_configured")
         return self._ctx
 
 

@@ -102,19 +102,19 @@ def init_project(directory, source=None) -> Path:
     target = root / WORKFLOW_FILE
     existing = is_project(root)
     if not existing and target.exists():
-        raise EigenError(f"{target} already exists. Move it aside, or choose another folder")
+        raise EigenError(f"{target} already exists. Move it aside, or choose another folder", code="root.project.already_exists_move_aside")
 
     project_file = ProjectFile()
     if source is not None:
         source_path = Path(source).expanduser()
         if not source_path.is_file():
-            raise EigenError(f"there is no project file at {source_path}")
+            raise EigenError(f"there is no project file at {source_path}", code="root.project.no_project_file")
         project_file = load_project_file(source_path)
     graph = project_file.graph
 
     if existing:
         if _being_served(root):
-            raise EigenError(f"{root} is being served. Stop its server before running init on it")
+            raise EigenError(f"{root} is being served. Stop its server before running init on it", code="root.project.being_served_stop_server")
         delete_project_files(root)
 
     state = root / HOME_DIR_NAME
@@ -125,7 +125,7 @@ def init_project(directory, source=None) -> Path:
             (root / SOURCES_DIR / name).mkdir(parents=True, exist_ok=True)
         (root / SOURCES_DIR).mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise EigenError(f"could not create the project at {root}: {e}")
+        raise EigenError(f"could not create the project at {root}: {e}", code="root.project.could_not_create_project")
     write_workflow(graph, target)
     seed_known_models(root)
     for channel in sorted(project_file.channels):
@@ -144,7 +144,7 @@ def open_project(directory) -> Path:
     root = Path(directory).expanduser().resolve()
     if not is_project(root):
         raise EigenError(
-            f"{root} is not a semagentic project. Create one with: semagentic init {root}"
+            f"{root} is not a semagentic project. Create one with: semagentic init {root}", code="root.project.not_semagentic_project_create"
         )
     set_project(root)
     return root
@@ -163,7 +163,7 @@ def lock_project() -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         handle.close()
-        raise EigenError(f"another semagentic server is already serving {project_root()}")
+        raise EigenError(f"another semagentic server is already serving {project_root()}", code="root.project.another_semagentic_server_already")
     _lock_handle = handle
 
 

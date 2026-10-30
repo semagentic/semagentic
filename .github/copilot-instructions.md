@@ -8,6 +8,8 @@ When investigating a problem, focus on identifying and fixing the root cause. Av
 
 Comments and docstrings describe the code as it is. Do not explain how it used to work, what a change replaced, or why it is different from before — the code is the source of truth for the present, and git history is the record of how it got there. Explaining a constraint the code must satisfy is not history; narrating the edit that satisfied it is.
 
+Every error names where it was raised. Raise an `EigenError` subclass with `code="<area>.<name>"`, or with the code of the error or reply it comes from (`error_code`, `reply_code`); only `ToolError` and `SandboxError`, which go to the model, carry none. Every error reply includes `code` beside `error`, and `send_error` requires it. In the browser, show an error through `errorText`, and turn a server reply into one only with `ProtocolError.fromReply`. `tests/test_error_codes.py` and `tests/test_messages_ui.js` check this. The design guide's "Every error names where it was raised" explains why.
+
 When modifying code, check nearby tests first and add or update tests when behavior changes. Validate the touched area with the narrowest useful command or test before widening scope.
 
 Documentation is split by audience, and a change that outdates one of these updates it in the same step. Which one is decided by who reads it, not by which file you edited:

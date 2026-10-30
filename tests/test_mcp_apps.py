@@ -268,7 +268,7 @@ def test_root_app_handler_validates_context_and_never_records_html():
     root.mcp = SimpleNamespace(read_app=lambda result, rid: {"html": "private browser token"})
     root.dispatcher = SimpleNamespace(
         _send=lambda frame, record: sent.append((frame, record)),
-        send_error=lambda rid, error: errors.append(error),
+        send_error=lambda rid, error, code="": errors.append(error),
         app_result=lambda node, call: app,
     )
     root._handle_app({"rid": 1, "params": {"job_id": "one", "call_id": "call", "node": "planner"}})

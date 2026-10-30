@@ -32,9 +32,33 @@ class EigenError(Exception):
     ``False`` so a newly added error type is unrecoverable until someone
     deliberately decides otherwise — forgetting to classify one costs an
     orderly shutdown, not a process continuing in a state it cannot describe.
+
+    ``code`` names the place the error was raised, such as
+    ``secrets.keychain_locked``. Every error reply carries it beside the
+    message, and an error rebuilt from a reply keeps the code it arrived with,
+    so the browser can tell which error it was shown however many processes it
+    crossed. A tool's error goes to the model rather than to a person and
+    carries none.
     """
 
     recoverable: bool = False
+
+    def __init__(self, *args, code: str = ""):
+        super().__init__(*args)
+        self.code = code
+
+
+def error_code(error: BaseException) -> str:
+    """The code an error reply carries for ``error``. An error this package did not raise has none."""
+    if not isinstance(error, EigenError):
+        return ""
+    return error.code or ""
+
+
+def reply_code(reply: dict) -> str:
+    """The code an error reply arrived with, for the error rebuilt from it to keep."""
+    code = reply.get("code") if isinstance(reply, dict) else ""
+    return code if isinstance(code, str) else ""
 
 
 class ConfigError(EigenError):
@@ -57,8 +81,8 @@ class ProviderStatusError(ProviderError):
     asked for when it sent one, for a caller that waits out a rate limit
     rather than treating it like any other failure."""
 
-    def __init__(self, message: str, *, status: int, retry_after: float | None = None):
-        super().__init__(message)
+    def __init__(self, message: str, *, status: int, retry_after: float | None = None, code: str = ""):
+        super().__init__(message, code=code)
         self.status = status
         self.retry_after = retry_after
 
@@ -99,7 +123,7 @@ class WorkflowRefused(GraphError):
     rather than show the message as one block of text."""
 
     def __init__(self, problems):
-        super().__init__("this workflow cannot run:\n  " + "\n  ".join(problems))
+        super().__init__("this workflow cannot run:\n  " + "\n  ".join(problems), code="workflow.refused")
         self.problems = list(problems)
 
 

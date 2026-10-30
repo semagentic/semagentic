@@ -191,7 +191,7 @@ def save(settings: SystemSettings) -> None:
             encoding="utf-8",
         )
     except (OSError, yaml.YAMLError) as e:
-        raise EigenError(f"could not write the system settings at {path}: {e}")
+        raise EigenError(f"could not write the system settings at {path}: {e}", code="system_settings.could_not_write_system")
 
 
 # The loaded file, read once per process. Held rather than re-read on each

@@ -309,6 +309,18 @@ body {
 /* Something on the row's page waits for the user, in the colour of the
    "Needs review" button it leads to. */
 .sb-settings .sb-flag { margin-left: auto; display: flex; color: var(--text-success); }
+/* How many errors the row's page lists. */
+.sb-settings .sb-count {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  background: var(--bg-warning);
+  color: var(--text-warning);
+}
 
 .link-btn {
   background: none;

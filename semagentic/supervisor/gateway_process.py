@@ -31,7 +31,7 @@ from ..conversation_log import audited, current_tag
 from ..logger import log_message, message_entry, write_entry
 from ..mcp.spec import McpServerSpec
 from ..mcp.store import session_grant
-from ..runtime.errors import FatalError, GatewayClientError
+from ..runtime.errors import FatalError, GatewayClientError, reply_code
 from .log_drain import LogDrain
 
 # How long a review waits for the gateway's answer. Longer than the gateway
@@ -145,7 +145,7 @@ class GatewayProcess:
                 start_new_session=True,
             )
         except OSError as e:
-            raise GatewayClientError(f"failed to start gateway worker: {e}")
+            raise GatewayClientError(f"failed to start gateway worker: {e}", code="supervisor.gateway_process.failed_start_gateway_worker")
 
         self._log_drain = LogDrain(self._proc.stderr, name=_GATEWAY, write=self._write_entry)
         self._log_drain.start()
@@ -177,7 +177,7 @@ class GatewayProcess:
         result = resp.get("result") or {}
         host, port = result.get("host"), result.get("port")
         if not isinstance(host, str) or not isinstance(port, int):
-            raise GatewayClientError("gateway reported no usable endpoint")
+            raise GatewayClientError("gateway reported no usable endpoint", code="supervisor.gateway_process.gateway_reported_no_usable")
         return host, port
 
     def needs_unlock(self, rid: int) -> bool:
@@ -288,7 +288,7 @@ class GatewayProcess:
         self._raise_for_status(resp, "the tool gateway holds no such interactive app")
         result = resp.get("result")
         if not isinstance(result, dict):
-            raise GatewayClientError("the tool gateway returned an invalid interactive app")
+            raise GatewayClientError("the tool gateway returned an invalid interactive app", code="supervisor.gateway_process.tool_gateway_returned_invalid")
         return result
 
     def review_mcp_server(self, spec: McpServerSpec, rid: Optional[int], proxy: str = "") -> dict:
@@ -345,17 +345,17 @@ class GatewayProcess:
                     with conn.makefile("r", encoding="utf-8") as reader:
                         line = reader.readline()
             except OSError as e:
-                raise GatewayClientError(f"could not reach the tool gateway for MCP server {spec.name}: {e}")
+                raise GatewayClientError(f"could not reach the tool gateway for MCP server {spec.name}: {e}", code="supervisor.gateway_process.could_not_reach_tool")
         finally:
             self.end_session(session_id, rid)
         try:
             reply = json.loads(line)
         except ValueError:
-            raise GatewayClientError("the tool gateway returned an invalid MCP response")
+            raise GatewayClientError("the tool gateway returned an invalid MCP response", code="supervisor.gateway_process.tool_gateway_returned_invalid_2")
         self._raise_for_status(reply, f"MCP server {spec.name} request failed")
         result = reply.get("result")
         if not isinstance(result, dict):
-            raise GatewayClientError("the tool gateway returned an invalid MCP response")
+            raise GatewayClientError("the tool gateway returned an invalid MCP response", code="supervisor.gateway_process.tool_gateway_returned_invalid_2")
         return result
 
     def model_listing(self, url: str, rid: Optional[int], proxy: str = "") -> dict:
@@ -389,18 +389,18 @@ class GatewayProcess:
                     with conn.makefile("r", encoding="utf-8") as reader:
                         line = reader.readline()
             except OSError as e:
-                raise GatewayClientError(f"could not reach the tool gateway to ask {url}: {e}")
+                raise GatewayClientError(f"could not reach the tool gateway to ask {url}: {e}", code="supervisor.gateway_process.could_not_reach_tool_2")
         finally:
             self.end_session(session_id, rid)
         try:
             reply = json.loads(line)
         except ValueError:
-            raise GatewayClientError(f"the tool gateway returned an invalid answer from {url}")
+            raise GatewayClientError(f"the tool gateway returned an invalid answer from {url}", code="supervisor.gateway_process.tool_gateway_returned_invalid_3")
         self._raise_for_status(reply, f"could not ask {url}")
         try:
             listing = json.loads(reply.get("body") or "")
         except ValueError:
-            raise GatewayClientError(f"{url} did not answer with JSON")
+            raise GatewayClientError(f"{url} did not answer with JSON", code="supervisor.gateway_process.did_not_answer_json")
         return listing if isinstance(listing, dict) else {}
 
     def end_session(self, session_id: Optional[str], rid: Optional[int]) -> None:
@@ -461,8 +461,8 @@ class GatewayProcess:
         if resp.get("ok"):
             return
         if resp.get("fatal") is True:
-            raise FatalError(str(resp.get("error", "gateway reported a fatal error")))
-        raise GatewayClientError(str(resp.get("error", default)))
+            raise FatalError(str(resp.get("error", "gateway reported a fatal error")), code=reply_code(resp))
+        raise GatewayClientError(str(resp.get("error", default)), code=reply_code(resp))
 
     def _write_entry(self, entry: dict) -> None:
         writer = self._log_writer
@@ -484,7 +484,7 @@ class GatewayProcess:
         tokens rather than presenting them.
         """
         if not self.is_running():
-            raise GatewayClientError("the tool gateway is not running")
+            raise GatewayClientError("the tool gateway is not running", code="supervisor.gateway_process.tool_gateway_not_running")
         assert self._proc is not None
         assert self._proc.stdin is not None
         assert self._proc.stdout is not None
@@ -510,20 +510,20 @@ class GatewayProcess:
                 self._proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
                 self._proc.stdin.flush()
             except OSError as e:
-                raise GatewayClientError(f"failed to write gateway request: {e}")
+                raise GatewayClientError(f"failed to write gateway request: {e}", code="supervisor.gateway_process.failed_write_gateway_request")
 
             line = self._proc.stdout.readline()
 
         if not line:
             code = self._proc.poll()
-            raise GatewayClientError(f"gateway worker stopped unexpectedly (exit={code})")
+            raise GatewayClientError(f"gateway worker stopped unexpectedly (exit={code})", code="supervisor.gateway_process.gateway_worker_stopped_unexpectedly")
         try:
             resp = json.loads(line)
         except json.JSONDecodeError:
-            raise GatewayClientError("gateway worker returned invalid JSON")
+            raise GatewayClientError("gateway worker returned invalid JSON", code="supervisor.gateway_process.gateway_worker_returned_invalid")
 
         self._log_message(_GATEWAY, _SUPERVISOR, resp, "receive")
 
         if resp.get("rid") != frame.get("rid"):
-            raise GatewayClientError("gateway response id mismatch")
+            raise GatewayClientError("gateway response id mismatch", code="supervisor.gateway_process.gateway_response_id_mismatch")
         return resp

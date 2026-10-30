@@ -123,7 +123,7 @@
         button.textContent = "Close interactive map";
       } catch (error) {
         if (opening !== generation) return;
-        status.textContent = "The interactive map could not be loaded: " + error.message;
+        status.textContent = "The interactive map could not be loaded: " + errorText(error);
         active.delete(close);
       } finally {
         if (opening === generation) button.disabled = false;

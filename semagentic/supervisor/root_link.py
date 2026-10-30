@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import Callable, Optional
 
-from ..runtime.errors import EigenError, GatewayClientError
+from ..runtime.errors import EigenError, GatewayClientError, reply_code
 from ..runtime.socket_gateway_link import GatewayEndpoint
 
 
@@ -87,14 +87,14 @@ class RootRequests:
                 self._ready.wait()
             response = self._responses.pop(request_id)
         if not response.get("ok"):
-            raise GatewayClientError(str(response.get("error") or "root service failed"))
+            raise GatewayClientError(str(response.get("error") or "root service failed"), code=reply_code(response))
         result = response.get("result")
         return result if isinstance(result, dict) else {}
 
     def deliver(self, response: dict) -> None:
         request_id = response.get("id")
         if not isinstance(request_id, int):
-            raise EigenError("root response has no request id")
+            raise EigenError("root response has no request id", code="supervisor.root_link.root_response_no_request")
         with self._ready:
             self._responses[request_id] = response
             self._ready.notify_all()

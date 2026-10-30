@@ -43,6 +43,7 @@ from ..system_settings import SYSTEM_DIR, set_system_settings
 from ..graph.events import EventRef
 from ..graph.layout import prepare_workspace
 from ..graph.media import MEDIA_DIR
+from ..graph.problems import problem_details
 from ..graph.spec import (
     Edge,
     GraphSpec,
@@ -228,7 +229,7 @@ def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
     """
     workflow = graph_paths(graph_path)
     if graph_path and not workflow.is_file():
-        raise EigenError(f"there is no workflow at {workflow}")
+        raise EigenError(f"there is no workflow at {workflow}", code="supervisor.workspace.no_workflow")
     if not workflow.is_file():
         return GraphSpec()
     return load_workflow(workflow)
@@ -280,6 +281,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     graph = GraphSpec.from_authored(params)
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
+    problems = graph.problems()
     sources = _make_source_dirs(names)
     return {
         "path": str(write_workflow(graph, path)),
@@ -287,7 +289,8 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
         "sources": sources,
         # What would stop it running, by the same check Run workflow makes, so
         # an editor saving as it goes can say so while the author is editing.
-        "problems": graph.problems(),
+        "problems": problems,
+        "problem_details": problem_details(problems),
     }
 
 
@@ -330,7 +333,7 @@ def _make_source_dirs(names: List[str]) -> List[str]:
             directory.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise GraphError(
-                f"could not create the source folder for node '{name}' at {directory}: {e}"
+                f"could not create the source folder for node '{name}' at {directory}: {e}", code="supervisor.workspace.could_not_create_source"
             )
         made.append(str(directory))
     return made
@@ -360,28 +363,28 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     from_name = str(params.get("from") or "")
     to_name = str(params.get("to") or "")
     if not from_name or not to_name:
-        raise GraphError("rename_node needs both 'from' and 'to' names")
+        raise GraphError("rename_node needs both 'from' and 'to' names", code="supervisor.workspace.rename_node_needs_both")
     if from_name == to_name:
         return {"from": from_name, "to": to_name, "renamed": False}
 
     path = graph_paths(graph_path)
     graph = read_graph(graph_path)
     if from_name not in graph.nodes:
-        raise GraphError(f"this graph has no node called '{from_name}'")
+        raise GraphError(f"this graph has no node called '{from_name}'", code="supervisor.workspace.graph_no_node_called")
     if not valid_node_name(to_name):
         raise GraphError(
             f"'{to_name}' is not a node name. A name is lowercase letters, digits, '-' or "
-            "'_', starting with a letter or digit"
+            "'_', starting with a letter or digit", code="supervisor.workspace.not_node_name_name"
         )
     if to_name in graph.nodes:
-        raise GraphError(f"this graph already has a node called '{to_name}'")
+        raise GraphError(f"this graph already has a node called '{to_name}'", code="supervisor.workspace.graph_already_node_called")
 
     old_workspace = node_workspace(from_name)
     new_workspace = node_workspace(to_name)
     if old_workspace.exists() and new_workspace.exists():
         raise GraphError(
             f"'{to_name}' already has a workspace at {new_workspace}, left by a node of that "
-            f"name. Move or delete it before renaming '{from_name}' into it"
+            f"name. Move or delete it before renaming '{from_name}' into it", code="supervisor.workspace.already_workspace_left_node"
         )
 
     old_source = node_source_dir(from_name)
@@ -389,7 +392,7 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     if old_source.exists() and new_source.exists():
         raise GraphError(
             f"'{to_name}' already has a source folder at {new_source}, left by a node of that "
-            f"name. Move or delete it before renaming '{from_name}' into it"
+            f"name. Move or delete it before renaming '{from_name}' into it", code="supervisor.workspace.already_source_folder_left"
         )
 
     old_published = published_dir(from_name)
@@ -397,7 +400,7 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     if old_published.exists() and new_published.exists():
         raise GraphError(
             f"'{to_name}' already has published files at {new_published}, left by a node of "
-            f"that name. Move or delete them before renaming '{from_name}' into it"
+            f"that name. Move or delete them before renaming '{from_name}' into it", code="supervisor.workspace.already_published_files_left"
         )
 
     renamed = {}
@@ -471,7 +474,7 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     if not valid_node_name(name):
         raise GraphError(
             f"'{name}' is not a node name. A name is lowercase letters, digits, '-' or '_', "
-            "starting with a letter or digit"
+            "starting with a letter or digit", code="supervisor.workspace.not_node_name_name"
         )
     graph = read_graph(graph_path)
     if name not in graph.nodes:
@@ -551,7 +554,7 @@ def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str
             else:
                 entry.unlink()
         except OSError as e:
-            raise GraphError(f"could not clear {root}: {name}: {e}")
+            raise GraphError(f"could not clear {root}: {name}: {e}", code="supervisor.workspace.could_not_clear")
         removed.append(name)
     return removed
 
@@ -574,7 +577,7 @@ def reset_project() -> dict:
     from it.
     """
     if execution_root() is not None:
-        raise GraphError("only root may reset the project")
+        raise GraphError("only root may reset the project", code="supervisor.workspace.root_may_reset_project")
     root = project_root()
     log_dir = process_log_path().parent if semagentic_home().is_dir() else None
     try:
@@ -586,7 +589,7 @@ def reset_project() -> dict:
     try:
         (root / SOURCES_DIR).mkdir(exist_ok=True)
     except OSError as e:
-        raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}")
+        raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}", code="supervisor.workspace.could_not_reset")
     write_workflow(GraphSpec(), root / WORKFLOW_FILE)
     seed_known_models(root)
     return {"project": str(root), "removed": removed}
@@ -607,5 +610,5 @@ def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] 
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
+        raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}", code="supervisor.workspace.could_not_create_workspace")
     return prepare_workspace(path, spec, settings)

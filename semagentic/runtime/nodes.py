@@ -277,20 +277,20 @@ class FunctionNode(Node):
         if not raw_path or not attribute:
             raise GraphError(
                 f"node '{self.spec.name}': entrypoint '{self.spec.entrypoint}' must be "
-                "'<path in the workspace>:<callable>'"
+                "'<path in the workspace>:<callable>'", code="runtime.nodes.node_entrypoint_must_path"
             )
 
         path = WorkspacePath.check(raw_path)
         if not path.is_file():
             raise GraphError(
-                f"node '{self.spec.name}': there is no file at {raw_path} in its workspace"
+                f"node '{self.spec.name}': there is no file at {raw_path} in its workspace", code="runtime.nodes.node_no_file_workspace"
             )
 
         module = _load_module(path, f"semagentic_node_{self.spec.name}")
         function = getattr(module, attribute, None)
         if not callable(function):
             raise GraphError(
-                f"node '{self.spec.name}': {raw_path} has no callable named '{attribute}'"
+                f"node '{self.spec.name}': {raw_path} has no callable named '{attribute}'", code="runtime.nodes.node_no_callable_named"
             )
 
         # The one line in this module that runs code this project did not write,
@@ -303,7 +303,7 @@ class FunctionNode(Node):
             return function(payload)
         except Exception as e:
             detail = "".join(traceback.format_exception_only(type(e), e)).strip()
-            raise GraphError(f"node '{self.spec.name}' raised in {self.spec.entrypoint}: {detail}")
+            raise GraphError(f"node '{self.spec.name}' raised in {self.spec.entrypoint}: {detail}", code="runtime.nodes.node_raised")
 
     def _emit(self, result: Any) -> Dict[str, int]:
         ports = self.spec.output_names()
@@ -314,7 +314,7 @@ class FunctionNode(Node):
             if len(ports) != 1:
                 raise GraphError(
                     f"node '{self.spec.name}' declares {len(ports)} output ports, so its "
-                    "function must return a dict keyed by port name"
+                    "function must return a dict keyed by port name", code="runtime.nodes.node_declares_output_ports"
                 )
             result = {ports[0]: result}
 
@@ -323,7 +323,7 @@ class FunctionNode(Node):
             if port not in ports:
                 raise GraphError(
                     f"node '{self.spec.name}' returned output for '{port}', which is not one "
-                    f"of its output ports ({', '.join(ports) or 'none'})"
+                    f"of its output ports ({', '.join(ports) or 'none'})", code="runtime.nodes.node_returned_output_not"
                 )
             for item in value if isinstance(value, list) else [value]:
                 text, content_type = _as_text(item)
@@ -341,7 +341,7 @@ def build_node(spec: NodeSpec, mailbox: Mailbox, agent: Optional[Agent] = None) 
     """
     if spec.kind is NodeKind.AGENT:
         if agent is None:
-            raise GraphError(f"node '{spec.name}' is an agent node but was built without an agent")
+            raise GraphError(f"node '{spec.name}' is an agent node but was built without an agent", code="runtime.nodes.node_agent_node_built")
         return AgentNode(spec, mailbox, agent)
     return FunctionNode(spec, mailbox)
 
@@ -349,7 +349,7 @@ def build_node(spec: NodeSpec, mailbox: Mailbox, agent: Optional[Agent] = None) 
 def _load_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise GraphError(f"could not load {path} as a python module")
+        raise GraphError(f"could not load {path} as a python module", code="runtime.nodes.could_not_load_python")
     module = importlib.util.module_from_spec(spec)
     # Running a module body is running the node's own code, for the same reason
     # and with the same one-foreign-call-in-the-try shape as ``_call`` above.
@@ -357,7 +357,7 @@ def _load_module(path: Path, name: str):
         spec.loader.exec_module(module)
     except Exception as e:
         detail = "".join(traceback.format_exception_only(type(e), e)).strip()
-        raise GraphError(f"could not import {path}: {detail}")
+        raise GraphError(f"could not import {path}: {detail}", code="runtime.nodes.could_not_import")
     return module
 
 
@@ -367,7 +367,7 @@ def _as_text(value: Any) -> tuple:
     try:
         return json.dumps(value, indent=2, sort_keys=True, default=str), "application/json"
     except (TypeError, ValueError) as e:
-        raise GraphError(f"a node returned a value that cannot be written as JSON: {e}")
+        raise GraphError(f"a node returned a value that cannot be written as JSON: {e}", code="runtime.nodes.node_returned_value_cannot")
 
 
 def _published_note() -> str:

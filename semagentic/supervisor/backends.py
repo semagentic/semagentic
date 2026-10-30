@@ -17,7 +17,7 @@ from typing import Iterator, Optional
 from ..config import AgentConfig
 from ..logger import log_message
 from ..runtime.agent import Approver
-from ..runtime.errors import EigenError, FatalError, ReportedError
+from ..runtime.errors import EigenError, FatalError, ReportedError, reply_code
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
 from .gateway_process import SHUTDOWN_REPLY_TIMEOUT
@@ -222,32 +222,32 @@ class ContainerSandboxBackend(SandboxBackend):
 
     def _write(self, proc: subprocess.Popen, frame: dict) -> None:
         if proc.stdin is None:
-            raise EigenError("the agent runtime has no input stream")
+            raise EigenError("the agent runtime has no input stream", code="supervisor.backends.agent_runtime_no_input")
         try:
             log_message(_SUPERVISOR, _AGENT, frame, "send")
             proc.stdin.write(json.dumps(frame, ensure_ascii=True) + "\n")
             proc.stdin.flush()
         except OSError as e:
-            raise EigenError(f"failed to write to the agent runtime: {e}")
+            raise EigenError(f"failed to write to the agent runtime: {e}", code="supervisor.backends.failed_write_agent_runtime")
 
     def _read(self, proc: subprocess.Popen) -> dict:
         if proc.stdout is None:
-            raise EigenError("the agent runtime has no output stream")
+            raise EigenError("the agent runtime has no output stream", code="supervisor.backends.agent_runtime_no_output")
         line = proc.stdout.readline()
         if not line:
             # End of its output: the runtime is gone, however it went.
             self._runtime_ended = True
-            raise EigenError(f"the agent runtime stopped unexpectedly (exit={proc.poll()})")
+            raise EigenError(f"the agent runtime stopped unexpectedly (exit={proc.poll()})", code="supervisor.backends.agent_runtime_stopped_unexpectedly")
         try:
             frame = json.loads(line)
         except json.JSONDecodeError:
-            raise EigenError("the agent runtime returned invalid JSON")
+            raise EigenError("the agent runtime returned invalid JSON", code="supervisor.backends.agent_runtime_returned_invalid")
         log_message(_AGENT, _SUPERVISOR, frame, "receive")
         return frame
 
     def _proc_or_raise(self) -> subprocess.Popen:
         if self._proc is None:
-            raise EigenError("no agent runtime is running")
+            raise EigenError("no agent runtime is running", code="supervisor.backends.no_agent_runtime_running")
         return self._proc
 
     def _stream(self, rid, method: str, params: dict) -> Iterator[dict]:
@@ -304,12 +304,12 @@ class ContainerSandboxBackend(SandboxBackend):
             # then returns. Taking it at its word here is what stops teardown
             # asking a runtime that is already leaving to leave.
             self._runtime_ended = True
-            raise FatalError(error)
+            raise FatalError(error, code=reply_code(frame))
         # Everything else the runtime says it can continue from, and this end
         # has to say so too: recoverability travels on the frame, not with the
         # class, so raising anything unrecoverable here would end a session over
         # a failure the runtime already handled.
-        raise ReportedError(error)
+        raise ReportedError(error, code=reply_code(frame))
 
 
 def build_backend(name: str) -> SandboxBackend:
@@ -320,7 +320,7 @@ def build_backend(name: str) -> SandboxBackend:
     turns it into something that can run a session.
     """
     if name != CONTAINER:
-        raise EigenError(f"unknown supervisor backend: {name}")
+        raise EigenError(f"unknown supervisor backend: {name}", code="supervisor.backends.unknown_supervisor_backend")
     return ContainerSandboxBackend()
 
 

@@ -69,7 +69,7 @@ def check_server_name(name: Any) -> str:
     if not isinstance(name, str) or not _SERVER_NAME.match(name):
         raise EigenError(
             f"{name!r} is not an MCP server name: use lowercase letters, digits and '-', "
-            "starting with a letter or digit, at most 24 characters"
+            "starting with a letter or digit, at most 24 characters", code="mcp.spec.not_mcp_server_name"
         )
     return name
 
@@ -97,31 +97,31 @@ class McpServerSpec:
     @classmethod
     def from_dict(cls, data: Any) -> "McpServerSpec":
         if not isinstance(data, dict):
-            raise EigenError("an MCP server must be an object")
+            raise EigenError("an MCP server must be an object", code="mcp.spec.mcp_server_must_object")
         unknown = sorted(str(key) for key in data if key not in ("name", "url", "secret", "header", "query"))
         if unknown:
-            raise EigenError(f"an MCP server does not take {', '.join(unknown)}")
+            raise EigenError(f"an MCP server does not take {', '.join(unknown)}", code="mcp.spec.mcp_server_does_not")
         name = check_server_name(data.get("name"))
         secret = data.get("secret") or ""
         header = data.get("header") or ""
         query = data.get("query") or ""
         if not all(isinstance(value, str) for value in (secret, header, query)):
-            raise EigenError(f"MCP server {name}: 'secret', 'header' and 'query' must be text")
+            raise EigenError(f"MCP server {name}: 'secret', 'header' and 'query' must be text", code="mcp.spec.mcp_server_secret_header")
         secret, header, query = secret.strip(), header.strip(), query.strip()
         if header and not secret:
-            raise EigenError(f"MCP server {name}: a header needs a secret to send in it")
+            raise EigenError(f"MCP server {name}: a header needs a secret to send in it", code="mcp.spec.mcp_server_header_needs")
         if header and (not _HEADER_NAME.match(header) or header.lower() in _RESERVED_HEADERS):
-            raise EigenError(f"MCP server {name}: {header!r} cannot be used as the secret's header")
+            raise EigenError(f"MCP server {name}: {header!r} cannot be used as the secret's header", code="mcp.spec.mcp_server_cannot_used")
         if query and not secret:
-            raise EigenError(f"MCP server {name}: a query parameter needs a secret to send in it")
+            raise EigenError(f"MCP server {name}: a query parameter needs a secret to send in it", code="mcp.spec.mcp_server_query_parameter")
         if query and header:
-            raise EigenError(f"MCP server {name}: send the secret in a header or a query parameter, not both")
+            raise EigenError(f"MCP server {name}: send the secret in a header or a query parameter, not both", code="mcp.spec.mcp_server_send_secret")
         if query and not _QUERY_NAME.match(query):
-            raise EigenError(f"MCP server {name}: {query!r} cannot be used as the secret's query parameter")
+            raise EigenError(f"MCP server {name}: {query!r} cannot be used as the secret's query parameter", code="mcp.spec.mcp_server_cannot_used_2")
         url = _checked_url(name, data.get("url"), bool(secret))
         if query and query in {key for key, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)}:
             raise EigenError(
-                f"MCP server {name}: take {query} out of the url. It is added from the secret on each request"
+                f"MCP server {name}: take {query} out of the url. It is added from the secret on each request", code="mcp.spec.mcp_server_take_out"
             )
         return cls(name=name, url=url, secret=secret, header=header, query=query)
 
@@ -137,23 +137,23 @@ class McpServerSpec:
 
 def _checked_url(name: str, url: Any, sends_secret: bool) -> str:
     if not isinstance(url, str) or not url.strip():
-        raise EigenError(f"MCP server {name} needs a url")
+        raise EigenError(f"MCP server {name} needs a url", code="mcp.spec.mcp_server_needs_url")
     url = url.strip()
     if len(url) > URL_MAX_CHARS or not url.isascii():
-        raise EigenError(f"MCP server {name}: the url must be ASCII and at most {URL_MAX_CHARS} characters")
+        raise EigenError(f"MCP server {name}: the url must be ASCII and at most {URL_MAX_CHARS} characters", code="mcp.spec.mcp_server_url_must")
     parts = urlsplit(url)
     host = parts.hostname or ""
     if parts.scheme not in ("http", "https") or not host:
-        raise EigenError(f"MCP server {name}: the url must be an http or https address")
+        raise EigenError(f"MCP server {name}: the url must be an http or https address", code="mcp.spec.mcp_server_url_must_2")
     if parts.username or parts.password:
-        raise EigenError(f"MCP server {name}: the url may not carry a user name or password")
+        raise EigenError(f"MCP server {name}: the url may not carry a user name or password", code="mcp.spec.mcp_server_url_may")
     if parts.fragment:
-        raise EigenError(f"MCP server {name}: the url may not carry a fragment")
+        raise EigenError(f"MCP server {name}: the url may not carry a fragment", code="mcp.spec.mcp_server_url_may_2")
     # A secret in a header is readable by anything on the path of a plain http
     # request. A server on this machine has no path to be read on.
     if parts.scheme == "http" and not _is_loopback(host):
         what = "a secret is sent to it" if sends_secret else "it is not on this machine"
-        raise EigenError(f"MCP server {name}: the url must be https, because {what}")
+        raise EigenError(f"MCP server {name}: the url must be https, because {what}", code="mcp.spec.mcp_server_url_must_3")
     return url
 
 
@@ -182,16 +182,16 @@ def normalize_tools(server: str, listed: Any) -> Tuple[List[dict], List[dict]]:
     every byte of it.
     """
     if not isinstance(listed, list):
-        raise EigenError(f"MCP server {server}: the tool list is not a list")
+        raise EigenError(f"MCP server {server}: the tool list is not a list", code="mcp.spec.mcp_server_tool_list")
     if len(listed) > MAX_TOOLS:
-        raise EigenError(f"MCP server {server}: more than {MAX_TOOLS} tools")
+        raise EigenError(f"MCP server {server}: more than {MAX_TOOLS} tools", code="mcp.spec.mcp_server_more_tools")
     kept, skipped, seen = [], [], set()
     for item in listed:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
-            raise EigenError(f"MCP server {server}: a tool has no name")
+            raise EigenError(f"MCP server {server}: a tool has no name", code="mcp.spec.mcp_server_tool_no")
         name = item["name"]
         if name in seen:
-            raise EigenError(f"MCP server {server}: tool {name!r} is listed twice")
+            raise EigenError(f"MCP server {server}: tool {name!r} is listed twice", code="mcp.spec.mcp_server_tool_listed")
         seen.add(name)
         description = item.get("description")
         description = description if isinstance(description, str) else ""

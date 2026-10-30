@@ -840,7 +840,45 @@ seconds after an edit, so what **Run workflow** would refuse shows up while the
 author makes it. The editor asks `check_graph` once when it loads a workflow,
 which no save has checked yet. None of the rules is copied into `workflow.js`:
 a second copy could disagree with the one that decides whether the workflow
-runs.
+runs. Its count is on the sidebar's **Errors** row, which opens the list.
+
+**A problem is a sentence and a code.** `GraphSpec.problems` returns
+`graph/problems.py`'s `Problem`, a `str` whose value is the sentence written for
+the command line and the files, with a `code` naming its kind and `params`
+holding the values in it. Being a `str` is what lets every caller that joins,
+logs or compares problems keep doing so. `check_graph`, `save_graph` and a
+refused `start_workflow` send `problem_details` beside `problems`, and the
+editor's `web/messages.js` says each in the editor's terms by its code, naming
+tasks by their display names, with the sentence in its tooltip. The editor never
+reads the sentence to find out what kind of problem it is, so the server's
+wording can change freely. A new check needs a code and an entry in
+`PROBLEM_MESSAGES`; `tests/test_messages_ui.js` reads the codes out of
+`spec.py` and fails on one without a message.
+
+**Every error names where it was raised.** `EigenError` takes a `code`, such
+as `secrets.keychain_locked`, and every raise in the package passes one except
+a tool's: `ToolError` and `SandboxError` go back to the model as tool results
+and never reach a person. An error reply carries `code` beside `error`, and an
+error rebuilt from a reply takes the reply's code with `reply_code`, as one that
+wraps another takes its code with `error_code`. That is what keeps the code
+intact across the runtime, the gateway, the supervisor and root, each of which
+only sees the others' text. A task that fails during a turn reports its code on
+`agent_finished`. `tests/test_error_codes.py` reads every raise in the package
+and fails on one with no code, or with a code that is neither a literal nor
+passed on. It also fails on an error reply written out without `code`, and on a
+call to `send_error`, `_fatal` or `_emit_fatal` that does not name one, which
+all three require. `tests/test_messages_ui.js` fails on a page script that shows
+an error's message without `errorText`.
+
+On the page, `ProtocolError.fromReply` is the one place a server's reply
+becomes an error, marked as the server's and keeping its code. A
+`ProtocolError` the page makes itself, for a connection it could not open or
+lost, is not marked. `errorText` is how every place that shows an error says it. A code with an entry in
+`ERROR_MESSAGES` is said that way. Any other is the server's sentence prefixed
+`Server error:` and followed by its code, so a person can report it and it can
+be given a message later. An error the page raised itself is not the server's
+and is shown as its sentence, given a capital letter and a full stop by
+`friendlyError`.
 
 **A prompt is why these verbs carry one at all.** A node's prompt is not a
 setting a client may send: it lives in a file the node's workspace is built
@@ -2083,7 +2121,10 @@ call. The gateway holds it as a `SessionGrant`.
   it. A server none of whose tools a node may call is left out of the grant
   whole.
 - **The editor shows a server as one row and one tag, and the file names
-  each tool.** A server's row in a task's tool menu opens a second menu of its
+  each tool.** A task's MCP tools have a field of their own, apart from the
+  built-in tools under Actions allowed, which the editor shows by labels while
+  `allowed_tools` keeps the runtime's names. A server's row in the MCP tools
+  `+` menu opens a second menu of its
   approved tools, each a box to tick, and the task's tag counts the ticked
   ones. Each ticked tool's name is written into `allowed_tools`, so the lists
   stay literal and nothing above reads a server's name as a grant. A tool the
@@ -3398,6 +3439,8 @@ semagentic/
     app.js          the connection, the gate, and the tab with a session behind it
     markdown.js     answers and MCP tool descriptions, rendered to DOM nodes
                     and never to HTML text
+    messages.js     what is wrong, said in the editor's terms: a workflow
+                    problem by its code, any other error tidied
     icons.js        the icon sprite, written out rather than fetched
     index.html      the page and its stylesheet — no build step, no CDN
   gateway/          credentialed tools, provider key injection, the only keychain reader
