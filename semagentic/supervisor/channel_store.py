@@ -22,6 +22,7 @@ CHANNELS_DIR = "channels"
 CONFIG_FILE = "config.json"
 STATE_FILE = "state.json"
 INVITES_FILE = "invites.json"
+CHATS_FILE = "chats.json"
 DEFAULT_INVITE_DAYS = 7
 DEFAULT_INVITE_USES = 1
 
@@ -48,6 +49,10 @@ def channel_state_path(channel: str) -> Path:
 
 def channel_invites_path(channel: str) -> Path:
     return channel_dir(channel) / INVITES_FILE
+
+
+def channel_chats_path(channel: str) -> Path:
+    return channel_dir(channel) / CHATS_FILE
 
 
 def read_channel_configs() -> list[ChannelSpec]:
@@ -100,7 +105,7 @@ def ensure_channel(channel: str) -> ChannelSpec:
 def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
     spec = read_channel_config(channel)
     if spec is None:
-        raise EigenError(f"channel {channel} is not configured")
+        raise EigenError(f"channel {channel} is not configured", code="supervisor.channel_store.channel_not_configured")
     value = str(sender)
     allow_from = list(spec.allow_from)
     if value not in allow_from:
@@ -113,7 +118,7 @@ def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
 def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
     """Store who may drive a workflow through a built-in channel."""
     if admission not in ADMISSIONS:
-        raise EigenError(f"admission must be one of {', '.join(ADMISSIONS)}")
+        raise EigenError(f"admission must be one of {', '.join(ADMISSIONS)}", code="supervisor.channel_store.admission_must")
     updated = replace(ensure_channel(channel), admission=admission)
     write_channel_config(updated)
     return updated
@@ -122,7 +127,7 @@ def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
 def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
     """Store how a workflow driven through a built-in channel is told to show visuals."""
     if rendering not in RENDERINGS:
-        raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}")
+        raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}", code="supervisor.channel_store.rendering_must")
     updated = replace(ensure_channel(channel), rendering=rendering)
     write_channel_config(updated)
     return updated
@@ -149,10 +154,42 @@ def read_channel_state(channel: str) -> dict:
 
 def write_channel_state(channel: str, state: dict) -> Path:
     if not isinstance(state, dict):
-        raise EigenError("channel state must be an object")
+        raise EigenError("channel state must be an object", code="supervisor.channel_store.channel_state_must_object")
     path = channel_state_path(channel)
     _write_json(path, state)
     return path
+
+
+def read_chats(channel: str) -> list[dict]:
+    """The chats on ``channel`` that the bot has admitted a message from, oldest first.
+
+    Each is ``{"conversation": <chat id>, "label": <what the plugin calls it>}``.
+    An event wakes the tasks that listen to it in each of these. The list is
+    kept apart from the conversations, which come and go, so a chat whose
+    conversation was deleted is still on it.
+    """
+    path = channel_chats_path(channel)
+    if not path.is_file():
+        return []
+    chats = _read_json(path).get("chats")
+    return [
+        {"conversation": str(chat["conversation"]), "label": str(chat.get("label") or "")}
+        for chat in chats if isinstance(chat, dict) and chat.get("conversation")
+    ] if isinstance(chats, list) else []
+
+
+def record_chat(channel: str, conversation: str, label: str = "") -> None:
+    """Add a chat the bot has admitted a message from to ``channel``'s list, or update its label."""
+    chats = read_chats(channel)
+    for chat in chats:
+        if chat["conversation"] == conversation:
+            if not label or chat["label"] == label:
+                return
+            chat["label"] = label
+            break
+    else:
+        chats.append({"conversation": conversation, "label": label})
+    _write_json(channel_chats_path(channel), {"chats": chats})
 
 
 @dataclass(frozen=True)
@@ -287,7 +324,7 @@ def _channel_name(channel: str) -> str:
     name = str(channel or "").strip().lower()
     if not _CHANNEL.match(name):
         raise EigenError(
-            "a channel name is lowercase letters, digits, '-' or '_', starting with a letter or digit"
+            "a channel name is lowercase letters, digits, '-' or '_', starting with a letter or digit", code="supervisor.channel_store.channel_name_lowercase_letters"
         )
     return name
 
@@ -296,11 +333,11 @@ def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise EigenError(f"could not read {path}: {e}")
+        raise EigenError(f"could not read {path}: {e}", code="supervisor.channel_store.could_not_read")
     except json.JSONDecodeError as e:
-        raise EigenError(f"{path} is not valid JSON: {e}")
+        raise EigenError(f"{path} is not valid JSON: {e}", code="supervisor.channel_store.not_valid_json")
     if not isinstance(data, dict):
-        raise EigenError(f"{path} must hold a JSON object")
+        raise EigenError(f"{path} must hold a JSON object", code="supervisor.channel_store.must_hold_json_object")
     return data
 
 
@@ -311,7 +348,7 @@ def _write_json(path: Path, data: dict) -> None:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         os.replace(tmp, path)
     except OSError as e:
-        raise EigenError(f"could not write {path}: {e}")
+        raise EigenError(f"could not write {path}: {e}", code="supervisor.channel_store.could_not_write")
 
 
 def _new_code(length: int = 8) -> str:

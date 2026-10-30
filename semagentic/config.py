@@ -35,7 +35,7 @@ import json
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 # What is done with a conversation that outgrows the model's context window.
 # ``compaction`` summarises the oldest turns and keeps the recent ones, and is
@@ -64,7 +64,7 @@ PERMISSION_PLAN = "plan"        # read-only; refuse mutations (simplified)
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
 # naming — and naming it once, next to the field, is what keeps a settings file
 # and a client payload from disagreeing about it.
-SUPERVISOR_OWNED = frozenset({"working_dir", "source_dir", "rendering"})
+SUPERVISOR_OWNED = frozenset({"working_dir", "source_dir", "published_dirs", "publish_dir", "rendering"})
 
 
 @dataclass
@@ -112,6 +112,18 @@ class AgentConfig:
     # it: what the author put there serves every run, and a run that could
     # change it would be changing the next one's inputs.
     source_dir: str = ""
+
+    # The published folders this node may read, by the name of the task that
+    # publishes each, assigned by the supervisor from the node's
+    # ``uses_files_from``. Read-only, like ``source_dir``: what is published
+    # serves every conversation, and only root replaces it.
+    published_dirs: Dict[str, str] = field(default_factory=dict)
+
+    # The folder this node writes what it publishes in, assigned by the
+    # supervisor to a node whose ``publishes`` is on. Empty for every other
+    # node. Root makes it before the node starts and publishes it after each
+    # pass.
+    publish_dir: str = ""
 
     # How the conversation's channel shows visuals, one of
     # ``graph.rendering.RENDERINGS``, assigned by the supervisor from the

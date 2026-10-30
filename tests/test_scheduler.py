@@ -21,8 +21,10 @@ def _at(hour, minute=0) -> float:
     return datetime(2026, 10, 26, hour, minute, tzinfo=timezone.utc).timestamp()
 
 
-def _daily(name="digest", cron="0 7 * * *", enabled=True) -> Schedule:
-    return Schedule(name=name, cron=cron, timezone="UTC", enabled=enabled)
+def _daily(name="digest", enabled=True, **when) -> Schedule:
+    """A schedule that fires every day at 07:00 UTC, unless ``when`` says otherwise."""
+    fields = {"repeat": "day", "at": "07:00", "timezone": "UTC", **when}
+    return Schedule(name=name, enabled=enabled, **fields)
 
 
 class _Clock:
@@ -105,13 +107,13 @@ def test_a_firing_missed_by_more_than_an_hour_is_recorded_and_not_run(state_path
 
 
 def test_many_missed_firings_make_one_run(state_path):
-    every_five = _daily(cron="*/5 * * * *")
+    every_quarter_hour = _daily(repeat="quarter-hour", at="")
     clock, runs = _Clock(_at(6)), _Runs()
-    _scheduler(state_path, clock, runs).arm([every_five])
+    _scheduler(state_path, clock, runs).arm([every_quarter_hour])
 
     clock.now = _at(6, 42)
     scheduler = _scheduler(state_path, clock, runs)
-    scheduler.arm([every_five])
+    scheduler.arm([every_quarter_hour])
     scheduler.tick()
 
     assert len(runs.fired) == 1
@@ -179,7 +181,7 @@ def test_a_successful_run_clears_the_failures_before_it(state_path):
     scheduler.arm([_daily()])
     scheduler.record("digest", scheduler_mod.OUTCOME_FAILED)
     scheduler.record("digest", scheduler_mod.OUTCOME_FAILED)
-    scheduler.record("digest", scheduler_mod.OUTCOME_QUIET)
+    scheduler.record("digest", scheduler_mod.OUTCOME_PUBLISHED)
     scheduler.record("digest", scheduler_mod.OUTCOME_FAILED)
 
     assert _row(scheduler, _daily())["failures"] == 1
@@ -191,7 +193,7 @@ def test_a_schedule_that_cannot_be_armed_leaves_the_armed_ones_alone(state_path)
     scheduler.arm([_daily()])
 
     with pytest.raises(GraphError):
-        scheduler.arm([_daily(cron="* * * * *")])
+        scheduler.arm([_daily(timezone="Nowhere/Special")])
     scheduler.tick(_at(7))
 
     assert runs.fired == [("digest", _at(7))]
@@ -203,7 +205,7 @@ def test_a_successful_run_leaves_the_schedule_enabled_and_armed(state_path):
     schedule = _daily()
     scheduler.arm([schedule])
     assert scheduler.run_now(schedule)
-    scheduler.record(schedule.name, scheduler_mod.OUTCOME_QUIET)
+    scheduler.record(schedule.name, scheduler_mod.OUTCOME_PUBLISHED)
 
     row = _row(scheduler, schedule)
     assert schedule.enabled is True
@@ -225,11 +227,11 @@ def test_running_now_leaves_the_next_firing_where_it_was(state_path):
 def test_what_is_remembered_of_a_schedule_the_workflow_dropped_is_forgotten(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     scheduler = _scheduler(state_path, clock, runs)
-    scheduler.arm([_daily(), _daily(name="weekly", cron="0 9 * * 1")])
+    scheduler.arm([_daily(), _daily(name="weekly", repeat="week", on="monday", at="09:00")])
     scheduler.record("weekly", scheduler_mod.OUTCOME_FAILED)
 
     scheduler.arm([_daily()])
-    scheduler.arm([_daily(), _daily(name="weekly", cron="0 9 * * 1")])
+    scheduler.arm([_daily(), _daily(name="weekly", repeat="week", on="monday", at="09:00")])
 
     assert _row(scheduler, _daily(name="weekly"))["failures"] == 0
 

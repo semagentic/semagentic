@@ -82,7 +82,7 @@ def remove_server(name: str) -> None:
         try:
             shutil.rmtree(folder)
         except OSError as e:
-            raise EigenError(f"could not remove MCP server {name}: {e}")
+            raise EigenError(f"could not remove MCP server {name}: {e}", code="mcp.store.could_not_remove_mcp")
 
 
 def approve_server(spec: McpServerSpec, tools: List[dict]) -> str:
@@ -149,11 +149,11 @@ def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise EigenError(f"could not read {path}: {e}")
+        raise EigenError(f"could not read {path}: {e}", code="mcp.store.could_not_read")
     except json.JSONDecodeError as e:
-        raise EigenError(f"{path} is not valid JSON: {e}")
+        raise EigenError(f"{path} is not valid JSON: {e}", code="mcp.store.not_valid_json")
     if not isinstance(data, dict):
-        raise EigenError(f"{path} must hold a JSON object")
+        raise EigenError(f"{path} must hold a JSON object", code="mcp.store.must_hold_json_object")
     return data
 
 
@@ -164,4 +164,4 @@ def _write_json(path: Path, data: dict) -> None:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         os.replace(tmp, path)
     except OSError as e:
-        raise EigenError(f"could not write {path}: {e}")
+        raise EigenError(f"could not write {path}: {e}", code="mcp.store.could_not_write")

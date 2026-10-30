@@ -44,6 +44,7 @@ from ..runtime.errors import (
     ProviderError,
     SecretStoreError,
     ToolError,
+    error_code,
 )
 from ..runtime.types import ToolResultContent
 from ..keychain_flag import keychain_from_argv
@@ -183,13 +184,13 @@ def _handle_http_request(payload: dict) -> dict:
             return {"ok": True, "headers": dict(resp.headers.items()), "body": raw.decode("utf-8", "replace")}
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
-        raise ProviderError(f"HTTP {e.code} from {url}: {detail[:2000]}") from e
+        raise ProviderError(f"HTTP {e.code} from {url}: {detail[:2000]}", code="gateway.worker.http") from e
     except urllib.error.URLError as e:
-        raise ProviderError(f"cannot reach {url}: {e.reason}") from e
+        raise ProviderError(f"cannot reach {url}: {e.reason}", code="gateway.worker.cannot_reach") from e
     except TimeoutError as e:
-        raise ProviderError(_silent(url, timeout)) from e
+        raise ProviderError(_silent(url, timeout), code="gateway.worker.no_answer") from e
     except (OSError, http.client.HTTPException) as e:
-        raise ProviderError(_dropped(url, e)) from e
+        raise ProviderError(_dropped(url, e), code="gateway.worker.connection_dropped") from e
 
 
 def _silent(url: str, timeout: float) -> str:
@@ -212,14 +213,14 @@ def _open_upstream(payload: dict):
     timeout = float(payload.get("timeout") or 60.0)
 
     if not isinstance(url, str) or not url:
-        raise ProviderError("missing url")
+        raise ProviderError("missing url", code="gateway.worker.missing_url")
     if method not in ("GET", "POST"):
-        raise ProviderError(f"unsupported method: {method}")
+        raise ProviderError(f"unsupported method: {method}", code="gateway.worker.unsupported_method")
 
     gateway_request = _build_gateway_request()
     prepared = gateway_request.prepare(url, headers=headers)
     if not prepared.valid:
-        raise ProviderError(f"invalid outbound URL {url}: {prepared.reason}")
+        raise ProviderError(f"invalid outbound URL {url}: {prepared.reason}", code="gateway.worker.invalid_outbound_url")
 
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
@@ -296,9 +297,9 @@ def _stream_http_request(payload: dict, rid, writer: IO[str], live: Callable[[],
     # reads it as the one that ends it, which is what the drain is looking for.
 
     if started:
-        _emit({"rid": rid, "ok": False, "done": True, "error": error}, _AGENT, writer)
+        _emit({"rid": rid, "ok": False, "done": True, "error": error, "code": "gateway.worker.stream_failed"}, _AGENT, writer)
     else:
-        raise ProviderError(error)
+        raise ProviderError(error, code="gateway.worker.stream_failed")
 
 
 class _Sessions:
@@ -371,9 +372,9 @@ class _Sessions:
 
     def register(self, session_id, token, proxy: str = "", log_tag: Optional[str] = "", tools=None) -> None:
         if not isinstance(session_id, str) or not session_id:
-            raise GatewaySessionError("register_session requires a session id")
+            raise GatewaySessionError("register_session requires a session id", code="gateway.worker.register_session_requires_session")
         if not isinstance(token, str) or not token:
-            raise GatewaySessionError("register_session requires a token")
+            raise GatewaySessionError("register_session requires a token", code="gateway.worker.register_session_requires_token")
         # Parsed before anything is stored, so a grant that is refused leaves
         # no session behind it.
         grant = SessionGrant.from_wire(tools)
@@ -386,7 +387,7 @@ class _Sessions:
     def end(self, session_id) -> None:
         with self._lock:
             if not isinstance(session_id, str) or session_id not in self._tokens:
-                raise GatewaySessionError("end_session for a session that is not registered")
+                raise GatewaySessionError("end_session for a session that is not registered", code="gateway.worker.end_session_session_not")
             del self._tokens[session_id]
             self._proxies.pop(session_id, None)
             self._tags.pop(session_id, None)
@@ -415,7 +416,7 @@ class _Sessions:
             held = self._apps.get(session_id) if isinstance(session_id, str) else None
             app = held.pop(app_id, None) if held is not None and isinstance(app_id, str) else None
         if app is None:
-            raise GatewaySessionError("this session holds no such interactive app")
+            raise GatewaySessionError("this session holds no such interactive app", code="gateway.worker.session_holds_no_such")
         return app
 
     def tag_for(self, session_id) -> Optional[str]:
@@ -459,19 +460,19 @@ class _Sessions:
         """
         with self._lock:
             if not self._tokens:
-                raise GatewaySessionError("no session is registered with the gateway")
+                raise GatewaySessionError("no session is registered with the gateway", code="gateway.worker.no_session_registered_gateway")
             session_id = req.get("session_id")
             token = req.get("token")
             known = self._tokens.get(session_id) if isinstance(session_id, str) else None
             if known is None or not isinstance(token, str):
-                raise GatewaySessionError("session token is not valid for this gateway")
+                raise GatewaySessionError("session token is not valid for this gateway", code="gateway.worker.session_token_not_valid")
             # Constant-time, so how long the refusal takes does not report how
             # much of the token was right.
             if not hmac.compare_digest(known, token):
-                raise GatewaySessionError("session token is not valid for this gateway")
+                raise GatewaySessionError("session token is not valid for this gateway", code="gateway.worker.session_token_not_valid")
 
 
-def _emit_fatal(rid, error: str, peer: str, writer: Optional[IO[str]] = None) -> None:
+def _emit_fatal(rid, error: str, peer: str, writer: Optional[IO[str]] = None, *, code: str) -> None:
     """Report an unrecoverable failure and keep serving.
 
     The worker does not exit on its own. Its creator — the supervisor — reads
@@ -479,7 +480,7 @@ def _emit_fatal(rid, error: str, peer: str, writer: Optional[IO[str]] = None) ->
     the handle on that side is released rather than left pointing at a corpse.
     """
     log_fatal("gate", error)
-    _emit({"rid": rid, "ok": False, "fatal": True, "error": error}, peer, writer)
+    _emit({"rid": rid, "ok": False, "fatal": True, "error": error, "code": code}, peer, writer)
 
 
 def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[str]) -> None:
@@ -495,7 +496,7 @@ def _handle_tool_frame(registry, sessions: "_Sessions", req: dict, writer: IO[st
     try:
         sessions.authorize(req)
     except EigenError as e:
-        _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+        _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _AGENT, writer)
         return
 
     # Everything below this line egresses as the session that asked, not as
@@ -550,11 +551,11 @@ def _serve_tool_frame(
             }, _AGENT, writer)
         except EigenError as e:
             if e.recoverable:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _AGENT, writer)
             else:
-                _emit_fatal(rid, str(e), _AGENT, writer)
+                _emit_fatal(rid, str(e), _AGENT, writer, code=error_code(e))
         except Exception as e:
-            _emit({"rid": rid, "ok": False, "error": f"unknown: {e!r}"}, _AGENT, writer)
+            _emit({"rid": rid, "ok": False, "error": f"unknown: {e!r}", "code": "gateway.worker.unexpected"}, _AGENT, writer)
         return
 
     if method in ("proxy_http", "proxy_http_stream"):
@@ -566,21 +567,21 @@ def _serve_tool_frame(
                 _emit({"rid": rid, "ok": True, **result}, _AGENT, writer)
         except EigenError as e:
             if e.recoverable:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _AGENT, writer)
             else:
-                _emit_fatal(rid, str(e), _AGENT, writer)
+                _emit_fatal(rid, str(e), _AGENT, writer, code=error_code(e))
         except Exception as e:
             # Fatal here and recoverable for a tool call below, because this one
             # may already have written chunks: the stream's contract is that
             # exactly one frame closes it, and only the fatal frame is read as
             # that by a runtime part-way through a drain.
-            _emit_fatal(rid, f"unknown: {e!r}", _AGENT, writer)
+            _emit_fatal(rid, f"unknown: {e!r}", _AGENT, writer, code="gateway.worker.unexpected")
         return
 
     tool_name = req.get("tool")
     input_dict = req.get("input")
     if not isinstance(tool_name, str):
-        _emit({"rid": rid, "ok": False, "error": "'tool' must be a string"}, _AGENT, writer)
+        _emit({"rid": rid, "ok": False, "error": "'tool' must be a string", "code": "gateway.worker.tool_not_string"}, _AGENT, writer)
         return
     if not isinstance(input_dict, dict):
         input_dict = {}
@@ -589,7 +590,7 @@ def _serve_tool_frame(
     # whatever the model makes ``Bash`` do and so can be skipped.
     if not grant.permits(tool_name):
         _emit(
-            {"rid": rid, "ok": False, "error": f"'{tool_name}' is not one of this node's tools"},
+            {"rid": rid, "ok": False, "error": f"'{tool_name}' is not one of this node's tools", "code": "gateway.worker.tool_not_granted"},
             _AGENT,
             writer,
         )
@@ -597,7 +598,7 @@ def _serve_tool_frame(
 
     tool = registry.get(tool_name)
     if tool is None and tool_name not in grant.tools:
-        _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}"}, _AGENT, writer)
+        _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}", "code": "gateway.worker.unknown_tool"}, _AGENT, writer)
         return
 
     try:
@@ -611,9 +612,9 @@ def _serve_tool_frame(
         }, _AGENT, writer)
     except EigenError as e:
         if e.recoverable:
-            _emit({"rid": rid, "ok": False, "error": str(e)}, _AGENT, writer)
+            _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _AGENT, writer)
         else:
-            _emit_fatal(rid, str(e), _AGENT, writer)
+            _emit_fatal(rid, str(e), _AGENT, writer, code=error_code(e))
     except Exception as e:
         # A tool raising something it does not describe is a defect in that tool,
         # not a gateway that can no longer say what state it is in: one frame
@@ -623,7 +624,7 @@ def _serve_tool_frame(
         # failure that really does end one says so as an unrecoverable
         # ``EigenError`` above. ``_emit`` logs the frame, so the repr is on the
         # record either way.
-        _emit({"rid": rid, "ok": False, "error": f"unknown: {e!r}"}, _AGENT, writer)
+        _emit({"rid": rid, "ok": False, "error": f"unknown: {e!r}", "code": "gateway.worker.unexpected"}, _AGENT, writer)
 
 
 class ToolChannel:
@@ -687,7 +688,7 @@ class ToolChannel:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
-            _emit({"rid": None, "ok": False, "error": "invalid JSON request"}, _AGENT, writer)
+            _emit({"rid": None, "ok": False, "error": "invalid JSON request", "code": "gateway.worker.invalid_json_request"}, _AGENT, writer)
             return True
 
         # From the session rather than from the frame: a sandbox declaring its
@@ -706,6 +707,7 @@ class ToolChannel:
                     "rid": req.get("rid"),
                     "ok": False,
                     "error": f"'{method}' is not served on the tool channel",
+                    "code": "gateway.worker.not_served_tool_channel",
                 },
                 _AGENT,
                 writer,
@@ -732,7 +734,7 @@ def main() -> int:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
-            _emit({"rid": None, "ok": False, "error": "invalid JSON request"}, _SUPERVISOR)
+            _emit({"rid": None, "ok": False, "error": "invalid JSON request", "code": "gateway.worker.invalid_json_request"}, _SUPERVISOR)
             continue
 
         rid = req.get("rid")
@@ -772,7 +774,7 @@ def main() -> int:
                 unlock_secret_store(str(req.get("passphrase") or ""))
                 _emit({"rid": rid, "ok": True, "result": "unlocked"}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue
 
         if method == "secrets_status":
@@ -800,7 +802,7 @@ def main() -> int:
             try:
                 stored = secret_name_from_env(name) if name in SECRET_NAMES else custom_stored_name(name)
             except SecretStoreError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
                 continue
             _emit({"rid": rid, "ok": True, "result": {"present": has_secret(stored)}}, _SUPERVISOR)
             continue
@@ -825,7 +827,7 @@ def main() -> int:
                 stored = set_secrets(values, str(req.get("passphrase") or ""))
                 _emit({"rid": rid, "ok": True, "result": {"secrets_stored": stored}}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue
 
         if method == "endpoint":
@@ -848,7 +850,7 @@ def main() -> int:
                 )
                 _emit({"rid": rid, "ok": True, "result": "registered"}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue
 
         if method == "end_session":
@@ -856,7 +858,7 @@ def main() -> int:
                 sessions.end(req.get("session_id"))
                 _emit({"rid": rid, "ok": True, "result": "ended"}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue
 
         if method == "take_mcp_app":
@@ -867,7 +869,7 @@ def main() -> int:
                 app = sessions.take_app(req.get("session_id"), req.get("app_id"))
                 _emit({"rid": rid, "ok": True, "result": app}, _SUPERVISOR)
             except EigenError as e:
-                _emit({"rid": rid, "ok": False, "error": str(e)}, _SUPERVISOR)
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue
 
         if method == "shutdown":
@@ -878,7 +880,8 @@ def main() -> int:
         # token. Refusing it here keeps the two routes from converging: a bug
         # that let a sandbox write this pipe must not also hand it the tools.
         _emit(
-            {"rid": rid, "ok": False, "error": f"'{method}' is not served on the control channel"},
+            {"rid": rid, "ok": False, "error": f"'{method}' is not served on the control channel",
+             "code": "gateway.worker.not_served_control_channel"},
             _SUPERVISOR,
         )
 

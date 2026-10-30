@@ -15,7 +15,7 @@ def decode_frame(line: str) -> dict:
     try:
         frame = json.loads(line)
     except json.JSONDecodeError as e:
-        raise TransportError(f"invalid relay frame: {e}") from e
+        raise TransportError(f"invalid relay frame: {e}", code="relay.protocol.invalid_relay_frame") from e
     if not isinstance(frame, dict):
-        raise TransportError("invalid relay frame: expected object")
+        raise TransportError("invalid relay frame: expected object", code="relay.protocol.invalid_relay_frame_expected")
     return frame

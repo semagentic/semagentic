@@ -35,8 +35,9 @@ import threading
 import uuid
 from typing import Any, Callable, List, Optional
 
+from ..graph.problems import problem_details
 from ..logger import log_fatal, now_stamp, write_entry
-from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError
+from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, error_code
 from .gateway_process import GatewayProcess
 from .memory import (
     SystemSettings,
@@ -315,7 +316,7 @@ class Dispatcher:
                 ):
                     return app
                 break
-        raise EigenError("this Test session has no such interactive map")
+        raise EigenError("this Test session has no such interactive map", code="supervisor.dispatcher.test_session_no_such")
 
     def _record(self, payload: dict) -> None:
         """Put one frame in the transcript without sending it to anybody.
@@ -392,9 +393,19 @@ class Dispatcher:
         """Send a successful command result to the attached client."""
         self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
-    def send_error(self, rid, error: str) -> None:
-        """Send a recoverable command error to the attached client."""
-        self._send({"rid": rid, "type": "result", "ok": False, "error": error})
+    def send_error(self, rid, error: str, problems: Optional[List[str]] = None, *, code: str) -> None:
+        """Send a recoverable command error to the attached client.
+
+        ``problems`` is each thing wrong, when the error is a list of them, so
+        the client can show them one by one rather than as one block of text.
+        ``problem_details`` carries them with their codes, as ``check_graph`` does.
+        ``code`` names where the error was raised (:class:`EigenError`).
+        """
+        frame = {"rid": rid, "type": "result", "ok": False, "error": error, "code": code}
+        if problems:
+            frame["problems"] = list(problems)
+            frame["problem_details"] = problem_details(problems)
+        self._send(frame)
 
     def close_workflow(self, job_id: str) -> None:
         """End one job's conversation.
@@ -487,6 +498,7 @@ class Dispatcher:
                             "type": "result",
                             "ok": False,
                             "error": "approval_id mismatch",
+                            "code": "dispatcher.approval_id_mismatch",
                         }
                     )
                     continue
@@ -520,7 +532,7 @@ class Dispatcher:
             record=False,
         )
 
-    def _fatal(self, rid, error: str) -> None:
+    def _fatal(self, rid, error: str, *, code: str) -> None:
         """End this process's life in the right order.
 
         Log it, tear down the session, then tell the client. The gateway is not
@@ -533,7 +545,7 @@ class Dispatcher:
         """
         log_fatal("super", error)
         self.session.teardown(rid)
-        self._send({"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error})
+        self._send({"rid": rid, "type": "result", "ok": False, "fatal": True, "error": error, "code": code})
 
     def start(self) -> None:
         """Start the worker, before any connection is watching.
@@ -647,7 +659,7 @@ class Dispatcher:
                 # A frame that would not parse. The rid was inside it, so there
                 # is none to answer with, and the client is told that rather
                 # than left waiting on a reply that will never come.
-                self._send({"rid": None, "type": "result", "ok": False, "error": str(e)})
+                self._send({"rid": None, "type": "result", "ok": False, "error": str(e), "code": error_code(e)})
                 if not e.recoverable:
                     break
                 continue
@@ -671,7 +683,7 @@ class Dispatcher:
         """Hand one decision to the turn waiting for it."""
         if self._pending_approval is None:
             self._send(
-                {"rid": msg.get("rid"), "type": "result", "ok": False, "error": "no pending approval"}
+                {"rid": msg.get("rid"), "type": "result", "ok": False, "error": "no pending approval", "code": "dispatcher.no_pending_approval"}
             )
             return
         self._approval_reply = msg
@@ -942,7 +954,7 @@ class Dispatcher:
                     with self._send_lock:
                         self._workflow_run_id = uuid.uuid4().hex[:12]
                         self._workflow_transcript = []
-                self._workflow_status = "running" if params.get("inputs") else "ready"
+                self._workflow_status = "running" if params.get("inputs") or params.get("chain") or params.get("wake") else "ready"
 
                 inputs = params.get("inputs") or {}
                 if inputs:
@@ -1095,7 +1107,7 @@ class Dispatcher:
             elif method == "models":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.list_models(rid)})
             elif method == "approval_decision":
-                self._send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval"})
+                self._send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval", "code": "dispatcher.no_pending_approval"})
             elif method == "shutdown":
                 # The session itself, ended deliberately. This is the one way
                 # it ends now that a client leaving is only a detach — a tab
@@ -1114,19 +1126,19 @@ class Dispatcher:
                 if attachment is not None:
                     attachment.interrupt()
             else:
-                self._send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}"})
+                self._send({"rid": rid, "type": "result", "ok": False, "error": f"unknown method: {method}", "code": "dispatcher.unknown_method"})
         except EigenError as e:
             if e.recoverable:
                 # A failed turn is not a failed session: report it and keep
                 # serving so the user can try again.
-                self._send({"rid": rid, "type": "result", "ok": False, "error": str(e)})
+                self._send({"rid": rid, "type": "result", "ok": False, "error": str(e), "code": error_code(e)})
                 return
-            self._fatal(rid, str(e))
+            self._fatal(rid, str(e), code=error_code(e))
             self._ended, self._exit_code = True, EXIT_FATAL
         except Exception as e:
             # Unknown, so unrecoverable by definition — this process is in a
             # state nobody reasoned about.
-            self._fatal(rid, f"unknown: {e!r}")
+            self._fatal(rid, f"unknown: {e!r}", code="dispatcher.unexpected")
             self._ended, self._exit_code = True, EXIT_FATAL
 
     # -- serving one connection for the whole of a session's life ------------

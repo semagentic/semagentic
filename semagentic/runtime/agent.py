@@ -160,7 +160,7 @@ class Agent:
             # exists to prevent, one step later in startup.
             raise GatewayLinkError(
                 "an agent was given a credentialed-tool catalog but no gateway "
-                "link; it would advertise tools it cannot call"
+                "link; it would advertise tools it cannot call", code="runtime.agent.agent_given_credentialed_tool"
             )
 
     @staticmethod

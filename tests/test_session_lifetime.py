@@ -683,13 +683,15 @@ def test_time_zone_offsets_reject_an_invalid_name_list(monkeypatch, names):
         srv.stop()
 
 
-def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypatch):
+def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
     from support import declare_graph
     from semagentic.root.conversations import ConversationSupervisors
     from test_root_conversations import FakeProcess
 
-    declare_graph({"solo": {"can_interact": True}}, input="none", permissions="auto",
-                  schedules=[{"name": "digest", "cron": "0 7 * * *", "timezone": "UTC"}])
+    declare_graph({
+        "solo": {"can_interact": True, "uses_files_from": ["digest"], "listens_to": ["digest:publish"]},
+        "digest": {"publishes": True, "schedules": [{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]},
+    }, input="local", permissions="ask")
     FakeProcess.instances = []
     monkeypatch.setattr(
         server, "ConversationSupervisors",
@@ -703,18 +705,21 @@ def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypa
 
         tab.send_json({"id": 2, "method": "list_schedules", "params": {}})
         listed = _reply(tab, 2)["result"]["schedules"]
-        assert [(row["name"], row["armed"]) for row in listed] == [("digest", True)]
+        assert [(row["name"], row["task"], row["armed"]) for row in listed] == [("daily", "digest", True)]
         assert listed[0]["next"] is not None
 
-        tab.send_json({"id": 3, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
-        assert _reply(tab, 3)["ok"] is False
-
-        tab.send_json({"id": 4, "method": "run_schedule_now", "params": {"name": "digest"}})
-        assert _reply(tab, 4)["result"] == {"started": True}
+        tab.send_json({"id": 3, "method": "run_schedule_now", "params": {"name": "daily"}})
+        assert _reply(tab, 3)["result"] == {"started": True}
         params = FakeProcess.instances[0].requests[0]["params"]
-        assert list(params["inputs"]) == ["solo:input"]
+        assert params["inputs"] == {}
+        assert params["chain"] == "digest"
         assert params["config"] == {"permissions": "auto"}
         assert params["origin"]["channel"] == "schedule"
+
+        tab.send_json({"id": 4, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
+        assert _reply(tab, 4)["ok"] is True
+        assert len(FakeProcess.instances) == 2
+        assert FakeProcess.instances[1].execution_root != FakeProcess.instances[0].execution_root
 
         tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
         assert _reply(tab, 5)["ok"] is True
@@ -725,16 +730,23 @@ def test_a_scheduled_workflow_runs_on_its_schedules_and_not_from_a_chat(monkeypa
         srv.stop()
 
 
-def test_a_scheduled_workflow_that_cannot_run_unattended_is_not_started(monkeypatch):
+def test_a_workflow_whose_scheduled_task_cannot_run_on_its_own_is_not_started(monkeypatch):
     from support import declare_graph
 
-    declare_graph({"solo": {"can_interact": True}}, input="none",
-                  schedules=[{"name": "digest", "cron": "0 7 * * *", "timezone": "UTC"}])
+    declare_graph({"solo": {"can_interact": True,
+                            "schedules": [{"name": "digest", "repeat": "day", "at": "07:00", "timezone": "UTC"}]}},
+                  input="local")
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
         tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
-        assert _reply(tab, 1)["ok"] is False
+        reply = _reply(tab, 1)
+        assert reply["ok"] is False
+        # Each problem on its own, for the page to list, and with its code for the page to say its own way.
+        assert isinstance(reply["problems"], list) and len(reply["problems"]) == 1
+        assert [detail["code"] for detail in reply["problem_details"]] == ["scheduled_interactive"]
+        # And the refusal names where it was raised, as every error reply does.
+        assert reply["code"] == "workflow.refused"
         _close(tab)
     finally:
         srv.stop()

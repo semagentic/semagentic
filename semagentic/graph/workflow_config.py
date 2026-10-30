@@ -22,9 +22,9 @@ def load_workflow(path: Path) -> GraphSpec:
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except OSError as e:
-        raise GraphError(f"could not read the workflow at {path}: {e}")
+        raise GraphError(f"could not read the workflow at {path}: {e}", code="graph.workflow_config.could_not_read_workflow")
     except yaml.YAMLError as e:
-        raise GraphError(f"{path} is not valid YAML ({e})")
+        raise GraphError(f"{path} is not valid YAML ({e})", code="graph.workflow_config.not_valid_yaml")
     return graph_from_document(raw, str(path))
 
 
@@ -47,42 +47,42 @@ def write_workflow(graph: GraphSpec, path: Path) -> Path:
                 os.unlink(temporary)
             except OSError:
                 pass
-        raise GraphError(f"could not write the workflow at {destination}: {e}")
+        raise GraphError(f"could not write the workflow at {destination}: {e}", code="graph.workflow_config.could_not_write_workflow")
     return destination
 
 
 def graph_from_document(raw: Any, where: str) -> GraphSpec:
     """The graph a parsed workflow document describes. ``where`` names it in an error."""
     if not isinstance(raw, dict):
-        raise GraphError(f"{where} must hold a YAML object")
+        raise GraphError(f"{where} must hold a YAML object", code="graph.workflow_config.must_hold_yaml_object")
     if raw.get("format") != FORMAT:
-        raise GraphError(f"{where}: 'format' must be '{FORMAT}'")
+        raise GraphError(f"{where}: 'format' must be '{FORMAT}'", code="graph.workflow_config.format_must")
     version = raw.get("version")
     if version != VERSION:
-        raise GraphError(f"{where}: unsupported workflow version {version!r}; expected {VERSION}")
+        raise GraphError(f"{where}: unsupported workflow version {version!r}; expected {VERSION}", code="graph.workflow_config.unsupported_workflow_version_expected")
 
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
-        raise GraphError(f"{where}: 'defaults' must be an object")
+        raise GraphError(f"{where}: 'defaults' must be an object", code="graph.workflow_config.defaults_must_object")
     settings = raw.get("settings", {})
     if not isinstance(settings, dict):
-        raise GraphError(f"{where}: 'settings' must be an object")
+        raise GraphError(f"{where}: 'settings' must be an object", code="graph.workflow_config.settings_must_object")
     nodes = raw.get("nodes", [])
     if not isinstance(nodes, list):
-        raise GraphError(f"{where}: 'nodes' must be a list")
+        raise GraphError(f"{where}: 'nodes' must be a list", code="graph.workflow_config.nodes_must_list")
 
     parsed = {}
     for item in nodes:
         if not isinstance(item, dict):
-            raise GraphError(f"{where}: each node must be an object")
+            raise GraphError(f"{where}: each node must be an object", code="graph.workflow_config.node_must_object")
         name = item.get("name")
         if not isinstance(name, str) or not name:
-            raise GraphError(f"{where}: each node needs a name")
+            raise GraphError(f"{where}: each node needs a name", code="graph.workflow_config.node_needs_name")
         if name in parsed:
-            raise GraphError(f"{where}: duplicate node '{name}'")
+            raise GraphError(f"{where}: duplicate node '{name}'", code="graph.workflow_config.duplicate_node")
         prompt = item.get("prompt", "")
         if not isinstance(prompt, str):
-            raise GraphError(f"node '{name}': 'prompt' must be a string")
+            raise GraphError(f"node '{name}': 'prompt' must be a string", code="graph.workflow_config.node_prompt_must_string")
         structure = {key: value for key, value in item.items() if key not in ("name", "prompt")}
         spec = NodeSpec.from_dict(name, structure)
         spec.prompt = prompt
@@ -90,7 +90,7 @@ def graph_from_document(raw: Any, where: str) -> GraphSpec:
 
     edges = raw.get("edges", [])
     if not isinstance(edges, list):
-        raise GraphError(f"{where}: 'edges' must be a list")
+        raise GraphError(f"{where}: 'edges' must be a list", code="graph.workflow_config.edges_must_list")
     return GraphSpec(
         nodes=parsed,
         edges=tuple(Edge.from_dict(edge) for edge in edges),
@@ -107,7 +107,7 @@ def document_from_graph(graph: GraphSpec) -> dict:
         for problem in graph.nodes[name].problems(check_prompt=False)
     ]
     if problems:
-        raise GraphError("; ".join(problems))
+        raise GraphError("; ".join(problems), code="graph.workflow_config.node_problems")
 
     nodes = []
     for name in sorted(graph.nodes):

@@ -11,7 +11,7 @@ def _tool_list(value):
     if value is None:
         return None
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
-        raise EigenError("a tool list must be a list of names")
+        raise EigenError("a tool list must be a list of names", code="root.services.tool_list_must_list")
     return value
 
 
@@ -83,4 +83,4 @@ class RootServices:
         if method == "proxy_url":
             url = self.proxy.proxy_url(str(params.get("session_id") or ""), str(params.get("token") or "")) if self.proxy is not None else ""
             return {"url": url}
-        raise EigenError(f"unknown root service: {method}")
+        raise EigenError(f"unknown root service: {method}", code="root.services.unknown_root_service")

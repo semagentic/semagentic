@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
-from ..runtime.errors import EigenError, ReportedError
+from ..runtime.errors import EigenError, ReportedError, error_code
 from ..secrets import (
     configure_secret_backend,
     get_secret,
@@ -115,7 +115,7 @@ class Relay:
             try:
                 credential = _channel_secret(spec.secret_key)
                 if not credential:
-                    raise ReportedError(f"missing channel secret {spec.secret_key}")
+                    raise ReportedError(f"missing channel secret {spec.secret_key}", code="relay.relay.missing_channel_secret")
                 plugin = self.registry.create(spec.channel)
                 stopping = threading.Event()
                 ctx = ChannelContext(
@@ -147,7 +147,7 @@ class Relay:
         key = channel_key(message.channel)
         plugin = self._plugins.get(key)
         if plugin is None:
-            self.emit({"type": "sent", "id": message.id, "ok": False, "error": "channel is not running"})
+            self.emit({"type": "sent", "id": message.id, "ok": False, "error": "channel is not running", "code": "relay.channel_not_running"})
             return
         try:
             plugin.send(message)
@@ -155,7 +155,7 @@ class Relay:
         except EigenError as e:
             if not e.recoverable:
                 raise
-            self.emit({"type": "sent", "id": message.id, "ok": False, "error": str(e)})
+            self.emit({"type": "sent", "id": message.id, "ok": False, "error": str(e), "code": error_code(e)})
 
     def close(self) -> None:
         for event in self._stopping.values():
@@ -184,10 +184,10 @@ class Relay:
 
 def _channel_secret(credential: str) -> str:
     if secret_store_needs_passphrase():
-        raise ReportedError("channel keychain is locked; unlock it in the browser before starting the workflow")
+        raise ReportedError("channel keychain is locked; unlock it in the browser before starting the workflow", code="relay.relay.channel_keychain_locked_unlock")
     # Only a channel's own token. The store also holds the model keys and the
     # user's custom secrets, and what this returns is sent to a chat service.
     if credential not in DEFAULT_SECRET_KEYS.values():
-        raise ReportedError(f"{credential} is not a channel token")
+        raise ReportedError(f"{credential} is not a channel token", code="relay.relay.not_channel_token")
     secret_name = secret_name_from_env(credential)
     return get_secret(secret_name) or ""

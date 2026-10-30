@@ -283,7 +283,8 @@ def test_an_upstream_that_goes_silent_mid_stream_ends_it_on_the_terminating_fram
     frames = [json.loads(line) for line in out.getvalue().splitlines()]
     assert frames == [
         {"rid": 1, "chunk": "data: one\n"},
-        {"rid": 1, "ok": False, "done": True, "error": "no response from https://api.example.com/v1 in 0.5 s"},
+        {"rid": 1, "ok": False, "done": True, "error": "no response from https://api.example.com/v1 in 0.5 s",
+         "code": "gateway.worker.stream_failed"},
     ]
 
 
@@ -338,7 +339,8 @@ def test_a_stream_whose_session_ends_stops_reading_upstream(monkeypatch):
     frames = [json.loads(line) for line in out.getvalue().splitlines()]
     assert frames == [
         {"rid": 1, "chunk": "data: one\n"},
-        {"rid": 1, "ok": False, "done": True, "error": "the session this stream was for has ended"},
+        {"rid": 1, "ok": False, "done": True, "error": "the session this stream was for has ended",
+         "code": "gateway.worker.stream_failed"},
     ]
     assert upstream.closed
     assert upstream.read_lines == 2

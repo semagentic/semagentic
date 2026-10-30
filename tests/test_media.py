@@ -254,7 +254,7 @@ def test_root_answers_get_media_without_recording_the_bytes(tmp_path):
     root.media = _conversations(tmp_path, [{"id": PNG_ID, "content_type": "image/png", "size": 40}]).media
     root.dispatcher = SimpleNamespace(
         _send=lambda frame, record=True: sent.append((frame, record)),
-        send_error=lambda rid, error: sent.append(({"error": error}, True)),
+        send_error=lambda rid, error, code="": sent.append(({"error": error}, True)),
     )
 
     root.handle_request({"rid": 5, "method": "get_media", "params": {"job_id": "job-1", "id": PNG_ID}})

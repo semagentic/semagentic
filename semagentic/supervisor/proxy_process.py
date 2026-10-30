@@ -343,7 +343,7 @@ class EgressProxy:
             raise EigenError(
                 f"{self.docker} reported no gateway address for the {self.uplink_network} "
                 "network, so the egress proxy has no address it could reach the tool "
-                "gateway on."
+                "gateway on.", code="supervisor.proxy_process.reported_no_gateway_address"
             )
         return address
 
@@ -381,7 +381,7 @@ class EgressProxy:
         try:
             text = template.read_text(encoding="utf-8")
         except OSError as e:
-            raise EigenError(f"the egress proxy configuration template is missing: {e}")
+            raise EigenError(f"the egress proxy configuration template is missing: {e}", code="supervisor.proxy_process.egress_proxy_configuration_template")
 
         rendered = (
             text.replace("@PORT@", str(PROXY_PORT))
@@ -434,7 +434,7 @@ class EgressProxy:
         if run.returncode != 0:
             raise EigenError(
                 "the egress proxy did not start: "
-                + (run.stderr or run.stdout or "").strip()[:400]
+                + (run.stderr or run.stdout or "").strip()[:400], code="supervisor.proxy_process.egress_proxy_did_not_2"
             )
 
     def _await_ready(self, timeout: float = 20.0) -> None:
@@ -458,7 +458,7 @@ class EgressProxy:
             time.sleep(0.5)
         raise EigenError(
             "the egress proxy did not become ready. Its log is "
-            f"{log_dir() / 'cache.log'}. {last[:200]}"
+            f"{log_dir() / 'cache.log'}. {last[:200]}", code="supervisor.proxy_process.egress_proxy_did_not"
         )
 
     def _require_image(self) -> None:
@@ -466,7 +466,7 @@ class EgressProxy:
         if found.returncode != 0:
             raise EigenError(
                 f"the egress proxy image '{self.image}' is not built. "
-                f"Build it with: {self.docker} build -f Dockerfile.proxy -t {self.image} ."
+                f"Build it with: {self.docker} build -f Dockerfile.proxy -t {self.image} .", code="supervisor.proxy_process.egress_proxy_image_not"
             )
 
     def _network(self, name: str, *, internal: bool, labels=()) -> None:
@@ -526,11 +526,11 @@ class EgressProxy:
         except FileNotFoundError:
             raise no_docker(self.docker)
         except (OSError, subprocess.SubprocessError) as e:
-            raise EigenError(f"could not ask {self.docker} to {' '.join(args[:2])}: {e}")
+            raise EigenError(f"could not ask {self.docker} to {' '.join(args[:2])}: {e}", code="supervisor.proxy_process.could_not_ask")
         if check and run.returncode != 0:
             raise EigenError(
                 f"{self.docker} {' '.join(args[:2])} failed: "
-                + (run.stderr or run.stdout or "").strip()[:300]
+                + (run.stderr or run.stdout or "").strip()[:300], code="supervisor.proxy_process.docker_failed"
             )
         return run
 

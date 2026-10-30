@@ -125,10 +125,10 @@ class Envelope:
     @staticmethod
     def from_dict(data: dict) -> "Envelope":
         if not isinstance(data, dict) or data.get("marker") != MARKER:
-            raise GraphError("not an envelope")
+            raise GraphError("not an envelope", code="graph.envelope.not_envelope")
         origin = data.get("from") or {}
         if not isinstance(origin, dict):
-            raise GraphError("an envelope's 'from' must name a node and a port")
+            raise GraphError("an envelope's 'from' must name a node and a port", code="graph.envelope.envelope_must_name_node")
         return Envelope(
             id=str(data.get("id", "")),
             node=str(origin.get("node", "")),
@@ -173,7 +173,7 @@ class Envelope:
         try:
             return confined.read_bytes(root, path)
         except OSError as e:
-            raise GraphError(f"could not read the payload of envelope {self.id} at {path}: {e}")
+            raise GraphError(f"could not read the payload of envelope {self.id} at {path}: {e}", code="graph.envelope.could_not_read_payload")
 
     def read_text(self, directory: Path, root: Path) -> str:
         """This envelope's content as text, from wherever it is held."""
@@ -210,7 +210,7 @@ def write_envelope(directory: Path, envelope: Envelope, payload: Optional[bytes]
             json.dumps(envelope.to_dict(), indent=2, sort_keys=True) + "\n",
         )
     except OSError as e:
-        raise GraphError(f"could not write envelope {envelope.id} to {directory}: {e}")
+        raise GraphError(f"could not write envelope {envelope.id} to {directory}: {e}", code="graph.envelope.could_not_write_envelope")
     return directory / (envelope.basename() + ".json")
 
 
@@ -219,9 +219,9 @@ def read_envelope(path: Path, *, root: Path) -> Envelope:
     try:
         data = json.loads(confined.read_text(root, path))
     except OSError as e:
-        raise GraphError(f"could not read {path}: {e}")
+        raise GraphError(f"could not read {path}: {e}", code="graph.envelope.could_not_read")
     except json.JSONDecodeError:
-        raise GraphError("not an envelope")
+        raise GraphError("not an envelope", code="graph.envelope.not_envelope")
     return Envelope.from_dict(data)
 
 

@@ -40,8 +40,10 @@ from typing import Callable, List, Optional
 from ..constants import HOME_DIR_NAME, QUEUE_DIR, WORKSPACE_DIR
 from ..logger import process_log_path, remove_log_dir
 from ..system_settings import SYSTEM_DIR, set_system_settings
+from ..graph.events import EventRef
 from ..graph.layout import prepare_workspace
 from ..graph.media import MEDIA_DIR
+from ..graph.problems import problem_details
 from ..graph.spec import (
     Edge,
     GraphSpec,
@@ -62,23 +64,14 @@ LOCK_FILE = "serve.lock"
 WORKFLOW_FILE = "workflow.yaml"
 SOURCES_DIR = "sources"
 CONVERSATIONS_DIR = "conv"
-SCHEDULED_DIR = "scheduled"
+PUBLISHED_DIR = "published"
+PUBLISHING_DIR = "publishing"
 _execution_root: Optional[Path] = None
 
 
 def conversations_root() -> Path:
     """Where root creates an opaque directory for each conversation."""
     return semagentic_home() / CONVERSATIONS_DIR
-
-
-def scheduled_root() -> Path:
-    """Where a scheduled workflow's task workspaces wait between its runs.
-
-    Beside ``conv/`` rather than in it: a run's folder is a conversation like
-    any other and is deleted like one, and these workspaces are what every
-    run of the workflow carries on from.
-    """
-    return semagentic_home() / SCHEDULED_DIR
 
 
 def execution_root() -> Optional[Path]:
@@ -136,6 +129,43 @@ def source_mount(name: str) -> Optional[Path]:
         # A folder that is not there is one with nothing in it, which is the
         # same answer: no mount.
         return None
+
+
+def published_dir(name: str) -> Path:
+    """Where what task ``name`` last published is kept, beside its earlier versions. Does not create it.
+
+    In the project's state folder rather than in any conversation's, because
+    every conversation reads it and none owns it. Root writes it; a sandbox
+    reading it has it mounted read-only.
+    """
+    return semagentic_home() / PUBLISHED_DIR / name
+
+
+def publishing_dir(name: str, root: Optional[Path] = None) -> Path:
+    """Where task ``name`` writes what it publishes, in one conversation's folder. Does not create it.
+
+    ``root`` is that conversation's folder, and defaults to this supervisor's
+    execution root. A conversation has its own, because several conversations
+    may run a task that publishes at once. Apart from :func:`published_dir`, so
+    a reader never sees a file half-written: root makes it before the task
+    starts and copies it into the next published version when the work it was
+    part of finishes.
+    """
+    if root is None:
+        root = execution_root()
+    return (root if root is not None else semagentic_home()) / PUBLISHING_DIR / name
+
+
+def published_mount(name: str) -> Path:
+    """Task ``name``'s published folder, made if missing, for a reader's sandbox to mount.
+
+    Made here, before Docker sees it, because Docker makes a missing bind-mount
+    source owned by root. A folder made here holds nothing until the task first
+    publishes.
+    """
+    path = published_dir(name)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def queue_root() -> Path:
@@ -199,7 +229,7 @@ def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
     """
     workflow = graph_paths(graph_path)
     if graph_path and not workflow.is_file():
-        raise EigenError(f"there is no workflow at {workflow}")
+        raise EigenError(f"there is no workflow at {workflow}", code="supervisor.workspace.no_workflow")
     if not workflow.is_file():
         return GraphSpec()
     return load_workflow(workflow)
@@ -251,11 +281,16 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     graph = GraphSpec.from_authored(params)
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
+    problems = graph.problems()
     sources = _make_source_dirs(names)
     return {
         "path": str(write_workflow(graph, path)),
         "nodes": names,
         "sources": sources,
+        # What would stop it running, by the same check Run workflow makes, so
+        # an editor saving as it goes can say so while the author is editing.
+        "problems": problems,
+        "problem_details": problem_details(problems),
     }
 
 
@@ -298,7 +333,7 @@ def _make_source_dirs(names: List[str]) -> List[str]:
             directory.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise GraphError(
-                f"could not create the source folder for node '{name}' at {directory}: {e}"
+                f"could not create the source folder for node '{name}' at {directory}: {e}", code="supervisor.workspace.could_not_create_source"
             )
         made.append(str(directory))
     return made
@@ -307,13 +342,15 @@ def _make_source_dirs(names: List[str]) -> List[str]:
 def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     """Rename a saved node: its graph entry, every edge naming it, its mount point and its sources.
 
-    A node's name is its identity, and three things on disk are keyed by it —
-    the entry in ``workflow.yaml`` that both ends of every edge name,
-    ``mount/<name>/``, which holds whatever the node kept between runs, and
-    ``sources/<name>/``, which holds what an author prepared for it to run.
+    A node's name is its identity, and four things on disk are keyed by it —
+    the entry in ``workflow.yaml`` that both ends of every edge and every
+    ``uses_files_from`` and ``listens_to`` name, ``mount/<name>/``, which
+    holds whatever the node kept between runs, ``sources/<name>/``, which holds
+    what an author prepared for it to run, and ``published/<name>/``, which
+    holds what it published.
     Moving one without the others leaves an edge pointing at a node that is not
     there, or a node running against an empty workspace beside its own, so all
-    three move here or none does.
+    of them move here or none does.
 
     Everything that can refuse the rename is checked before anything is written,
     because there is no single operation that moves a document and two
@@ -326,28 +363,28 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     from_name = str(params.get("from") or "")
     to_name = str(params.get("to") or "")
     if not from_name or not to_name:
-        raise GraphError("rename_node needs both 'from' and 'to' names")
+        raise GraphError("rename_node needs both 'from' and 'to' names", code="supervisor.workspace.rename_node_needs_both")
     if from_name == to_name:
         return {"from": from_name, "to": to_name, "renamed": False}
 
     path = graph_paths(graph_path)
     graph = read_graph(graph_path)
     if from_name not in graph.nodes:
-        raise GraphError(f"this graph has no node called '{from_name}'")
+        raise GraphError(f"this graph has no node called '{from_name}'", code="supervisor.workspace.graph_no_node_called")
     if not valid_node_name(to_name):
         raise GraphError(
             f"'{to_name}' is not a node name. A name is lowercase letters, digits, '-' or "
-            "'_', starting with a letter or digit"
+            "'_', starting with a letter or digit", code="supervisor.workspace.not_node_name_name"
         )
     if to_name in graph.nodes:
-        raise GraphError(f"this graph already has a node called '{to_name}'")
+        raise GraphError(f"this graph already has a node called '{to_name}'", code="supervisor.workspace.graph_already_node_called")
 
     old_workspace = node_workspace(from_name)
     new_workspace = node_workspace(to_name)
     if old_workspace.exists() and new_workspace.exists():
         raise GraphError(
             f"'{to_name}' already has a workspace at {new_workspace}, left by a node of that "
-            f"name. Move or delete it before renaming '{from_name}' into it"
+            f"name. Move or delete it before renaming '{from_name}' into it", code="supervisor.workspace.already_workspace_left_node"
         )
 
     old_source = node_source_dir(from_name)
@@ -355,7 +392,15 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     if old_source.exists() and new_source.exists():
         raise GraphError(
             f"'{to_name}' already has a source folder at {new_source}, left by a node of that "
-            f"name. Move or delete it before renaming '{from_name}' into it"
+            f"name. Move or delete it before renaming '{from_name}' into it", code="supervisor.workspace.already_source_folder_left"
+        )
+
+    old_published = published_dir(from_name)
+    new_published = published_dir(to_name)
+    if old_published.exists() and new_published.exists():
+        raise GraphError(
+            f"'{to_name}' already has published files at {new_published}, left by a node of "
+            f"that name. Move or delete them before renaming '{from_name}' into it", code="supervisor.workspace.already_published_files_left"
         )
 
     renamed = {}
@@ -365,6 +410,13 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
             renamed[to_name].prompt = spec.prompt
         else:
             renamed[name] = spec
+    for spec in renamed.values():
+        spec.uses_files_from = tuple(
+            to_name if source == from_name else source for source in spec.uses_files_from
+        )
+        spec.listens_to = tuple(
+            EventRef(to_name, ref.event) if ref.task == from_name else ref for ref in spec.listens_to
+        )
 
     edges = []
     for edge in graph.edges:
@@ -388,6 +440,8 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
         old_source.rename(new_source)
     else:
         _make_source_dirs([to_name])
+    if old_published.exists():
+        old_published.rename(new_published)
 
     return {
         "from": from_name,
@@ -410,14 +464,17 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     the node did rather than what it was, and this is the layer that knows where
     it is — so it is named here, and left, so nothing is quietly thrown away
     with the definition. Its source folder is reported for the stronger version
-    of the same reason: an author put those files there by hand.
+    of the same reason: an author put those files there by hand. Its published
+    folder is reported and left for the first reason. Other tasks stop listening
+    to it and stop using its files, because a ``listens_to`` or ``uses_files_from``
+    naming a task that is gone names nothing.
     """
     path = graph_paths(graph_path)
     name = str(params.get("name") or "")
     if not valid_node_name(name):
         raise GraphError(
             f"'{name}' is not a node name. A name is lowercase letters, digits, '-' or '_', "
-            "starting with a letter or digit"
+            "starting with a letter or digit", code="supervisor.workspace.not_node_name_name"
         )
     graph = read_graph(graph_path)
     if name not in graph.nodes:
@@ -431,13 +488,17 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
             "removed": [str(path)],
             "edges_removed": len(graph.edges) - len(kept_edges),
         }
+        kept = {key: value for key, value in graph.nodes.items() if key != name}
+        for spec in kept.values():
+            spec.uses_files_from = tuple(source for source in spec.uses_files_from if source != name)
+            spec.listens_to = tuple(ref for ref in spec.listens_to if ref.task != name)
         write_workflow(
-            GraphSpec(nodes={key: value for key, value in graph.nodes.items() if key != name},
-                      edges=kept_edges, settings=graph.settings, defaults=graph.defaults),
+            GraphSpec(nodes=kept, edges=kept_edges, settings=graph.settings, defaults=graph.defaults),
             path,
         )
     result["workspace"] = str(node_workspace(name))
     result["source"] = str(node_source_dir(name))
+    result["published"] = str(published_dir(name))
     return result
 
 
@@ -493,7 +554,7 @@ def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str
             else:
                 entry.unlink()
         except OSError as e:
-            raise GraphError(f"could not clear {root}: {name}: {e}")
+            raise GraphError(f"could not clear {root}: {name}: {e}", code="supervisor.workspace.could_not_clear")
         removed.append(name)
     return removed
 
@@ -516,7 +577,7 @@ def reset_project() -> dict:
     from it.
     """
     if execution_root() is not None:
-        raise GraphError("only root may reset the project")
+        raise GraphError("only root may reset the project", code="supervisor.workspace.root_may_reset_project")
     root = project_root()
     log_dir = process_log_path().parent if semagentic_home().is_dir() else None
     try:
@@ -528,7 +589,7 @@ def reset_project() -> dict:
     try:
         (root / SOURCES_DIR).mkdir(exist_ok=True)
     except OSError as e:
-        raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}")
+        raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}", code="supervisor.workspace.could_not_reset")
     write_workflow(GraphSpec(), root / WORKFLOW_FILE)
     seed_known_models(root)
     return {"project": str(root), "removed": removed}
@@ -549,5 +610,5 @@ def prepare_node_workspace(spec: NodeSpec, settings: Optional[WorkflowSettings] 
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}")
+        raise EigenError(f"could not create the workspace for node '{spec.name}' at {path}: {e}", code="supervisor.workspace.could_not_create_workspace")
     return prepare_workspace(path, spec, settings)

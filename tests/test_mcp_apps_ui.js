@@ -45,6 +45,7 @@ function host() {
     setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: (id) => timers.delete(id),
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/mcp-apps.js"), "utf8"), context);
   return {
     ...context.mcpApps, listeners, timers,
@@ -264,7 +265,7 @@ test("app failures are visible and failed document fetches can be retried", asyn
     return { html: "<html>map</html>" };
   });
   await node.children[0].click();
-  assert.match(node.children[1].textContent, /not connected/);
+  assert.match(node.children[1].textContent, /not connected/i);
   await node.children[0].click();
   assert.equal(calls, 2);
   assert.equal(node.children[2].tag, "iframe");

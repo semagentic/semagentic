@@ -1,6 +1,6 @@
 # Semagentic
 
-A multi-agent harness where every agent runs inside a secure sandbox with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
+An agentic workflow harness where every agent runs inside a secure sandbox with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
 
 Each user runs many agents (a researcher, a code reviewer, a bookkeeper…), each scoped to a declared set of folders, tools, and credentials. The sandbox keeps an agent inside its workspace; a tool gateway controls which capabilities it can invoke; an egress proxy controls what can leave. No agent can reach another agent's files, secrets, or session. Credentials live outside every agent process and are never visible to model-authored code.
 
@@ -94,8 +94,11 @@ A node is usually an agent; it can also be a python function. Nodes able to fire
 run at the same time, each in its own sandbox with its own grant. See
 [The graph](docs/user/users.md#the-graph).
 
-A workflow nobody talks to can start itself on a schedule, from inside the
-running server. See [Running on a schedule](docs/user/users.md#running-on-a-schedule).
+A task can also start on a schedule, from inside the running server. A task can
+publish files for other tasks to use, and the tasks listening to its `publish`
+event post in every chat when new files are out. See
+[Running on a schedule](docs/user/users.md#running-on-a-schedule) and
+[Publishing files](docs/user/users.md#publishing-files).
 
 Models route to a provider by name prefix:
 

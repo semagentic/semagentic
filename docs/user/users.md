@@ -395,14 +395,15 @@ from its own snapshot. The authored document is the project's `workflow.yaml`:
   system/last_models.json   the model ids this project has run, offered in the picker
   .semagentic/              what running the project produces; ignored by git
     instance.json           the project's instance id and remembered port
-    channels/<channel>/     channel configuration, state and participant invites
+    channels/<channel>/     channel configuration, state, participant invites, and the chats an event is delivered in
     conv/<id>/              one conversation's execution, kept while it runs and while it is suspended
       mount/<name>/         that node's host-side mount point — the one folder it can reach
       queue/<name>/<port>/  supervisor-only pending graph messages
       media/                the images the conversation's tasks sent, one file per image
       conversation.json     which conversation the folder holds, and whether it is suspended or ended
       transcript.jsonl      the conversation's events, as Conversations shows them
-    scheduled/mount/<name>/ a scheduled workflow's task workspaces, between its runs
+      publishing/<task>/    what a task that publishes is writing in this conversation, published when a pass succeeds
+    published/<task>/       what a task that publishes last published; current links to the newest version
     schedules.json          when each schedule last fired, what became of it, and its failures in a row
 ```
 
@@ -412,7 +413,9 @@ version control with the project. Model history and each node's workspace
 remain supervisor-managed data in `.semagentic/`, outside the workflow document.
 
 A node is given `.semagentic/conv/<id>/mount/<name>/`, and `sources/<name>/`
-read-only when you have put something in it. Nothing else: it cannot read the
+read-only when you have put something in it. A node that reads published files
+is also given each `published/<task>/` it listens to, read-only, and a node that
+publishes is given its own `publishing/<task>/` in its conversation's folder. Nothing else: it cannot read the
 project's `workflow.yaml`, or reach another node's mount point or another node's
 files. A copy of its own node
 configuration and prompt is placed inside its workspace before each run, so
@@ -475,9 +478,8 @@ stays readable and multiline.
 | --- | --- |
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
-| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service; `none`, shown as **Schedule**, is a workflow nobody talks to, which only its `schedules` start. |
-| `permissions` | The permission mode every task starts with: `ask` (default), `auto` or `plan`, shown as **Tool's permission** in the editor. A workflow whose `input` is `none` cannot use `ask`, because nobody is there to approve. |
-| `schedules` | The times the workflow starts itself. Only a workflow whose `input` is `none` may have any. Each one has a `name` (lowercase letters, digits, `-` and `_`), a five-field `cron` expression, a `timezone` such as `America/Los_Angeles`, an optional `message`, and `enabled` (default `true`). See [Running on a schedule](#running-on-a-schedule). |
+| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service. |
+| `permissions` | The permission mode every task in a conversation starts with: `ask` (default), `auto` or `plan`, shown as **Tool's permission** in the editor. Tasks a schedule starts always use `auto`, because nobody is there to approve. |
 | `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number from 1 to 60; a fraction or anything outside that is refused. Default 5. |
 | `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number from 60 to 300; a fraction or anything outside that is refused. Default 90. |
 | `max_saved_conversations` | How many conversations that are not running are kept, suspended and ended together, each with everything its tasks wrote. Past this, the least recently active is deleted, and a deleted suspended chat's user starts afresh on their next message. A whole number from 1 to 256; a fraction or anything outside that is refused. Default 64. |
@@ -492,6 +494,10 @@ The remaining node fields are:
 | `config` | Settings for this node only — any key from the settings table below. |
 | `entrypoint` | A function node's `<path in its workspace>:<callable>`. |
 | `can_interact` | Whether this node is the workflow's way in and out. Default `false`. Turning it on gives it an `input` port and an `output` port. |
+| `schedules` | When this node starts on its own: a list of at most one schedule. A schedule has a `name` (lowercase letters, digits, `-` and `_`, unique in the workflow), a `repeat` (`quarter-hour`, `hour`, `day`, `weekday`, `week` or `month`), a `timezone` such as `America/Los_Angeles`, an optional `message`, and `enabled` (default `true`). A `day`, `weekday`, `week` or `month` schedule has `at`, a 24-hour time such as `"07:00"`. A `week` schedule has `on`, a weekday such as `monday`, and a `month` schedule has `on`, a day from 1 to 28. An `hour`, `day`, `week` or `month` schedule may have `every`, from 1 (the default) to 10, to fire on every second, third, and so on, and then has `starting`, the date counting starts from. An `hour` schedule whose `every` is more than 1 also has `at`: its first firing on `starting`. See [Running on a schedule](#running-on-a-schedule). |
+| `publishes` | Whether this node publishes files, shown as **Publishes files** in the editor: `true` or `false`. A node that publishes raises the event `publish` each time it runs and its work succeeds, whether or not its files changed. Default `false`. See [Publishing files](#publishing-files). |
+| `uses_files_from` | The names of nodes whose published files this node reads, shown as **Uses files from** in the editor. Each must be a node whose `publishes` is `true`, other than this node, and outside its own background run. Reading wakes nothing. Default none. |
+| `listens_to` | The events of other nodes this node listens to, each `<node>:<event>` such as `research:publish`, shown as **Listens to** in the editor. When one is raised, the node takes a turn in every chat. Each must name an event that node raises, not this node's own, and not one from its own background run. A node listening to `<node>:publish` must also list `<node>` in `uses_files_from`. Default none. |
 | `prompt` | The complete prompt for an agent node. Function nodes need none. |
 
 You do not declare a node's other ports. **An edge carries a name, and that name
@@ -524,9 +530,8 @@ is interactive for this reason; tasks after it are workers until you say
 otherwise.
 
 Those two ports are deliberately not called chat ports. What arrives on `input`
-may be somebody typing, a schedule firing, or a message from another system; a
-chat is the channel bound to them today. The node cannot tell which, and does not
-need to.
+may be somebody typing in the browser or a message from a chat service. The node
+cannot tell which, and does not need to.
 
 ```yaml
 edges:
@@ -722,6 +727,22 @@ workspace: `Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`.
 Credentialed tools run in the gateway process, which is the only process holding
 your keys: `WebSearch` and `WebFetch`. The runtime can ask for them but never
 executes them.
+
+The editor lists these under **Actions allowed** by a label of their own. A task's
+activity, `allowed_tools`, and the permission rules use the tool's name.
+
+| Action | Tool |
+| --- | --- |
+| Run shell commands | `Bash` |
+| Read files | `Read` |
+| Write files | `Write` |
+| Change files | `Edit` |
+| List files in folder | `Ls` |
+| Find files | `Glob` |
+| Search content in files | `Grep` |
+| Keep to-do list | `TodoWrite` |
+| Search web | `WebSearch` |
+| Fetch web page content | `WebFetch` |
 
 The tools of an [MCP server](#mcp-servers) run there too. Each is named
 `mcp__<server>__<tool>`.
@@ -987,11 +1008,14 @@ outgrows the model's window: `compaction` summarises the oldest turns and keeps
 the recent ones, which is also what lets an overflow be retried, and `default`
 sends the history as it stands and leaves the outcome to the provider.
 
-**Tools** left empty gives the task no tool but `Emit`, so it can answer and do
-nothing else. Each tool you add is one more it may call. The editor always
-writes the list, as `allowed_tools` in the node's spec. Hover a tool in the `+`
-menu for one line on what it does. The menu's **MCP servers** group lists the
-approved tools of each [MCP server](#mcp-servers), drawn with a box icon. **Depends on** is authored by
+A task's tools are in two fields. **Actions allowed** holds the built-in tools,
+and **MCP tools** holds the tools of [MCP servers](#mcp-servers), drawn with a
+box icon. **MCP tools** appears once a server is added. Both left empty give
+the task no tool but `Emit`, so it can answer and do nothing else. Each tool
+you add is one more it may call. The editor always writes the list, as
+`allowed_tools` in the node's spec, under each tool's own name (see
+[Tools the model can call](#tools-the-model-can-call)). Hover an action in
+the `+` menu for one line on what it does. **Depends on** is authored by
 picking a task from the `+` menu and cleared by clicking a tag. The connection's
 name is typed in the tag before you press Enter, and it is corrected as you
 type: letters are lowercased and lose their accents, and spaces and other
@@ -1321,73 +1345,204 @@ whole run, and turning it back off brings the working back as it was.
 
 #### Running on a schedule
 
-A workflow can start new conversations at set times, with nobody talking to it. Set its
-**Channel** to **Schedule**, the last choice below the divider. A **Schedules**
-item then appears under **Workflow** in the sidebar.
+A task can start on its own at set times, while the rest of the workflow keeps
+answering chats. A workflow that does periodic research in the background and
+answers users from the results is built this way. A task's schedules are on the
+**Schedule** tab of its page, beside **Test**, on any channel.
+
+**A schedule starts one task, and the tasks connected to it.** That task and
+every task joined to it by connections, in either direction, run together as a
+background run. The rest of the workflow serves conversations. The two parts
+share no connection, so they never send each other messages. A background run
+is not part of any conversation: a Discord workflow with chats in five servers
+still runs each schedule once per firing.
+
+**Background tasks share what they find by publishing files.** Conversation
+tasks use those files when they need them. A task that listens to the
+background task's `publish` event also takes a turn in every chat each time
+new files are published. See
+[Publishing files](#publishing-files).
 
 A schedule fires from inside the running server, not from the system's cron.
 It fires only while the server is up and the workflow is ready. The sidebar's
 **Run workflow** button activates the workflow, making it ready to receive
-schedule triggers; activation does not start a conversation. Each enabled
-schedule starts a separate conversation at its set time. **Stop workflow**
+schedule triggers; activation does not start a run. **Stop workflow**
 deactivates the workflow and disarms its schedules.
 
 To set one up:
 
-1. Write the interactive task's prompt as the whole job. It is the task the
-   schedule's message reaches.
-2. Grant the tools the job needs, and set **Tool's permission** to **Auto** or
-   **Plan**. Nobody is there to approve a tool call, so a workflow with **Ask**
-   is refused when you run it.
-3. Under **Schedules**, press **Add schedule**. Choose how often it repeats,
-   then set the time and, for a weekly schedule, the day. Click the time to
-   choose the hour, minute and AM/PM. Changes apply immediately; click outside
-   the picker or press Escape to close it.
+1. Add the task the schedule starts. Write its prompt as the whole job. It has
+   no connections into it, and it is not interactive. Connect it to the other
+   tasks of the background job, if it has any.
+2. Grant the tools the job needs. Nobody is there to approve a tool call, so
+   every task in a background run approves automatically, whatever **Tool's
+   permission** says. That setting applies to conversations only.
+3. Open that task's **Schedule** tab and press **Add schedule**. The schedule
+   starts the task whose tab it is on. Adding it turns the task's **Interactive**
+   setting to **No**, and the setting stays greyed out while the task has any
+   schedules. A workflow file that gives a scheduled task `can_interact: true`
+   is opened with it turned off. After **Every**, choose how often it repeats:
+   every day, weekday, week, month, hour or 15 minutes. For hours, days, weeks
+   and months, the number before it skips: **Every 2 weeks** fires every other
+   week. It then asks for **starting**, the first day it may fire, and counts
+   from there. **Every 3 hours** also asks for **at**, its first firing on that
+   day, and fires every three hours after it. A weekly schedule asks for the weekday, and a monthly one for the day,
+   from 1 to 28 so that every month has it. Click the time to choose the hour,
+   minute and AM/PM. Changes apply immediately; click outside the picker or
+   press Escape to close it.
    The card shows the next start time and repeat pattern, or why it cannot be scheduled.
 4. Choose a time zone using the searchable drop-down, or enter a full IANA time
    zone name directly. New schedules use your browser's time zone. Times are
    local to the zone you choose. Labels include its standard UTC offset, such
    as **(UTC-08:00) America/Los_Angeles**. This offset excludes daylight saving;
    scheduled times still follow the zone's daylight-saving rules automatically.
-5. Press **Run workflow** in the sidebar to put the workflow in its ready state.
-   **Start now** on a schedule starts a new conversation immediately, using the
-   workflow's tools and permissions; it is not a
-   dry-run test and does not change the next scheduled time.
+5. On each background task whose files conversations should use, set
+   **Publishes files** to **Yes**. This also adds **Read files**, **Write
+   files** and **List files in folder** under **Actions allowed**, since the task
+   writes what it publishes as files.
+6. On each conversation task that should read the results, click `+` under
+   **Uses files from** and pick the background task. This also adds **Read
+   files** and **List files in folder** under **Actions allowed**. To also have it take a
+   turn in every chat when new results are published, click `+` under
+   **Listens to** and pick the background task's `publish`. See
+   [Publishing files](#publishing-files).
+7. Press **Run workflow** in the sidebar to put the workflow in its ready state.
+   **Start now** on a schedule starts a background run immediately; it is not a
+   dry run, it publishes like any other run, and it does not change the next
+   scheduled time.
 
-Each card's **Enabled / Paused** switch controls automatic conversations for that
+Each card's **Enabled / Paused** switch controls automatic runs for that
 schedule, without deleting it or affecting the others. **Start now** is available
 even for a paused schedule while the workflow is ready. Expand **Message
 (optional)** to add instructions sent with each run.
 The message box grows and shrinks with its contents, like an agent's system prompt.
 
 **What the task receives.** One line saying which schedule started the run and
-when, followed by the schedule's **Message** if it has one. The task cannot
-tell a scheduled message from a typed one, so write the message the way a
-person would ask.
+when, followed by the schedule's **Message** if it has one.
 
-**Each run is a conversation of its own.** It is listed under **Conversations**
-with a clock and the schedule's name, and it ends when its work does. Nobody can
-reply to it. A run whose task says nothing still succeeds: "check every hour,
-and report only what changed" works this way.
+**Each run is listed under Conversations**, with a clock and the schedule's
+name, and it ends when its work does. Nobody can reply to it.
 
-**What carries over between runs.** Each task's workspace keeps its files from
-one run to the next, so a task can record what it saw last time. What the model
-said does not carry over: every run starts with no memory of the last one.
+**Only published files carry over between runs.** Each run starts with empty
+workspaces and no memory of the last one. A task that publishes can keep what
+it found in `/publish`.
+
+**The editor checks the workflow as you edit it.** Each save, every few seconds
+after a change, and opening the workflow both ask root for the same check **Run
+workflow** makes. When it finds problems, an **Errors** row appears under
+**Workflow** in the sidebar with how many, and clicking it lists them; the list follows
+your edits while it is open. Each says what to change in the editor. Hover one
+to see the check's own wording, which is what the command line prints. A workflow file edited by hand is checked the same way when
+the editor opens it, and again when you run it. These are refused with the
+reason: a connection into a task that has a schedule, an interactive
+task in a background run, two tasks with schedules in one background run, a
+task with more than one schedule, two schedules with one name, a **Uses files from** entry that names a task that
+publishes nothing, the task itself, or a task in its own background run, a
+**Listens to** entry that names an event there is not, an event its task does
+not raise, the task's own event, or an event from its own background run, and
+listening to a task's `publish` without using its files. Schedules written
+under `settings` rather than under a task are refused when the file is read. When
+**Run workflow** is refused, the detail panel lists each problem, and the line
+above the button says how many and opens that list again. Any other error on
+that line is cut to fit; click it to read it in full.
 
 **Missed and skipped firings.** A firing missed while the server was down, the
 machine was asleep or the workflow was stopped runs once when the workflow next
 runs, if it came due within the last hour. Older ones are recorded as missed.
-Runs never overlap: a firing that comes due while a run is going is skipped. A
-run that takes longer than 60 minutes is stopped.
+Runs of one background job never overlap: a firing that comes due while its
+last run is going, or still being published, is skipped. A run that takes
+longer than 60 minutes is stopped, and publishes nothing.
 
 **Failures.** After three failed runs in a row, the schedule stops firing. Its
 card says so, with a **Resume** button. Each card also shows when the schedule
 next runs and what became of its last firing.
 
-**Limits.** Two firings of one schedule must be at least 5 minutes apart. Day of
-month and day of week combine as in Unix cron: when both are set, a day matching
-either one fires. A time that a daylight-saving change skips does not fire that
-day, and a time it repeats fires once.
+**Counting weeks.** A schedule that fires every few weeks counts from the
+week its **starting** date falls in, Monday first. A weekday in that week that
+comes before the date does not fire.
+
+**Daylight saving.** A time that a daylight-saving change skips does not fire
+that day, and a time it repeats fires once. Hours are counted on the clock, so
+a schedule that fires every few hours has one gap an hour longer or shorter on
+the day of a change.
+
+#### Publishing files
+
+A task can publish files for other tasks to use later, in every conversation.
+Each time it publishes, it raises the event `publish`, and the tasks listening
+to that event take a turn in every chat. The files are what is shared; the
+event only says that new ones are there. A workflow that gathers news on a
+schedule, posts it in every chat, and answers questions about it later is
+built this way:
+
+| Task | Publishes files | Uses files from | Listens to |
+| --- | --- | --- | --- |
+| Gatherer, on a schedule | **Yes** | none | none |
+| Announcer, interactive | **No** | Gatherer | `gatherer:publish` |
+
+A task that only answers questions from the files, and should not post when
+new ones arrive, uses the files and listens to nothing.
+
+**Publishes files** is an action, and `publish` is the event it raises. The
+event is named by its action: it means the task ran and published its files,
+which may be unchanged. Nothing else needs turning on: every task that publishes raises it, and
+only the tasks listening to it are woken.
+
+**A task writes what it publishes in `/publish`.** Any task may publish,
+whether it runs on a schedule or in a conversation. The folder starts with the
+latest version published. A pass is the work one message starts: a chat
+message, a schedule firing, or an event. When a pass finishes without an
+error, root publishes what is in `/publish` as the next version, if it
+changed. Either way, each task in the pass that publishes raises `publish`, so
+its listeners hear of every run. When any task in the pass fails, nothing is
+published, `/publish` goes back to the latest version, and no event is raised.
+A pass that changed nothing makes no new version, so readers keep the files
+and the time they were last published.
+
+**Conversations that publish the same task take turns.** Each conversation
+writes its own `/publish`. Before each pass, it is brought up to the latest
+version. When two conversations publish one after the other, the later version
+replaces the earlier one. A task that many chats update at once can lose one
+chat's changes this way. Work that gathers on its own is better done by a
+background task, which never overlaps itself.
+
+**A task uses another task's files.** Click `+` under **Uses files from** on a
+task's **Agent** tab and pick a task that publishes. Every such task is
+offered, but never the task itself, and none from its own background run. The
+files appear at `/published/<task>/current/`, read-only. Each message the task
+is given says when each folder was last published. Using the files wakes
+nothing: the task reads them when its own work calls for it. A tag with a
+dashed border names a task that no longer publishes; click a tag to stop
+using its files.
+
+**A task listens to events.** Click `+` under **Listens to** and pick an event,
+shown as the task and the event, such as **Gatherer:publish**. Every event
+another task raises is offered, but never the task's own, and none from its
+own background run. Picking a `publish` event also adds that task under **Uses
+files from**, because the event is about its files. A tag with a dashed border
+names an event that is no longer raised; click a tag to stop listening. In the
+**Graph** tab, a dashed line with a bolt halfway along it runs from each task
+that raises an event to each task that listens to it.
+
+**An event wakes its listeners in every chat.** When an event is raised, root
+gives each conversation task listening to it a turn in every chat of the
+workflow's input. It is told which event, which task raised it, and when, and
+reads the files itself. What it says goes to that chat, as a reply would. When
+someone answers, the conversation carries on as usual, with the event in its
+history.
+
+- **Telegram and Discord:** every chat the bot has admitted a message from,
+  in a group, a server channel or a direct message. A chat whose conversation
+  has ended or was deleted is still reached, in a new conversation. A group
+  the bot has joined but nobody there has written to is not reached until
+  someone does. Nothing is sent while the channel is not running.
+- **Local:** the browser conversation that was active most recently and has
+  not ended, or a new one when there is none.
+
+A background task that listens reads the files but is not woken: it runs only
+on its schedule. A pass that an event started raises no events, so two tasks
+that listen to each other cannot keep waking each other. The workflow must be
+running.
 
 The **System** section below it holds what is not this workflow's: **Channels**
 lists install-level input services, with each channel's configuration and
@@ -1603,7 +1758,7 @@ transport, and OAuth sign-in are not.
    While any server waits to be reviewed, the **MCP servers** row in the
    sidebar shows an eye icon.
 5. **Give each task the tools it needs.** Open the task and click `+` under
-   **Tools**. Each approved server is one row under **MCP servers**, such as
+   **MCP tools**. Each approved server is one row, such as
    `acme (10 tools)`. Picking it opens a second menu of the server's tools.
    Tick the ones the task needs, or **All 10 tools** for every one. Hovering a
    tool shows the first sentence of the description you approved. The menu
@@ -1663,7 +1818,7 @@ send it only what it needs over an edge.
 
 | Message | What to do |
 | --- | --- |
-| `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **Tools**. |
+| `'mcp__acme__search' is not one of this node's tools` | The task was not given the tool. Tick it in the server's menu under the task's **MCP tools**. |
 | `the secret ACME_API_KEY for MCP server acme is not stored` | Add it under **Custom** in **Manage secrets**. |
 | `MCP server acme refused the request (HTTP 401). Check the secret configured for it` | The key is wrong, or the server wants it in another header or in a query parameter. |
 | `cannot reach MCP server acme: the proxy refused its host` | Add the host under **Allowed hosts** in **Workflow → Settings**. |
@@ -1802,7 +1957,7 @@ They are resolved in this order, highest first:
 1. What the client asked for, for that session or run — the editor's
    **Tool's permission** picker sends exactly this
 2. `config` in that node's entry in the project's `workflow.yaml` — where the
-   editor's **Model**, **Temperature** and **Tools** are written, because those
+   editor's **Model**, **Temperature**, **Actions allowed** and **MCP tools** are written, because those
    are the node's own rather than the run's
 3. `defaults` in the project's `workflow.yaml` — what every node starts from
 4. Compiled-in defaults
@@ -1975,6 +2130,10 @@ pretending otherwise.
 
 ## Troubleshooting
 
+**`Server error: … (code: …)`** — the server reported an error the editor has
+no message of its own for, so it shows the server's words. The code names the
+place in the server that raised it; include it when you report the error.
+
 **`keyring is not installed for /path/to/python`** — the dependencies went into a
 different interpreter than the one running Semagentic. The message names both;
 install into the one it names.
@@ -1993,11 +2152,24 @@ first; it is what creates the store.
 
 **A schedule did not fire.** Schedules fire only while the server is up and the
 workflow is running. After a restart, someone has to unlock the keychain in the
-browser and press **Run workflow** again. The schedule's card under
-**Workflow → Schedules** says when it next runs and what became of its last
+browser and press **Run workflow** again. The schedule's card on its task's
+**Schedule** tab says when it next runs and what became of its last
 firing: *missed* if it came due more than an hour before the workflow ran
 again, *skipped* if a run was still going, or stopped after three failures in a
 row.
+
+**A conversation still reads old published files.** Nothing is published until
+every task in the pass finishes without an error, and a pass that changed
+nothing publishes nothing. For a background task, the schedule's card shows
+why the last run failed, or says **Last run published nothing new** when the
+run finished but left `/publish` as it was. A task needs `Write` to put files
+there.
+
+**An event reached no chat.** Only chats the bot has admitted a message from
+are reached, so someone has to write to the bot from a new group first. The
+publishing task must have **Publishes files** on, a conversation task must
+list its event under **Listens to** and the task under **Uses files from**, the
+workflow must be running, and so must its channel.
 
 **A node cannot reach a host it should be able to.** With the managed proxy,
 the running workflow's egress allowlist decides what its nodes may reach. Add

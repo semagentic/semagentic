@@ -200,7 +200,7 @@ class Provider:
         raise NotImplementedError
 
     def list_models(self, rid: int) -> List[str]:
-        raise ProviderError("list_models not supported by this provider")
+        raise ProviderError("list_models not supported by this provider", code="runtime.providers.list_models_not_supported")
 
     def get_model_max_context(self, model: str, rid: int) -> Optional[int]:
         """Best-effort context-window discovery for a model id.

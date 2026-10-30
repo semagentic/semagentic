@@ -94,7 +94,7 @@ def read_http_request(reader: IO[bytes], max_headers: int = 64) -> Optional[Http
     # used here rather than utf-8: a request line is not to be trusted yet.
     parts = line.decode("latin-1").rstrip("\r\n").split(" ")
     if len(parts) < 2:
-        raise WebSocketError("malformed request line")
+        raise WebSocketError("malformed request line", code="supervisor.httprequest.malformed_request_line")
 
     request = HttpRequest(method=parts[0].upper(), target=parts[1])
     for _ in range(max_headers):
@@ -105,7 +105,7 @@ def read_http_request(reader: IO[bytes], max_headers: int = 64) -> Optional[Http
         if not sep:
             continue
         request.headers[name.strip().lower()] = value.strip()
-    raise WebSocketError("too many request headers")
+    raise WebSocketError("too many request headers", code="supervisor.httprequest.too_many_request_headers")
 
 
 def handshake_response(key: str) -> bytes:

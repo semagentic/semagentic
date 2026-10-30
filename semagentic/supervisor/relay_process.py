@@ -58,7 +58,7 @@ class RelayProcess:
                 start_new_session=True,
             )
         except OSError as e:
-            raise EigenError(f"failed to start relay worker: {e}")
+            raise EigenError(f"failed to start relay worker: {e}", code="supervisor.relay_process.failed_start_relay_worker")
         self._log_drain = LogDrain(self._proc.stderr, name=_RELAY)
         self._log_drain.start()
         self._locked = self._read_keychain_frame()
@@ -101,7 +101,7 @@ class RelayProcess:
                 drain, self._log_drain = self._log_drain, None
                 drain.join()
             detail = frame.get("error") or "it exited before reporting its keychain"
-            raise EigenError(f"failed to start relay worker: {detail}")
+            raise EigenError(f"failed to start relay worker: {detail}", code="supervisor.relay_process.failed_start_relay_worker")
         log_message(_RELAY, _SUPERVISOR, frame, "receive")
         return bool(frame.get("locked"))
 

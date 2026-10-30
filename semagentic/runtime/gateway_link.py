@@ -147,6 +147,6 @@ def current() -> GatewayLink:
     if _BOUND is None:
         raise GatewayLinkError(
             "this runtime process has no gateway link bound; it was started "
-            "without being told where its tool gateway is"
+            "without being told where its tool gateway is", code="runtime.gateway_link.runtime_process_no_gateway"
         )
     return _BOUND

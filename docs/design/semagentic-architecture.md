@@ -30,6 +30,7 @@ says *not built*, and §9.1 lists every such piece in one place.
     - [1.6 Collaboration without shared trust](#16-collaboration-without-shared-trust)
     - [1.7 Channels: the outside world as an input](#17-channels-the-outside-world-as-an-input)
     - [1.8 The project is the unit of deployment](#18-the-project-is-the-unit-of-deployment)
+    - [1.9 Scheduled work runs beside the conversations](#19-scheduled-work-runs-beside-the-conversations)
 - [2. Components](#2-components)
     - [2.1 What each process holds](#21-what-each-process-holds)
     - [2.2 `WorkspacePath` is a guardrail, not a sandbox](#22-workspacepath-is-a-guardrail-not-a-sandbox)
@@ -229,7 +230,7 @@ install.** Everything the boundaries in §1.4 enforce is set per node:
 
 | Capability | Declared in `workflow.yaml` | Enforced by |
 |---|---|---|
-| Which folders | the node's name: its own workspace, and its read-only sources | bind mounts on that node's sandbox, chosen by the supervisor (§7.3) |
+| Which folders | the node's name: its own workspace, and its read-only sources; the node's `listens_to`: listening to a task's `publish` event grants that task's published folder (§1.9) | bind mounts on that node's sandbox, chosen by the supervisor (§7.3) |
 | Which tools | the node's `allowed_tools` | the runtime's registry and dispatch; at the gateway, *not built* (§7.4) |
 | Which destinations | the workflow's `egress_allowlist`, on top of a curated provider baseline | the managed proxy, or the organisation's proxy when one is configured (§7.6) |
 | Which other nodes it talks to | `edges` | the supervisor, which carries every message (§1.6) |
@@ -352,6 +353,16 @@ The available responses are:
 way, carried by the supervisor and never fetched by the consumer. §7.7 describes how,
 and how one image is stored once however many edges it crosses.
 
+**Events and published files are a second declared path.** A task publishes files
+and raises an event when it does, and the tasks that listen to that event are woken
+in every chat and read the files (§1.9). That is information flowing from one node to
+another without an edge, so it is declared on both ends the way an edge is: the
+source lists the event in its `raises`, and the listener names it, as
+`<task>:<event>`, in its `listens_to`. The listener gets only the folders of the
+tasks whose `publish` it listens to, read-only. What was published came from model
+output in a pass that may have read the open web or a stranger's message. It is
+hostile input for every node that reads it, exactly as a message on an edge is.
+
 Choose deliberately, because the user's mental model will otherwise be "these agents
 are isolated", which an edge quietly makes untrue.
 
@@ -367,9 +378,11 @@ escalation.
 
 A workflow has exactly one opening onto the outside world: its interactive node's
 `input` and `output` ports. The names are channel-neutral on purpose. A prompt typed
-in the editor, a chat message, and a schedule firing all arrive on the same port as
-the same envelope. The node cannot tell which one it got, and nothing in the runtime
-depends on knowing.
+in the browser and a chat message arrive on the same port as the same envelope. The
+node cannot tell which one it got, and nothing in the runtime depends on knowing. A
+schedule does not arrive on this port. It starts a task that has no counterpart at
+all (§1.9). Nor does an event: it is a turn given to each listener directly,
+whatever port it has (§1.9).
 
 A **channel** is one chat service, such as Telegram. The **relay** is the process that
 runs the channel plugins. It holds each channel's connection, decodes what arrives,
@@ -468,6 +481,122 @@ store if they knew that passphrase. Every project also uses the same Docker daem
 which is root-equivalent (§3.4). Projects separate the workflows of one user. They are
 not a boundary between users. For that, run each project as its own OS user.
 
+### 1.9 Scheduled work runs beside the conversations
+
+Some work has nobody waiting for it. A workflow that answers users on Discord may
+also need research refreshed every six hours. The research must not run once per
+conversation, and it must not wait for someone to ask. So a schedule belongs to a
+task, not to the workflow, and the work it starts runs apart from every
+conversation.
+
+**A schedule starts a chain.** The task a schedule is written under, and every task
+joined to it by edges in either direction, form that schedule's chain. Every other
+task serves conversations. The two parts share no edge: an edge between them would
+make them one chain. Each firing runs the chain once, however many conversations
+are open, and when none are.
+
+**Nothing crosses between a chain and a conversation on an edge.** An edge from a
+chain into a conversation would have to pick a conversation, and there may be five
+or none. An edge the other way would let strangers' messages steer the shared
+background work. So both directions are refused when the workflow is checked. What
+crosses instead is what a chain publishes, and the event it raises when it does,
+which gives each listener a turn in every chat. Both are declared by the author on
+both ends, unlike an edge that would wake a chat task as a side effect of being
+drawn.
+
+**A chain runs with nobody there.** Root checks four things before any chain runs:
+
+- No edge leads into the scheduled task. A firing hands it the schedule's text and
+  nothing else.
+- No task in the chain is interactive. A chain has no counterpart.
+- A chain has one scheduled task. Each firing is a fresh run, so a task waiting on
+  two scheduled tasks would wait in every run for the one whose schedule did not
+  fire.
+- Every task in the chain runs in `auto`. A tool call waiting for approval would
+  wait for nobody.
+
+**Root starts a supervisor for each firing.** The run is a conversation with no
+counterpart: root gives it a folder of its own and a child supervisor, and ends it
+when its pass ends. The supervisor runs only the chain. Its tasks start with empty
+workspaces and no memory, like any new conversation's. One run of a chain goes at a
+time, and runs of two different chains may overlap.
+
+**Any task may publish, and root owns publishing.** A task whose `publishes` is on
+publishes files, whether it runs in a chain or in a conversation. What it publishes
+serves every conversation, and a supervisor works for exactly one conversation or
+run, so no supervisor can own it. Deciding what every conversation sees is policy,
+so it sits outside the sandboxes with the rest of root's decisions. Root does not
+drive the sandboxes to do this. The process that holds Docker access never parses
+model output (§3.4), so root only prepares folders and copies them. A pass is the
+work one message starts: a chat message, a schedule's firing, or an event.
+
+- Before its supervisor starts, root gives each publishing task a folder to publish
+  in, inside that conversation's or run's own folder. It starts as a copy of the
+  latest version, which is how a task keeps what it found from one pass to the
+  next. Each conversation has its own, because several may run the task at once.
+- After a pass, root publishes every task's folder if every task succeeded and the
+  folder changed, and none of them if any failed. A failed pass's folders go back
+  to the latest version. A conversation never sees one task's new version beside
+  another's from an earlier pass, and a pass that changed nothing publishes
+  nothing.
+- Root copies a folder only while no sandbox of that pass is working: after a
+  chain's sandboxes have stopped, or between a conversation's passes. A
+  conversation's sandboxes keep running between passes with the folder mounted,
+  so it is copied from and refilled in place, never moved.
+- Versions go out one at a time. Two conversations that publish one task each put
+  out a whole version, and the later replaces the earlier. Before each pass a
+  conversation's folder is brought up to the latest version, but two passes that
+  overlap lose the earlier one's changes. A chain never overlaps itself, so work
+  that gathers on its own belongs in one.
+- A version goes out whole. Readers mount the task's published folder, which holds
+  one folder per version and a link to the newest. Root switches the link
+  atomically, and a sandbox that is already running sees the new version through
+  the mount it has.
+- Root follows no link a task left in what it wrote, for the reason in §2.2.
+
+**An action raises an event, and the event is declared apart from the action.**
+Publishing is an action: root carries it out for the task. `publish` is the event it
+causes, raised when the task has run in a pass that succeeded, whether or not its
+files changed. A listener therefore hears of every run, and never has to infer a
+run from a version that did not change. The event is
+specific to its action and is named by it, and it can be declared only while its
+action is on. A task declares the events it raises in `raises`, so whether it
+publishes and whether anyone may hear about it are said separately. The events
+there are form one list, each with the action that raises it. A second event is a
+new entry in that list and a new place that raises it; listening to it and
+delivering it work the same as for `publish`.
+
+**A task listens to an event by name.** A `listens_to` entry is `<task>:<event>`,
+such as `scout:publish`. It must name an event that task raises. It may not name the
+task's own event, nor one from its own chain, which for `publish` would hand it the
+last run's version while the run that replaces it is going. Listening to a task's
+`publish` is also the grant to read that task's files (§1.6). Each message the
+listener is given says when each folder was last published, so it can tell whether
+what it read earlier is still the latest.
+
+**Root raises events, and delivers each to its listeners in every chat.** Raising
+and delivering are separate. After a pass that succeeded, root raises `publish` for
+each publishing task that ran in it, changed or not. A failed pass raises nothing.
+Delivering an event is the same whatever the
+event: an event its task does not declare reaches nobody. Otherwise each
+conversation task listening to it gets a turn of its own in every chat of the
+workflow's input: on a chat service, every chat the bot has admitted a message
+from; in the browser, its most recently active conversation. The listener is told
+which event, which task raised it, and when, and what it says goes to that chat.
+Its turn becomes part of that chat's conversation, so a reply to it carries on as
+any conversation does. Root keeps the list of chats apart from the conversations,
+which are frozen, ended and deleted on their own schedule, and an event starts a
+conversation for a chat that has none.
+
+Three rules keep this bounded:
+
+- Only conversation tasks are woken. A listening task in a chain runs only when its
+  own schedule fires.
+- A chat joins the list only through admission (§1.7), so an event reaches only
+  people the workflow already answers.
+- A pass that an event started publishes but raises no events, so two tasks that
+  listen to each other cannot keep waking each other.
+
 ---
 
 ## 2. Components
@@ -477,8 +606,8 @@ not a boundary between users. For that, run each project as its own OS user.
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
 | Browser client | `semagentic.web` | one per open tab | the workflow being edited; approval and passphrase prompts | a long-lived credential; Docker access |
-| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry | a secret value |
-| Supervisor | `semagentic.supervisor` | one per conversation | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
+| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders and the chats events are delivered in | a secret value |
+| Supervisor | `semagentic.supervisor` | one per conversation, and one per scheduled run (§1.9) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
 | Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
 | Relay | `semagentic.relay` | one per served project | channel tokens; the channel plugins | model and tool keys; workflow state |
 | Egress proxy | `semagentic.proxy`, in a squid container | one per served project | the allowlist and the live session credentials | an API key |
@@ -495,8 +624,8 @@ supervisor's job and never the sandbox's.
 
 `runtime/workspace_path.py` resolves a path and asserts that it stays under the node's
 workspace. That is correct and useful for `Read`, `Write`, `Edit`, `Ls`, `Glob` and
-`Grep`. It also refuses file-tool writes into the node's `spec/` folder and into
-`/src`.
+`Grep`. It also refuses file-tool writes into the node's `spec/` folder, into
+`/src`, and into each `/published/<task>` folder.
 
 It does **not** apply to `Bash`. `Bash` sets its working directory and hands a string to
 a shell. Nothing checks that string. Absolute paths, `cd ..`, `curl` and `pip install`
@@ -635,6 +764,12 @@ configuration names the gateway's port, so the proxy is rendered and started aft
 gateway. The relay goes last, because its configuration carries the proxy's address.
 Each `start` is idempotent and is called again on every client connection. A child that
 died between clients therefore comes back without any separate recovery code.
+
+A scheduled run (§1.9) has the conversation lifetime. Root starts its supervisor
+when a schedule fires rather than on a message, and the run ends when its pass ends.
+What any task published outlives the conversation or run that published it: the
+published folders, and the list of chats events are delivered in, have the project
+lifetime, and root owns them.
 
 Keeping the lifetimes apart is what lets each one fail on its own. Ending a
 conversation costs only that conversation: the gateway, the proxy and the unlocked
@@ -1056,7 +1191,7 @@ format: semagentic.workflow
 version: 0.1
 settings:
   name: NFL GameDay Telegram Bot
-  input: telegram                 # the channel this workflow receives from, or "Prompt"
+  input: telegram                 # the channel this workflow receives from, or "local"
   idle_timeout_minutes: 5         # a channel conversation's end
   egress_allowlist: [nfl.com, espn.com, cbssports.com]   # where its tools may fetch from
 nodes:
@@ -1070,14 +1205,31 @@ nodes:
   - name: expert
     kind: agent
     can_interact: false           # no port onto the outside at all
+    listens_to: [scout:publish]   # woken in every chat when scout publishes; reads it (§1.9)
     config:
       model: gpt-5.6-sol
       allowed_tools: [Emit, WebSearch, WebFetch]
     prompt: You find facts and answers for the operator …
+  - name: scout
+    kind: agent
+    publishes: true               # the action: root publishes what it writes in /publish
+    raises: [publish]             # the event it causes, which expert listens to (§1.9)
+    schedules:                    # starts on its own, apart from every chat (§1.9)
+      - { name: injuries, repeat: hour, every: 6, at: "00:00", starting: 2026-09-01,
+          timezone: America/New_York }
+    config:
+      model: gpt-5.6-sol
+      allowed_tools: [WebSearch, WebFetch, Write]
+    prompt: Keep the injury report for every team in /publish up to date …
 edges:                            # the only paths between nodes (§1.6)
   - { name: ask,     from: operator, to: expert }
   - { name: explain, from: expert,   to: operator }
 ```
+
+`scout` has no edges, so its chain is itself. Every six hours it runs once, however
+many chats are open. When its report changed, `expert` is woken in every chat that
+has written to the bot, and sends what changed to `operator` to pass on. In
+between, `expert` reads the same report in whichever chat asks.
 
 Users author nodes, prompts, tool grants, edges and workflow settings. They do not write
 Dockerfiles. A node that needs its own code or data gets it from its sources folder,
@@ -1120,6 +1272,8 @@ argv = [
     "--user", f"{uid}:{gid}",                   # the invoking user: not root
     "-v", f"{workspace}:/workspace",            # … except this node's own folder
     "-v", f"{sources}:/src:ro",                 # only when it has something in it
+    "-v", f"{published}:/published/{task}:ro",  # one per task in its listens_to
+    "-v", f"{publishing}:/publish",             # only for a task that publishes
     "--network", network,                       # this node's own, --internal
     "-e", "HTTPS_PROXY", "-e", "HTTP_PROXY",    # by name: values never on a command line
     image, "python", "-m", "semagentic.runtime", "--stdio",
@@ -1133,7 +1287,7 @@ docker network create --internal --label semagentic.session=<id> <network>
 docker network connect --alias semagentic-proxy <network> <proxy container>
 ```
 
-The two `-v` lines are where §1.1's scope-creep control actually lives, and `--network`
+The `-v` lines are where §1.1's scope-creep control actually lives, and `--network`
 is where lateral reach is stopped. Everything a node can see, it can see because one of
 those lines put it there. That also makes them the first place to look when it sees
 something it shouldn't.

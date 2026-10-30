@@ -159,20 +159,20 @@ class WebSocketConnection:
                 continue
 
             if opcode == _OP_BINARY:
-                raise WebSocketError("binary messages are not part of this protocol")
+                raise WebSocketError("binary messages are not part of this protocol", code="websocket.binary_messages_not_part")
             if opcode == _OP_TEXT:
                 if started:
-                    raise WebSocketError("a new message began before the last one finished")
+                    raise WebSocketError("a new message began before the last one finished", code="websocket.new_message_began_before")
                 started = True
             elif opcode == _OP_CONTINUATION:
                 if not started:
-                    raise WebSocketError("continuation frame with nothing to continue")
+                    raise WebSocketError("continuation frame with nothing to continue", code="websocket.continuation_frame_nothing_continue")
             else:
-                raise WebSocketError(f"unsupported opcode: {opcode}")
+                raise WebSocketError(f"unsupported opcode: {opcode}", code="websocket.unsupported_opcode")
 
             pending += payload
             if len(pending) > MAX_MESSAGE_BYTES:
-                raise WebSocketError("message is larger than this end will assemble")
+                raise WebSocketError("message is larger than this end will assemble", code="websocket.message_larger_end_will")
             if fin:
                 return pending.decode("utf-8", "replace")
 
@@ -189,7 +189,7 @@ class WebSocketConnection:
         first, second = head[0], head[1]
         fin = bool(first & 0x80)
         if first & 0x70:
-            raise WebSocketError("reserved bits are set, and no extension was negotiated")
+            raise WebSocketError("reserved bits are set, and no extension was negotiated", code="websocket.reserved_bits_set_no")
         opcode = first & 0x0F
         masked = bool(second & 0x80)
         length = second & 0x7F
@@ -209,16 +209,16 @@ class WebSocketConnection:
             # Control frames are small and never fragmented, and a peer that
             # says otherwise is not speaking this protocol.
             if not fin or length > _MAX_CONTROL_BYTES:
-                raise WebSocketError("malformed control frame")
+                raise WebSocketError("malformed control frame", code="websocket.malformed_control_frame")
         if length > MAX_MESSAGE_BYTES:
-            raise WebSocketError("frame is larger than this end will read")
+            raise WebSocketError("frame is larger than this end will read", code="websocket.frame_larger_end_will")
         # Every client-to-server frame must be masked and no server-to-client
         # frame may be (RFC 6455 §5.1). The other kind is a peer that is
         # confused about which end it is.
         if self._client and masked:
-            raise WebSocketError("server frames must not be masked")
+            raise WebSocketError("server frames must not be masked", code="websocket.server_frames_must_not")
         if not self._client and not masked:
-            raise WebSocketError("client frames must be masked")
+            raise WebSocketError("client frames must be masked", code="websocket.client_frames_must_masked")
 
         key = b""
         if masked:

@@ -368,6 +368,8 @@ def test_supervisor_tears_down_on_secret_store_error():
         "ok": False,
         "fatal": True,
         "error": "keychain access failed: unavailable",
+        # The test's error was raised without a code.
+        "code": "",
     }
 
 
@@ -429,6 +431,7 @@ def test_supervisor_keeps_serving_after_a_recoverable_error():
         "type": "result",
         "ok": False,
         "error": "anthropic stream error: overloaded",
+        "code": "",
     }
     # ...and the session survives to serve the next request.
     assert transport.sent[2]["result"] == {"bye": True}

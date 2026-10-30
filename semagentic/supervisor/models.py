@@ -96,7 +96,7 @@ def seed_known_models(root: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(_SEED_FILE, path)
     except OSError as e:
-        raise EigenError(f"could not write the known models list at {path}: {e}")
+        raise EigenError(f"could not write the known models list at {path}: {e}", code="supervisor.models.could_not_write_known")
 
 
 def read_known_models() -> List[KnownModel]:
@@ -183,7 +183,7 @@ def local_model_info(gateway, proxy, model: str, base_url: str, max_tokens: int,
     model = str(model or "").strip()
     engine = model.split("/", 1)[0] if "/" in model else ""
     if engine not in LOCAL_ENGINES:
-        raise EigenError(f"{model!r} is not a model served on this machine")
+        raise EigenError(f"{model!r} is not a model served on this machine", code="supervisor.models.not_model_served_machine")
     provider = build_provider(model, SimpleNamespace(base_url=str(base_url or "")))
     window = None
     if kind_from_model(model) is ProviderKind.OPENAI:

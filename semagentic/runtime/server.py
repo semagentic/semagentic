@@ -27,10 +27,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import read_memory, read_node_spec, write_memory
+from ..graph.layout import PUBLISHED_CURRENT, read_memory, read_node_spec, write_memory
 from ..graph.mailbox import Mailbox
 from ..graph.rendering import RENDER_HTML, RENDER_STATIC
 from ..graph.spec import NodeKind, NodeSpec
@@ -138,6 +138,8 @@ def build_system_prompt(
     node_spec: Optional[NodeSpec] = None,
     source_dir: str = "",
     rendering: str = "",
+    published_dirs: Optional[Dict[str, str]] = None,
+    publish_dir: str = "",
 ) -> str:
     """A node's system prompt: its objective, plus context about this run.
 
@@ -156,6 +158,10 @@ def build_system_prompt(
     prompt, because whether there is one is decided per run — an empty folder is
     not mounted — and a prompt naming a directory that is not there would be
     telling the node something false.
+
+    ``published_dirs`` and ``publish_dir`` are the published folders this node
+    reads and the one it publishes in. Like ``source_dir``, whether there are
+    any is decided per run, by the supervisor.
 
     ``rendering`` is how the conversation's channel shows visuals, which the
     supervisor reads from the workflow's input. It is said here so the author
@@ -189,6 +195,32 @@ def build_system_prompt(
             f"{source_dir} holds files prepared for this work: read them, and run them "
             "when the task calls for it. It is read-only. Anything you need to write goes "
             "in your working directory instead."
+        )
+
+    if published_dirs:
+        listed = "\n".join(
+            f"- {path}/{PUBLISHED_CURRENT}/: published by the node `{task}`"
+            for task, path in sorted(published_dirs.items())
+        )
+        parts.append(
+            "# Published files\n\n"
+            "Other nodes in this workflow publish files, and you may "
+            f"read them:\n\n{listed}\n\n"
+            "These folders are read-only. A node publishes by replacing its whole folder, so "
+            "read a file again when you need its latest version. Each message you are given "
+            "says when each folder was last published."
+        )
+
+    if publish_dir:
+        parts.append(
+            "# Publishing\n\n"
+            f"{publish_dir} holds the files you publish. Other nodes in this workflow read "
+            "them. Each message you are given finds it holding the latest version published. "
+            "When the work that message started has finished without an error, yours and that "
+            f"of every node it reached, what is in {publish_dir} is published in place of the "
+            "latest version, if it changed. If any of those nodes fails, nothing is published, "
+            f"and {publish_dir} goes back to the latest version. Keep in {publish_dir} "
+            "everything other nodes should read, and delete what they no longer should."
         )
 
     visuals = _VISUALS.get(rendering)
@@ -280,6 +312,8 @@ class RuntimeServer:
         self._gateway = gateway
         WorkspacePath.set_root(cfg.working_dir)
         WorkspacePath.set_source(cfg.source_dir or None)
+        WorkspacePath.set_published(cfg.published_dirs)
+        WorkspacePath.set_publish(cfg.publish_dir or None)
 
         # Which node this is, read from the workspace rather than received in
         # the config. A node is told what it is inside the one folder it can
@@ -313,6 +347,8 @@ class RuntimeServer:
                 node_spec=self.spec,
                 source_dir=cfg.source_dir,
                 rendering=cfg.rendering,
+                published_dirs=cfg.published_dirs,
+                publish_dir=cfg.publish_dir,
             )
             agent = Agent.build(
                 cfg,
@@ -329,7 +365,7 @@ class RuntimeServer:
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         if self.node is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         try:
             for ev in self.node.run(rid, prompt):
                 yield serialize_agent_event(ev)
@@ -356,12 +392,12 @@ class RuntimeServer:
 
     def clear_history(self) -> None:
         if self.node is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         self.node.clear_history()
 
     def update_config(self, cfg: AgentConfig) -> None:
         if self.node is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
 
         model_changed = cfg.model != self.cfg.model
         self.cfg = cfg
@@ -372,7 +408,7 @@ class RuntimeServer:
 
     def status(self) -> SessionStatus:
         if self.node is None or self.cfg is None or self.spec is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         return SessionStatus(
             model=self.cfg.model,
             permissions=self.cfg.permissions,
@@ -385,6 +421,6 @@ class RuntimeServer:
 
     def list_models(self, rid: int) -> List[str]:
         if self.cfg is None:
-            raise EigenError("session not started")
+            raise EigenError("session not started", code="runtime.server.session_not_started")
         provider = build_provider(self.cfg.model, self.cfg)
         return provider.list_models(rid=rid)

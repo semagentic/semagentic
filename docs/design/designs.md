@@ -229,9 +229,8 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
-A workflow's `input` is `local`, the chat in the browser client, `none`, shown as
-**Schedule** for a workflow only its schedules start, or the name of a built-in
-channel. Selecting a channel is a workflow input binding; channel setup and
+A workflow's `input` is `local`, the chat in the browser client, or the name of
+a built-in channel. Selecting a channel is a workflow input binding; channel setup and
 admission remain install-owned. The built-in channels are the keys of
 `DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
 each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
@@ -478,13 +477,25 @@ that waits until the next firing, reads the wall clock again, and calls
 `Scheduler.tick`. The thread never waits longer than a minute, because a
 sleeping machine stops the monotonic clock a wait is measured on. `tick` makes
 every decision from a time it is handed, so the tests drive it directly.
-`root/cron.py` reads the five-field expression and works out the next firing in
-the schedule's time zone with `zoneinfo`. It lives in root rather than in
-`graph/`, because `graph/` is copied into the sandbox image and nothing there
-fires a schedule. `WorkflowSettings` holds a schedule as the strings its author
-wrote, and checks only their shape. An expression is checked when root arms it,
-at **Run workflow**, and as the editor asks for a preview. A save does not check
-it, because the editor saves while a schedule is still being typed.
+`root/recurrence.py` works out the next firing in the schedule's time zone
+with `zoneinfo`. It lives in root rather than in `graph/`, because `graph/` is
+copied into the sandbox image and nothing there fires a schedule. A schedule is
+authored under the task it starts, in `NodeSpec.schedules`, as named fields:
+`repeat`, `every`, `on`, `at` and `starting`.
+Their shape is checked in `Schedule.from_data`, and each field is refused for a
+repeat that does not use it, so a file says only what applies.
+`GraphSpec.schedules()` lists them all, each naming its task. Root checks the
+time zone when it arms a schedule, at **Run workflow**, and when the editor asks
+for a preview, which sends the schedule as the editor holds it.
+
+**Counting needs a start.** "Every 2 weeks" is not a set of matching dates the
+way "every Monday" is: which Mondays fire depends on where counting began. So a
+schedule whose `every` is more than one carries `starting`, the first date that
+may fire. Weeks are counted from the Monday of that date's week, and months
+from its month. Hours are counted from `at` on that date, in wall-clock hours,
+so an hourly schedule that skips fires at the same times of day as its author
+reads them, and one gap is an hour off across a daylight-saving change. A monthly schedule's day stops at the 28th, which every month
+has, so a count never lands on a month that skips it.
 
 **Time-zone labels show standard UTC offsets.** The browser supplies searchable
 IANA names, and root's `time_zone_offsets` request returns their standard offsets
@@ -494,13 +505,32 @@ it never stores the prefix in the workflow or treats it as a fixed scheduling
 offset. Unknown zones and metadata request failures remain visible. Label
 updates do not replace the input or move focus.
 
-**Only a workflow whose input is `none` runs schedules.** `GraphSpec.problems`
-reports schedules on any other input, a `none` workflow without schedules, and a
-`none` workflow whose `permissions` is `ask`. Nobody is attached when a schedule
-fires, so `ask` would refuse every gated tool call (§5.2 of the architecture).
-`permissions` is in `WorkflowSettings` for this reason: a scheduled run has no
-page to send a permission mode, so root passes the workflow's own as the run's
-`config`. Browser and channel runs are unchanged.
+**A schedule starts a task's chain, apart from every conversation.**
+`GraphSpec.chain(task)` is the scheduled task and every task joined to it by
+edges, followed in either direction. `conversation_tasks()` is everything
+outside every chain. The two parts share no edge by construction: an edge
+between them would join them into one chain. That is what makes a chain's run
+one per firing rather than one per conversation, since no conversation's task
+waits on a message from it or sends it one. `GraphSpec.problems` keeps a chain
+able to run with nobody there. A scheduled task has no edge into it, because a
+firing hands it nothing but the schedule's text. No task in a chain is
+`can_interact`, because a chain has no counterpart. A chain holds one scheduled
+task, because each firing is a fresh run: a task joining two scheduled tasks
+would wait in every run for the one whose schedule did not fire. A task holds
+one schedule: a second would start the same chain, and a firing that comes due
+while the chain runs is skipped, so it would add only skipped firings. Schedule
+names are unique across the workflow, because the scheduler's record is keyed by
+name. The check that a workflow has an interactive task applies only to its
+conversation part, so a workflow that is nothing but a chain is valid.
+
+**Every task in a chain runs in `auto`.** Nobody is attached when a schedule
+fires, so `ask` would refuse every gated tool call (§5.2 of the architecture),
+and `plan` would leave the run unable to act. Root passes `auto` as the run's
+`config`, whatever `WorkflowSettings.permissions` says. That setting is the
+conversations' mode, and a chain's existence does not change it. Chains are
+allowed on any channel, because nothing they do reaches a chat directly: an
+event starts a pass in each chat's own conversation, which runs in that
+conversation's mode.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its firings have been dealt with, its
@@ -514,30 +544,141 @@ timed-out runs in a row stop a schedule until the page sends `resume_schedule`.
 
 **A scheduled run is a conversation that ends with its pass.**
 `ConversationSupervisors.run_scheduled` starts it on the `schedule` channel, in a
-new folder under `conv/`. So the transcript, the record, the images and the
+new folder under `conv/`. That channel records where the conversation came
+from; it is never a workflow's input. So the transcript, the record, the images and the
 trimming are the same as any conversation's. `_is_chat` keeps the relay out of
-it: a `schedule` run is sent no notices and no replies. When the pass ends,
-`_finish_scheduled` ends the conversation, works out the outcome from the node
-results, and tells the scheduler. A task that emitted nothing is `quiet`, which
-is a success. A run still going after an hour is stopped as timed out.
-**Stop workflow** ends a running scheduled run rather than freezing it, because
-the next firing starts afresh anyway.
+it: a `schedule` run is sent no notices and no replies. The pass names the
+chain's scheduled task as `chain`, and the child's `Session.run_graph` hands the
+runner that chain's tasks only. A conversation's pass names none, and its runner
+gets `conversation_tasks()`. Without that split, the rule that a task with no
+inputs fires once at the start would run the scheduled task in every
+conversation. The scheduled task's first turn is the schedule's text, passed as
+`opening`, because it has no input port to deliver it on. When the pass ends,
+`_finish_scheduled` ends the conversation and works out the outcome from the
+node results: `failed` when any task did not finish. When every task finished,
+`_close_scheduled` publishes, and records `published` if a new version went
+out and `unchanged` if no publishing folder differed from its current version.
+A run still going after an hour is stopped as timed out. **Stop workflow** ends
+a running scheduled run rather than freezing it, because the next firing starts
+afresh anyway.
 
-**The workspaces are moved, not copied.** Between runs the tasks' workspaces wait
-in `.semagentic/scheduled/mount/`. A run's start moves them into its folder,
-clears each task's `memory.json`, and drops the folder of any task no longer in
-the workflow. When the run ends, its child stops with `forget: true` on a
-teardown thread, and that thread moves the workspaces back. Until they are back,
-`run_scheduled` refuses to start another run. This is what keeps runs from
-overlapping without a second lock: there is one set of workspaces, and only one
-run can hold it. A server that dies during a run leaves the workspaces in the
-run's folder, and `restore` marks that run ended and moves them back.
+**Each run starts empty, apart from what its chain published.** A run's tasks
+start with empty workspaces and no memory, like any new conversation's. Runs are
+as isolated from each other as two people's chats, except through the published
+folders, which are what a chain chose to keep. `run_scheduled` refuses to start
+a run of a chain while that chain's last run is going or still being published,
+and the scheduler records that firing as skipped. Runs of two chains may
+overlap: they publish into different folders. A server that dies during a run
+leaves that run's record frozen, and `restore` marks it ended.
 
-**A run can be steered by the run before it.** Carrying files over is the point,
-and it means a run that fetched something hostile can leave a file that a later
-run reads as instructions. Isolation between conversations does not cover this,
-because the workspaces are shared on purpose. A scheduled workflow should be
-given only the tools and egress its job needs.
+**Root publishes, while no sandbox of the pass is working.** `root/published.py`
+does all of it, and no supervisor does, because what is published serves every
+conversation and a supervisor works for one. Any task whose
+`NodeSpec.publishes` is on publishes. Root stages `publishing/<task>/` in the
+folder of each conversation or scheduled run that runs the task, in
+`ConversationSupervisors._start`, before the child starts. It is mounted
+read-write at `/publish`, and starts as a copy of the current version, so a task
+can keep what it found from one pass to the next. Each conversation has its own,
+because several conversations may run the same task at once.
+`published/<task>/` holds the versions readers see. Six constraints shape it:
+
+- A reader never sees a half-written file, so the task writes in a folder
+  readers cannot see, and a version goes out whole. `publish` copies the folder
+  under a dot name and renames it into place.
+- A pass publishes all of its tasks or none of them. A pass is the work one
+  message starts. When any task in it fails, nothing is published and `refresh`
+  puts each folder back to the current version. A folder that matches the
+  current version publishes nothing, and `publish` returns only the tasks
+  that put out a new version. The event is raised from a different set (see
+  below), so a pass that found nothing new still raises `publish`.
+- A sandbox already running must see a new version. A reader mounts the whole
+  `published/<task>/` folder. A version is a folder in it, named by its UTC
+  publish time, and `current` is a relative link to the newest. Replacing the
+  link with `os.replace` is atomic, and the change shows through the existing
+  mount. Replacing the mounted folder would not work: a bind mount keeps the
+  folder it was made with. The version before the newest is kept for a reader
+  partway through reading it. The same holds for `/publish` itself, whose
+  sandbox keeps running between a conversation's passes: it is copied from and
+  refilled in place, never moved.
+- No sandbox may still be writing a folder when it is copied. A conversation
+  publishes in `_publish_pass` when its child reports `pass_complete`, before
+  `_run` starts its next pass, when every node's turn has ended.
+  `_close_scheduled` publishes a scheduled run after `_stop_child` has stopped
+  the chain's containers. The outcome reaches the scheduler only after that,
+  and the chain counts as running until then.
+- Conversations that publish one task take turns. `publish` and `refresh` take
+  one lock, so versions go out one at a time, and the later replaces the
+  earlier. `_refresh_publishers` brings a conversation's folders up to the
+  current version before each pass, so it builds on the latest it could have
+  seen. Two passes that overlap still lose the earlier one's changes; that is
+  the cost of a task many chats write, and a background task, which never
+  overlaps itself, does not pay it.
+- Root follows no link a task left. Copies keep links as links, and removal
+  does not follow links. A `current` that names anything but a version folder
+  beside it counts as no version.
+
+A scheduled run's folders are dropped with `discard` once it has published,
+and a conversation's are staged afresh whenever its child starts, so nothing
+left by a server that stopped is ever published.
+
+**An action raises its event, and nothing declares it.** `graph/events.py`
+holds the events there are, each named by the action that causes it and with
+the spec flag that turns that action on: `publish`, raised when a task that
+publishes has run and its pass succeeded, whether or not its files changed. A
+task raises the event of every action it
+has on (`raised_by`). Declaring it would add nothing: who is woken is decided by
+the listener's opt-in, and a declaration on the source could only make a
+listener that is never woken. A second event caused by an action is a new entry
+in `EVENT_KINDS`. An event a task chooses to raise itself, which no action
+implies, would need declaring; there is none yet.
+
+**Using a task's files and listening to its events are separate grants.**
+The shared artifact is primary: a conversation uses what a scheduled run
+published whenever its own work calls for it, and an event only says that a new
+version is there. `NodeSpec.uses_files_from` names the tasks whose files a task
+reads. Each must be a task whose `publishes` is on, and not the task itself.
+The runner gives a reader `AgentConfig.published_dirs` from that list, and the
+launcher mounts each at `/published/<task>`, read-only. Reading wakes nothing.
+The published folder is written by model output, so it is hostile input for
+every task that reads it (architecture §1.6), and granting it per task keeps
+that visible the way an edge does. Each turn of a reader says when each folder
+was last published, read from the `current` link's target, so the node can
+tell whether what it read earlier is still the latest.
+
+`NodeSpec.listens_to` holds the events a task listens to, as `EventRef`s
+written `<task>:<event>`. Each must name an event there is, which its task
+raises by having that event's action on, and not the task's own. Listening grants nothing to read. An event whose `EventKind` is
+`about_files`, as `publish` is, must come with a `uses_files_from` entry for
+its task, because the event points at files the listener could not otherwise
+read; `GraphSpec.problems` refuses one without it, and the editor adds the
+entry when the event is picked. A task in a chain may neither use nor listen to
+a task in its own chain, because it would read the last run's version while the
+run that replaces it is going; work within a chain travels on its edges.
+
+**Raising and delivering are apart.** `ConversationSupervisors` raises an
+`Event` (source, name, time) for what it carried out: after a pass or a
+scheduled run publishes, `publish` for each publishing task that ran in it,
+taken from the pass result's node list (`_ran`). A listener hears of every run
+of what it listens to, so it never has to infer a run from a version that did
+not change. A failed pass raises nothing. It hands the events to `on_events` on a thread of its own. `root/events.py`'s
+`EventDelivery` decides who hears it, the same way for every event: an event
+whose source no longer has its action on, in the authored workflow at
+delivery, reaches nobody.
+`GraphSpec.listeners(task, event)` gives the conversation tasks listening to
+it; a background task that listens is not woken, because it runs only on its
+schedule. The chats are the workflow input's, from root's `event_targets`. A
+chat service's are its list in `channels/<channel>/chats.json`, which
+`ChannelDriver` adds a chat to when it admits a message from it, and which is
+kept apart from the conversations, so a chat whose conversation was trimmed is
+still reached. The browser's is its most recently active conversation that has
+not ended, or a new one. To each, delivery submits `event_message` with
+`wake`: the pass sends no seeds and names the tasks in `wake`, and the runner
+gives each a turn of its own (`openings`) whatever waits on its ports. The
+turn's text names the event, its source and its time, and says what the event
+means. Submitting thaws a frozen conversation and starts one for a chat that
+has none, the same as a message would. A woken pass sends the chat none of the
+notices meant for a person. It publishes like any pass but raises no events,
+so two tasks that listen to each other cannot keep waking each other.
 
 The Telegram plugin sends a reply's formatting as message entities, not as
 MarkdownV2. `telegram_chunks` has `telegramify-markdown` convert the model's
@@ -692,6 +833,52 @@ there, because that is where a client's requests are read; the same reason
 node-level pair beside them would be a second way to write the same files, and
 the two could disagree: `save_node` would have to add the name to the graph
 file, which is the graph file making a claim nobody asked it to make.
+
+**The editor's check is the server's.** `save_graph` returns `problems`, the
+`GraphSpec.problems` of the graph it wrote, and the editor saves every few
+seconds after an edit, so what **Run workflow** would refuse shows up while the
+author makes it. The editor asks `check_graph` once when it loads a workflow,
+which no save has checked yet. None of the rules is copied into `workflow.js`:
+a second copy could disagree with the one that decides whether the workflow
+runs. Its count is on the sidebar's **Errors** row, which opens the list.
+
+**A problem is a sentence and a code.** `GraphSpec.problems` returns
+`graph/problems.py`'s `Problem`, a `str` whose value is the sentence written for
+the command line and the files, with a `code` naming its kind and `params`
+holding the values in it. Being a `str` is what lets every caller that joins,
+logs or compares problems keep doing so. `check_graph`, `save_graph` and a
+refused `start_workflow` send `problem_details` beside `problems`, and the
+editor's `web/messages.js` says each in the editor's terms by its code, naming
+tasks by their display names, with the sentence in its tooltip. The editor never
+reads the sentence to find out what kind of problem it is, so the server's
+wording can change freely. A new check needs a code and an entry in
+`PROBLEM_MESSAGES`; `tests/test_messages_ui.js` reads the codes out of
+`spec.py` and fails on one without a message.
+
+**Every error names where it was raised.** `EigenError` takes a `code`, such
+as `secrets.keychain_locked`, and every raise in the package passes one except
+a tool's: `ToolError` and `SandboxError` go back to the model as tool results
+and never reach a person. An error reply carries `code` beside `error`, and an
+error rebuilt from a reply takes the reply's code with `reply_code`, as one that
+wraps another takes its code with `error_code`. That is what keeps the code
+intact across the runtime, the gateway, the supervisor and root, each of which
+only sees the others' text. A task that fails during a turn reports its code on
+`agent_finished`. `tests/test_error_codes.py` reads every raise in the package
+and fails on one with no code, or with a code that is neither a literal nor
+passed on. It also fails on an error reply written out without `code`, and on a
+call to `send_error`, `_fatal` or `_emit_fatal` that does not name one, which
+all three require. `tests/test_messages_ui.js` fails on a page script that shows
+an error's message without `errorText`.
+
+On the page, `ProtocolError.fromReply` is the one place a server's reply
+becomes an error, marked as the server's and keeping its code. A
+`ProtocolError` the page makes itself, for a connection it could not open or
+lost, is not marked. `errorText` is how every place that shows an error says it. A code with an entry in
+`ERROR_MESSAGES` is said that way. Any other is the server's sentence prefixed
+`Server error:` and followed by its code, so a person can report it and it can
+be given a message later. An error the page raised itself is not the server's
+and is shown as its sentence, given a capital letter and a full stop by
+`friendlyError`.
 
 **A prompt is why these verbs carry one at all.** A node's prompt is not a
 setting a client may send: it lives in a file the node's workspace is built
@@ -1934,7 +2121,10 @@ call. The gateway holds it as a `SessionGrant`.
   it. A server none of whose tools a node may call is left out of the grant
   whole.
 - **The editor shows a server as one row and one tag, and the file names
-  each tool.** A server's row in a task's tool menu opens a second menu of its
+  each tool.** A task's MCP tools have a field of their own, apart from the
+  built-in tools under Actions allowed, which the editor shows by labels while
+  `allowed_tools` keeps the runtime's names. A server's row in the MCP tools
+  `+` menu opens a second menu of its
   approved tools, each a box to tick, and the task's tag counts the ticked
   ones. Each ticked tool's name is written into `allowed_tools`, so the lists
   stay literal and nothing above reads a server's name as a grant. A tool the
@@ -2386,8 +2576,8 @@ counts, and it is why a pass's result and what a caller is told are the same
 thing rather than two categories to keep apart.
 
 **They are communication ports, not chat ports.** What arrives on `input` may be
-a person typing, a schedule firing, or a message from another system; a chat is
-the channel bound to them today, and the names are channel-neutral on purpose.
+a person typing in the browser or a message from a chat service, and the names
+are channel-neutral on purpose.
 The node cannot tell which, and nothing in the runtime depends on knowing.
 
 **Cycles are allowed.** Feedback is ordinary — a reviewer sending work back is an
@@ -2643,6 +2833,16 @@ port with an edge into it already has a supplier the graph promised. A node with
 no input ports at all fires once at the start, since nothing will ever arrive to
 fire it later. Ready nodes run on a bounded thread pool.
 
+**A runner fires one part of the graph.** `GraphRunner` is given the tasks it
+fires: a conversation's runner gets the tasks outside every scheduled chain,
+and a scheduled run's gets one chain. It still reads the whole graph, for the
+edges and the checks, but nothing outside its tasks fires. A chain's pass has
+no seeds. It is started by `openings`, which maps the scheduled task to the
+schedule's text, its first turn. A pass that a publish started has no seeds
+either, and maps each listener it wakes to the publish's text. A task with an
+opening fires whatever waits on its ports, the way a message on an open port
+fires it.
+
 **A node may fire many times in one pass.** That is what makes feedback ordinary:
 a reviewer sending work back to a drafter is an edge like any other. Each firing
 takes one message per port and those messages are gone, which is what keeps a
@@ -2736,11 +2936,14 @@ the project — `workflow.yaml`, `sources/`, and `system/` with the project's
 settings and the model ids it noticed; `.semagentic/` inside it holds what
 running it produces. `home.project_root()` answers the first and
 `home.semagentic_home()` the second. All of it belongs to the supervisor, which
-is not sandboxed and reads and writes it directly. Two subtrees of it are ever
-handed to a sandbox: `.semagentic/conv/<id>/mount/<name>/`, bind-mounted into
-that node's container at `/workspace`, and `sources/<name>/` at `/src`,
-read-only and only when it has something in it. One node at a time, and never
-another node's.
+is not sandboxed and reads and writes it directly. These subtrees of it are
+ever handed to a sandbox: `.semagentic/conv/<id>/mount/<name>/`, bind-mounted
+into that node's container at `/workspace`; `sources/<name>/` at `/src`,
+read-only and only when it has something in it; each `.semagentic/published/<task>/`
+the node's `uses_files_from` names, at `/published/<task>`, read-only; and, for
+a node whose `publishes` is on, `.semagentic/conv/<id>/publishing/<name>/` at `/publish`. One
+node at a time. The workspace and sources are never another node's; a published
+folder is another node's on purpose, and only to read.
 
 **A child supervisor is told the project, not only its execution root.** A
 node's sources are the project's, mounted from beside the authored workflow
@@ -3000,7 +3203,9 @@ it sends the client.
 
 `ContainerLauncher` is the only runtime launcher. It runs `docker run -i --rm
 --read-only --cap-drop ALL --security-opt no-new-privileges`, a bind mount at
-`/workspace`, a read-only one at `/src` when the node was given sources, a tmpfs
+`/workspace`, a read-only one at `/src` when the node was given sources, a
+read-only one at `/published/<task>` for each published folder it reads, a
+read-write one at `/publish` when it publishes, a tmpfs
 at `/tmp`, and the invoking uid so files the agent writes stay owned by the
 user. It never adds `-t`: a TTY rewrites the byte stream and
 corrupts JSONL framing.
@@ -3175,7 +3380,9 @@ asserted in prose:
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
-| `tests/test_scheduled_runs.py` | That a scheduled run's tasks find the files the last run left and none of its memory, that two runs never overlap, that a run sends nothing through the relay, and that a run the server died in is ended and its workspaces put back. |
+| `tests/test_scheduled_runs.py` | That a scheduled run runs its chain from the schedule's text, starts in a folder of its own with only what its chain published, publishes every task's files when it succeeds and none when a task fails or it times out, that two runs of one chain never overlap while two chains may, and that a run the server died in is ended. |
+| `tests/test_published.py` | That a version is staged as a copy, goes out by switching `current` only when it changed, keeps the one before it, and follows no link a task left; that a publishing folder is refilled in place and the later of two conversations wins; that readers get each folder read-only and publishers theirs read-write; that a conversation's runner runs no chain task and a chain's runs only its own; that a woken listener takes a turn with nothing on its ports; that the node is told the folders and when each was published; and that a rename moves the folder and its listeners. |
+| `tests/test_conversation_publishing.py` | That a conversation task that publishes is staged before its child starts, publishes and raises `publish` after a pass that succeeds, changed or not, raises nothing for a publisher that did not run, and is put back after one that fails; that a conversation starts from another's publish; that an event's message wakes its listeners with no notices for a person and raises no event; that a scheduled run raises `publish` whether or not it changed anything, and a failed one raises nothing; that delivery wakes an event's listeners in every chat and reaches nobody for an undeclared event, an event nobody listens to, or a stopped workflow; and the chat list and the browser's latest conversation. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, that the outcome is the sink outputs, and that a tool result's interactive app is sent on as the gateway holds it for that node's session. |
@@ -3232,6 +3439,8 @@ semagentic/
     app.js          the connection, the gate, and the tab with a session behind it
     markdown.js     answers and MCP tool descriptions, rendered to DOM nodes
                     and never to HTML text
+    messages.js     what is wrong, said in the editor's terms: a workflow
+                    problem by its code, any other error tidied
     icons.js        the icon sprite, written out rather than fetched
     index.html      the page and its stylesheet — no build step, no CDN
   gateway/          credentialed tools, provider key injection, the only keychain reader

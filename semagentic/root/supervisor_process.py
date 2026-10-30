@@ -13,7 +13,7 @@ from typing import Callable, Optional
 from ..conversation_log import forget, register, serving
 from ..home import project_root
 from ..logger import NO_LOG_FLAG, message_entry, write_entry_to
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, error_code
 from ..supervisor.log_drain import LogDrain
 
 _ROOT = "root"
@@ -71,7 +71,7 @@ class SupervisorProcess:
         try:
             self._proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
         except OSError as e:
-            raise EigenError(f"failed to start child supervisor: {e}")
+            raise EigenError(f"failed to start child supervisor: {e}", code="root.supervisor_process.failed_start_child_supervisor")
         register(self.log_tag, self.audit_log_path)
         self._log_drain = LogDrain(
             self._proc.stderr,
@@ -243,7 +243,7 @@ class SupervisorProcess:
             self._track(method, params)
             return {"type": "root_response", "rid": rid, "id": request_id, "ok": True, "result": result}
         except EigenError as e:
-            return {"type": "root_response", "rid": rid, "id": request_id, "ok": False, "error": str(e)}
+            return {"type": "root_response", "rid": rid, "id": request_id, "ok": False, "error": str(e), "code": error_code(e)}
 
     def _track(self, method: str, params: dict) -> None:
         """Note a grant made to the child, or one it has given back."""

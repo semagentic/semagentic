@@ -1,9 +1,10 @@
 """Firing a workflow's schedules, from inside the running server.
 
-A schedule fires only while root serves the project and the workflow is
-running. **Run workflow** arms the schedules and **Stop workflow** disarms
-them. Nothing here involves the system's cron daemon; the cron expression
-format is the only thing taken from it (:mod:`semagentic.root.cron`).
+Each schedule belongs to a task, and a firing runs that task's chain. A
+schedule fires only while root serves the project and the workflow is running.
+**Run workflow** arms the schedules and **Stop workflow** disarms them. When
+each fires is worked out in :mod:`semagentic.root.recurrence`; nothing here
+involves the system's cron daemon.
 
 **What is remembered.** ``.semagentic/schedules.json`` holds, for each
 schedule, the time up to which its firings have been dealt with, what became of
@@ -16,9 +17,12 @@ nothing could run it is run when the scheduler next looks, if one came due
 within :data:`CATCH_UP_SECONDS`. Older ones are recorded as missed and not run.
 Several missed firings never become several runs.
 
-**Runs never overlap.** A firing that comes due while the previous run is still
-going is recorded as skipped. The runs share their tasks' workspaces, so two at
-once would work in one folder.
+**Runs of one chain never overlap.** A firing that comes due while the
+previous run of its chain is still going is recorded as skipped. Each run is a
+conversation of its own, so two could run side by side, but a run slower than
+its schedule would then start more runs than finish, with nobody watching, and
+two runs would be writing the same folders to publish. Runs of two different
+chains may overlap.
 
 **Failures stop a schedule.** After :data:`FAILURES_BEFORE_DISABLE` failed runs
 in a row the schedule stops firing until someone resumes it, so a broken run
@@ -38,12 +42,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
 from ..graph.workflow_settings import Schedule
 from ..runtime.errors import EigenError, GraphError
-from . import cron
-from .cron import CronExpression
+from . import recurrence
+from .recurrence import Recurrence
 
 # How long after a firing came due it is still run.
 CATCH_UP_SECONDS = 60 * 60
@@ -55,10 +58,11 @@ _LONGEST_WAIT_SECONDS = 60.0
 
 # What became of a schedule's last firing.
 OUTCOME_RUNNING = "running"
-# The run finished and its entry task said something.
-OUTCOME_REPLIED = "replied"
-# The run finished and its entry task said nothing, which is a success.
-OUTCOME_QUIET = "quiet"
+# Every task in the run finished, and what they wrote is published.
+OUTCOME_PUBLISHED = "published"
+# Every task in the run finished, and nothing it wrote differed from what was
+# already published, so no new version went out.
+OUTCOME_UNCHANGED = "unchanged"
 OUTCOME_FAILED = "failed"
 OUTCOME_TIMED_OUT = "timed_out"
 # The workflow or the server stopped during the run, or someone ended it.
@@ -69,11 +73,11 @@ OUTCOME_SKIPPED = "skipped"
 OUTCOME_MISSED = "missed"
 
 _FAILURES = frozenset({OUTCOME_FAILED, OUTCOME_TIMED_OUT})
-_SUCCESSES = frozenset({OUTCOME_REPLIED, OUTCOME_QUIET})
+_SUCCESSES = frozenset({OUTCOME_PUBLISHED, OUTCOME_UNCHANGED})
 
 
 class Scheduler:
-    """Fire the schedules of the running workflow, one run at a time."""
+    """Fire the schedules of the running workflow, one run of each chain at a time."""
 
     def __init__(
         self,
@@ -97,7 +101,7 @@ class Scheduler:
         self.threaded = threaded
         # Guards everything below, and is notified to make the thread look again.
         self._lock = threading.Condition()
-        self._armed: Dict[str, Tuple[Schedule, CronExpression, ZoneInfo]] = {}
+        self._armed: Dict[str, Tuple[Schedule, Recurrence]] = {}
         # When each armed schedule next fires, in seconds since the epoch.
         self._next: Dict[str, float] = {}
         self._state: Dict[str, dict] = _read_state(self.state_path)
@@ -116,10 +120,10 @@ class Scheduler:
         for schedule in schedules:
             if not schedule.enabled:
                 continue
-            reason = cron.problem(schedule.cron, schedule.timezone, _moment(now))
+            reason = recurrence.problem(schedule)
             if reason:
-                raise GraphError(f"schedule '{schedule.name}': {reason}")
-            armed[schedule.name] = (schedule, cron.parse(schedule.cron), cron.time_zone(schedule.timezone))
+                raise GraphError(f"schedule '{schedule.name}': {reason}", code="root.scheduler.schedule")
+            armed[schedule.name] = (schedule, recurrence.recurrence(schedule))
         with self._lock:
             names = {schedule.name for schedule in schedules}
             self._state = {name: state for name, state in self._state.items() if name in names}
@@ -141,8 +145,8 @@ class Scheduler:
                 checked = _seconds(state.get("checked"))
                 if checked is None or not was_on:
                     state["checked"] = checked = now
-                _, expression, zone = armed[schedule.name]
-                self._next[schedule.name] = cron.next_after(expression, zone, _moment(checked)).timestamp()
+                _, rule = armed[schedule.name]
+                self._next[schedule.name] = recurrence.next_after(rule, _moment(checked)).timestamp()
             self._save()
             if self.threaded and self._thread is None:
                 self._thread = threading.Thread(target=self._loop, name="scheduler", daemon=True)
@@ -173,10 +177,10 @@ class Scheduler:
                 if at > now:
                     continue
                 changed = True
-                schedule, expression, zone = self._armed[name]
+                schedule, rule = self._armed[name]
                 state = self._state.setdefault(name, {})
                 recent = at >= now - CATCH_UP_SECONDS or (
-                    cron.next_after(expression, zone, _moment(now - CATCH_UP_SECONDS)).timestamp() <= now
+                    recurrence.next_after(rule, _moment(now - CATCH_UP_SECONDS)).timestamp() <= now
                 )
                 if recent:
                     due.append(schedule)
@@ -185,7 +189,7 @@ class Scheduler:
                     state.update(outcome=OUTCOME_MISSED, at=now,
                                  detail=f"it was due at {_moment(at).isoformat()} while the workflow was not running")
                 state["checked"] = now
-                self._next[name] = cron.next_after(expression, zone, _moment(now)).timestamp()
+                self._next[name] = recurrence.next_after(rule, _moment(now)).timestamp()
             if changed:
                 self._save()
         for schedule in due:
@@ -232,8 +236,8 @@ class Scheduler:
             state["failures"] = 0
             state["checked"] = now
             if name in self._armed:
-                _, expression, zone = self._armed[name]
-                self._next[name] = cron.next_after(expression, zone, _moment(now)).timestamp()
+                _, rule = self._armed[name]
+                self._next[name] = recurrence.next_after(rule, _moment(now)).timestamp()
                 self._lock.notify_all()
             self._save()
         self._changed()
@@ -246,6 +250,7 @@ class Scheduler:
                 state = self._state.get(schedule.name, {})
                 rows.append({
                     "name": schedule.name,
+                    "task": schedule.task,
                     "armed": schedule.name in self._armed,
                     "next": self._next.get(schedule.name),
                     "last_fired": _seconds(state.get("last_fired")),

@@ -104,9 +104,25 @@ function logStamp() {
 /* -- errors -------------------------------------------------------------- */
 
 class ProtocolError extends Error {
-  constructor(message, fatal) {
+  constructor(message, fatal, problems, details) {
     super(message);
     this.fatal = Boolean(fatal);
+    // Each thing wrong, when the supervisor refused because of several: with
+    // its code when it sent one (`replyProblems`), otherwise its sentence.
+    this.problems = replyProblems(details, problems);
+    // Whether the server sent it, and where it raised it. Only `fromReply`
+    // sets these: a connection this page could not open or lost is its own
+    // error, not the server's.
+    this.code = "";
+    this.fromServer = false;
+  }
+
+  /** The error a failed reply from the server stands for, which `errorText` says as a server error. */
+  static fromReply(msg, fallback) {
+    const error = new ProtocolError(msg.error || fallback, msg.fatal, msg.problems, msg.problem_details);
+    error.code = typeof msg.code === "string" ? msg.code : "";
+    error.fromServer = true;
+    return error;
   }
 }
 
@@ -431,7 +447,7 @@ class Connection {
       if (msg.type === "result") {
         this.turn = null;
         if (msg.ok) turn.resolve(msg.result || {});
-        else turn.reject(new ProtocolError(msg.error || "the turn failed", msg.fatal));
+        else turn.reject(ProtocolError.fromReply(msg, "the turn failed"));
         return;
       }
     }
@@ -446,7 +462,7 @@ class Connection {
     }
     this.pending.delete(id);
     if (msg.ok) waiter.resolve(msg.result || {});
-    else waiter.reject(new ProtocolError(msg.error || "the request failed", msg.fatal));
+    else waiter.reject(ProtocolError.fromReply(msg, "the request failed"));
   }
 }
 
@@ -680,7 +696,7 @@ async function saveSystemSettings(changed) {
     applySystemSettings(saved);
     render();
   } catch (e) {
-    saveState("bad", String(e.message || e));
+    saveState("bad", errorText(e));
   }
 }
 
@@ -937,7 +953,7 @@ async function enterApp() {
       icon: "alert-triangle",
       title: "Cannot start",
       text: "The server did not let this page in.",
-      error: String(e.message || e),
+      error: errorText(e),
       button: "Try again",
       bad: true,
       onSubmit: enterApp,
@@ -999,7 +1015,7 @@ async function unlockIfNeeded(conn) {
       // A wrong passphrase is ordinary and asks again. A far end that is
       // dying is not disagreeing about the passphrase, and is not retried.
       if (e.fatal || attemptsLeft === 0) throw e;
-      error = String(e.message || e);
+      error = errorText(e);
     }
   }
 }
@@ -1486,7 +1502,10 @@ class WorkflowView {
     if (ev.type === "agent_finished") {
       const turn = this.turns.get(node);
       if (turn) turn._reset();
-      if (ev.status !== "ok") say(`${node} ${ev.status}: ${ev.detail || ""}`.trim(), "system bad");
+      // The detail is the server's error, said as one (`serverErrorText`).
+      if (ev.status !== "ok") {
+        say(`${node} ${ev.status}` + (ev.detail ? ": " + serverErrorText(ev.detail, ev.code || "") : ""), "system bad");
+      }
       return;
     }
     if (ev.type === "pass_complete") {
@@ -1699,7 +1718,7 @@ function testProblem(text) {
   if (existing) existing.remove();
   const line = document.createElement("div");
   line.className = "test-problem";
-  line.textContent = text;
+  line.textContent = friendlyError(text);
   card.append(line);
 }
 
@@ -1724,8 +1743,9 @@ async function loadWorkflow(conn) {
       graphIntoWorkflow(await conn.request("load_graph", {}));
       lastSavedGraph = JSON.stringify(workflowIntoGraph());
       saveState("", "");
+      await checkGraphProblems(conn);
     } catch (e) {
-      saveState("bad", "could not load the graph: " + (e.message || e));
+      saveState("bad", "could not load the graph: " + errorText(e));
     }
   }
   try {
@@ -1768,7 +1788,7 @@ async function forgetModel(id) {
   try {
     workflow.recentModels = (await session.conn.request("forget_model", { model: id })).models || [];
   } catch (e) {
-    saveState("bad", "could not forget " + id + ": " + (e.message || e));
+    saveState("bad", "could not forget " + id + ": " + errorText(e));
   }
 }
 
@@ -1788,7 +1808,7 @@ async function deleteTask(task) {
         const gone = await session.conn.request("delete_node", { name: task.node });
         saveState("ok", `deleted ${task.node} · ${(gone.removed || []).length} files · ${clockTime()}`);
       } catch (e) {
-        saveState("bad", `could not delete ${task.node}: ${e.message || e}`);
+        saveState("bad", `could not delete ${task.node}: ${errorText(e)}`);
         return;
       }
     } else {
@@ -1923,7 +1943,7 @@ async function resetProject() {
     const count = (gone.removed || []).length;
     saveState("ok", `project reset · ${count} entr${count === 1 ? "y" : "ies"} · ${clockTime()}`);
   } catch (e) {
-    saveState("bad", "could not reset the project: " + (e.message || e));
+    saveState("bad", "could not reset the project: " + errorText(e));
   } finally {
     autoSaveInFlight = false;
   }
@@ -1965,7 +1985,7 @@ async function manageSecrets() {
   try {
     status = await session.conn.request("secrets_status", {});
   } catch (e) {
-    saveState("bad", "could not read the keychain status: " + (e.message || e));
+    saveState("bad", "could not read the keychain status: " + errorText(e));
     return;
   }
   const groups = status.groups || [];
@@ -1974,7 +1994,7 @@ async function manageSecrets() {
   try {
     needsUnlock = (await session.conn.request("needs_unlock", {})).needed;
   } catch (e) {
-    saveState("bad", "could not read the keychain state: " + (e.message || e));
+    saveState("bad", "could not read the keychain state: " + errorText(e));
     return;
   }
   if (takesPassphrase && (needsUnlock || status.has_stored)) {
@@ -1985,7 +2005,7 @@ async function manageSecrets() {
   try {
     values = (await session.conn.request("get_secrets", {})) || {};
   } catch (e) {
-    saveState("bad", "could not read the stored secrets: " + (e.message || e));
+    saveState("bad", "could not read the stored secrets: " + errorText(e));
     return;
   }
   await openSecretsDialog(groups, values, takesPassphrase);
@@ -2011,7 +2031,7 @@ async function unlockSecretsStore() {
       await session.conn.request("unlock", { passphrase: typed });
       return typed;
     } catch (e) {
-      error = String(e.message || e);
+      error = errorText(e);
     }
   }
   saveState("bad", "could not unlock the keychain: " + error);
@@ -2361,7 +2381,7 @@ function openSecretsDialog(groups, values, takesPassphrase) {
         // Left open, not closed: a rejected passphrase is retried here rather
         // than by reopening the dialog and retyping every field again.
         button.disabled = false;
-        errEl().textContent = String(err.message || err);
+        errEl().textContent = errorText(err);
         errEl().hidden = false;
       }
     };
@@ -2404,13 +2424,122 @@ async function saveWorkflow(conn, graph) {
   return saved;
 }
 
-/** What the background saver reports: nothing, saving, saved, or why not. */
-function saveState(kind, text) {
+/** Put one line of status beside the run button: nothing, saving, saved, or why not.
+ *
+ * The line is one line in a narrow sidebar, so a long one is cut short and
+ * carried whole in its tooltip. An error can be clicked to read it whole in
+ * the detail panel; `open`, when given, is what clicking shows instead.
+ */
+function saveState(kind, text, open = null) {
   const line = el("saveState");
+  runFailureShown = false;
+  if (!open && kind === "bad" && text) {
+    open = () => {
+      shownError = { title: "Error", items: [text] };
+      selectPanel("problems");
+    };
+  }
   if (!line) return;
-  line.textContent = text;
+  // An error reads as a sentence; a status such as "saving…" is left as it is.
+  const shown = kind === "bad" ? friendlyError(text) : text;
+  line.textContent = shown;
+  line.title = shown;
   line.dataset.kind = kind;
   line.hidden = !text;
+  line.onclick = open;
+  if (open) line.setAttribute("role", "button");
+  else line.removeAttribute("role");
+}
+
+// The error the Problems panel shows, `{title, items}`, or null. `live` marks
+// the workflow's own problems, which every save replaces.
+let shownError = null;
+// What the last check said would stop the workflow running: one per problem,
+// each with its code (`friendlyProblem`), `[]` when nothing would.
+let graphProblems = [];
+
+/** Take up what root's check of the workflow found, and count them on the sidebar's Errors row.
+ *
+ * Run on every save and once when the workflow loads, so a problem shows up
+ * while the author is still making it. `saved` is the line to show beside the
+ * run button. The Errors panel, when it is showing these, is redrawn with them.
+ */
+function showGraphProblems(problems, saved) {
+  graphProblems = Array.isArray(problems) ? problems.slice() : [];
+  if (shownError && shownError.live) {
+    shownError.items = graphProblems;
+    if (view.panel === "problems") renderDetail();
+  }
+  saveState(saved ? "ok" : "", saved || "");
+  renderSidebar();
+}
+
+/** Show the workflow's own problems in the detail panel, as the sidebar's Errors row does. */
+function openWorkflowErrors() {
+  shownError = { title: "Errors", items: graphProblems, live: true };
+  selectPanel("problems");
+}
+
+/** Ask root what would stop the workflow on disk running. For a workflow just loaded, which no save has checked. */
+async function checkGraphProblems(conn) {
+  try {
+    const checked = await conn.request("check_graph", {});
+    showGraphProblems(replyProblems(checked.problem_details, checked.problems), "");
+  } catch (e) {
+    console.warn("could not check the workflow:", e.message || e);
+  }
+}
+// Whether the line beside the run button holds the last Run or Stop workflow failure.
+let runFailureShown = false;
+
+/** Record why Run or Stop workflow failed, point the line beside the run button at it, and show it.
+ *
+ * `setState` writes only into a chat, and these buttons are pressed from the
+ * sidebar, usually with no chat on screen. What root refused with can be many
+ * problems long, so the line says how many and the detail panel lists them.
+ */
+function showRunFailure(action, error) {
+  const problems = (error && error.problems) || [];
+  const failure = {
+    title: `Could not ${action} the workflow`,
+    items: problems.length ? problems : [errorText(error)],
+  };
+  const count = problems.length;
+  // Short enough to fit the sidebar whole, count included.
+  saveState("bad", `can't ${action} · ` + (count ? `${count} problem${count === 1 ? "" : "s"}` : "why"), () => {
+    shownError = failure;
+    selectPanel("problems");
+  });
+  runFailureShown = true;
+  shownError = failure;
+  view.panel = "problems";
+}
+
+/** Forget the last Run or Stop workflow failure, once one succeeds. Any other status on the line is left alone. */
+function clearRunFailure() {
+  if (!runFailureShown) return;
+  shownError = null;
+  saveState("", "");
+}
+
+/** The error last chosen to read in full, one card per problem. */
+function renderProblemsPanel(panel) {
+  if (!shownError) {
+    view.panel = "jobs";
+    return renderJobQueue(panel);
+  }
+  panel.innerHTML =
+    panelHeader("alert-triangle", shownError.title) +
+    '<div class="dt-body">' +
+    // Each said the editor's way, with root's own sentence in the tooltip.
+    shownError.items.map((item) => {
+      const source = problemSource(item);
+      return '<div class="panel-card run-problem"' + (source ? ' title="' + esc(source) + '"' : "") + ">" +
+        esc(friendlyProblem(item)) + "</div>";
+    }).join("") +
+    // The workflow's own problems: none, or all fixed while the panel was open.
+    (shownError.items.length ? "" : '<div class="empty">No errors.</div>') +
+    "</div>";
 }
 
 async function autoSave() {
@@ -2425,9 +2554,10 @@ async function autoSave() {
   try {
     const saved = await saveWorkflow(session.conn);
     const count = (saved.nodes || []).length;
-    saveState("ok", `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
+    showGraphProblems(replyProblems(saved.problem_details, saved.problems),
+      `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
   } catch (e) {
-    saveState("bad", String(e.message || e));
+    saveState("bad", errorText(e));
   } finally {
     autoSaveInFlight = false;
   }
@@ -2492,7 +2622,7 @@ async function startTest(task, seed = "") {
   } catch (e) {
     setState("error", "could not start");
     renderDetail();
-    testProblem(String(e.message || e));
+    testProblem(errorText(e));
   } finally {
     session.starting = false;
   }
@@ -2590,7 +2720,7 @@ async function submit(text) {
     await session.conn.runTurn(line, (ev) => session.view.handle(ev), session.node || "");
     setState("live", "session live");
   } catch (e) {
-    say(String(e.message || e), "system bad");
+    say(errorText(e), "system bad");
     if (e.fatal) {
       setState("error", "session ended");
       session.node = null;
@@ -2624,7 +2754,7 @@ async function endSession() {
   } catch (e) {
     // A supervisor that will not answer has not ended the session, so the page
     // says so rather than drawing a setup card over a runtime that is still up.
-    setState("error", String(e.message || e));
+    setState("error", errorText(e));
     return;
   }
   session.node = null;
@@ -2881,8 +3011,7 @@ function renderJobQueue(panel) {
     : '<div class="empty" style="padding:6px 14px">' +
       (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
         CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
-          workflow.input === NONE_INPUT ? "No runs yet. Each run is listed here when a schedule starts it." :
-            "No chats yet. Begin one to send the workflow its first message.") + '</div>';
+          "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
@@ -3033,7 +3162,7 @@ function renderWorkflowRun(panel, jobId) {
       try {
         await session.conn.request("end_workflow", { job_id: jobId });
       } catch (e) {
-        say("could not end this chat: " + (e.message || e), "system bad");
+        say("could not end this chat: " + errorText(e), "system bad");
         return;
       }
     }
@@ -3075,12 +3204,14 @@ async function startWorkflow() {
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "jobs";
+    clearRunFailure();
     showWorkflowState();
   } catch (e) {
     if (started) {
       try { await session.conn.request("stop_workflow", {}); } catch (_error) { /* Preserve the startup error. */ }
     }
-    setState("error", "could not start workflow: " + (e.message || e));
+    setState("error", "could not start workflow: " + errorText(e));
+    showRunFailure("start", e);
   }
   render();
 }
@@ -3101,8 +3232,10 @@ async function stopWorkflow() {
     await refreshSchedules();
     view.panel = "task";
     setState("idle", "workflow stopped");
+    clearRunFailure();
   } catch (e) {
-    setState("error", "could not stop workflow: " + (e.message || e));
+    setState("error", "could not stop workflow: " + errorText(e));
+    showRunFailure("stop", e);
   }
   render();
 }
@@ -3154,9 +3287,9 @@ async function runWorkflow(jobId) {
     // that was already running is still running its pass.
     if (!queued && job.run && job.run.status === "running") {
       job.run.status = "waiting_for_input";
-      job.run.error = String(e.message || e);
+      job.run.error = errorText(e);
     }
-    say(String(e.message || e), "system bad");
+    say(errorText(e), "system bad");
     if (queued) showWorkflowState();
     else setState("error", "workflow failed");
   } finally {
@@ -3209,10 +3342,10 @@ async function refreshSchedules() {
   }
 }
 
-/** When a cron expression in a time zone next fires, or why it cannot, as root reads it. */
-async function previewSchedule(cron, timezone) {
+/** When a schedule, as the editor holds it, next fires, or why it cannot, as root reads it. */
+async function previewSchedule(schedule) {
   if (!session.conn) throw new Error("not connected");
-  return session.conn.request("preview_schedule", { cron, timezone });
+  return session.conn.request("preview_schedule", { schedule });
 }
 
 async function requestTimeZoneOffsets(timezones) {
@@ -3220,7 +3353,7 @@ async function requestTimeZoneOffsets(timezones) {
   return session.conn.request("time_zone_offsets", { timezones });
 }
 
-/** Start a new conversation from one schedule, without changing its next scheduled time. */
+/** Run one schedule's task now, without changing its next scheduled time. */
 async function runScheduleNow(name) {
   if (!session.conn) return;
   try {
@@ -3228,14 +3361,14 @@ async function runScheduleNow(name) {
     await saveWorkflow(session.conn);
     const result = await session.conn.request("run_schedule_now", { name });
     if (result.started) {
-      setState("idle", "conversation started");
+      setState("idle", "scheduled run started");
       view.panel = "jobs";
       render();
     } else {
-      setState("idle", "a conversation is still running, so another was not started");
+      setState("idle", "this task's last run is still going, so another was not started");
     }
   } catch (e) {
-    setState("error", "could not start the scheduled conversation: " + (e.message || e));
+    setState("error", "could not start the scheduled run: " + errorText(e));
   }
 }
 
@@ -3245,7 +3378,7 @@ async function resumeSchedule(name) {
   try {
     updateSchedules(await session.conn.request("resume_schedule", { name }));
   } catch (e) {
-    setState("error", "could not resume the schedule: " + (e.message || e));
+    setState("error", "could not resume the schedule: " + errorText(e));
   }
 }
 
