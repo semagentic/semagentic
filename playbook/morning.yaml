@@ -1,0 +1,83 @@
+format: semagentic.project
+version: 0.1
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  defaults: {}
+  settings:
+    name: Annoucing test
+    max_parallel: 4
+    input: discord
+    idle_timeout_minutes: 5
+    suspended_timeout_minutes: 90
+    max_saved_conversations: 64
+    egress_allowlist:
+    - hangingcontext.com
+    permissions: ask
+  nodes:
+  - kind: agent
+    description: Announcer
+    entrypoint: ''
+    config:
+      model: gpt-5.6-luna
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+      - Read
+      - Ls
+    can_interact: true
+    schedules: []
+    publishes: false
+    uses_files_from:
+    - publisher
+    listens_to:
+    - publisher:publish
+    name: announcer
+    prompt: You are the announcer of the morning news update. You receive the latest update in a file
+      published by the Publisher agent to which you listen. You don't need to make further change to the
+      content in the file as it is already summarized and polished. You just need to announce them in
+      a clear way to your audience in the designated channel.
+  - kind: agent
+    description: Publisher
+    entrypoint: ''
+    config:
+      model: claude-opus-5-5
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+      - Read
+      - Write
+      - Ls
+      - mcp__hangingcontext__hc_about
+      - mcp__hangingcontext__hc_ask
+      - mcp__hangingcontext__hc_get_story
+      - mcp__hangingcontext__hc_latest
+      - mcp__hangingcontext__hc_search
+      - mcp__hangingcontext__hc_since
+      - mcp__hangingcontext__hc_sources
+      - mcp__hangingcontext__hc_topics
+    can_interact: false
+    schedules:
+    - name: schedule-1
+      repeat: day
+      at: 07:00
+      timezone: America/Los_Angeles
+      message: ''
+      enabled: true
+    publishes: true
+    uses_files_from: []
+    listens_to: []
+    name: publisher
+    prompt: Summarize the latest news from the MCP tool into stories for morning news update. Make sure
+      to cite the source, location, and date/time of the event. Put the summary in a file and publish
+      it.
+  edges: []
+channels:
+  discord:
+    admission: anyone
+    rendering: static
+mcp_servers:
+  hangingcontext:
+    url: https://hangingcontext.com/mcp

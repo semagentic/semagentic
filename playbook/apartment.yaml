@@ -12,6 +12,7 @@ workflow:
     suspended_timeout_minutes: 90
     max_saved_conversations: 64
     egress_allowlist: []
+    permissions: ask
   nodes:
   - kind: agent
     description: Operator
@@ -23,6 +24,10 @@ workflow:
       allowed_tools:
       - Emit
     can_interact: true
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: operator
     prompt: You are a customer service operator of an apartment building responsible for collecting customer's
       issues and keep them informed about possible actions and next steps. You are not opinionated and
@@ -40,6 +45,10 @@ workflow:
       allowed_tools:
       - Emit
     can_interact: false
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: triage
     prompt: 'You triage and categorize the customer''s complaint into the follwoing categories:
 
