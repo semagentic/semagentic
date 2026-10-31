@@ -287,7 +287,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
         "path": str(write_workflow(graph, path)),
         "nodes": names,
         "sources": sources,
-        # What would stop it running, by the same check Run workflow makes, so
+        # What would stop it running, by the same check Start workflow makes, so
         # an editor saving as it goes can say so while the author is editing.
         "problems": problems,
         "problem_details": problem_details(problems),

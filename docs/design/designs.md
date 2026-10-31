@@ -356,7 +356,7 @@ token, but an existing binding remains visible. The browser receives
 only a boolean, never the token value; this does not verify that the service accepts the token.
 The relay process is server-lifetime, like the gateway: root starts it right
 after the gateway and the proxy, and on every accept, where `start` is
-idempotent. Its channels are workflow-lifetime. Run workflow configures the
+idempotent. Its channels are workflow-lifetime. Start workflow configures the
 channel the workflow is bound to; Stop workflow, and any workflow whose input
 is not a channel, sends `configure` with no channels and ends the per-channel
 proxy grants. The process and its unlocked store stay up across runs, which is
@@ -485,7 +485,7 @@ authored under the task it starts, in `NodeSpec.schedules`, as named fields:
 Their shape is checked in `Schedule.from_data`, and each field is refused for a
 repeat that does not use it, so a file says only what applies.
 `GraphSpec.schedules()` lists them all, each naming its task. Root checks the
-time zone when it arms a schedule, at **Run workflow**, and when the editor asks
+time zone when it arms a schedule, at **Start workflow**, and when the editor asks
 for a preview, which sends the schedule as the editor holds it.
 
 **Counting needs a start.** "Every 2 weeks" is not a set of matching dates the
@@ -534,7 +534,7 @@ conversation's mode.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its firings have been dealt with, its
-last outcome, and its failures in a row. **Run workflow** arms the schedules,
+last outcome, and its failures in a row. **Start workflow** arms the schedules,
 **Stop workflow** and shutdown disarm them, and a save while the workflow runs
 arms them again. Arming starts from the remembered time, so a firing that came
 due while nothing was armed is found by the next tick. If one came due within
@@ -836,7 +836,7 @@ file, which is the graph file making a claim nobody asked it to make.
 
 **The editor's check is the server's.** `save_graph` returns `problems`, the
 `GraphSpec.problems` of the graph it wrote, and the editor saves every few
-seconds after an edit, so what **Run workflow** would refuse shows up while the
+seconds after an edit, so what **Start workflow** would refuse shows up while the
 author makes it. The editor asks `check_graph` once when it loads a workflow,
 which no save has checked yet. None of the rules is copied into `workflow.js`:
 a second copy could disagree with the one that decides whether the workflow
@@ -1757,7 +1757,7 @@ does, and only over their stdin pipes. So the ask happens at the only end that
 has a user:
 
 1. The client asks the supervisor `needs_unlock` when it connects, and again
-   before Run workflow.
+   before Start workflow.
 2. The supervisor answers yes if the gateway's `secret_store_needs_passphrase()`
    says so, or if the relay last reported its store locked
    (`Dispatcher.keychain_locked`). The relay's half covers a relay restarted

@@ -373,7 +373,7 @@ starts one by running a graph of a single node, which is what its chat is.
 **Running a multi-node graph** is a supervisor verb (`run_graph`) rather than a
 command you type: it schedules every node in the graph and runs the pass as one
 job. The request is answered as soon as the pass is accepted. What each task
-does, and the pass's end, reach the browser as updates to that job. **Run
+does, and the pass's end, reach the browser as updates to that job. **Start
 workflow** in the editor saves the authored graph and opens **Conversations**;
 each chat's transcript labels each task as work transitions through the graph. A workflow whose channel is **Local** starts from
 what you type in that transcript's prompt box, and that prompt goes to the one
@@ -888,9 +888,9 @@ or a page with no token, says so in the same place.
 **Once per server, not once per session.** The gateway and the relay hold the
 unlocked store and are started with the server rather than with each client, so
 a second session against a running supervisor is not asked again, and neither is
-**Run workflow**. Restarting the supervisor locks it again, because that is a
+**Start workflow**. Restarting the supervisor locks it again, because that is a
 new gateway and a new relay with a store neither has opened. If the relay alone
-stopped and was restarted, the next page to connect, or the next **Run
+stopped and was restarted, the next page to connect, or the next **Start
 workflow**, asks once more.
 
 Workflow conversations write audit logs only when `audit_mode: true`. The setting
@@ -1365,7 +1365,7 @@ new files are published. See
 
 A schedule fires from inside the running server, not from the system's cron.
 It fires only while the server is up and the workflow is ready. The sidebar's
-**Run workflow** button activates the workflow, making it ready to receive
+**Start workflow** button activates the workflow, making it ready to receive
 schedule triggers; activation does not start a run. **Stop workflow**
 deactivates the workflow and disarms its schedules.
 
@@ -1406,7 +1406,7 @@ To set one up:
    turn in every chat when new results are published, click `+` under
    **Listens to** and pick the background task's `publish`. See
    [Publishing files](#publishing-files).
-7. Press **Run workflow** in the sidebar to put the workflow in its ready state.
+7. Press **Start workflow** in the sidebar to put the workflow in its ready state.
    **Start now** on a schedule starts a background run immediately; it is not a
    dry run, it publishes like any other run, and it does not change the next
    scheduled time.
@@ -1428,7 +1428,7 @@ workspaces and no memory of the last one. A task that publishes can keep what
 it found in `/publish`.
 
 **The editor checks the workflow as you edit it.** Each save, every few seconds
-after a change, and opening the workflow both ask root for the same check **Run
+after a change, and opening the workflow both ask root for the same check **Start
 workflow** makes. When it finds problems, an **Errors** row appears under
 **Workflow** in the sidebar with how many, and clicking it lists them; the list follows
 your edits while it is open. Each says what to change in the editor. Hover one
@@ -1442,7 +1442,7 @@ publishes nothing, the task itself, or a task in its own background run, a
 not raise, the task's own event, or an event from its own background run, and
 listening to a task's `publish` without using its files. Schedules written
 under `settings` rather than under a task are refused when the file is read. When
-**Run workflow** is refused, the detail panel lists each problem, and the line
+**Start workflow** is refused, the detail panel lists each problem, and the line
 above the button says how many and opens that list again. Any other error on
 that line is cut to fit; click it to read it in full.
 
@@ -2152,7 +2152,7 @@ first; it is what creates the store.
 
 **A schedule did not fire.** Schedules fire only while the server is up and the
 workflow is running. After a restart, someone has to unlock the keychain in the
-browser and press **Run workflow** again. The schedule's card on its task's
+browser and press **Start workflow** again. The schedule's card on its task's
 **Schedule** tab says when it next runs and what became of its last
 firing: *missed* if it came due more than an hour before the workflow ran
 again, *skipped* if a run was still going, or stopped after three failures in a

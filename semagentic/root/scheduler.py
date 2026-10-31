@@ -2,7 +2,7 @@
 
 Each schedule belongs to a task, and a firing runs that task's chain. A
 schedule fires only while root serves the project and the workflow is running.
-**Run workflow** arms the schedules and **Stop workflow** disarms them. When
+**Start workflow** arms the schedules and **Stop workflow** disarms them. When
 each fires is worked out in :mod:`semagentic.root.recurrence`; nothing here
 involves the system's cron daemon.
 

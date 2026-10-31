@@ -646,7 +646,7 @@ function filesField(task) {
       '">' + esc((taskByNode(name) || { name }).name) + "</span>";
   }).join("");
   const more = offered.some((other) => !used.includes(other.node));
-  return '<div class="field"><div class="field-label">' + icon("folder") + " Uses files from</div>" +
+  return '<div class="field"><div class="field-label">' + icon("folder") + " Uses files published from</div>" +
     '<div class="tool-list" id="filesList">' + tags +
     (used.length ? "" : '<span class="empty">none — no external files needed</span>') +
     (more ? '<button class="add-dep-btn" id="addFilesBtn" title="Read the files another task publishes">+</button>' : "") +
@@ -1322,7 +1322,7 @@ function renderSidebar() {
     runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"
-      : icon("player-play") + " Run workflow";
+      : icon("player-play") + " Start workflow";
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
       if (session.workflowActive) {
@@ -3056,7 +3056,7 @@ function renderSchedulesTab(task) {
     .filter(({ schedule }) => schedule.task === task.node);
   document.getElementById("tabContent").innerHTML =
     '<div class="panel-note">' +
-    "An enabled schedule starts this task at the set time.</div>" +
+    "An enabled schedule starts this task at the set time. Use \"Start now\" to trigger it immediately.</div>" +
     own.map(({ schedule, index }) => scheduleCard(schedule, index)).join("") +
     // A task has one schedule. A file edited by hand may give it more, and
     // all are drawn so the extra ones can be deleted.
@@ -3175,7 +3175,7 @@ function scheduleCard(schedule, index) {
     "</span></span></button>" +
     '<button class="btn" type="button" id="schRun' + index + '"' +
     (session.workflowActive ? ' title="Run this schedule\'s task now without changing scheduled times"' :
-      ' disabled title="First activate the workflow using Run workflow in the sidebar; activation makes it ready without starting a run"') + ">" +
+      ' disabled title="First activate the workflow using Start workflow in the sidebar; activation makes it ready without starting a run"') + ">" +
     icon("player-play") + " Start now</button></div></div>" +
     '<button class="icon-btn" type="button" id="schDelete' + index + '" ' +
     'aria-label="Delete schedule ' + esc(schedule.name) + '" title="Delete this schedule">' +
