@@ -18,20 +18,19 @@ workflow:
     - '*.kiwi.com'
     - exp-app-mcp.prod.ep.viator.com
     - mcp.mapbox.com
+    permissions: ask
   nodes:
   - kind: agent
     description: Balanced Planner
     entrypoint: ''
     config:
-      model: vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+      model: vllm/nvidia/Qwen3.8-Flash-Next-FP4-Local
       max_tokens: 32768
       context_management: compaction
       base_url: http://localhost:8000/v1
       stream_chunk_timeout_secs: 600
       allowed_tools:
       - Emit
-      - mcp__viator__get_experience_details
-      - mcp__viator__search_experiences
       - mcp__maqami__cancelExperienceBooking
       - mcp__maqami__cancel_hotel_booking
       - mcp__maqami__getExperienceBooking
@@ -73,7 +72,42 @@ workflow:
       - mcp__maqami__post_hotels_rates
       - mcp__maqami__post_rates_prebook
       - mcp__maqami__put_bookings_bookingid_amend
+      - mcp__mapbox__area_tool
+      - mcp__mapbox__bbox_tool
+      - mcp__mapbox__bearing_tool
+      - mcp__mapbox__buffer_tool
+      - mcp__mapbox__category_list_tool
+      - mcp__mapbox__category_search_tool
+      - mcp__mapbox__centroid_tool
+      - mcp__mapbox__convex_tool
+      - mcp__mapbox__destination_tool
+      - mcp__mapbox__difference_tool
+      - mcp__mapbox__directions_tool
+      - mcp__mapbox__distance_tool
+      - mcp__mapbox__ground_location_tool
+      - mcp__mapbox__intersect_tool
+      - mcp__mapbox__isochrone_tool
+      - mcp__mapbox__length_tool
+      - mcp__mapbox__map_matching_tool
+      - mcp__mapbox__matrix_tool
+      - mcp__mapbox__midpoint_tool
+      - mcp__mapbox__nearest_point_on_line_tool
+      - mcp__mapbox__nearest_point_tool
+      - mcp__mapbox__optimization_tool
+      - mcp__mapbox__place_details_tool
+      - mcp__mapbox__points_within_polygon_tool
+      - mcp__mapbox__render_map_tool
+      - mcp__mapbox__resource_reader_tool
+      - mcp__mapbox__reverse_geocode_tool
+      - mcp__mapbox__search_and_geocode_tool
+      - mcp__mapbox__simplify_tool
+      - mcp__mapbox__static_map_image_tool
+      - mcp__mapbox__union_tool
     can_interact: false
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: balanced-planner
     prompt: "You are a trip planner who is pragmatic. You don't always look for the best deal available\
       \ to fit a tight budget but also don't splurge way beyond budget for luxury. You strive to find\
@@ -97,15 +131,13 @@ workflow:
     description: Budget Planner
     entrypoint: ''
     config:
-      model: vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+      model: vllm/nvidia/Qwen3.8-Flash-Next-FP4-Local
       max_tokens: 32768
       context_management: compaction
       base_url: http://localhost:8000/v1
       stream_chunk_timeout_secs: 600
       allowed_tools:
       - Emit
-      - mcp__viator__get_experience_details
-      - mcp__viator__search_experiences
       - mcp__maqami__cancelExperienceBooking
       - mcp__maqami__cancel_hotel_booking
       - mcp__maqami__getExperienceBooking
@@ -147,7 +179,42 @@ workflow:
       - mcp__maqami__post_hotels_rates
       - mcp__maqami__post_rates_prebook
       - mcp__maqami__put_bookings_bookingid_amend
+      - mcp__mapbox__area_tool
+      - mcp__mapbox__bbox_tool
+      - mcp__mapbox__bearing_tool
+      - mcp__mapbox__buffer_tool
+      - mcp__mapbox__category_list_tool
+      - mcp__mapbox__category_search_tool
+      - mcp__mapbox__centroid_tool
+      - mcp__mapbox__convex_tool
+      - mcp__mapbox__destination_tool
+      - mcp__mapbox__difference_tool
+      - mcp__mapbox__directions_tool
+      - mcp__mapbox__distance_tool
+      - mcp__mapbox__ground_location_tool
+      - mcp__mapbox__intersect_tool
+      - mcp__mapbox__isochrone_tool
+      - mcp__mapbox__length_tool
+      - mcp__mapbox__map_matching_tool
+      - mcp__mapbox__matrix_tool
+      - mcp__mapbox__midpoint_tool
+      - mcp__mapbox__nearest_point_on_line_tool
+      - mcp__mapbox__nearest_point_tool
+      - mcp__mapbox__optimization_tool
+      - mcp__mapbox__place_details_tool
+      - mcp__mapbox__points_within_polygon_tool
+      - mcp__mapbox__render_map_tool
+      - mcp__mapbox__resource_reader_tool
+      - mcp__mapbox__reverse_geocode_tool
+      - mcp__mapbox__search_and_geocode_tool
+      - mcp__mapbox__simplify_tool
+      - mcp__mapbox__static_map_image_tool
+      - mcp__mapbox__union_tool
     can_interact: false
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: budget-planner
     prompt: "You are a trip planner who always looks for a great deal while planning a more affordable\
       \ trip that still meets the trip requirements from the user. \n\nYou will receive a list of requirements\
@@ -175,6 +242,10 @@ workflow:
       allowed_tools:
       - Emit
     can_interact: true
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: concierge
     prompt: "Your main responsibility is to work with the user to gather their trip requirements such\
       \ as their destination, points of interest, length of stay in each location, rough budget from low-end\
@@ -197,15 +268,13 @@ workflow:
     description: Splurge Planner
     entrypoint: ''
     config:
-      model: vllm/nvidia/Qwen3.6-35B-A3B-NVFP4
+      model: vllm/nvidia/Qwen3.8-Flash-Next-FP4-Local
       max_tokens: 32768
       context_management: compaction
       base_url: http://localhost:8000/v1
       stream_chunk_timeout_secs: 600
       allowed_tools:
       - Emit
-      - mcp__viator__get_experience_details
-      - mcp__viator__search_experiences
       - mcp__maqami__cancelExperienceBooking
       - mcp__maqami__cancel_hotel_booking
       - mcp__maqami__getExperienceBooking
@@ -247,7 +316,42 @@ workflow:
       - mcp__maqami__post_hotels_rates
       - mcp__maqami__post_rates_prebook
       - mcp__maqami__put_bookings_bookingid_amend
+      - mcp__mapbox__area_tool
+      - mcp__mapbox__bbox_tool
+      - mcp__mapbox__bearing_tool
+      - mcp__mapbox__buffer_tool
+      - mcp__mapbox__category_list_tool
+      - mcp__mapbox__category_search_tool
+      - mcp__mapbox__centroid_tool
+      - mcp__mapbox__convex_tool
+      - mcp__mapbox__destination_tool
+      - mcp__mapbox__difference_tool
+      - mcp__mapbox__directions_tool
+      - mcp__mapbox__distance_tool
+      - mcp__mapbox__ground_location_tool
+      - mcp__mapbox__intersect_tool
+      - mcp__mapbox__isochrone_tool
+      - mcp__mapbox__length_tool
+      - mcp__mapbox__map_matching_tool
+      - mcp__mapbox__matrix_tool
+      - mcp__mapbox__midpoint_tool
+      - mcp__mapbox__nearest_point_on_line_tool
+      - mcp__mapbox__nearest_point_tool
+      - mcp__mapbox__optimization_tool
+      - mcp__mapbox__place_details_tool
+      - mcp__mapbox__points_within_polygon_tool
+      - mcp__mapbox__render_map_tool
+      - mcp__mapbox__resource_reader_tool
+      - mcp__mapbox__reverse_geocode_tool
+      - mcp__mapbox__search_and_geocode_tool
+      - mcp__mapbox__simplify_tool
+      - mcp__mapbox__static_map_image_tool
+      - mcp__mapbox__union_tool
     can_interact: false
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: splurge-planner
     prompt: "You are a trip planner who wants to plan an unforgettable trip for the user. Budget isn't\
       \ always what you optimize for, the best experience is. You may go over the stated budget if you\
@@ -291,14 +395,8 @@ channels:
     admission: anyone
     rendering: static
 mcp_servers:
-  kiwi:
-    url: https://mcp.kiwi.com
   mapbox:
     url: https://mcp.mapbox.com/mcp
     secret: MAPBOX_API_KEY
   maqami:
     url: https://mcp.maqami.co/
-  skiplagged:
-    url: https://mcp.skiplagged.com/mcp
-  viator:
-    url: https://exp-app-mcp.prod.ep.viator.com/mcp

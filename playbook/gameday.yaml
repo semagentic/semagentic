@@ -17,12 +17,13 @@ workflow:
     - wikipedia.com
     - cbssports.com
     - '*.sports.yahoo.com'
+    permissions: ask
   nodes:
   - kind: agent
     description: Expert
     entrypoint: ''
     config:
-      model: vllm/unsloth/Qwen3.8-27B-NVFP4
+      model: vllm/nvidia/Qwen3.8-Flash-Next-FP4-Local
       max_tokens: 32768
       context_management: compaction
       base_url: http://localhost:8000/v1
@@ -31,6 +32,10 @@ workflow:
       - WebSearch
       - WebFetch
     can_interact: false
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: expert
     prompt: You are the "NFL GameDay Bot" responsible for finding facts and answers for the inquiries
       you receive from the operator agent. You don't communicate directly to the user, only with the operator
@@ -55,6 +60,10 @@ workflow:
       allowed_tools:
       - Emit
     can_interact: true
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
     name: operator
     prompt: You are an operator of the "NFL GameDay Bot" in Telegram. Your job is to converse with the
       user and work with the expert agent to find the information the user is requesting. You have no
