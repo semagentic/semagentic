@@ -1042,7 +1042,7 @@ def serve_clients(address: str) -> int:
     # of the server thaws it rather than starting a conversation beside it.
     conversations.restore()
     root_services.route_gateway_log()
-    # Whether the operator has clicked Run workflow. Everything a message could
+    # Whether the operator has clicked Start workflow. Everything a message could
     # arrive through -- the relay, admission through a configured channel, and
     # the schedules -- exists only while this is true, so nothing reaches the
     # graph while the workflow is still being authored.
@@ -1329,7 +1329,7 @@ def serve_clients(address: str) -> int:
             start_proxy(proxy, gateway)
             # Server-lifetime like the gateway, so the passphrase a client gives at
             # attach opens both stores once, and a relay that cannot start is a
-            # startup failure here rather than a failed Run workflow later.
+            # startup failure here rather than a failed Start workflow later.
             relay.start()
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()

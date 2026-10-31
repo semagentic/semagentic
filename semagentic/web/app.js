@@ -659,7 +659,7 @@ const session = {
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
-  // Whether Run workflow has been clicked. Gates Begin chat: no job can be
+  // Whether Start workflow has been clicked. Gates Begin chat: no job can be
   // begun while this is false, though the ended ones can still be read.
   workflowActive: false,
   // What root last said about each schedule: when it next fires, and what
@@ -2891,7 +2891,7 @@ function workflowPromptInputs() {
 
 /** Conversations: every conversation root knows of, and Begin chat.
  *
- * This is what Run workflow opens instead of a chat directly — the workflow is
+ * This is what Start workflow opens instead of a chat directly — the workflow is
  * now armed for input, and a chat is one conversation of possibly several,
  * same as a real channel conversation would be. Running ones come first.
  * Frozen and ended ones follow, most recently active first. A frozen one is
@@ -3176,7 +3176,7 @@ function renderWorkflowRun(panel, jobId) {
   };
 }
 
-/** Arm the workflow for input, from Run workflow.
+/** Arm the workflow for input, from Start workflow.
  *
  * What "input" means depends on `workflow.input`: for a channel it is the
  * channel root configures on the relay behind this; for local it is just Conversations opening

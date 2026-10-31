@@ -1100,9 +1100,9 @@ test("a stopped workflow does not add an activation message to the schedule", ()
        renderSchedulesTab(taskByNode("research"));`);
 
   const html = element("tabContent").innerHTML;
-  assert.match(html, /id="schRun0" disabled title="First activate the workflow using Run workflow in the sidebar/);
+  assert.match(html, /id="schRun0" disabled title="First activate the workflow using Start workflow in the sidebar/);
   assert.doesNotMatch(html, /Waiting for workflow activation/);
-  assert.doesNotMatch(html, /Off until you click Run workflow/);
+  assert.doesNotMatch(html, /Off until you click Start workflow/);
   assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "");
 });
 
