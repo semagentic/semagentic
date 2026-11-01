@@ -169,6 +169,8 @@ store:
 | `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram channel relay |
 | `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord channel relay |
+| `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack channel relay: the bot token, `xoxb-…` |
+| `SLACK_APP_TOKEN` | `slack_app_token` | Slack channel relay: the app-level token, `xapp-…` |
 
 A custom secret named `ACME_API_KEY` becomes the keychain entry
 `custom_acme_api_key`. The store also keeps one entry of its own,
@@ -308,7 +310,7 @@ mcp_servers:
 ```
 
 `channels` has an entry for the channel the workflow takes its input from,
-`telegram` or `discord`, and is empty when the channel is **Local**. An export
+`telegram`, `discord` or `slack`, and is empty when the channel is **Local**. An export
 leaves out a channel the workflow used earlier and no longer does.
 An entry holds two settings. `admission`: `invited` admits
 only senders on the channel's allowed list, and `anyone` admits whoever can
@@ -364,7 +366,9 @@ Projects are separate from each other. A Telegram bot token can serve only one
 project at a time: Telegram answers a second poller of the same bot with a 409.
 Use a Discord bot token in one project at a time as well. Discord accepts a
 second connection for the same bot, and then both projects receive every
-message and both answer it.
+message and both answer it. The same goes for a Slack app. Slack accepts several
+connections for one app and sends each message to only one of them, so each
+project receives only some of the messages.
 
 There is no terminal client and no interactive command loop. A session belongs
 to a node and exists because something started one — the editor's Test tab
@@ -478,7 +482,7 @@ stays readable and multiline.
 | --- | --- |
 | `name` | The workflow's display name, set under Workflow settings in the editor. Blank by default, which the editor shows as "Untitled workflow". |
 | `max_parallel` | How many tasks may run at once. Default 4. |
-| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram` or `discord` is that chat service. |
+| `input` | The workflow's channel, shown as **Channel** in the editor. `local` (default) is the chat in the browser client, and supplies the pass's one input to the first open input port; `telegram`, `discord` or `slack` is that chat service. |
 | `permissions` | The permission mode every task in a conversation starts with: `ask` (default), `auto` or `plan`, shown as **Tool's permission** in the editor. Tasks a schedule starts always use `auto`, because nobody is there to approve. |
 | `idle_timeout_minutes` | How many minutes a chat, from the browser or a channel such as Telegram, waits for its user's next message before it is suspended. A suspended chat keeps what the workflow remembers and carries on when its user writes again. A whole number from 1 to 60; a fraction or anything outside that is refused. Default 5. |
 | `suspended_timeout_minutes` | How many minutes a suspended chat waits for its user before it is ended, counted from when it was suspended. An ended chat remembers nothing into the next one: a channel user's next message starts a new conversation, and an ended browser chat opens read-only. A whole number from 60 to 300; a fraction or anything outside that is refused. Default 90. |
@@ -1148,12 +1152,14 @@ workflow through that channel.
 | Choice | Who is admitted | Default for |
 | --- | --- | --- |
 | **Invited users only** | People who redeemed an invite you created. Anyone else is told they are not allowed. | Telegram |
-| **Anyone who can message it** | Everyone who can reach the bot. No invite is needed, and the invite controls are hidden. | Discord |
+| **Anyone who can message it** | Everyone who can reach the bot. No invite is needed, and the invite controls are hidden. | Discord, Slack |
 
 The defaults differ because the services do. Anyone who learns a Telegram
 bot's username can message it. A Discord bot is reached only through a server
 it was added to, and you decide who may add it: with **Public Bot** turned off
-in the Discord Developer Portal, only you can.
+in the Discord Developer Portal, only you can. A Slack app is reached only from
+the workspace it is installed in, and from Slack Connect channels shared with
+that workspace that the app has been added to.
 
 Every admitted message runs the workflow on your model and tool keys, and
 every conversation starts containers on your machine. Nothing limits how many
@@ -1171,19 +1177,19 @@ and still pick the right one.
 
 | Choice | What tasks are told | Default for |
 | --- | --- | --- |
-| **Static images** | Make a static image. | Telegram, Discord |
-| **HTML** | Make an interactive view. Telegram and Discord show it as plain text. | Local |
+| **Static images** | Make a static image. | Telegram, Discord, Slack |
+| **HTML** | Make an interactive view. Telegram, Discord and Slack show it as plain text. | Local |
 
 **Local**, the chat in the browser client, uses **HTML** and has no setting.
 The browser supports read-only Mapbox MCP Apps; other maps and charts use
-static images. Telegram and Discord still default to **Static images**.
+static images. Telegram, Discord and Slack still default to **Static images**.
 The mode is added to each task's system prompt when the task starts, so a
 change reaches a task the next time it starts. A task already running in a
 conversation keeps the mode it started with. Like admission, the choice is
 stored in the project's channel configuration, not in the workflow.
 
 With **Static images**, a map or chart a tool returns is shown as a picture:
-in the chat on the editor page, and as a photo in Telegram or Discord, sent
+in the chat on the editor page, and as a photo in Telegram, Discord or Slack, sent
 after the text of the message. A task shows an image only by attaching it to a
 message it sends, which it is told how to do when a tool hands it one. Images
 are PNG, JPEG, WebP or GIF of up to 10 MB. SVG is not shown, because it can
@@ -1214,7 +1220,7 @@ Mapbox scripts, styles and tiles directly from `api.mapbox.com` and can contact
 egress proxy. Mapbox's browser-visible public token is used by the map, not
 the editor's connection token. Custom Mapbox API origins and arbitrary HTML
 applications are not supported. Place photos that were not included in the
-saved resources are unavailable. Telegram and Discord do not host these apps,
+saved resources are unavailable. Telegram, Discord and Slack do not host these apps,
 even when their rendering setting is changed to HTML.
 
 With **Invited users only**, each participant needs an invite.
@@ -1278,6 +1284,57 @@ Discord works as Telegram does, with these differences:
 - **Egress.** The relay reaches `discord.com`, `gateway.discord.gg` and
   `*.discord.gg`. An organization's proxy must allow them.
 
+To use Slack, create an app at [api.slack.com/apps](https://api.slack.com/apps)
+and set it up there:
+
+1. Under **Socket Mode**, turn Socket Mode on. Slack has you create an
+   app-level token with the `connections:write` scope. Copy it. It starts with
+   `xapp-`.
+2. Under **Event Subscriptions**, subscribe to the bot events `message.im` and
+   `app_mention`. Socket Mode needs no request URL.
+3. Under **App Home**, turn on the **Messages Tab** and allow users to send
+   messages from it. Without this, nobody can message the app directly.
+4. Under **OAuth & Permissions**, give the bot the scopes `chat:write`,
+   `files:write`, `im:history` and `app_mentions:read`. Add `users:read` and
+   `channels:read` too, so conversations are listed by name. Install the app
+   to your workspace and copy the **Bot User OAuth Token**. It starts with
+   `xoxb-`.
+
+In **System > Channels**, open **Slack** and use **Manage secrets** to set
+`SLACK_BOT_TOKEN` to the bot token and `SLACK_APP_TOKEN` to the app-level
+token. In **Workflow > Settings**, select **Slack** as the **Channel** and start
+the workflow. The workflow saves only `input: slack`.
+
+Slack works as Discord does, with these differences:
+
+- **Direct messages and mentions.** The app answers a person who messages it
+  directly. In a channel it answers a message that mentions it with `@`, and it
+  answers in that message's thread. A mention written inside a thread is
+  answered in that thread. Add the app to a channel before mentioning it there.
+- **Conversations.** A channel is one conversation, threads included, shared by
+  everyone who mentions the app there.
+- **Anyone can use the app unless you change it.** Slack starts as **Anyone who
+  can message it**: every member of the workspace can message it.
+- **Invites**, when they are required. The participant sends the `/start CODE`
+  command to the app as a direct message, with a space before the `/`. Slack
+  takes a message that starts with `/` for a command and does not send it.
+  Redemption records their Slack member ID, such as `U0123ABCD`.
+- **Status.** *Running* means Slack accepted both tokens and opened the
+  connection. A token Slack refuses shows which token it was, such as
+  `Slack refused the bot token (invalid_auth)`. Turning Socket Mode off in the
+  app's settings shows `Socket Mode is turned off for this Slack app`. Either
+  way the channel stays stopped until you fix it and start the workflow again.
+- **Names.** Slack is asked for each person's and channel's name, which needs
+  the `users:read` and `channels:read` scopes. A private channel's name also
+  needs `groups:read`. Without them, rows show no name.
+- **Replies.** Slack renders the model's Markdown, tables included. A reply
+  longer than 12,000 characters is split into several messages. A reply cannot
+  notify `@channel`, `@here`, `@everyone`, a user group or a person, whatever
+  the model wrote. Images are uploaded as files after the text, in the same
+  thread.
+- **Egress.** The relay reaches `slack.com` and `*.slack.com`. An
+  organization's proxy must allow them.
+
 **Conversations** holds every conversation, whether it came from **Begin chat**
 or from a channel. Running ones are listed first, marked *working* while a pass
 runs and *waiting* while the chat waits for its next message. Several can run
@@ -1294,8 +1351,8 @@ at once. A conversation that is not running is either *suspended* or *ended*:
   stayed suspended for the workflow's **Suspended** timeout. It is kept, but
   opens read-only and takes no more prompts. **Begin chat** starts a new
   browser chat, and a channel user's next message starts a new conversation.
-  A chat service has no way to end a chat, so **End this chat** on a Discord or
-  Telegram conversation is how you start one afresh: what the workflow
+  A chat service has no way to end a chat, so **End this chat** on a Discord,
+  Slack or Telegram conversation is how you start one afresh: what the workflow
   remembered of it is not carried into the next. The person is not told.
 
 Suspended and ended conversations are listed below the running ones, most
@@ -1306,14 +1363,14 @@ listed by its first prompt. A channel conversation is listed by its name and
 its latest message, so its row changes as the conversation goes on. The name
 depends on where the conversation is:
 
-- **One person.** A Discord direct message or a private Telegram chat is named
-  after the person.
-- **Several people.** A Discord server channel is named after the channel, such
-  as `#general`. A Telegram group is named by its title. The row also names who
+- **One person.** A Discord or Slack direct message or a private Telegram chat
+  is named after the person.
+- **Several people.** A Discord server channel or a Slack channel is named
+  after the channel, such as `#general`. A Telegram group is named by its title. The row also names who
   sent the latest message, as in `#general · Ada: what is the score?`.
 
-Discord is asked for a server channel's name. If it does not give one, the row
-shows the latest sender's name instead.
+Discord and Slack are asked for a channel's name. If they do not give one, the
+row shows the latest sender's name instead.
 
 An open chat shows its status in its lower right corner,
 in the same words as its row in the list. The copy button in a chat's corner puts the whole
@@ -1531,8 +1588,8 @@ reads the files itself. What it says goes to that chat, as a reply would. When
 someone answers, the conversation carries on as usual, with the event in its
 history.
 
-- **Telegram and Discord:** every chat the bot has admitted a message from,
-  in a group, a server channel or a direct message. A chat whose conversation
+- **Telegram, Discord and Slack:** every chat the bot has admitted a message
+  from, in a group, a channel or a direct message. A chat whose conversation
   has ended or was deleted is still reached, in a new conversation. A group
   the bot has joined but nobody there has written to is not reached until
   someone does. Nothing is sent while the channel is not running.

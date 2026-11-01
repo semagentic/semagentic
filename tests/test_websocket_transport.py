@@ -713,6 +713,22 @@ def test_a_ping_between_fragments_is_answered_without_disturbing_the_message():
     client.close()
 
 
+def test_a_ping_is_sent_and_the_pong_counts_as_hearing_from_the_peer():
+    """A client that pings learns the peer is there from the pong alone."""
+    conn, client = _connected_pair()
+    conn.send_ping()
+    assert client.recv(64)[0] & 0x0F == 0x9, "no ping was sent"
+
+    before = conn.last_frame_at
+    time.sleep(0.01)
+    client.sendall(_masked(b"", opcode=0xA))              # pong
+    client.sendall(_masked(b"after"))
+
+    assert conn.receive_text() == "after"
+    assert conn.last_frame_at > before
+    client.close()
+
+
 def test_an_unmasked_client_frame_is_refused():
     """Masking is required of clients (§5.1), and a server that accepted an
     unmasked frame would be reading something that is not a client."""

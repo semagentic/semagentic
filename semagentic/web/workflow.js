@@ -3559,21 +3559,36 @@ function paintScheduleStatus() {
 
 /** The chat services a workflow's input can be bound to, keyed by the name
  * `workflow.input` stores. `create` is the first setup step, which is the only
- * one that differs between services. */
+ * one that differs between services, and `secrets` the keychain entries it
+ * needs. `start`, where present, is said about sending an invite. */
 const CHANNELS = {
   telegram: {
     label: "Telegram",
     icon: "telegram",
-    secret: "TELEGRAM_BOT_TOKEN",
+    secrets: ["TELEGRAM_BOT_TOKEN"],
     create: "In Telegram, create a bot with <strong>BotFather</strong> and copy its token.",
   },
   discord: {
     label: "Discord",
     icon: "discord",
-    secret: "DISCORD_BOT_TOKEN",
+    secrets: ["DISCORD_BOT_TOKEN"],
     create: "In the <strong>Discord Developer Portal</strong>, create an application, add a bot to it and " +
       "copy the bot's token. Add the bot to a server your participants are in. They can message it directly, " +
       "or mention it in a channel there.",
+  },
+  slack: {
+    label: "Slack",
+    icon: "slack",
+    secrets: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
+    create: "At <strong>api.slack.com/apps</strong>, create an app. Turn on <strong>Socket Mode</strong> and " +
+      "copy the app-level token it makes, which starts with <code>xapp-</code>. Subscribe the bot to the " +
+      "<code>message.im</code> and <code>app_mention</code> events, and in <strong>App Home</strong> let users " +
+      "send messages from the Messages tab. Give the bot the <code>chat:write</code>, <code>files:write</code>, " +
+      "<code>im:history</code>, <code>app_mentions:read</code>, <code>users:read</code> and " +
+      "<code>channels:read</code> scopes, install the app to your workspace and copy its bot token, which " +
+      "starts with <code>xoxb-</code>. Participants can message the app directly, or mention it in a channel " +
+      "it has been added to.",
+    start: "Slack takes a message that starts with <code>/</code> for a command, so they type a space before it.",
   },
 };
 
@@ -3597,7 +3612,8 @@ function inputChannelOption(channel) {
   if (settings && settings.token_present) {
     return '<button type="button" data-workflow-input="' + channel + '">' + about.label + "</button>";
   }
-  const hint = "Set the " + about.label + " bot token in System > Channels > " + about.label;
+  const hint = "Set the " + about.label + (about.secrets.length > 1 ? " tokens" : " bot token") +
+    " in System > Channels > " + about.label;
   return '<div class="input-channel-unavailable" title="' + hint + '">' +
     '<span aria-disabled="true">' + about.label + '</span><button type="button" ' +
     'data-channel-setup="' + channel + '" title="' + hint + '" ' +
@@ -3607,7 +3623,7 @@ function inputChannelOption(channel) {
 function channelStatus(channel) {
   const { settings, error } = channelInfo(channel);
   if (!settings) return error || "Loading…";
-  if (!settings.token_present) return "Bot token missing";
+  if (!settings.token_present) return CHANNELS[channel].secrets.length > 1 ? "Tokens missing" : "Bot token missing";
   if (!settings.running) return "Not running";
   if (settings.state === "failed" || settings.state === "degraded") {
     return settings.detail || settings.state;
@@ -3639,13 +3655,14 @@ function renderChannelPanel(panel, channel) {
     icon("arrow-left") + ' Channels</button>' +
     '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
     "<ol><li>" + about.create + "</li>" +
-    '<li>Use <strong>Manage secrets</strong> below to store it as <code>' + about.secret + '</code>.</li>' +
+    '<li>Use <strong>Manage secrets</strong> below to store ' + (about.secrets.length > 1 ? "them" : "it") +
+      " as " + about.secrets.map((name) => "<code>" + name + "</code>").join(" and ") + ".</li>" +
     '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow\'s channel.</li>' +
     (settings && settings.admission === "anyone"
       ? '<li>Anyone who can message your bot can now use the workflow. To limit it to people you invite, ' +
         'change <strong>Who can use this bot</strong> below.</li>'
       : '<li>Create an invite for each participant and have them send the <code>/start</code> command ' +
-        'with the invite code to your bot.</li>') + "</ol>" +
+        'with the invite code to your bot.' + (about.start ? " " + about.start : "") + "</li>") + "</ol>" +
     '<p>The relay connects when the ' + about.label + ' workflow runs. The token stays in the OS keychain, not in the workflow.</p></div>' +
     '<div class="panel-hdr">Channel settings</div>' +
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + '</div></div>';
@@ -3667,7 +3684,7 @@ function renderChannelSettings(channel) {
     icon("refresh") + "</button></span></div>" +
     '<div class="settings-row"><span class="settings-key">Bot token</span>' +
     '<span class="settings-val"><button class="btn" id="channelSecrets" type="button" ' +
-    'title="Set ' + about.secret + '. Connection is checked when the ' + about.label + ' workflow runs.">' +
+    'title="Set ' + about.secrets.join(" and ") + '. Connection is checked when the ' + about.label + ' workflow runs.">' +
     'Manage secrets</button></span></div>' +
     '<div class="settings-row"><span class="settings-key">Who can use this bot</span>' +
     '<span class="settings-val"><select class="settings-input" id="channelAdmission" style="max-width:250px"' +

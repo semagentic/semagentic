@@ -22,6 +22,7 @@ import hashlib
 import os
 import struct
 import threading
+import time
 from typing import IO, Optional
 
 from .runtime.errors import WebSocketError
@@ -98,11 +99,19 @@ class WebSocketConnection:
         self._write_lock = threading.Lock()
         # The status code of the peer's close frame, once one has arrived.
         self.close_code: Optional[int] = None
+        # When the last frame of any kind arrived, control frames included, as
+        # ``time.monotonic()``. A peer that sends nothing at all, not even a
+        # pong, may be gone without the socket having noticed.
+        self.last_frame_at = time.monotonic()
 
     # -- sending -----------------------------------------------------------
 
     def send_text(self, text: str) -> None:
         self._write(_encode(_OP_TEXT, text.encode("utf-8"), self._client))
+
+    def send_ping(self) -> None:
+        """Ask the peer for a pong, which :attr:`last_frame_at` will record."""
+        self._write(_encode(_OP_PING, b"", self._client))
 
     def send_close(self, code: int = 1000, reason: str = "") -> None:
         """Say goodbye, once, and never raise for it.
@@ -145,6 +154,7 @@ class WebSocketConnection:
             frame = self._read_frame()
             if frame is None:
                 return None
+            self.last_frame_at = time.monotonic()
             fin, opcode, payload = frame
 
             if opcode == _OP_CLOSE:

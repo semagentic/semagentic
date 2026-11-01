@@ -60,6 +60,7 @@ THINKING_CAPABILITIES = {
     "claude-fable-5-1": ThinkingCapabilities("adaptive", False, False),
     "claude-sonnet-5": ThinkingCapabilities("adaptive", True, False),
     "claude-sonnet-5-5": ThinkingCapabilities("adaptive", True, False, "between_tools"),
+    "claude-haiku-5-5": ThinkingCapabilities("adaptive", True, False),
     "claude-haiku-4-5-20251001": ThinkingCapabilities("manual", True, True),
 }
 

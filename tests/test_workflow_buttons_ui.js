@@ -58,7 +58,7 @@ test("the channel choices are Local and the chat services, and nothing else", ()
   // A chat service without its bot token is offered as a link to set it up.
   const inputs = [...menu.matchAll(/data-(?:workflow-input|channel-setup)="([^"]+)"/g)].map((match) => match[1]);
 
-  assert.deepEqual(inputs, ["local", "telegram", "discord"]);
+  assert.deepEqual(inputs, ["local", "telegram", "discord", "slack"]);
 });
 
 test("each channel is shown by its label", () => {
@@ -66,6 +66,7 @@ test("each channel is shown by its label", () => {
   assert.equal(run("inputLabel(LOCAL_INPUT)"), "Local");
   assert.equal(run('inputLabel("telegram")'), "Telegram");
   assert.equal(run('inputLabel("discord")'), "Discord");
+  assert.equal(run('inputLabel("slack")'), "Slack");
 });
 
 test("a new connection is named after the task it leads to, numbered when that task already has one", () => {

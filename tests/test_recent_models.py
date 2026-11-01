@@ -76,11 +76,20 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
     by_provider = {}
     for entry in known["models"]:
         by_provider.setdefault(entry["provider"], []).append(entry["model"])
-    assert by_provider["OpenAI"] == ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"]
+    assert by_provider["OpenAI"] == [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+    ]
     assert by_provider["Anthropic"] == [
         "claude-fable-5-1",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
+        "claude-haiku-5-5",
         "claude-haiku-4-5-20251001",
     ]
 
@@ -100,6 +109,9 @@ def test_thinking_capabilities_are_offered_with_curated_models():
     assert models["claude-sonnet-5-5"]["thinking"] == {
         "mode": "adaptive", "can_disable": True, "supports_budget": False,
         "off_mode": "between_tools",
+    }
+    assert models["claude-haiku-5-5"]["thinking"] == {
+        "mode": "adaptive", "can_disable": True, "supports_budget": False,
     }
     assert models["claude-haiku-4-5-20251001"]["thinking"] == {
         "mode": "manual", "can_disable": True, "supports_budget": True,
@@ -159,7 +171,7 @@ def test_a_project_without_the_list_is_given_this_builds():
     """A project made before the list was a file still offers the curated ids."""
     known_models_path().unlink()
 
-    assert [entry["model"] for entry in known_models()["models"]][0] == "gpt-5.6-luna"
+    assert [entry["model"] for entry in known_models()["models"]][0] == "gpt-6-astra"
     assert known_models_path().is_file()
 
 
