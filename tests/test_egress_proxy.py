@@ -293,6 +293,21 @@ def test_the_discord_channel_reaches_discords_hosts_and_no_others(sessions):
         assert session_acl.answer(f"relay/discord {host}", reader) == "ERR"
 
 
+def test_the_slack_channel_reaches_slacks_hosts_and_no_others(sessions):
+    from semagentic.relay.spec import default_channel_spec
+
+    reader, write = sessions
+    write({
+        "allow": ["api.example.com"],
+        "sessions": {"relay/slack": {"token": "tok", "allow": list(default_channel_spec("slack").provider_hosts)}},
+    })
+
+    for host in ("slack.com", "wss-primary.slack.com", "files.slack.com"):
+        assert session_acl.answer(f"relay/slack {host}", reader) == "OK"
+    for host in ("discord.com", "api.example.com", "slack.com.evil.example", "slack-edge.com"):
+        assert session_acl.answer(f"relay/slack {host}", reader) == "ERR"
+
+
 def test_a_proxy_session_can_name_a_channel_and_own_allowlist(tmp_path):
     proxy = EgressProxy(url="")
 

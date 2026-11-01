@@ -118,6 +118,7 @@ def test_opus_55_rejects_custom_temperature(monkeypatch):
     ("claude-fable-5-1", 1024),
     ("claude-sonnet-5", 1024),
     ("claude-sonnet-5-5", 1024),
+    ("claude-haiku-5-5", 1024),
 ])
 def test_curated_adaptive_models_reject_incompatible_budgets(monkeypatch, model, budget):
     _stream(monkeypatch, [{"type": "message_stop"}])
@@ -126,11 +127,12 @@ def test_curated_adaptive_models_reject_incompatible_budgets(monkeypatch, model,
             StreamRequest(model=model, messages=[], thinking_budget=budget), rid=1))
 
 
-def test_sonnet_5_allows_thinking_off(monkeypatch):
+@pytest.mark.parametrize("model", ["claude-sonnet-5", "claude-haiku-5-5"])
+def test_adaptive_models_allow_thinking_off(monkeypatch, model):
     captured = {}
     _stream(monkeypatch, [{"type": "message_stop"}], captured)
     list(anthropic_mod.AnthropicProvider().stream(
-        StreamRequest(model="claude-sonnet-5", messages=[], thinking_budget=0), rid=1))
+        StreamRequest(model=model, messages=[], thinking_budget=0), rid=1))
     assert captured["body"]["thinking"] == {"type": "disabled"}
 
 

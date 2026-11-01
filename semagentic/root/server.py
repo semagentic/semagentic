@@ -97,7 +97,7 @@ from .project_file import ProjectFile, load_project_file, read_project, write_pr
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from ..relay.message import InboundMessage
-from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, default_channel_spec
+from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, channel_secret_keys, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -593,7 +593,9 @@ class Root:
             state = read_channel_state(channel)
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
-                "token_present": self.gateway.secret_present(rid, DEFAULT_SECRET_KEYS[channel]),
+                "token_present": all(
+                    self.gateway.secret_present(rid, name) for name in channel_secret_keys(channel)
+                ),
                 "admission": (spec or default_channel_spec(channel)).admission,
                 "rendering": (spec or default_channel_spec(channel)).rendering,
                 "allow_from": list(spec.allow_from) if spec else [],

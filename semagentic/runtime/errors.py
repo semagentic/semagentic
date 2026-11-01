@@ -87,6 +87,24 @@ class ProviderStatusError(ProviderError):
         self.retry_after = retry_after
 
 
+class ProviderReplyError(ProviderError):
+    """A provider answered a request with a success status and a failure in its body.
+
+    Carries the provider's own name for the failure, for a caller that treats
+    some failures differently from others. Slack's Web API answers this way."""
+
+    def __init__(self, message: str, *, reason: str, code: str = ""):
+        super().__init__(message, code=code)
+        self.reason = reason
+
+
+class ChannelRefusedError(ProviderError):
+    """A chat service refused a channel in a way that connecting again cannot fix.
+
+    A rejected token, say. The channel plugin reports itself failed and stops
+    rather than retrying, until the operator changes something."""
+
+
 class ToolError(EigenError):
     """A tool failed to execute. The message is surfaced back to the model
     as an ``is_error`` tool_result so it can recover."""

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional
 
 from ..runtime.errors import EigenError, ReportedError, error_code
@@ -19,7 +19,7 @@ from ..secrets import (
 from .channel_http import ChannelHttp, HttpResponse
 from .channel_ws import ChannelSocket, ChannelWebSocket
 from .message import InboundMessage, OutboundMessage
-from .spec import DEFAULT_SECRET_KEYS, ChannelSpec, channel_key
+from .spec import DEFAULT_SECRET_KEYS, EXTRA_SECRET_KEYS, ChannelSpec, channel_key, channel_secret_keys
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,8 @@ class ChannelContext:
     report: Callable[[str, str], None]
     stopping: threading.Event
     log: Callable[[str], None]
+    # The keychain entries the channel spends beside ``credential``, by name.
+    secrets: Mapping[str, str] = field(default_factory=dict)
 
 
 class ChannelPlugin(ABC):
@@ -116,6 +118,10 @@ class Relay:
                 credential = _channel_secret(spec.secret_key)
                 if not credential:
                     raise ReportedError(f"missing channel secret {spec.secret_key}", code="relay.relay.missing_channel_secret")
+                secrets = {name: _channel_secret(name) for name in EXTRA_SECRET_KEYS.get(spec.channel, ())}
+                missing = [name for name, value in secrets.items() if not value]
+                if missing:
+                    raise ReportedError(f"missing channel secret {missing[0]}", code="relay.relay.missing_extra_channel_secret")
                 plugin = self.registry.create(spec.channel)
                 stopping = threading.Event()
                 ctx = ChannelContext(
@@ -130,6 +136,7 @@ class Relay:
                     report=lambda state, detail, _spec=spec: self._state(_spec, state, detail),
                     stopping=stopping,
                     log=self.log,
+                    secrets=secrets,
                 )
                 # Before ``start``, so it cannot overwrite a state the plugin's
                 # own thread reports.
@@ -187,7 +194,7 @@ def _channel_secret(credential: str) -> str:
         raise ReportedError("channel keychain is locked; unlock it in the browser before starting the workflow", code="relay.relay.channel_keychain_locked_unlock")
     # Only a channel's own token. The store also holds the model keys and the
     # user's custom secrets, and what this returns is sent to a chat service.
-    if credential not in DEFAULT_SECRET_KEYS.values():
+    if not any(credential in channel_secret_keys(channel) for channel in DEFAULT_SECRET_KEYS):
         raise ReportedError(f"{credential} is not a channel token", code="relay.relay.not_channel_token")
     secret_name = secret_name_from_env(credential)
     return get_secret(secret_name) or ""

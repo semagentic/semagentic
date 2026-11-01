@@ -14,6 +14,9 @@ DEFAULT_PROVIDER_HOSTS = {
     # The REST API, the gateway, and the regional gateway hosts Discord names
     # for resuming a session.
     "discord": ("discord.com", "gateway.discord.gg", "*.discord.gg"),
+    # The Web API, and the hosts Slack names for Socket Mode connections and
+    # file uploads.
+    "slack": ("slack.com", "*.slack.com"),
 }
 
 # The keychain entry each built-in channel's credential is stored under, by
@@ -22,6 +25,14 @@ DEFAULT_PROVIDER_HOSTS = {
 DEFAULT_SECRET_KEYS = {
     "telegram": "TELEGRAM_BOT_TOKEN",
     "discord": "DISCORD_BOT_TOKEN",
+    "slack": "SLACK_BOT_TOKEN",
+}
+
+# The keychain entries a built-in channel spends beside its credential. Slack
+# opens its Socket Mode connection with an app-level token, and posts with the
+# bot token that is its credential.
+EXTRA_SECRET_KEYS = {
+    "slack": ("SLACK_APP_TOKEN",),
 }
 
 # Who may drive a workflow through a channel: only senders on its
@@ -33,10 +44,12 @@ ADMISSIONS = (ADMIT_INVITED, ADMIT_ANYONE)
 # What each built-in channel admits until its operator chooses. Anyone who
 # learns a Telegram bot's username can message it. A Discord bot is reached
 # only through a server it was added to, and its owner decides in Discord who
-# may add it.
+# may add it. A Slack app is reached only from the workspace it is installed
+# in, and that workspace's admins decide who is in it.
 DEFAULT_ADMISSION = {
     "telegram": ADMIT_INVITED,
     "discord": ADMIT_ANYONE,
+    "slack": ADMIT_ANYONE,
 }
 
 
@@ -102,6 +115,11 @@ class ChannelSpec:
 
 def channel_key(channel: str) -> str:
     return channel
+
+
+def channel_secret_keys(channel: str) -> Tuple[str, ...]:
+    """Every keychain entry a built-in channel spends: its credential first, then the others."""
+    return (DEFAULT_SECRET_KEYS[channel],) + EXTRA_SECRET_KEYS.get(channel, ())
 
 
 def default_channel_spec(channel: str) -> ChannelSpec:

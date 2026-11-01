@@ -232,9 +232,16 @@ settings therefore gain one authored source and one sandbox-local transport.
 A workflow's `input` is `local`, the chat in the browser client, or the name of
 a built-in channel. Selecting a channel is a workflow input binding; channel setup and
 admission remain install-owned. The built-in channels are the keys of
-`DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram and Discord. That table names
-each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside it names the
-hosts its proxy identity may reach. The editor's requests name the channel they
+`DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram, Discord and Slack. That
+table names each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside
+it names the hosts its proxy identity may reach. A channel that spends more than
+one secret lists the others in `EXTRA_SECRET_KEYS`. Slack opens its connection
+with an app-level token and posts with its bot token, so `SLACK_APP_TOKEN` is
+there and `SLACK_BOT_TOKEN` is the spec's `secret_key`. The stored spec keeps
+one `secret_key`. The others come from the table, not from the store.
+`Relay.configure` reads them into `ChannelContext.secrets` and refuses to start
+a channel that is missing any. `get_channel` reports `token_present` only when
+every one of `channel_secret_keys()` is set. The editor's requests name the channel they
 are about (`get_channel`, `create_channel_invite`, `set_channel_admission`,
 `set_channel_rendering`), and root refuses a name that is not in the table. The
 editor puts each channel's configuration under System > Channels, separate from
@@ -251,8 +258,9 @@ ordinary messages. With `anyone` it skips that one check; the duplicate, length
 and workflow-binding checks still apply. `DEFAULT_ADMISSION` gives each
 built-in channel its starting value, and a stored config with no `admission`
 key takes it: `invited` for Telegram, which anyone who learns the bot's
-username can message, and `anyone` for Discord, where the bot's owner decides
-in Discord who may add it to a server. The setting is in the channel's config
+username can message, `anyone` for Discord, where the bot's owner decides
+in Discord who may add it to a server, and `anyone` for Slack, which is reached
+only from the workspace the app is installed in. The setting is in the channel's config
 and not in `workflow.yaml`, because a workflow file is shared and opening one
 must not open the bot. `ChannelDriver` reads the stored spec for each message
 of a channel it is armed for, so a change applies to the next message without
@@ -690,8 +698,8 @@ it is Telegram's format; root and the rest of the relay pass Markdown through
 unchanged.
 
 **A channel that pushes holds a socket open.** Telegram is polled, so each
-request is checked by the proxy. Discord pushes messages over a WebSocket the
-relay dials. `relay/channel_ws.py` opens it: a `CONNECT` through the channel's
+request is checked by the proxy. Discord and Slack push messages over a
+WebSocket the relay dials. `relay/channel_ws.py` opens it: a `CONNECT` through the channel's
 proxy URL with that channel's credentials, then TLS, then the upgrade request.
 A plugin reaches it as `ChannelContext.websocket`, beside `http`. The proxy
 checks the destination once, when the tunnel opens. Ending the channel's proxy
@@ -767,6 +775,53 @@ ping a person, a role or everyone. `ChannelHttp` raises `ProviderStatusError`
 for an HTTP error status, which carries the status and the `Retry-After`
 seconds. The plugin waits out a rate limit of ten seconds or less once, and
 fails the send otherwise, because the wait holds the relay's command loop.
+
+**The Slack plugin speaks Socket Mode.** Each connection starts with
+`auth.test` on the bot token, which also gives the bot's user id, then
+`apps.connections.open` on the app-level token, which names a one-time `wss`
+URL. The URL comes out of a payload and is then dialled, so `_socket_url` holds
+it to `*.slack.com`, as the channel's allowlist does. Every envelope that
+carries an `envelope_id` is acknowledged before it is acted on, whatever its
+type, or Slack sends it again. A `disconnect` ends the connection and the plugin
+opens a new one. Slack does this to every connection every few hours. A
+`disconnect` with reason `link_disabled` means Socket Mode was turned off for
+the app, and the plugin reports `failed` and stops. So does a token error from
+either call, such as `invalid_auth` or `not_allowed_token_type`, which
+retrying cannot fix. Nothing is checkpointed.
+
+**Slack sends no heartbeat, so the plugin pings.** Discord's protocol has its
+own heartbeat and acknowledgement. Slack's has none, so a connection that died
+without a close would leave the reader blocked. `WebSocketConnection` records
+`last_frame_at` for every frame it reads, control frames included, and has
+`send_ping`. `ChannelSocket` exposes them as `ping()` and `quiet_seconds`. The
+Slack plugin pings every 20 seconds and closes a connection that has sent
+nothing for 60. Name lookups run on the reading thread with a 10-second timeout,
+so a burst of them can close a live connection. That costs a reconnect and no
+messages, because each envelope was acknowledged before the lookup.
+
+**The Slack plugin takes direct messages, and channel messages that mention
+the app.** The app subscribes to `message.im` and `app_mention`. `slack_message`
+takes a `message` event only when its `channel_type` is `im`, so an operator who
+also subscribes to channel messages does not get each mention twice. It drops
+anything with a `subtype` (edits, deletions, joins) or a `bot_id`, and anything
+the bot's own user wrote. It takes the bot's `<@U…>` mention out of the text and
+undoes Slack's `&amp;`, `&lt;` and `&gt;` escapes. The conversation id is the
+Slack channel id, for a direct message and a channel alike. The message id is
+the message's `ts`. `reply_to` is a thread's `ts`: for a mention, the thread it
+was written in or a new thread under it; for a direct message, its thread if it
+has one. `send` puts every chunk and every image in that thread. Names come
+from `users.info` and `conversations.info`, remembered as Discord's are, and
+missing when the app lacks the scope to ask.
+
+**Sending to Slack.** Each chunk goes to `chat.postMessage` as a `markdown`
+block, which renders standard Markdown, tables included, so nothing is
+rewritten. The same text goes in `text` for notifications. `slack_chunks` splits
+at Slack's 12,000-character limit for markdown blocks with `discord_chunks`, so
+a code block crossing a split is closed and reopened the same way. Slack has no
+`allowed_mentions`. `slack_markdown` instead puts a zero-width space after the
+`<` of `<@U…>`, `<!here>`, `<!channel>`, `<!everyone>` and `<!subteam^…>`, so
+nothing the model wrote can notify anyone. The pattern is that narrow so
+`<!DOCTYPE` and other code are left as written.
 
 **The conversation list is root's, for every channel, the browser included.**
 `ConversationSupervisors` keeps one record per conversation, called a job in
@@ -2681,6 +2736,9 @@ reads the output's images from the conversation's folder and sends them in the
 markdown out of the text. The relay holds no folder. Telegram sends each image
 after the text with `sendPhoto`, or `sendAnimation` for a GIF so it keeps
 moving. Discord sends all of them in one multipart message after the text.
+Slack uploads each one with `files.getUploadURLExternal` and a POST to the URL
+it names, which is held to `*.slack.com` and sent no token, then shares them
+all in one `files.completeUploadExternal` after the text.
 `ChannelHttp.request` takes `files` and `fields` for these uploads.
 
 The images go when the conversation's folder does. A test session of a single
@@ -3430,7 +3488,7 @@ semagentic/
     spec.py         ChannelSpec, and each built-in channel's secret and hosts
     channel_http.py   a plugin's HTTPS calls, through its channel's proxy identity
     channel_ws.py   a plugin's held-open WebSocket, through the same identity
-    plugins/        telegram, discord
+    plugins/        telegram, discord, slack
   web/              the workflow editor, served on the supervisor's client port
     dashboard.py    the route table: which file a request path names
     workflow.js     the workflow being authored, its two-way map to a graph,

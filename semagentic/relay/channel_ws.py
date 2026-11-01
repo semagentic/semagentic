@@ -17,6 +17,7 @@ import os
 import socket
 import ssl
 import threading
+import time
 from typing import Mapping, Optional
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -49,6 +50,18 @@ class ChannelSocket:
             self._conn.send_text(text)
         except (OSError, ValueError) as e:
             raise ProviderError(f"connection to the channel provider failed: {e}", code="relay.channel_ws.connection_channel_provider_failed") from e
+
+    def ping(self) -> None:
+        """Send a WebSocket ping. The provider's pong shows in :attr:`quiet_seconds`."""
+        try:
+            self._conn.send_ping()
+        except (OSError, ValueError) as e:
+            raise ProviderError(f"connection to the channel provider failed: {e}", code="relay.channel_ws.ping_channel_provider_failed") from e
+
+    @property
+    def quiet_seconds(self) -> float:
+        """Seconds since the provider last sent a frame of any kind, a pong included."""
+        return time.monotonic() - self._conn.last_frame_at
 
     def receive_text(self) -> Optional[str]:
         """The next message, or ``None`` once the connection has ended.
