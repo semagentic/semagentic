@@ -12,7 +12,7 @@ two conversations running the same task each have their own. The two are kept
 apart so that a reader never sees a file half-written.
 
 **What one pass publishes, it publishes whole or not at all.** A pass is the
-work one message starts: a conversation's message, or a schedule's firing.
+work one message starts: a conversation's message, or a scheduled run.
 :func:`stage` gives each publishing task a folder that starts as a copy of
 the current version. When a pass succeeds, :func:`publish` copies each folder
 that differs from the current version into the next version. When it fails,

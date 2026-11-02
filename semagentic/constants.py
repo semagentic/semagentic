@@ -27,8 +27,8 @@ HOME_DIR_NAME = ".semagentic"
 WORKSPACE_DIR = "mount"
 
 # Where the supervisor parks messages that have been produced but not yet
-# picked up. Outside every mount point on purpose: a node fires more than once
-# in a pass, and preparing it for its next firing empties its mailboxes, so a
+# picked up. Outside every mount point on purpose: a node takes more than one
+# turn in a pass, and preparing it for its next turn empties its mailboxes, so a
 # queue kept inside one would be erased by the node it is waiting for.
 QUEUE_DIR = "queue"
 

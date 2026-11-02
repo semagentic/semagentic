@@ -318,7 +318,7 @@ its own workflow snapshot and each node has its own sandbox.
       transcript.jsonl        conversation events
       publishing/<task>/      this execution's publish staging folders
     published/<task>/         published versions and current link
-    schedules.json            schedule outcomes and firing state
+    schedules.json            schedule outcomes and timing state
     logs/                     audit logs and proxy logs
     proxy/                    managed proxy configuration and session state
 ```
@@ -403,7 +403,7 @@ must be unique across the workflow.
 - Different incoming edge names are different ports; the task waits for all
   wired inputs (**join**).
 - Several incoming edges with the same name feed one port; either sender can
-  fire it. Feedback can use this without introducing an input the first turn
+  give the node a turn. Feedback can use this without introducing an input the first turn
   would wait on.
 - Interactive tasks have open `input` and `output` ports. Avoid those edge
   names at an interactive task: a wired/open port collision is refused.
@@ -448,13 +448,13 @@ needed. The function runs inside the same sandbox as an agent.
 ```text
 mount/<name>/
   spec/          node config and prompt copied in by the supervisor
-  inbox/<port>/  messages delivered for this firing
-  outbox/<port>/ messages produced by this firing
+  inbox/<port>/  messages delivered for this turn
+  outbox/<port>/ messages produced by this turn
   state/         node's persistent working state
   ...            other working files
 ```
 
-Mailboxes are cleared before each firing. Other files and model history
+Mailboxes are cleared before each turn. Other files and model history
 survive within the conversation, including suspension and resumption, but
 not into a new conversation. Scheduled runs start fresh.
 
@@ -517,7 +517,7 @@ options** if reasoning consumed the response budget.
 An emission ends the turn; several emissions in the same model response are
 all processed. Wired messages reach downstream tasks, while open outputs are
 recorded in the conversation transcript and sent to its browser/channel.
-The outbox itself lasts only until the next firing.
+The outbox itself lasts only until the next turn.
 
 `WebSearch` defaults to `engine: auto`: Parallel, Brave, Tavily, then SerpAPI,
 skipping missing keys and falling back after failures. Specify `parallel`,
@@ -789,8 +789,8 @@ the two parts with an edge.
    publishing; it is not a dry run and does not move the next automatic time.
    It also works for a paused schedule while the workflow is active.
 
-**Enabled / Paused** controls automatic firing without deleting the schedule.
-Each card shows its next firing, last outcome, and any error. Runs appear in
+**Enabled / Paused** controls automatic runs without deleting the schedule.
+Each card shows its next run, last outcome, and any error. Runs appear in
 Conversations with a clock and schedule name, and take no chat replies.
 
 ### Schedule fields
@@ -810,20 +810,20 @@ Write this under the task, not under workflow `settings`.
 | Field | Meaning |
 | --- | --- |
 | `name` | Workflow-unique schedule name, using the node-name rules. |
-| `repeat` | `quarter-hour`, `hour`, `day`, `weekday`, `week`, or `month`. Quarter-hour fires on each quarter hour; an ordinary hourly schedule fires on the hour. |
+| `repeat` | `quarter-hour`, `hour`, `day`, `weekday`, `week`, or `month`. Quarter-hour runs on each quarter hour; an ordinary hourly schedule runs on the hour. |
 | `timezone` | Required IANA name, such as `America/Los_Angeles`. New editor schedules use the browser's zone. |
-| `at` | Quoted 24-hour `"HH:MM"` for day/weekday/week/month, or the first firing for an hourly schedule with `every > 1`. |
+| `at` | Quoted 24-hour `"HH:MM"` for day/weekday/week/month, or the first run for an hourly schedule with `every > 1`. |
 | `on` | Weekday such as `monday` for `week`; day 1-28 for `month`. Not used by other repeats. |
 | `every` | Default `1`; 1-10. Values above 1 are supported for hour/day/week/month only. |
 | `starting` | ISO date required when `every > 1`, anchoring the count. |
-| `message` | Optional text after the line identifying the schedule and firing time. |
-| `enabled` | Default `true`; `false` pauses automatic firing. |
+| `message` | Optional text after the line identifying the schedule and start time. |
+| `enabled` | Default `true`; `false` pauses automatic runs. |
 
 An **Every 3 hours** schedule counts from `at` on `starting`. Weekly counts
-start with the Monday of the starting week, without firing before the
+start with the Monday of the starting week, without running before the
 starting date. Time-zone picker offsets are standard-time labels; actual
-firings follow daylight saving. A skipped local time does not fire, a
-repeated time fires once, and hourly intervals can be an hour longer/shorter
+runs follow daylight saving. A skipped local time does not run, a
+repeated time runs once, and hourly intervals can be an hour longer/shorter
 across a clock change.
 
 ### Scheduling limits
@@ -832,16 +832,16 @@ across a clock change.
   background run. Schedule names are unique across the workflow.
 - No incoming edge to the scheduled task; no interactive task anywhere in
   its background run. Hand-authored violations are refused.
-- Runs of one background job never overlap, including publishing. A firing
+- Runs of one background job never overlap, including publishing. A run
   due while it is busy is **skipped**; different background jobs can overlap.
 - A run exceeding 60 minutes stops and publishes nothing.
-- After three consecutive failed/timed-out runs, automatic firing stops.
+- After three consecutive failed/timed-out runs, automatic runs stop.
   Its card offers **Resume**.
-- On reactivation, a previously armed schedule catches up once if a firing
-  was due in the last hour. Older firings are **missed**. A newly created or
+- On reactivation, a previously armed schedule catches up once if a run
+  was due in the last hour. Older runs are **missed**. A newly created or
   re-enabled schedule starts counting from activation, not its past.
 
-Schedules fire only while the server and workflow are running. Each run
+Schedules run only while the server and workflow are running. Each run
 starts with fresh workspaces and model history; only `/publish` carries
 results from earlier runs.
 
@@ -873,7 +873,7 @@ lines with a bolt.
 
 ### Versions and failures
 
-A **pass** is the work started by one chat message, schedule firing, or event.
+A **pass** is the work started by one chat message, scheduled run, or event.
 Before a pass, each publishing task's `/publish` is filled from the latest
 version. Afterward:
 
@@ -1347,7 +1347,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
 | WebSearch has no configured key | Store at least one Parallel, Brave, Tavily, or SerpAPI key; a specifically chosen engine needs its own key. |
-| Schedule did not fire | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
+| Schedule did not run | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `Write` grant, and whether the schedule says **Last run published nothing new**. |
 | Publish event reached no chat | Enable publishing, select the event and its files on a conversation task, and run the workflow/channel. External chats must first send an admitted message. Unchanged successful runs still raise events. |
 | Host is refused | Add it to **Workflow > Settings > Egress allowlist** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |

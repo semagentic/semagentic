@@ -662,8 +662,8 @@ const session = {
   // Whether Start workflow has been clicked. Gates Begin chat: no job can be
   // begun while this is false, though the ended ones can still be read.
   workflowActive: false,
-  // What root last said about each schedule: when it next fires, and what
-  // became of its last firing. One row per schedule, by name.
+  // What root last said about each schedule: when it next comes due, and what
+  // became of its last run. One row per schedule, by name.
   schedules: [],
 };
 
@@ -3342,7 +3342,7 @@ async function refreshSchedules() {
   }
 }
 
-/** When a schedule, as the editor holds it, next fires, or why it cannot, as root reads it. */
+/** When a schedule, as the editor holds it, next comes due, or why it cannot, as root reads it. */
 async function previewSchedule(schedule) {
   if (!session.conn) throw new Error("not connected");
   return session.conn.request("preview_schedule", { schedule });
@@ -3372,7 +3372,7 @@ async function runScheduleNow(name) {
   }
 }
 
-/** Let a schedule that root stopped after repeated failures fire again. */
+/** Let a schedule that root stopped after repeated failures run again. */
 async function resumeSchedule(name) {
   if (!session.conn) return;
   try {

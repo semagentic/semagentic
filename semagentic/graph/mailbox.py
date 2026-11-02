@@ -12,8 +12,8 @@ produced, and each consumer gets a copy of its own. That is also what makes
 fan-out ordinary rather than special: delivering one envelope to three consumers
 is three copies, and none of them can affect what another reads.
 
-**A mailbox holds one firing.** A node fires more than once in a pass, and what
-it is handed each time is that firing's messages rather than every message that
+**A mailbox holds one turn.** A node takes more than one turn in a pass, and what
+it is handed each time is that turn's messages rather than every message that
 has ever been queued for it. What is waiting beyond the one it took stays in the
 supervisor's queue, outside every workspace.
 """

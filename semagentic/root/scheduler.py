@@ -1,23 +1,23 @@
-"""Firing a workflow's schedules, from inside the running server.
+"""Running a workflow's schedules, from inside the running server.
 
-Each schedule belongs to a task, and a firing runs that task's chain. A
-schedule fires only while root serves the project and the workflow is running.
+Each schedule belongs to a task, and each one that comes due runs that task's chain. A
+schedule comes due only while root serves the project and the workflow is running.
 **Start workflow** arms the schedules and **Stop workflow** disarms them. When
-each fires is worked out in :mod:`semagentic.root.recurrence`; nothing here
+each comes due is worked out in :mod:`semagentic.root.recurrence`; nothing here
 involves the system's cron daemon.
 
 **What is remembered.** ``.semagentic/schedules.json`` holds, for each
-schedule, the time up to which its firings have been dealt with, what became of
-its last firing, and how many runs in a row have failed. It is root's own file,
-outside every sandbox, and it is what lets a firing missed while the server was
+schedule, the time up to which its due times have been dealt with, what became of
+its last run, and how many runs in a row have failed. It is root's own file,
+outside every sandbox, and it is what lets a run missed while the server was
 down be noticed when it comes back.
 
-**A missed firing is run once, if it is recent.** A firing that came due while
+**A missed time is run once, if it is recent.** A run that came due while
 nothing could run it is run when the scheduler next looks, if one came due
 within :data:`CATCH_UP_SECONDS`. Older ones are recorded as missed and not run.
-Several missed firings never become several runs.
+Several missed times never become several runs.
 
-**Runs of one chain never overlap.** A firing that comes due while the
+**Runs of one chain never overlap.** A run that comes due while the
 previous run of its chain is still going is recorded as skipped. Each run is a
 conversation of its own, so two could run side by side, but a run slower than
 its schedule would then start more runs than finish, with nobody watching, and
@@ -25,7 +25,7 @@ two runs would be writing the same folders to publish. Runs of two different
 chains may overlap.
 
 **Failures stop a schedule.** After :data:`FAILURES_BEFORE_DISABLE` failed runs
-in a row the schedule stops firing until someone resumes it, so a broken run
+in a row the schedule stops running until someone resumes it, so a broken run
 does not spend tokens with nobody watching.
 
 :meth:`Scheduler.tick` makes every decision, from a clock it is handed, so a
@@ -48,7 +48,7 @@ from ..runtime.errors import EigenError, GraphError
 from . import recurrence
 from .recurrence import Recurrence
 
-# How long after a firing came due it is still run.
+# How long after a run came due it is still started.
 CATCH_UP_SECONDS = 60 * 60
 FAILURES_BEFORE_DISABLE = 3
 # The longest the scheduler's thread waits before it reads the clock again. A
@@ -56,7 +56,7 @@ FAILURES_BEFORE_DISABLE = 3
 # long wait could end hours after the time it was meant to.
 _LONGEST_WAIT_SECONDS = 60.0
 
-# What became of a schedule's last firing.
+# What became of a schedule's last run.
 OUTCOME_RUNNING = "running"
 # Every task in the run finished, and what they wrote is published.
 OUTCOME_PUBLISHED = "published"
@@ -77,7 +77,7 @@ _SUCCESSES = frozenset({OUTCOME_PUBLISHED, OUTCOME_UNCHANGED})
 
 
 class Scheduler:
-    """Fire the schedules of the running workflow, one run of each chain at a time."""
+    """Run the schedules of the running workflow, one run of each chain at a time."""
 
     def __init__(
         self,
@@ -88,7 +88,7 @@ class Scheduler:
         on_change: Optional[Callable[[], None]] = None,
         threaded: bool = True,
     ):
-        # Starts one run of ``schedule`` that fired at the given time. False
+        # Starts one run of ``schedule`` at the given time. False
         # when a run is still going. Raises ``EigenError`` when it cannot start
         # one; the run's own outcome comes back later through :meth:`record`.
         self.start_run = start_run
@@ -102,13 +102,13 @@ class Scheduler:
         # Guards everything below, and is notified to make the thread look again.
         self._lock = threading.Condition()
         self._armed: Dict[str, Tuple[Schedule, Recurrence]] = {}
-        # When each armed schedule next fires, in seconds since the epoch.
+        # When each armed schedule next comes due, in seconds since the epoch.
         self._next: Dict[str, float] = {}
         self._state: Dict[str, dict] = _read_state(self.state_path)
         self._thread: Optional[threading.Thread] = None
 
     def arm(self, schedules: Iterable[Schedule]) -> None:
-        """Fire the enabled ones of ``schedules`` from now on, in place of whatever was armed.
+        """Run the enabled ones of ``schedules`` from now on, in place of whatever was armed.
 
         ``schedules`` is every schedule the workflow has, so what is remembered
         of one it no longer has is dropped. Raises :class:`GraphError` for one
@@ -140,7 +140,7 @@ class Scheduler:
                 # A schedule armed for the first time, or switched back on,
                 # starts from now: nothing that came due before was its to run.
                 # Any other starts from where it was last dealt with, so a
-                # firing that came due while it was not armed is found by the
+                # run that came due while it was not armed is found by the
                 # next tick.
                 checked = _seconds(state.get("checked"))
                 if checked is None or not was_on:
@@ -155,7 +155,7 @@ class Scheduler:
         self._changed()
 
     def disarm(self) -> None:
-        """Stop firing. What has been dealt with is kept, so the next arm finds what it missed."""
+        """Stop running them. What has been dealt with is kept, so the next arm finds what it missed."""
         with self._lock:
             was_armed = bool(self._armed)
             self._armed = {}
@@ -184,7 +184,7 @@ class Scheduler:
                 )
                 if recent:
                     due.append(schedule)
-                    state.update(last_fired=now, outcome=OUTCOME_RUNNING, detail="", at=now)
+                    state.update(last_started=now, outcome=OUTCOME_RUNNING, detail="", at=now)
                 else:
                     state.update(outcome=OUTCOME_MISSED, at=now,
                                  detail=f"it was due at {_moment(at).isoformat()} while the workflow was not running")
@@ -193,21 +193,21 @@ class Scheduler:
             if changed:
                 self._save()
         for schedule in due:
-            self._fire(schedule, now)
+            self._start(schedule, now)
         if changed:
             self._changed()
 
     def run_now(self, schedule: Schedule) -> bool:
         """Start one run of ``schedule`` at once, armed or not. False when a run is still going.
 
-        When it next fires on its own is left as it was.
+        When it next comes due on its own is left as it was.
         """
         now = self.clock()
         with self._lock:
             self._state.setdefault(schedule.name, {}).update(
-                last_fired=now, outcome=OUTCOME_RUNNING, detail="", at=now)
+                last_started=now, outcome=OUTCOME_RUNNING, detail="", at=now)
             self._save()
-        started = self._fire(schedule, now)
+        started = self._start(schedule, now)
         self._changed()
         return started
 
@@ -228,7 +228,7 @@ class Scheduler:
         self._changed()
 
     def resume(self, name: str) -> None:
-        """Let a schedule that failures stopped fire again, from now."""
+        """Let a schedule that failures stopped run again, from now."""
         now = self.clock()
         with self._lock:
             state = self._state.setdefault(name, {})
@@ -253,7 +253,7 @@ class Scheduler:
                     "task": schedule.task,
                     "armed": schedule.name in self._armed,
                     "next": self._next.get(schedule.name),
-                    "last_fired": _seconds(state.get("last_fired")),
+                    "last_started": _seconds(state.get("last_started")),
                     "outcome": str(state.get("outcome") or ""),
                     "detail": str(state.get("detail") or ""),
                     "at": _seconds(state.get("at")),
@@ -262,9 +262,9 @@ class Scheduler:
                 })
             return rows
 
-    def _fire(self, schedule: Schedule, fired_at: float) -> bool:
+    def _start(self, schedule: Schedule, started_at: float) -> bool:
         try:
-            started = self.start_run(schedule, fired_at)
+            started = self.start_run(schedule, started_at)
         except EigenError as e:
             self.record(schedule.name, OUTCOME_FAILED, str(e))
             return False

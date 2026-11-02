@@ -29,7 +29,7 @@ A workflow already has exactly one opening onto the outside world: an
 interactive node's `input` and `output` ports. `graph/spec.py` says so in the
 comment above `COMM_IN`, and says the names are channel-neutral on purpose —
 "a prompt typed by a person is the channel bound to them today, but a schedule
-firing or a message arriving from somewhere else is the same port and the same
+coming due or a message arriving from somewhere else is the same port and the same
 envelope."
 
 The relay is that other channel. It is a process that runs channel plugins,
@@ -647,7 +647,7 @@ request to answer. A root-service frame carries an `id` of its own, which pairs
 one service call with its reply inside the pass.
 
 Root's registry pairs a running pass with its conversation by the child
-supervisor running it. So when `on_output` fires, the reply goes to the
+supervisor running it. So when `on_output` runs, the reply goes to the
 conversation whose message caused it rather than to whichever conversation spoke
 most recently.
 
@@ -751,7 +751,7 @@ disk — and it happens identically for both doors.
 | Workflow identity and status | child `dispatch_request` | same | unchanged |
 | Transcript of the pass | child event forwarded through root | same | unchanged |
 | Seeding the graph | `Session.run_graph`, `_sow` | same | unchanged |
-| Firing nodes, one pass | `GraphRunner` | same | unchanged |
+| Giving nodes turns, one pass | `GraphRunner` | same | unchanged |
 | Node workspace and mailboxes | `prepare_node_workspace` | same | unchanged |
 | The sandbox and the agent loop | `runtime/` | same | unchanged |
 | Reaching the model | `proxy_http_stream` through squid | same | unchanged |
@@ -771,15 +771,15 @@ same code running in the same threads.
 3. `Dispatcher._work` takes it and calls `dispatch_request`, which mints a
    `workflow_run_id` on the first prompt and calls `Session.run_graph`.
 4. `GraphRunner._sow` turns the prompt into an envelope and queues it;
-   `_schedule` fires the node whose open input port now holds a message;
+   `_schedule` gives a turn to the node whose open input port now holds a message;
    `_run_node` prepares the workspace and starts the container if this is the
-   workflow's first firing.
+   workflow's first turn.
 5. The agent loop reads its inbox and asks its provider, which calls the
    gateway's `proxy_http_stream`, which calls the model through squid as that
    node's session.
 6. The node calls `Emit` on its `output` port.
 7. `_keep_outputs` sends an `output` event as it happens; `pass_complete` and
-   the `run_graph` result follow when nothing more can fire.
+   the `run_graph` result follow when no node can take another turn.
 
 ### A Telegram chat
 

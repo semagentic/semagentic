@@ -63,7 +63,7 @@ const LOCAL_INPUT = "local";
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
 
-// How often a schedule fires: `Schedule.repeat`'s values, and what each is
+// How often a schedule comes due: `Schedule.repeat`'s values, and what each is
 // called after "Every", for one and for more than one.
 const SCHEDULE_REPEATS = [
   ["day", "day", "days"],
@@ -73,13 +73,13 @@ const SCHEDULE_REPEATS = [
   ["hour", "hour", "hours"],
   ["quarter-hour", "15 minutes", "15 minutes"],
 ];
-// The repeats that fire at a time of day, and those that may skip: every
+// The repeats that come due at a time of day, and those that may skip: every
 // second hour, day, week or month, and so on. `TIMED_REPEATS` and `COUNTED_REPEATS`.
 const SCHEDULE_TIMED = ["day", "weekday", "week", "month"];
 const SCHEDULE_COUNTED = ["hour", "day", "week", "month"];
 const SCHEDULE_MAX_EVERY = 10;
 // `WEEKDAYS` and `LAST_MONTH_DAY`: a weekly schedule's days, Monday first, and
-// the last day a monthly one may fire on, which every month has.
+// the last day a monthly one may come due on, which every month has.
 const SCHEDULE_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const SCHEDULE_LAST_MONTH_DAY = 28;
 
@@ -1777,7 +1777,7 @@ function renderAgentTab(task) {
 
   // A port is a name and where it is fed from. Which of those two it is is the
   // whole of what changes how it behaves: a wired port waits for the graph, an
-  // open one is fired by whatever is outside.
+  // open one takes its turn from whatever is outside.
   const ioRows = (ports, open, emptyText) => {
     const isOpen = new Set(open.map((p) => p.name));
     return ports.length
@@ -2948,8 +2948,8 @@ const SCHEDULE_OUTCOMES = {
   failed: "Last run failed",
   timed_out: "Last run ran out of time",
   stopped: "Last run was stopped",
-  skipped: "Last firing skipped",
-  missed: "Last firing missed",
+  skipped: "Last run skipped",
+  missed: "Last run missed",
 };
 
 // What root said about each timing being edited, by `schedulePreviewKey`:
@@ -3096,14 +3096,14 @@ function scheduleForFile(schedule) {
   return data;
 }
 
-/** Today's date in the browser, as `starting` holds it: the first day a newly counted schedule may fire. */
+/** Today's date in the browser, as `starting` holds it: the first day a newly counted schedule may run. */
 function todayIso() {
   const now = new Date();
   return now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" +
     String(now.getDate()).padStart(2, "0");
 }
 
-/** Whether `schedule` asks for a time: a timed repeat's, or the first firing of one every few hours. */
+/** Whether `schedule` asks for a time: a timed repeat's, or the first run of one every few hours. */
 function scheduleUsesTime(schedule) {
   return SCHEDULE_TIMED.includes(schedule.repeat) || (schedule.repeat === "hour" && schedule.every > 1);
 }
@@ -3203,7 +3203,7 @@ function scheduleCard(schedule, index) {
     (timed ? "at " + scheduleTimePicker(schedule.at, index) : "") +
     (counted && schedule.every > 1
       ? '<span class="schedule-starting">starting <input class="settings-input" type="date" id="schStarting' + index +
-        '" aria-label="First day it may fire" value="' + esc(schedule.starting) + '"></span>'
+        '" aria-label="First day it may run" value="' + esc(schedule.starting) + '"></span>'
       : "") +
     '<span class="schedule-zone">in <span class="schedule-zone-picker">' +
     '<span class="schedule-zone-offset" id="schZoneOffset' + index + '">' + esc(timeZoneOffsetText(schedule.timezone)) + "</span>" +
@@ -3463,7 +3463,7 @@ function wireScheduleZone(schedule, index) {
   refreshOffsets([schedule.timezone]);
 }
 
-/** The next start time and repeat pattern, or why the schedule cannot fire. */
+/** The next start time and repeat pattern, or why the schedule cannot run. */
 /** What a preview of `schedule` depends on, as the key it is cached under. */
 function schedulePreviewKey(schedule) {
   const { name: _name, message: _message, enabled: _enabled, ...when } = scheduleForFile(schedule);
@@ -3522,7 +3522,7 @@ function previewSchedulesSoon() {
   schedulePreviewTimer = setTimeout(paintSchedulePreviews, 300);
 }
 
-/** What root last recorded of a schedule: when it next fires, and what became of its last firing. */
+/** What root last recorded of a schedule: when it next comes due, and what became of its last run. */
 function scheduleStatusHtml(schedule, index) {
   const row = scheduleStatus(schedule.name);   // in app.js
   if (!schedule.enabled) return "Off.";

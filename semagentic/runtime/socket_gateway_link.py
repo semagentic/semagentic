@@ -38,7 +38,7 @@ _AGENT = "agent"
 _GATEWAY = "gate"
 
 # How much longer this end waits for a stream's next chunk than it asks the
-# gateway to wait for its upstream. The gateway's timeout then fires first and
+# gateway to wait for its upstream. The gateway's timeout then expires first and
 # answers with an error frame, which ends the stream in step with this end; this
 # end's own timeout is the backstop for a gateway that has stopped answering.
 STREAM_TIMEOUT_GRACE_SECS = 10.0

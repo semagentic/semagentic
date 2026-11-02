@@ -1,8 +1,8 @@
-"""When a workflow's schedules fire, and what is remembered of each firing.
+"""When a workflow's schedules come due, and what is remembered of each run.
 
 The clock is a number the test moves, and the scheduler is driven by calling
 ``tick`` rather than by its thread, so nothing here waits on real time. Every
-schedule is in UTC, so a time in a test is the time it fires.
+schedule is in UTC, so a time in a test is the time it comes due.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ def _at(hour, minute=0) -> float:
 
 
 def _daily(name="digest", enabled=True, **when) -> Schedule:
-    """A schedule that fires every day at 07:00 UTC, unless ``when`` says otherwise."""
+    """A schedule that comes due every day at 07:00 UTC, unless ``when`` says otherwise."""
     fields = {"repeat": "day", "at": "07:00", "timezone": "UTC", **when}
     return Schedule(name=name, enabled=enabled, **fields)
 
@@ -39,16 +39,16 @@ class _Runs:
     """Stands in for the conversation registry: records each run asked for."""
 
     def __init__(self):
-        self.fired = []
+        self.started = []
         self.busy = False
         self.error = None
 
-    def __call__(self, schedule: Schedule, fired_at: float) -> bool:
+    def __call__(self, schedule: Schedule, started_at: float) -> bool:
         if self.error is not None:
             raise self.error
         if self.busy:
             return False
-        self.fired.append((schedule.name, fired_at))
+        self.started.append((schedule.name, started_at))
         return True
 
 
@@ -65,22 +65,22 @@ def _row(scheduler, schedule) -> dict:
     return scheduler.status([schedule])[0]
 
 
-def test_a_schedule_fires_once_when_it_comes_due(state_path):
+def test_a_schedule_runs_once_when_it_comes_due(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     scheduler = _scheduler(state_path, clock, runs)
     scheduler.arm([_daily()])
 
     scheduler.tick(_at(6, 59))
-    assert runs.fired == []
+    assert runs.started == []
 
     clock.now = _at(7)
     scheduler.tick()
     scheduler.tick()
-    assert runs.fired == [("digest", _at(7))]
+    assert runs.started == [("digest", _at(7))]
     assert _row(scheduler, _daily())["next"] == _at(7) + 24 * 3600
 
 
-def test_a_firing_missed_within_the_hour_runs_once_when_armed_again(state_path):
+def test_a_run_missed_within_the_hour_runs_once_when_armed_again(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     _scheduler(state_path, clock, runs).arm([_daily()])
 
@@ -90,10 +90,10 @@ def test_a_firing_missed_within_the_hour_runs_once_when_armed_again(state_path):
     scheduler.arm([_daily()])
     scheduler.tick()
 
-    assert runs.fired == [("digest", _at(7, 30))]
+    assert runs.started == [("digest", _at(7, 30))]
 
 
-def test_a_firing_missed_by_more_than_an_hour_is_recorded_and_not_run(state_path):
+def test_a_run_missed_by_more_than_an_hour_is_recorded_and_not_run(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     _scheduler(state_path, clock, runs).arm([_daily()])
 
@@ -102,11 +102,11 @@ def test_a_firing_missed_by_more_than_an_hour_is_recorded_and_not_run(state_path
     scheduler.arm([_daily()])
     scheduler.tick()
 
-    assert runs.fired == []
+    assert runs.started == []
     assert _row(scheduler, _daily())["outcome"] == scheduler_mod.OUTCOME_MISSED
 
 
-def test_many_missed_firings_make_one_run(state_path):
+def test_many_missed_times_make_one_run(state_path):
     every_quarter_hour = _daily(repeat="quarter-hour", at="")
     clock, runs = _Clock(_at(6)), _Runs()
     _scheduler(state_path, clock, runs).arm([every_quarter_hour])
@@ -116,7 +116,7 @@ def test_many_missed_firings_make_one_run(state_path):
     scheduler.arm([every_quarter_hour])
     scheduler.tick()
 
-    assert len(runs.fired) == 1
+    assert len(runs.started) == 1
 
 
 def test_a_schedule_switched_back_on_does_not_catch_up_on_the_time_it_was_off(state_path):
@@ -128,10 +128,10 @@ def test_a_schedule_switched_back_on_does_not_catch_up_on_the_time_it_was_off(st
     scheduler.arm([_daily()])
     scheduler.tick()
 
-    assert runs.fired == []
+    assert runs.started == []
 
 
-def test_a_firing_while_the_last_run_is_still_going_is_skipped(state_path):
+def test_a_run_due_while_the_last_run_is_still_going_is_skipped(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     scheduler = _scheduler(state_path, clock, runs)
     scheduler.arm([_daily()])
@@ -165,14 +165,14 @@ def test_three_failed_runs_in_a_row_stop_the_schedule_until_it_is_resumed(state_
     scheduler.record("digest", scheduler_mod.OUTCOME_FAILED)
 
     scheduler.tick(_at(7))
-    assert runs.fired == []
+    assert runs.started == []
     row = _row(scheduler, _daily())
     assert row["disabled"] and row["next"] is None
 
     clock.now = _at(8)
     scheduler.resume("digest")
     scheduler.tick(_at(8) + 24 * 3600 - 3600)
-    assert runs.fired == [("digest", _at(8) + 24 * 3600 - 3600)]
+    assert runs.started == [("digest", _at(8) + 24 * 3600 - 3600)]
 
 
 def test_a_successful_run_clears_the_failures_before_it(state_path):
@@ -196,7 +196,7 @@ def test_a_schedule_that_cannot_be_armed_leaves_the_armed_ones_alone(state_path)
         scheduler.arm([_daily(timezone="Nowhere/Special")])
     scheduler.tick(_at(7))
 
-    assert runs.fired == [("digest", _at(7))]
+    assert runs.started == [("digest", _at(7))]
 
 
 def test_a_successful_run_leaves_the_schedule_enabled_and_armed(state_path):
@@ -214,13 +214,13 @@ def test_a_successful_run_leaves_the_schedule_enabled_and_armed(state_path):
     assert row["disabled"] == ""
 
 
-def test_running_now_leaves_the_next_firing_where_it_was(state_path):
+def test_running_now_leaves_the_next_due_time_where_it_was(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     scheduler = _scheduler(state_path, clock, runs)
     scheduler.arm([_daily()])
 
     assert scheduler.run_now(_daily())
-    assert runs.fired == [("digest", _at(6))]
+    assert runs.started == [("digest", _at(6))]
     assert _row(scheduler, _daily())["next"] == _at(7)
 
 
@@ -236,7 +236,7 @@ def test_what_is_remembered_of_a_schedule_the_workflow_dropped_is_forgotten(stat
     assert _row(scheduler, _daily(name="weekly"))["failures"] == 0
 
 
-def test_a_disarmed_scheduler_fires_nothing(state_path):
+def test_a_disarmed_scheduler_runs_nothing(state_path):
     clock, runs = _Clock(_at(6)), _Runs()
     scheduler = _scheduler(state_path, clock, runs)
     scheduler.arm([_daily()])
@@ -244,4 +244,4 @@ def test_a_disarmed_scheduler_fires_nothing(state_path):
 
     scheduler.tick(_at(7))
 
-    assert runs.fired == []
+    assert runs.started == []

@@ -24,7 +24,7 @@
 <g font-size="10.5" fill="#767676" text-anchor="middle">
 <text x="112" y="70">channel plugins · polls out</text>
 <text x="212" y="162">admission: allow_from, invites · conversation registry</text>
-<text x="212" y="254">its own workflow snapshot · fires nodes · carries edges</text>
+<text x="212" y="254">its own workflow snapshot · runs node turns · carries edges</text>
 <text x="212" y="378">reads its inbox · calls the model · Emits the reply</text>
 <text x="577" y="254">keys · attaches one by destination</text>
 <text x="577" y="346">allowlist · logs every hop by node</text>
@@ -97,7 +97,7 @@
 <text x="472" y="62">relay polls Telegram, out through the proxy</text>
 <text x="472" y="80">relay announces the message to root</text>
 <text x="472" y="98">root admits it, routes it to the conversation</text>
-<text x="472" y="116">supervisor seeds the input port, fires the node</text>
+<text x="472" y="116">supervisor seeds the input port, starts a turn</text>
 <text x="472" y="134">runtime reaches the gateway via the proxy</text>
 <text x="472" y="152">gateway attaches the key, sends as the node</text>
 <text x="472" y="170">the model's answer streams back</text>

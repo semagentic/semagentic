@@ -1,4 +1,4 @@
-"""When a schedule fires: each repeat, counting from a start, and wall-clock times.
+"""When a schedule comes due: each repeat, counting from a start, and wall-clock times.
 
 The times are checked as instants, in UTC, so a test that crosses a
 daylight-saving change says exactly which of two wall-clock readings it means.
@@ -42,16 +42,16 @@ def _utc(*parts) -> datetime:
 
 # -- each repeat ------------------------------------------------------------
 
-def test_every_15_minutes_fires_on_the_quarter_hours():
+def test_every_15_minutes_comes_due_on_the_quarter_hours():
     assert _upcoming(_la(2026, 10, 23, 10, 7), 3, repeat="quarter-hour") == [
         _la(2026, 10, 23, 10, 15), _la(2026, 10, 23, 10, 30), _la(2026, 10, 23, 10, 45)]
 
 
-def test_every_hour_fires_on_the_hour():
+def test_every_hour_comes_due_on_the_hour():
     assert _next(_la(2026, 10, 23, 10, 7), repeat="hour") == _la(2026, 10, 23, 11, 0)
 
 
-def test_every_day_fires_at_its_time_and_strictly_after_the_time_given():
+def test_every_day_comes_due_at_its_time_and_strictly_after_the_time_given():
     assert _next(_la(2026, 10, 23, 7, 0), repeat="day", at="07:00") == _la(2026, 10, 24, 7, 0)
 
 
@@ -60,12 +60,12 @@ def test_every_weekday_skips_the_weekend():
     assert _next(_la(2026, 10, 23, 8, 0), repeat="weekday", at="07:00") == _la(2026, 10, 26, 7, 0)
 
 
-def test_every_week_fires_on_its_weekday():
+def test_every_week_comes_due_on_its_weekday():
     # Friday 23 October; the next Wednesday is the 28th.
     assert _next(_la(2026, 10, 23, 8, 0), repeat="week", on="wednesday", at="09:30") == _la(2026, 10, 28, 9, 30)
 
 
-def test_every_month_fires_on_its_day():
+def test_every_month_comes_due_on_its_day():
     assert _next(_la(2026, 10, 23, 8, 0), repeat="month", on=1, at="06:00") == _la(2026, 11, 1, 6, 0)
 
 
@@ -78,7 +78,7 @@ def test_every_two_days_counts_from_its_start_across_a_month_end():
 
 def test_every_two_weeks_counts_weeks_from_the_week_it_starts_in():
     # Thursday 29 October starts the count. The Monday of that week is before
-    # the start, so the first firing is the Monday two weeks on.
+    # the start, so the first run is the Monday two weeks on.
     times = _upcoming(_la(2026, 10, 28, 0, 0), 3, repeat="week", every=2, on="monday", at="07:00",
                       starting="2026-10-29")
     assert times == [_la(2026, 11, 9, 7, 0), _la(2026, 11, 23, 7, 0), _la(2026, 12, 7, 7, 0)]
@@ -89,7 +89,7 @@ def test_every_three_months_counts_months_from_its_start():
     assert times == [_la(2026, 10, 15, 7, 0), _la(2027, 1, 15, 7, 0), _la(2027, 4, 15, 7, 0)]
 
 
-def test_every_three_hours_fires_from_its_first_time_on_its_start():
+def test_every_three_hours_comes_due_from_its_first_time_on_its_start():
     times = _upcoming(_la(2026, 11, 2, 0, 0), 3, repeat="hour", every=3, at="08:00", starting="2026-11-02")
     assert times == [_la(2026, 11, 2, 8, 0), _la(2026, 11, 2, 11, 0), _la(2026, 11, 2, 14, 0)]
 
@@ -111,18 +111,18 @@ def test_a_start_more_than_a_year_off_is_found():
                  starting="2028-06-01") == _la(2028, 8, 7, 7, 0)
 
 
-def test_nothing_fires_before_the_start():
+def test_nothing_comes_due_before_the_start():
     assert _next(_la(2026, 1, 1, 0, 0), repeat="day", every=2, at="07:00", starting="2026-10-29") == \
         _la(2026, 10, 29, 7, 0)
 
 
 # -- wall-clock times -------------------------------------------------------
 
-def test_a_time_a_daylight_saving_change_skips_does_not_fire_that_day():
+def test_a_time_a_daylight_saving_change_skips_does_not_come_due_that_day():
     assert _next(_la(2026, 3, 7, 3, 0), repeat="day", at="02:30") == _la(2026, 3, 9, 2, 30)
 
 
-def test_a_time_a_daylight_saving_change_repeats_fires_once():
+def test_a_time_a_daylight_saving_change_repeats_comes_due_once():
     first = _next(_la(2026, 11, 1, 0, 0), repeat="day", at="01:30")
     assert first == _utc(2026, 11, 1, 8, 30)   # 01:30 PDT
     assert _next(first, repeat="day", at="01:30") == _utc(2026, 11, 2, 9, 30)   # 01:30 PST, a day later

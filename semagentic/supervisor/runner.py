@@ -1,16 +1,18 @@
-"""Running a graph: firing the nodes, and carrying messages along the edges.
+"""Running a graph: giving nodes their turns, and carrying messages along the edges.
 
-The supervisor's part in a pass is to start it, fire each node once its ports
+The supervisor's part in a pass is to start it, give each node a turn once its ports
 hold what it needs, and collect what came out. It does not do any node's work —
 every node runs in a sandbox, and this process only ever holds the two ends of
 an edge.
 
-**A node is not scheduled, it fires.** There is no order to walk. A node fires
-when all of its wired input ports hold a message; a message on an open port
-fires it on its own, because an open port is the outside speaking and the
-outside does not wait its turn. Both are read off the wiring — the author
-declares neither — and a node with no inputs at all fires once, at the start,
-because nothing will ever arrive to fire it later.
+**A node takes a turn when its messages have arrived.** A turn is one round of
+its work: it is given messages, works on them, and what it produced is collected.
+There is no order to walk. A node takes a turn when all of its wired input ports
+hold a message; a message on an open port gives it a turn on its own, because an
+open port is the outside speaking, and the outside does not wait for the other
+ports. Both are read off the wiring — the author declares neither — and a node
+with no inputs at all takes one turn, at the start, because nothing will ever
+arrive to give it another.
 
 **A runner runs part of the graph.** A conversation runs every task outside the
 chains, and a scheduled run runs one chain (``GraphSpec.chain``). The two share
@@ -18,19 +20,19 @@ no edge, so neither part ever waits on a message from the other. A chain's pass
 starts with its scheduled task, which has no inputs and is handed the
 schedule's text as its first turn.
 
-**A node may fire many times in one pass.** That is what makes feedback
+**A node may take many turns in one pass.** That is what makes feedback
 ordinary: a reviewer sending work back to a drafter is an edge like any other,
-and the drafter fires again. Each firing takes one message per port and those
+and the drafter takes another turn. Each turn takes one message per port and those
 messages are gone, which is what keeps a cycle from going round on work it has
 already done. Nothing else bounds a cycle: a loop whose condition is never met
-keeps firing until the workflow or the server is stopped.
+keeps taking turns until the workflow or the server is stopped.
 
-**The pass ends when nothing can fire.** Not when every node has run: with a
+**The pass ends when no node can take a turn.** Not when every node has run: with a
 cycle there is no such moment, and without one the two agree anyway.
 
-**An edge is a copy between two workspaces, by way of a queue.** A firing's
+**An edge is a copy between two workspaces, by way of a queue.** A turn's
 outbox is harvested and each envelope parked where its consumer will pick it up.
-The queue is outside every mount point because a producer may fire again before
+The queue is outside every mount point because a producer may take another turn before
 its consumer does, and preparing it for that empties the outbox a reference
 would have pointed into. Two edges under one name is fan-out, and each consumer
 gets its own copy, so nothing a consumer does can affect what its siblings read.
@@ -38,11 +40,11 @@ This process is the only one that touches both workspaces; the two sandboxes
 never address each other (architecture §1.5, §1.6 rule 4).
 
 **A node owns one session for the run.** Its id, token and gateway grant are
-registered before its first firing and revoked after the graph run ends. A node
+registered before its first turn and revoked after the graph run ends. A node
 can therefore receive follow-up work without rebuilding its runtime or losing
 its in-memory conversation.
 
-**A failed node stops firing; nothing is skipped.** What made it fail is still
+**A failed node stops taking turns; nothing is skipped.** What made it fail is still
 true, so it is not offered again. Its consumers are not marked anything: they
 were never scheduled, and a node waiting for a message that never came is the
 ordinary state of a node with nothing to do.
@@ -106,7 +108,7 @@ def _enqueue(
     has no source.
 
     The payload is copied now rather than referenced where it lies. The producer
-    may fire again before its consumer does, and preparing it for that empties
+    may take another turn before its consumer does, and preparing it for that empties
     the outbox any reference would have pointed into.
     """
     payload = envelope.read_payload(source, source_root) if source is not None and source_root is not None else None
@@ -178,7 +180,7 @@ class NodeOutcome:
     name: str
     status: str
     detail: str = ""
-    fired: int = 0
+    turns: int = 0
     produced: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -186,7 +188,7 @@ class NodeOutcome:
             "node": self.name,
             "status": self.status,
             "detail": self.detail,
-            "fired": self.fired,
+            "turns": self.turns,
             "produced": self.produced,
         }
 
@@ -217,16 +219,16 @@ class GraphRunner:
         tasks: Optional[Iterable[str]] = None,
     ):
         self.graph = graph
-        # The tasks this runner fires. The rest of the graph is read, for the
+        # The tasks this runner gives turns to. The rest of the graph is read, for the
         # edges and the checks, but nothing outside these runs.
         self.tasks: FrozenSet[str] = frozenset(graph.nodes if tasks is None else tasks)
-        # The tasks this runner fires that publish, which are the ones given a
+        # The tasks this runner gives turns to that publish, which are the ones given a
         # folder to publish in.
         self.publishers: FrozenSet[str] = graph.publishing_tasks() & self.tasks
         # The tasks a pass gives a turn of their own, apart from any message on
         # their ports, and the text of that turn: a scheduled task when its
-        # schedule fires, or a task listening to one that has just published.
-        # Each is taken by that task's next firing.
+        # schedule comes due, or a task listening to one that has just published.
+        # Each is taken by that task's next turn.
         self._openings: Dict[str, str] = {}
         self.backend_factory = backend_factory
         self.gateway = gateway
@@ -236,15 +238,15 @@ class GraphRunner:
         self.approver = approver
         self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
         self.outcomes: Dict[str, NodeOutcome] = {}
-        # Which nodes have fired at all, which is the whole of what a node with
+        # Which nodes have taken a turn at all, which is the whole of what a node with
         # no input ports waits for.
-        self.fired_once: set = set()
+        self.had_a_turn: set = set()
         # Sink output as it is produced. Collected here rather than read out of
-        # the outboxes at the end: a node fires more than once in a pass and its
-        # outbox holds only the last firing, so the end is too late to look.
+        # the outboxes at the end: a node takes more than one turn in a pass and its
+        # outbox holds only the last turn's, so the end is too late to look.
         self.produced_outputs: List[dict] = []
-        # Backends are retained by node, not firing. One node has one workspace
-        # and one conversation, so concurrent firings of it are already ruled
+        # Backends are retained by node, not turn. One node has one workspace
+        # and one conversation, so concurrent turns of it are already ruled
         # out by ``_ready``.
         self.runtimes: Dict[str, NodeRuntime] = {}
         # Set by :meth:`cancel` and never cleared: a runner whose workflow was
@@ -263,7 +265,7 @@ class GraphRunner:
 
         ``openings`` are the tasks this pass starts with a turn of their own,
         and the text each is given: a scheduled pass's scheduled task, or the
-        tasks listening to a task that has just published. Such a task fires
+        tasks listening to a task that has just published. Such a task takes a turn
         whether or not anything waits on its ports.
         """
         self._begin_pass()
@@ -321,10 +323,10 @@ class GraphRunner:
     def cancel(self) -> None:
         """Stop the pass that is running, from another thread.
 
-        No node fires after this, and each node in a turn has its runtime
+        No node takes a turn after this, and each node in a turn has its runtime
         stopped where it stands. The thread running the pass then reads the end
-        of that runtime's output, the node fails, and the pass ends with nothing
-        left to fire. The turn that was cut short is not remembered: a runtime
+        of that runtime's output, the node fails, and the pass ends with no node
+        left to take one. The turn that was cut short is not remembered: a runtime
         writes its memory when a turn ends, and this one did not end. Earlier
         turns are already on disk.
 
@@ -340,7 +342,7 @@ class GraphRunner:
     def _begin_pass(self) -> None:
         """Reset per-pass bookkeeping without discarding retained runtimes."""
         self.outcomes = {}
-        self.fired_once = set()
+        self.had_a_turn = set()
         self.produced_outputs = []
 
     def _check_seeds(self, seeds: Dict[str, List[str]]) -> None:
@@ -370,34 +372,34 @@ class GraphRunner:
                 _enqueue(name, port, Envelope.new(node="run", port=port, seq=seq, text=value))
 
     def _schedule(self, rid: int) -> None:
-        """Fire nodes as their messages arrive, several at a time.
+        """Give nodes turns as their messages arrive, several at a time.
 
-        **A node is not scheduled, it fires.** There is no order to walk: a node
-        with wired inputs fires once every one of them holds a message, and a
-        node with a message on an open port fires on that alone. Both fall out of
-        the wiring, so nothing declares which it is.
+        **A node takes a turn when its messages have arrived.** There is no order to
+        walk: a node with wired inputs takes a turn once every one of them holds a
+        message, and a node with a message on an open port takes one on that alone.
+        Both fall out of the wiring, so nothing declares which it is.
 
-        **A node may fire many times in one pass.** That is what makes feedback
+        **A node may take many turns in one pass.** That is what makes feedback
         ordinary — a reviewer sending work back to a drafter is an edge like any
-        other, and the drafter fires again. Each firing picks up one message per
+        other, and the drafter takes another turn. Each turn picks up one message per
         port and those messages are gone, which is what keeps a cycle from going
         round on work it has already done.
 
-        **The pass ends when nothing can fire.** Not when every node has run:
+        **The pass ends when no node can take a turn.** Not when every node has run:
         with a cycle in the graph there is no such moment, and without one the
         two conditions agree anyway.
         """
-        fired: Dict[str, int] = {name: 0 for name in self.tasks}
+        turns: Dict[str, int] = {name: 0 for name in self.tasks}
         running: Dict[Future, str] = {}
 
         with ThreadPoolExecutor(max_workers=self.max_parallel) as pool:
             while True:
-                for name in self._ready(fired, set(running.values())):
+                for name in self._ready(turns, set(running.values())):
                     if len(running) >= self.max_parallel or self._cancelled:
                         break
-                    fired[name] += 1
+                    turns[name] += 1
                     taken = self._take(name)
-                    running[pool.submit(self._fire, rid, self.graph.nodes[name], taken)] = name
+                    running[pool.submit(self._take_turn, rid, self.graph.nodes[name], taken)] = name
 
                 if not running:
                     # Nothing in flight and nothing ready: every queue that is
@@ -407,38 +409,38 @@ class GraphRunner:
                 finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
                 for future in finished:
                     name = running.pop(future)
-                    self._settle(name, future, fired[name])
+                    self._settle(name, future, turns[name])
 
-    def _ready(self, fired: Dict[str, int], busy: set) -> List[str]:
-        """The nodes that may fire now, in a stable order.
+    def _ready(self, turns: Dict[str, int], busy: set) -> List[str]:
+        """The nodes that may take a turn now, in a stable order.
 
         A node already running is passed over rather than queued behind itself:
-        one node is one workspace and one session, so a second firing would be
+        one node is one workspace and one session, so a second turn would be
         two runtimes writing the same mailbox.
         """
         ready = []
         for name in sorted(self.tasks):
             if name in busy:
                 continue
-            if self._can_fire(name):
+            if self._can_take_turn(name):
                 ready.append(name)
         return ready
 
-    def _can_fire(self, name: str) -> bool:
+    def _can_take_turn(self, name: str) -> bool:
         """Whether ``name`` has what it needs to run.
 
-        The three cases are the firing rule, and each is read off the wiring
+        The three cases are the rule for taking a turn, and each is read off the wiring
         rather than off anything the author declared:
 
-        * a message waiting on an open port fires the node on its own, because
+        * a message waiting on an open port gives the node a turn on its own, because
           an open port is the outside speaking and the outside does not wait;
         * otherwise every wired input port must hold a message, which is what
           makes a node with two suppliers a join and a node with one a relay;
-        * a node with no input ports at all fires once, at the start, because
-          nothing will ever arrive to fire it later.
+        * a node with no input ports at all takes one turn, at the start, because
+          nothing will ever arrive to give it another.
 
         Before all three, a turn the pass gave the task itself (``openings``)
-        fires it, the way a message on an open port does.
+        starts it, the way a message on an open port does.
         """
         spec = self.graph.nodes[name]
         open_ports = {p.name for p in spec.open_inputs()}
@@ -450,7 +452,7 @@ class GraphRunner:
             return True
         if wired:
             return all(self._queued(name, port) for port in wired)
-        return not open_ports and name not in self.fired_once
+        return not open_ports and name not in self.had_a_turn
 
     def _queued(self, name: str, port: str) -> List[Path]:
         """The messages waiting for ``name`` on ``port``, oldest first."""
@@ -462,9 +464,9 @@ class GraphRunner:
     def _take(self, name: str) -> Dict[str, List[Envelope]]:
         """Move one message per occupied port out of the queue and into the node.
 
-        The node's mailbox is emptied first, so what it reads is this firing and
+        The node's mailbox is emptied first, so what it reads is this turn's and
         not the last one's leavings. Everything still queued stays queued, which
-        is how a port with a backlog fires the node again rather than handing it
+        is how a port with a backlog gives the node another turn rather than handing it
         the backlog all at once.
         """
         spec = self.graph.nodes[name]
@@ -488,16 +490,16 @@ class GraphRunner:
                 payload.unlink(missing_ok=True)
         return taken
 
-    def _settle(self, name: str, future: Future, firings: int) -> None:
-        """Record what a firing did, and queue what it produced.
+    def _settle(self, name: str, future: Future, turns: int) -> None:
+        """Record what a turn did, and queue what it produced.
 
-        A node that failed is recorded as failed, and fires again if a message
+        A node that failed is recorded as failed, and takes another turn if a message
         is waiting for it, so a failure such as a dropped connection does not
-        strand what arrives after it. Each firing takes the messages it was
+        strand what arrives after it. Each turn takes the messages it was
         given, so a node that keeps failing uses its messages up rather than
         looping.
         """
-        self.fired_once.add(name)
+        self.had_a_turn.add(name)
         try:
             produced = future.result()
         except EigenError as e:
@@ -505,7 +507,7 @@ class GraphRunner:
             # which would read as a crash.
             detail = "the workflow was stopped" if self._cancelled else str(e)
             code = "runner.workflow_stopped" if self._cancelled else error_code(e)
-            self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=detail, fired=firings)
+            self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=detail, turns=turns)
             self.send(name, {"type": "agent_finished", "status": FAILED, "detail": detail, "code": code})
             return
 
@@ -514,7 +516,7 @@ class GraphRunner:
         for port, envelopes in produced.items():
             if envelopes:
                 counts[port] = counts.get(port, 0) + len(envelopes)
-        self.outcomes[name] = NodeOutcome(name=name, status=OK, produced=counts, fired=firings)
+        self.outcomes[name] = NodeOutcome(name=name, status=OK, produced=counts, turns=turns)
 
         self._store_media(name, produced)
         self._keep_outputs(name, produced)
@@ -541,10 +543,10 @@ class GraphRunner:
                 store.collect(name, workspace, envelope, warn)
 
     def _deliver(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
-        """Queue what a firing produced for everything it feeds.
+        """Queue what a turn produced for everything it feeds.
 
         The payload is copied out of the producer's outbox now rather than
-        referenced where it lies. The producer may fire again before its consumer
+        referenced where it lies. The producer may take another turn before its consumer
         does, and preparing it for that empties the outbox the reference would
         have pointed into.
         """
@@ -562,13 +564,13 @@ class GraphRunner:
 
     # -- one node ----------------------------------------------------------
 
-    def _fire(
+    def _take_turn(
         self, rid: int, spec: NodeSpec, taken: Dict[str, List[Envelope]]
     ) -> Dict[str, List[Envelope]]:
-        """One firing of one node.
+        """One turn of one node.
 
-        ``taken`` is what this firing was given, already in the node's inbox. It
-        is passed rather than re-read so the record of a firing and the messages
+        ``taken`` is what this turn was given, already in the node's inbox. It
+        is passed rather than re-read so the record of a turn and the messages
         it consumed are the same thing.
         """
         prompt = self._openings.pop(spec.name, "")
@@ -684,7 +686,7 @@ class GraphRunner:
     # -- the outcome -------------------------------------------------------
 
     def _keep_outputs(self, name: str, produced: Dict[str, List[Envelope]]) -> None:
-        """Keep, and announce, anything a firing put on an open output port.
+        """Keep, and announce, anything a turn put on an open output port.
 
         Announced as it happens rather than only at the end, because an open
         output is somebody outside waiting: a node that says something in the
@@ -710,9 +712,9 @@ class GraphRunner:
     def _collect(self) -> List[dict]:
         """Everything this pass put on an open output port, in the order it was.
 
-        Kept as each firing produced it rather than read out of the outboxes at
-        the end. A node fires more than once in a pass and preparing it for its
-        next firing empties its outbox, so by the end there is nothing left there
+        Kept as each turn produced it rather than read out of the outboxes at
+        the end. A node takes more than one turn in a pass and preparing it for its
+        next turn empties its outbox, so by the end there is nothing left there
         but the last thing it said.
         """
         return list(self.produced_outputs)

@@ -30,7 +30,7 @@ scheduled task's chain and nothing else (``GraphSpec.chain``). It has a folder
 of its own, is listed beside the others and is deleted like them. Its tasks
 start with empty workspaces like any new conversation's. What carries over
 from one run to the next is what the chain published (:mod:`.published`). One
-run of a chain goes at a time: a firing while one is going does not start
+run of a chain goes at a time: one that comes due while another is going does not start
 another. Runs of two chains may overlap.
 
 A scheduled run publishes only after its child has stopped, so no sandbox is
@@ -174,7 +174,7 @@ class ConversationSupervisors:
         self._jobs_lock = threading.Lock()
         # One per conversation that is waiting for its user. Taken
         # together with ``_idle_lock`` by a new message and by the cutoff, so a
-        # message that arrives as the cutoff fires either reaches the old child
+        # message that arrives as the cutoff expires either reaches the old child
         # or thaws the conversation after it has frozen, never meets one half
         # frozen. Re-entrant because the cutoff freezes under it, and freezing
         # trims the saved conversations under it.
@@ -315,7 +315,7 @@ class ConversationSupervisors:
                 return
             if event.get("type") == "workflow_prompt":
                 # A browser job is listed as the message that started it:
-                # later messages are turns within it, not a new subject. A
+                # later messages are passes within it, not a new subject. A
                 # channel job is listed as its latest message, beside the name
                 # of whoever sent that one.
                 if message.channel != "browser" or not job["prompt"]:

@@ -208,7 +208,7 @@ class Session:
         **Which port depends on what the node is.** An interactive node hears on
         the communication port the flag opened for it. That port is the
         workflow's way in, whether what comes through it is somebody typing, a
-        schedule firing, or a message from another system; a chat is the channel
+        scheduled run, or a message from another system; a chat is the channel
         bound to it here. A node that is not interactive has no way in from
         outside, and the only reason to type at one is to try it out — so the
         text arrives on the port its upstream would have used, which is the
@@ -255,7 +255,7 @@ class Session:
     def _deliver_turn(self, spec: NodeSpec, text: str) -> None:
         """Put one typed message in the node's inbox, on the port that suits it.
 
-        The inbox is emptied first. A turn is a firing, and a firing reads the
+        The inbox is emptied first. A turn reads the
         messages it was given rather than those and everything said before.
         """
         port = self._turn_port(spec)

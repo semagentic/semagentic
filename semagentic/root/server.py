@@ -115,18 +115,18 @@ from .project import (
 SCHEDULES_FILE = "schedules.json"
 # How long one scheduled run may take before it is stopped.
 SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
-# How many coming firings a schedule's preview lists.
+# How many coming runs a schedule's preview lists.
 _PREVIEW_COUNT = 3
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
 
 
-def scheduled_prompt(schedule: Schedule, fired_at: float) -> str:
-    """What the scheduled task receives when ``schedule`` starts a run at ``fired_at``.
+def scheduled_prompt(schedule: Schedule, started_at: float) -> str:
+    """What the scheduled task receives when ``schedule`` starts a run at ``started_at``.
 
     The time is the schedule's own wall-clock time, so a task working out
     "since the last run" reads it in the zone its author thinks in.
     """
-    when = datetime.fromtimestamp(fired_at, tz=recurrence.time_zone(schedule.timezone))
+    when = datetime.fromtimestamp(started_at, tz=recurrence.time_zone(schedule.timezone))
     line = f'This run was started by the schedule "{schedule.name}" at {when.isoformat(timespec="minutes")}.'
     message = schedule.message.strip()
     return f"{line}\n\n{message}" if message else line
@@ -419,7 +419,7 @@ class Root:
         self.media = media
         self.app = app
         # Answers the requests in SCHEDULE_METHODS, which are about the
-        # schedules root fires rather than about any session.
+        # schedules root runs rather than about any session.
         self.schedule_handler = schedule_handler
         # Told after a save of the authored workflow has been answered, so the
         # schedules that are armed follow what was saved.
@@ -1050,8 +1050,8 @@ def serve_clients(address: str) -> int:
     # graph while the workflow is still being authored.
     workflow_active = False
 
-    def start_scheduled_run(schedule: Schedule, fired_at: float) -> bool:
-        # Read from the authored workflow at each firing, the same document the
+    def start_scheduled_run(schedule: Schedule, started_at: float) -> bool:
+        # Read from the authored workflow at each run, the same document the
         # run's folder is given a copy of.
         graph = read_graph()
         problems = graph.problems()
@@ -1061,7 +1061,7 @@ def serve_clients(address: str) -> int:
             raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'", code="root.server.no_task_workflow_schedule")
         # Nobody is there to approve a tool call, whatever the workflow's mode.
         return conversations.run_scheduled(
-            scheduled_message(schedule.name, scheduled_prompt(schedule, fired_at)),
+            scheduled_message(schedule.name, scheduled_prompt(schedule, started_at)),
             schedule.task,
             {"permissions": PERMISSION_AUTO},
             SCHEDULED_RUN_LIMIT_SECONDS,
@@ -1295,7 +1295,7 @@ def serve_clients(address: str) -> int:
     def stop_workflow(rid: Optional[int]) -> Optional[str]:
         nonlocal workflow_active
         workflow_active = False
-        # First, so nothing fires into a workflow being stopped.
+        # First, so nothing starts in a workflow being stopped.
         scheduler.disarm()
         if channel_driver is not None:
             channel_driver.specs = {}
