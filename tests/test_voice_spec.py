@@ -9,7 +9,9 @@ import pytest
 
 from semagentic.config import AgentConfig
 from semagentic.egress import KNOWN_EGRESS_HOSTS, LIVE_HOSTS
+from semagentic.graph import spec as graph_spec
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec
+from semagentic.mcp.spec import TOOL_PREFIX
 from semagentic.graph.mailbox import Mailbox
 from semagentic.graph.workflow_settings import WorkflowSettings
 from semagentic.logger import message_entry
@@ -328,6 +330,49 @@ def test_a_voice_task_takes_no_typed_turn_in_a_test():
     with pytest.raises(GraphError) as raised:
         rig.session.run_turn(2, "hello")
     assert raised.value.code == "supervisor.session.voice_task_call_only"
+
+
+def _voice_task_with_tools(permissions, **config):
+    task = {"can_interact": True, "config": {"model": MODEL, **config}}
+    return GraphSpec(
+        nodes={"front": NodeSpec.from_dict("front", task)}, edges=(),
+        settings=WorkflowSettings(input="local", permissions=permissions),
+    ).derive_ports()
+
+
+@pytest.mark.parametrize("permissions, expected", [
+    ("ask", "Bash,Write,Edit"),
+    ("plan", "Bash,Write,Edit,mcp__s__t"),
+    ("auto", None),
+])
+def test_a_tool_a_call_cannot_run_is_a_problem_that_names_it(permissions, expected):
+    tools = ["Emit", "WebSearch", "Read", "Bash", "Write", "Edit", "mcp__s__t"]
+    found = [p for p in _voice_task_with_tools(permissions, allowed_tools=tools).problems() if p.code == "voice_tools_need_auto"]
+    if expected is None:
+        assert found == []
+    else:
+        assert [p.params for p in found] == [{"task": "front", "tools": expected, "permissions": permissions}]
+
+
+def test_the_check_names_mcp_tools_as_the_mcp_package_does():
+    assert graph_spec._MCP_TOOL_PREFIX == TOOL_PREFIX
+
+
+def test_only_a_tool_the_author_named_is_a_problem():
+    def codes(**config):
+        return _codes(_voice_task_with_tools("ask", **config).problems())
+
+    assert "voice_tools_need_auto" not in codes()
+    assert "voice_tools_need_auto" not in codes(allowed_tools=["Emit", "WebSearch"])
+    assert "voice_tools_need_auto" not in codes(allowed_tools=["Emit", "Bash"], disallowed_tools=["Bash"])
+
+
+def test_a_typed_task_may_be_granted_tools_that_ask():
+    graph = GraphSpec(
+        nodes={"front": NodeSpec.from_dict("front", {"can_interact": True, "config": {"model": "gpt-5.6-luna", "allowed_tools": ["Emit", "Bash"]}})},
+        edges=(), settings=WorkflowSettings(input="local"),
+    ).derive_ports()
+    assert "voice_tools_need_auto" not in _codes(graph.problems())
 
 
 def test_a_test_call_needs_a_test_of_a_voice_task():

@@ -22,6 +22,17 @@ function problemTaskName(node) {
   return task ? task.name : node;
 }
 
+/** Tools by their names, joined by commas, as what the editor says they do: "run shell commands and write files". */
+function problemToolActions(names) {
+  const actions = names.split(",").map((name) => {
+    if (typeof toolLabel !== "function") return name;
+    if (isMcpTool(name)) return "use " + mcpRemoteName(name);
+    const label = toolLabel(name);
+    return label.charAt(0).toLowerCase() + label.slice(1);
+  });
+  return actions.length > 1 ? actions.slice(0, -1).join(", ") + " or " + actions[actions.length - 1] : actions[0];
+}
+
 // What the editor calls each action an event is raised by, by its spec key.
 const ACTION_LABELS = { publishes: "Publishes files" };
 
@@ -70,6 +81,12 @@ const PROBLEM_MESSAGES = {
   voice_too_many_workers: (p) =>
     `${problemTaskName(p.task)} takes voice calls, so it can send to one task through one connection. It connects to ` +
     `${p.workers.split(",").map(problemTaskName).join(", ")}. Connect it to one task, which can pass the work on.`,
+  voice_tools_need_auto: (p) =>
+    `${problemTaskName(p.task)} cannot ${problemToolActions(p.tools)} on a voice call, because ` +
+    (p.permissions === "plan"
+      ? "Tool's permission is Plan, which allows no changes. "
+      : "nobody can approve them during a call. ") +
+    "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
     `${problemTaskName(p.task)} is on a voice model, which works only on calls from a Local chat. ` +
     "Choose another model, or set the workflow's channel to Local.",

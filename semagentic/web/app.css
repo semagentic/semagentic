@@ -395,7 +395,7 @@ body {
 .sb-save[data-kind="bad"] { color: var(--text-danger); }
 .sb-save[data-kind="warn"] { color: var(--text-warning); }
 .sb-save[role="button"] { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-.run-problem { padding: 8px 12px; margin-bottom: 8px; line-height: 1.45; overflow-wrap: anywhere; }
+.run-problem { padding: 8px 12px; margin-bottom: 8px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
 
 .run-btn { margin-top: 6px; }
 .run-btn .ic { font-size: 17px; }

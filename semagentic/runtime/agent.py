@@ -524,6 +524,33 @@ class Agent:
             futures = [pool.submit(self._dispatch, rid, tu) for tu in group]
             return [future.result() for future in futures]
 
+    def asks_approval(self, name: str, input_dict: dict) -> bool:
+        """Whether calling ``name`` with this input would stop to ask a person."""
+        if self.permissions != "ask":
+            return False
+        tool = self.registry.get(name)
+        if tool is not None:
+            return tool.requires_approval(input_dict)
+        catalog = self.gateway_catalog
+        return (
+            catalog is not None
+            and catalog.requires_approval(name, input_dict)
+            and not catalog.preapproved(name)
+        )
+
+    def can_run_unattended(self, name: str, input_dict: dict) -> bool:
+        """Whether calling ``name`` with this input would run with no person there to ask.
+
+        Not if ``plan`` would refuse it, or if it would stop to ask.
+        """
+        if self.permissions == "plan":
+            tool = self.registry.get(name)
+            if tool is not None:
+                return not tool.requires_approval(input_dict)
+            catalog = self.gateway_catalog
+            return catalog is None or not catalog.requires_approval(name, input_dict)
+        return not self.asks_approval(name, input_dict)
+
     def _dispatch(self, rid: int, tu: ToolUse):
         input_dict = tu.input if isinstance(tu.input, dict) else {}
 
@@ -553,12 +580,10 @@ class Agent:
         # tools resolve to a descriptor with no ``call`` on it — there is no
         # branch here that could execute one locally.
         workspace_tool = self.registry.get(tu.name)
-        preapproved = False
         if workspace_tool is not None:
             needs_approval = workspace_tool.requires_approval(input_dict)
         elif self.gateway_catalog is not None and self.gateway_catalog.has(tu.name):
             needs_approval = self.gateway_catalog.requires_approval(tu.name, input_dict)
-            preapproved = self.gateway_catalog.preapproved(tu.name)
         else:
             return ToolResultContent.text(f"unknown tool: {tu.name}"), True
 
@@ -570,7 +595,7 @@ class Agent:
                 ),
                 True,
             )
-        if self.permissions == "ask" and needs_approval and not preapproved:
+        if self.asks_approval(tu.name, input_dict):
             approved = self.approver(rid, tu.name, input_dict) if self.approver else False
             if not approved:
                 return ToolResultContent.text(f"User denied running '{tu.name}'."), True

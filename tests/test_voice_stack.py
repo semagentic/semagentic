@@ -18,6 +18,7 @@ import pytest
 
 from semagentic.config import AgentConfig
 from semagentic.gateway import default as gateway_default, live as live_mod, worker as worker_mod
+from semagentic.gateway.search import WebSearchTool
 from semagentic.gateway.worker import ToolChannel, _Sessions
 from semagentic.graph.layout import read_memory
 from semagentic.graph.mailbox import Mailbox
@@ -50,6 +51,7 @@ class Script:
     def __init__(self):
         self.received: list = []
         self.tool_response = threading.Event()
+        self.tool_call = {"id": "c1", "name": "Emit", "args": {"port": "job", "content": "find flights"}}
 
     def __call__(self, conn):
         send = lambda **message: conn.send_text(json.dumps(message))
@@ -70,7 +72,7 @@ class Script:
                 send(serverContent={"inputTranscription": {"text": "please find flights"}})
                 send(serverContent={"outputTranscription": {"text": "On it."}})
                 send(serverContent={"modelTurn": {"parts": [{"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": "UENN"}}]}})
-                send(toolCall={"functionCalls": [{"id": "c1", "name": "Emit", "args": {"port": "job", "content": "find flights"}}]})
+                send(toolCall={"functionCalls": [self.tool_call]})
 
 
 @pytest.fixture
@@ -160,6 +162,24 @@ def test_one_spoken_exchange_from_end_to_end(stack):
     for method in ("call_audio", "call_input", "call_end"):
         backend.call_write({"rid": 1, "method": method, "params": {}, "unlogged": True})
     assert backend.status(1).node == "front"
+
+
+def test_a_web_search_on_a_call_goes_through_the_gateway_and_back_to_the_model(stack, monkeypatch):
+    backend, script, _, _, _ = stack
+    monkeypatch.setattr(WebSearchTool, "call", lambda self, input: "rain at noon")
+    script.tool_call = {"id": "c1", "name": "WebSearch", "args": {"query": "weather"}}
+    thread, events, failure = _run_call(backend, [])
+    while not script.tool_response.is_set() and thread.is_alive():
+        backend.call_write({"rid": 1, "method": "call_audio", "params": {"data": "TUlD"}, "unlogged": True})
+        script.tool_response.wait(0.05)
+    thread.join(15)
+    assert not thread.is_alive()
+    assert failure == []
+
+    assert "WebSearch" in {d["name"] for d in script.received[0]["setup"]["tools"][0]["functionDeclarations"]}
+    response = next(m["toolResponse"] for m in script.received if "toolResponse" in m)["functionResponses"][0]
+    assert response["response"] == {"output": "rain at noon"}
+    assert [(e["name"], e["is_error"]) for e in events if e.get("type") == "tool_result"] == [("WebSearch", False)]
 
 
 def test_a_session_ended_at_the_gateway_ends_the_call_with_an_error(stack):

@@ -19,7 +19,7 @@ which adapter it needs, as ``kind_from_model`` does for typed turns.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Type
+from typing import List, Optional, Sequence, Type, Union
 
 from ..types import Message, ToolDef
 
@@ -66,7 +66,7 @@ class TurnComplete(LiveEvent):
 
 @dataclass
 class ToolCall(LiveEvent):
-    """The model asked for a tool, which on a call means Emit."""
+    """The model asked for a tool."""
 
     id: str
     name: str
@@ -76,6 +76,20 @@ class ToolCall(LiveEvent):
 @dataclass
 class MoveConnection(LiveEvent):
     """This connection is ending, and :meth:`LiveProvider.can_resume` says a new one can carry on."""
+
+
+@dataclass
+class WorkFailed(LiveEvent):
+    """Work the model asked for failed, and the call goes on."""
+
+    reason: str
+
+
+@dataclass
+class Failed(LiveEvent):
+    """The API has said the call cannot go on, and why."""
+
+    reason: str
 
 
 class LiveProvider:
@@ -90,6 +104,9 @@ class LiveProvider:
     # Hertz of the 16-bit mono audio each way.
     input_rate = 0
     output_rate = 0
+    # For an API that does not say when a turn ends: how long both sides must be
+    # quiet for one to have ended. ``None`` for one that sends :class:`TurnComplete`.
+    turn_gap_seconds: Optional[float] = None
 
     def __init__(self, model: str, voice):
         self.model = model
@@ -106,12 +123,21 @@ class LiveProvider:
     def audio(self, data: str) -> dict:
         raise NotImplementedError
 
-    def text(self, text: str) -> dict:
+    def text(self, text: str) -> Union[dict, List[dict]]:
         """A message that arrived during the call, which must not cut off what the model is saying."""
         raise NotImplementedError
 
-    def tool_result(self, call_id: str, name: str, text: str, is_error: bool) -> dict:
+    def tool_result(self, call_id: str, name: str, text: str, is_error: bool, speak: bool) -> Union[dict, List[dict]]:
+        """What to tell the model about a call to a tool.
+
+        ``speak`` says whether this is something to talk to the user about, once the
+        model has finished what it is saying.
+        """
         raise NotImplementedError
+
+    def closing(self) -> List[dict]:
+        """What to send when the call ends, before the connection closes."""
+        return []
 
     def read(self, message: dict) -> List[LiveEvent]:
         """What one message from the API says. A shape it does not document may raise
@@ -139,6 +165,7 @@ def live_prefixes() -> List[str]:
     return [prefix for provider in LIVE_PROVIDERS for prefix in provider.prefixes]
 
 
-from .gemini import GeminiLive  # noqa: E402  (it needs the classes above)
+from .gemini import GeminiLive  # noqa: E402  (they need the classes above)
+from .openai import OpenAILive  # noqa: E402
 
-LIVE_PROVIDERS.append(GeminiLive)
+LIVE_PROVIDERS.extend([GeminiLive, OpenAILive])

@@ -133,17 +133,16 @@ class GeminiLive(LiveProvider):
     def text(self, text: str) -> dict:
         return {"realtimeInput": {"text": text}}
 
-    def tool_result(self, call_id: str, name: str, text: str, is_error: bool) -> dict:
+    def tool_result(self, call_id: str, name: str, text: str, is_error: bool, speak: bool) -> dict:
         response = {
             "id": call_id,
             "name": name,
             "response": {"error": text} if is_error else {"output": text},
         }
         if "extended-thinking" not in self.model:
-            # A message going out is nothing to speak about. A failed one is, when
-            # the model next stops talking. The extended-thinking models close the
-            # session over this field.
-            response["scheduling"] = "WHEN_IDLE" if is_error else "SILENT"
+            # When the model next stops talking, so that it finishes what it was
+            # saying. The extended-thinking models close the session over this field.
+            response["scheduling"] = "WHEN_IDLE" if speak else "SILENT"
         return {"toolResponse": {"functionResponses": [response]}}
 
     def read(self, message: dict) -> List[LiveEvent]:

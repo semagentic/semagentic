@@ -409,12 +409,16 @@ class RuntimeServer:
     def status(self) -> SessionStatus:
         if self.node is None or self.cfg is None or self.spec is None:
             raise EigenError("session not started", code="runtime.server.session_not_started")
+        tool_names = self.node.tool_names()
+        if self.spec.voice_model:
+            # A call has nobody to ask for an approval, so this says what a call has.
+            tool_names = [name for name in tool_names if self.node.agent.can_run_unattended(name, {})]
         return SessionStatus(
             model=self.cfg.model,
             permissions=self.cfg.permissions,
             provider_kind=kind_from_model(self.cfg.model).value,
             history_messages=self.node.history_length(),
-            tool_names=self.node.tool_names(),
+            tool_names=tool_names,
             node=self.spec.name,
             kind=self.spec.kind.value,
         )

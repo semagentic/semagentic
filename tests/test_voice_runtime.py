@@ -15,7 +15,11 @@ from semagentic.graph.spec import Edge, GraphSpec, NodeSpec, VoiceSpec
 from semagentic.graph.workflow_settings import WorkflowSettings
 from semagentic.runtime import live as live_mod
 from semagentic.runtime.errors import EigenError, FatalError, GatewayClientError, ProviderError
+from semagentic.runtime.agent import Agent
+from semagentic.runtime.gateway_catalog import GatewayToolCatalog
 from semagentic.runtime.live import SHUT_DOWN, LiveCall, _call_instructions
+from semagentic.runtime.server import RuntimeServer
+from semagentic.runtime.tools import ToolRegistry
 from semagentic.runtime import live_providers
 from semagentic.runtime.live_providers import Audio, Heard, LiveProvider, Ready, Said, ToolCall, TurnComplete
 from semagentic.runtime.live_providers.gemini import GeminiLive, gemini_schema, seed_turns
@@ -70,9 +74,10 @@ class Stdin:
 
 
 class FakeAgent:
-    def __init__(self, tool_defs=(), dispatch=None):
+    def __init__(self, tool_defs=(), dispatch=None, asks=()):
         self.history = []
         self._defs = list(tool_defs)
+        self._asks = set(asks)
         self._run = dispatch or (lambda rid, use: (ToolResultContent.text("done:" + use.name), False))
 
     def _tool_defs(self):
@@ -80,6 +85,12 @@ class FakeAgent:
 
     def tool_names(self):
         return [tool.name for tool in self._defs]
+
+    def asks_approval(self, name, input_dict):
+        return name in self._asks
+
+    def can_run_unattended(self, name, input_dict):
+        return name not in self._asks
 
     def _dispatch(self, rid, use):
         return self._run(rid, use)
@@ -321,28 +332,144 @@ def test_an_emit_that_fails_goes_back_as_an_error(tmp_path):
     rig.end()
 
 
-def test_the_only_tool_a_model_is_offered_is_emit(tmp_path):
-    tools = [ToolDef(name, "d", {"type": "object", "properties": {"a": {"type": "string"}}}) for name in ("Emit", "Bash", "Read")]
-    rig = Rig(tmp_path, FakeAgent(tools)).start()
+def _tool(name):
+    return ToolDef(name, "d", {"type": "object", "properties": {"a": {"type": "string"}}})
+
+
+def test_a_model_is_offered_the_nodes_tools_except_any_that_would_ask_a_person(tmp_path):
+    agent = FakeAgent([_tool(name) for name in ("Emit", "WebSearch", "Bash")], asks={"Bash"})
+    rig = Rig(tmp_path, agent).start()
     setup = rig.first().next("setup")
-    assert [d["name"] for d in setup["tools"][0]["functionDeclarations"]] == ["Emit"]
+    assert [d["name"] for d in setup["tools"][0]["functionDeclarations"]] == ["Emit", "WebSearch"]
     rig.end()
 
 
-def test_a_tool_it_was_not_offered_is_refused_and_does_not_run(tmp_path):
+def test_a_tool_that_would_ask_a_person_is_refused_and_does_not_run(tmp_path):
     ran = []
 
     def dispatch(rid, use):
         ran.append(use.name)
         return ToolResultContent.text("ran"), False
 
-    rig = Rig(tmp_path, FakeAgent(dispatch=dispatch)).start().ready()
+    rig = Rig(tmp_path, FakeAgent(dispatch=dispatch, asks={"Bash"})).start().ready()
     rig.first().say(toolCall={"functionCalls": [{"id": "c1", "name": "Bash", "args": {"command": "ls"}}]})
     response = rig.first().next("toolResponse")["functionResponses"][0]
     assert "error" in response["response"]
     assert (rig.event("tool_call")["name"], rig.event("tool_result")["is_error"]) == ("Bash", True)
     rig.end()
     assert ran == []
+
+
+def test_a_tool_result_goes_to_the_model_to_talk_about(tmp_path):
+    agent = FakeAgent(dispatch=lambda rid, use: (ToolResultContent.text("rain at noon"), False))
+    rig = Rig(tmp_path, agent).start().ready()
+    rig.first().say(toolCall={"functionCalls": [{"id": "c1", "name": "WebSearch", "args": {"query": "weather"}}]})
+    response = rig.first().next("toolResponse")["functionResponses"][0]
+    assert response["response"] == {"output": "rain at noon"}
+    assert response["scheduling"] == "WHEN_IDLE"
+    assert rig.event("tool_result")["output"] == "rain at noon"
+    rig.end()
+
+
+def test_a_tool_result_alone_does_not_end_a_turn(tmp_path):
+    rig = Rig(tmp_path).start().ready()
+    rig.first().say(toolCall={"functionCalls": [{"id": "c1", "name": "WebSearch", "args": {}}]})
+    rig.first().next("toolResponse")
+    rig.end()
+    assert not any(f.get("event", {}).get("type") == "call_turn_done" for f in rig.all_frames)
+
+
+def test_a_slow_tool_does_not_hold_up_what_the_model_is_saying(tmp_path):
+    release = threading.Event()
+
+    def dispatch(rid, use):
+        release.wait(5)
+        return ToolResultContent.text("found"), False
+
+    rig = Rig(tmp_path, FakeAgent(dispatch=dispatch)).start().ready()
+    rig.first().say(toolCall={"functionCalls": [{"id": "c1", "name": "WebSearch", "args": {}}]})
+    rig.event("tool_call")
+    rig.first().say(serverContent={"outputTranscription": {"text": "Let me look."}})
+    assert _until(lambda: rig.call._said == "Let me look.")
+    release.set()
+    assert rig.first().next("toolResponse")["functionResponses"][0]["id"] == "c1"
+    rig.end()
+
+
+def test_a_slow_tool_does_not_hold_up_an_emit(tmp_path):
+    release = threading.Event()
+    ran = []
+
+    def dispatch(rid, use):
+        if use.name == "WebSearch":
+            release.wait(5)
+        ran.append(use.name)
+        return ToolResultContent.text("done"), False
+
+    rig = Rig(tmp_path, FakeAgent(dispatch=dispatch)).start().ready()
+    rig.first().say(toolCall={"functionCalls": [{"id": "c1", "name": "WebSearch", "args": {}}]})
+    rig.event("tool_call")
+    rig.first().say(toolCall={"functionCalls": [{"id": "c2", "name": "Emit", "args": {}}]})
+    assert rig.first().next("toolResponse")["functionResponses"][0]["id"] == "c2"
+    assert ran == ["Emit"]
+    release.set()
+    rig.first().next("toolResponse")
+    rig.end()
+    assert ran == ["Emit", "WebSearch"]
+
+
+def test_tools_run_one_at_a_time_in_the_order_asked(tmp_path):
+    release = threading.Event()
+    running = []
+    ran = []
+
+    def dispatch(rid, use):
+        running.append(use.name)
+        release.wait(5)
+        ran.append(use.name)
+        return ToolResultContent.text("done"), False
+
+    rig = Rig(tmp_path, FakeAgent(dispatch=dispatch)).start().ready()
+    rig.first().say(toolCall={"functionCalls": [
+        {"id": "c1", "name": "Write", "args": {}},
+        {"id": "c2", "name": "Read", "args": {}},
+    ]})
+    assert _until(lambda: running == ["Write"])
+    time.sleep(0.05)
+    assert running == ["Write"]
+    release.set()
+    rig.first().next("toolResponse")
+    rig.first().next("toolResponse")
+    rig.end()
+    assert ran == ["Write", "Read"]
+
+
+def test_a_model_told_it_has_tools_is_told_where_its_files_are(tmp_path):
+    agent = FakeAgent([_tool("WebSearch")])
+    rig = Rig(tmp_path, agent)
+    rig.call.runtime.cfg.source_dir = "/the-sources"
+    rig.start()
+    assert "/the-sources" in rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
+    rig.end()
+
+
+def test_a_model_with_only_emit_is_not_told_where_files_are(tmp_path):
+    rig = Rig(tmp_path, FakeAgent([_tool("Emit")]))
+    rig.call.runtime.cfg.source_dir = "/the-sources"
+    rig.start()
+    assert "/the-sources" not in rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
+    rig.end()
+
+
+def test_what_a_model_is_told_depends_on_whether_it_has_tools():
+    connected = _spec()
+    assert _call_instructions(connected, True) != _call_instructions(connected, False)
+    alone = GraphSpec(
+        nodes={"front": NodeSpec.from_dict("front", {"can_interact": True, "config": {"model": "gemini-3.8-live"}})},
+        edges=(),
+        settings=WorkflowSettings(input="local"),
+    ).derive_ports().nodes["front"]
+    assert _call_instructions(alone, True) != _call_instructions(alone, False)
 
 
 def test_a_repeated_emit_is_sent_once_and_still_answered(tmp_path):
@@ -409,14 +536,14 @@ def test_the_model_is_told_whether_its_port_gets_a_reply(edge_back):
     assert ("`result`" in job) is edge_back
 
 
-@pytest.mark.parametrize("model, is_error, expected", [
+@pytest.mark.parametrize("model, speak, expected", [
     ("gemini-3.8-live", False, "SILENT"),
     ("gemini-3.8-live", True, "WHEN_IDLE"),
     ("gemini-3.8-live-extended-thinking-preview", False, None),
 ])
-def test_how_a_tool_result_is_scheduled(model, is_error, expected):
+def test_how_a_tool_result_is_scheduled(model, speak, expected):
     adapter = GeminiLive(model, VoiceSpec())
-    response = adapter.tool_result("c1", "Emit", "t", is_error)["toolResponse"]["functionResponses"][0]
+    response = adapter.tool_result("c1", "Emit", "t", False, speak)["toolResponse"]["functionResponses"][0]
     assert response.get("scheduling") == expected
 
 
@@ -518,16 +645,17 @@ def test_a_page_that_stops_sending_audio_ends_the_call(tmp_path, monkeypatch):
     assert rig.error is None
 
 
-def test_an_unknown_error_in_a_tool_ends_the_call_as_unrecoverable(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tool, thread_name", [("Emit", "live-read"), ("WebSearch", "live-tools")])
+def test_an_unknown_error_in_a_tool_ends_the_call_as_unrecoverable(tmp_path, monkeypatch, tool, thread_name):
     def dispatch(rid, use):
         raise RuntimeError("a defect")
 
     # The error goes on to end the tool's thread, which is expected here.
     monkeypatch.setattr(threading, "excepthook", lambda args: None)
     rig = Rig(tmp_path, FakeAgent(dispatch=dispatch)).start().ready()
-    rig.first().say(toolCall={"functionCalls": [{"id": "a", "name": "Emit"}]})
+    rig.first().say(toolCall={"functionCalls": [{"id": "a", "name": tool}]})
     rig.event("call_over")
-    assert _until(lambda: not any(thread.name == "live-read" for thread in threading.enumerate()))
+    assert _until(lambda: not any(thread.name == thread_name for thread in threading.enumerate()))
     rig.end()
     assert isinstance(rig.error, FatalError)
     assert rig.error.recoverable is False
@@ -613,7 +741,7 @@ class ToyLive(LiveProvider):
     def text(self, text):
         return {"note": text}
 
-    def tool_result(self, call_id, name, text, is_error):
+    def tool_result(self, call_id, name, text, is_error, speak):
         return {"answer": call_id, "bad": is_error, "text": text}
 
     def read(self, message):
@@ -664,3 +792,50 @@ def test_the_verb_refuses_a_node_without_voice():
     with pytest.raises(EigenError) as raised:
         session.call(1, {})
     assert raised.value.code == "runtime.call_not_voice_node"
+
+
+# -- what a call has, on the real agent ---------------------------------------
+
+
+def _real_agent(permissions, catalog=None):
+    return Agent(
+        provider=None, registry=ToolRegistry.default(), system="", model="gemini-3.8-live", permissions=permissions,
+        gateway_catalog=catalog, gateway_link=object() if catalog else None,
+    )
+
+
+def _catalog():
+    return GatewayToolCatalog.from_wire([
+        {"name": "WebSearch", "description": "d", "input_schema": {}, "requires_approval": False},
+        {"name": "mcp__s__t", "description": "d", "input_schema": {}, "requires_approval": True, "preapproved": True},
+    ])
+
+
+@pytest.mark.parametrize("permissions, unavailable", [
+    ("auto", set()),
+    ("ask", {"Write", "Edit", "Bash"}),
+    ("plan", {"Write", "Edit", "Bash", "mcp__s__t"}),
+])
+def test_a_tool_that_cannot_run_unattended_is_not_offered_and_the_check_agrees(tmp_path, permissions, unavailable):
+    agent = _real_agent(permissions, _catalog())
+    server = RuntimeServer()
+    server.cfg = SimpleNamespace(model="gemini-3.8-live", permissions=permissions)
+    server.spec = _spec()
+    server.node = SimpleNamespace(agent=agent, tool_names=agent.tool_names, history_length=lambda: 0)
+    status = server.status()
+    assert set(status.tool_names) == set(agent.tool_names()) - unavailable
+
+    rig = Rig(tmp_path, agent)
+    assert {tool.name for tool in rig.call._offered()} == set(status.tool_names)
+
+    named = NodeSpec.from_dict("front", {"config": {"model": "gemini-3.8-live", "allowed_tools": agent.tool_names()}})
+    assert set(named.tools_a_call_cannot_run(permissions)) == unavailable
+
+
+def test_a_typed_task_reports_every_tool_it_was_granted(tmp_path):
+    agent = _real_agent("ask")
+    server = RuntimeServer()
+    server.cfg = SimpleNamespace(model="m", permissions="ask")
+    server.spec = NodeSpec.from_dict("typed", {"config": {"model": "gpt-5.6-luna"}})
+    server.node = SimpleNamespace(agent=agent, tool_names=agent.tool_names, history_length=lambda: 0)
+    assert "Bash" in server.status().tool_names

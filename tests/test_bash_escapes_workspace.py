@@ -108,3 +108,21 @@ def test_bash_reads_the_user_environment(rooted, monkeypatch):
     )
     out = BashTool().call({"command": command})
     assert SECRET in out, "Bash no longer inherits the environment — see this module's docstring"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="reads stdin with a POSIX command")
+def test_a_command_cannot_read_what_arrives_on_the_runtimes_stdin(rooted):
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.write(write_end, b"frame for the runtime\n")
+    os.dup2(read_end, 0)
+    try:
+        out = BashTool().call({"command": "head -n 1", "timeout": 5})
+        os.set_blocking(0, False)
+        left = os.read(0, 64)
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+    assert "frame" not in out
+    assert left == b"frame for the runtime\n"

@@ -85,6 +85,8 @@ class BashTool(Tool):
                 argv,
                 shell=False,
                 cwd=str(WorkspacePath.root),
+                # This process's stdin carries the frames it is sent, and a command must not read them.
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=timeout,

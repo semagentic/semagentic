@@ -33,11 +33,17 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
+from ..config import PERMISSION_AUTO, PERMISSION_PLAN
 from ..runtime.errors import GraphError
 from ..runtime.live_providers import live_provider_class
+from ..runtime.tools import ToolRegistry
 from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
 from .problems import Problem, problem_details
 from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
+
+# What an MCP tool's name starts with. This module runs in the runtime's image, which
+# has no ``semagentic.mcp`` package, so it cannot import ``mcp.spec.TOOL_PREFIX``.
+_MCP_TOOL_PREFIX = "mcp__"
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -452,6 +458,29 @@ class NodeSpec:
                 "interactive. Turn on 'can_interact', or choose another model",
                 task=self.name,
             ))
+        return found
+
+    def tools_a_call_cannot_run(self, permissions: str) -> List[str]:
+        """The tools this task names that cannot run on a voice call under ``permissions``.
+
+        A call has nobody to ask for an approval, so a tool that would ask cannot run,
+        and neither can one that ``plan`` refuses. An MCP tool was approved on its
+        server's page, so only ``plan`` refuses it. A task with no ``allowed_tools``
+        names none: it is given every tool, and has those that can run.
+        """
+        allowed = self.config.get("allowed_tools")
+        if permissions == PERMISSION_AUTO or not isinstance(allowed, list):
+            return []
+        disallowed = self.config.get("disallowed_tools") or []
+        registry = ToolRegistry.default()
+        found = []
+        for name in allowed:
+            tool = registry.get(name)
+            refused = tool.requires_approval({}) if tool is not None else (
+                permissions == PERMISSION_PLAN and name.startswith(_MCP_TOOL_PREFIX)
+            )
+            if refused and name not in disallowed:
+                found.append(name)
         return found
 
     def _tool_grant_problems(self) -> List[str]:
@@ -949,10 +978,13 @@ class GraphSpec:
         return found
 
     def _voice_problems(self) -> List[str]:
-        """Whether each voice task can be reached, and sends to one worker at most.
+        """Whether each voice task can be reached, sends to one worker at most, and can run its tools.
 
         Calls are made from a Local chat, and a voice task takes no typed turn, so
         a chat service would have nothing to talk to.
+
+        A tool the author ticked and a call cannot run would otherwise be missing with
+        nothing to say so: the model is not told of it, and says it cannot do the work.
 
         A voice model cannot be relied on to say which of several a request is for,
         so a task that needs several puts one coordinating task in front of them.
@@ -976,6 +1008,14 @@ class GraphSpec:
                     f"connection, and it has {len(edges)}: {', '.join(workers)}. Connect it to "
                     "one task, which can pass the work on to the others",
                     task=name, workers=",".join(workers),
+                ))
+            blocked = self.nodes[name].tools_a_call_cannot_run(self.settings.permissions)
+            if blocked:
+                found.append(Problem(
+                    "voice_tools_need_auto",
+                    f"task '{name}' is on a voice model, and with permissions '{self.settings.permissions}' a call "
+                    f"cannot run {', '.join(blocked)}. Set permissions to auto, or remove them from allowed_tools",
+                    task=name, tools=",".join(blocked), permissions=self.settings.permissions,
                 ))
         return found
 

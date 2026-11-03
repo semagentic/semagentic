@@ -11,9 +11,9 @@ must have been granted that provider over the pipe, which only the supervisor wr
 something the caller names. And ending the session closes the socket, because the
 proxy checks a tunnel once, when it is opened (:mod:`semagentic.relay.channel_ws`).
 
-A key may be in the URL, where that is the one way a provider documents for it. The
-URL is written to the socket and nowhere else: no error raised or frame logged here
-carries it.
+A key may be in the URL, where that is the one way a provider documents for it, or in
+a header. Either is written to the socket and nowhere else: no error raised or frame
+logged here carries it.
 """
 
 from __future__ import annotations
@@ -39,14 +39,18 @@ class _Endpoint:
     host: str
     path: str
     key_name: str
-    # The query parameter the key goes in.
-    key_param: str
+    # The query parameter the key goes in. Empty for one that takes it as a bearer token.
+    key_param: str = ""
     # Whether it sends its JSON in binary WebSocket frames.
     binary_as_text: bool = False
     scheme: str = "wss"
 
     def url(self, key: str) -> str:
-        return f"{self.scheme}://{self.host}{self.path}?{self.key_param}={quote(key, safe='')}"
+        query = f"?{self.key_param}={quote(key, safe='')}" if self.key_param else ""
+        return f"{self.scheme}://{self.host}{self.path}{query}"
+
+    def headers(self, key: str) -> Dict[str, str]:
+        return {} if self.key_param else {"Authorization": f"Bearer {key}"}
 
 
 _ENDPOINTS: Dict[str, _Endpoint] = {
@@ -56,6 +60,11 @@ _ENDPOINTS: Dict[str, _Endpoint] = {
         key_name="GEMINI_API_KEY",
         key_param="key",
         binary_as_text=True,
+    ),
+    "openai": _Endpoint(
+        host=LIVE_HOSTS["openai"],
+        path="/v1/live/sessions",
+        key_name="OPENAI_API_KEY",
     ),
 }
 
@@ -83,7 +92,7 @@ def serve_live(
             raise ProviderError(f"voice calls on this model need {endpoint.key_name}. Add it in Manage secrets", code="gateway.live.no_key")
         try:
             upstream = ChannelWebSocket(sessions.proxy_for(session_id)).connect(
-                endpoint.url(key), binary_as_text=endpoint.binary_as_text
+                endpoint.url(key), headers=endpoint.headers(key), binary_as_text=endpoint.binary_as_text
             )
         except ProviderError as e:
             raise ProviderError(f"could not open a voice session: {e}", code=error_code(e)) from e

@@ -194,6 +194,22 @@ def test_denied_mutation_is_reported_to_model():
         assert done[0].stop_reason == "end_turn"
 
 
+def test_asks_approval_says_what_dispatch_would_do():
+    def agent(permissions):
+        return Agent(
+            provider=ScriptedProvider([]),
+            registry=ToolRegistry.default(),
+            system="test",
+            model="fake",
+            permissions=permissions,
+        )
+
+    assert agent("ask").asks_approval("Write", {}) is True
+    assert agent("ask").asks_approval("Read", {}) is False
+    assert agent("plan").asks_approval("Write", {}) is False
+    assert agent("auto").asks_approval("Write", {}) is False
+
+
 def test_an_emit_on_any_port_ends_the_turn_without_a_follow_up_completion():
     """Outward or to another task: either way the turn ends with the Emit.
 

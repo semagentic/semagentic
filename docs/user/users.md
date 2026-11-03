@@ -109,7 +109,7 @@ available.
 | Field name | Keychain entry | Used for |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | Anthropic models |
-| `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API |
+| `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
 | `GEMINI_API_KEY` | `gemini_api_key` | [Voice calls](#voice-calls) on Gemini models |
 | `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
@@ -699,12 +699,19 @@ nodes:
 
 - **The chat shows the conversation.** What each person said appears when that
   exchange ends. Interrupt the model by talking over it.
-- **`Emit` is the task's only tool on a call, whichever voice model it uses.** Anything
-  that needs another tool goes to a connected task, which does it with its own tools.
-  The voice task carries on talking meanwhile.
-- **With no connection, the task cannot look anything up.** It is told to say so. `Emit` on
-  its `output` port shows text in the chat, such as a link, without reading it aloud. Nobody
-  replies to that text.
+- **The task can use its tools on a call.** The task carries on talking while a tool runs, and
+  tells you what it found once it has finished what it was saying. Tools run one at a time, and
+  each appears in the chat.
+- **A tool that needs approval is not available on a call**, because nothing can ask you for it
+  during one. Under the default `permissions: ask`, that rules out `Bash`, `Write` and `Edit`. Under
+  `plan`, it also rules out MCP tools. Under `auto` the task has them all. If you turn one of these on
+  under **Actions allowed**, it is listed under **Errors**, and the workflow cannot start until you fix
+  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
+- **Anything else goes to a connected task**, which does it with its own tools. The voice
+  task carries on talking meanwhile.
+- **With no tools and no connection, the task cannot look anything up.** It is told to say so.
+- **Text can appear in the chat.** `Emit` on its `output` port shows text, such as a
+  link, without reading it aloud. Nobody replies to that text.
 - **A voice task sends to one worker.** It can have one outgoing connection. If it needs
   several workers, connect it to one that passes the work on to the others.
 - **To hear back, connect an edge back.** As with any interactive task, an answer is a
@@ -748,6 +755,21 @@ turn. So:
 | Model names | Key | Audio goes to | Host allowed through the egress proxy |
 | --- | --- | --- | --- |
 | `gemini-3.8-live`, and names starting with it | `GEMINI_API_KEY` | Google's Gemini API | `generativelanguage.googleapis.com` |
+| `gpt-live-1`, and names starting with `gpt-live-` | `OPENAI_API_KEY` | OpenAI's API | `api.openai.com` |
+
+The two differ in what the task can do on a call:
+
+| | Gemini | GPT-Live |
+| --- | --- | --- |
+| The task's own tools, such as `WebSearch` | Yes | Yes |
+| Who decides on a tool call | The voice model | `gpt-6-luna`, which the voice model hands the work to. Its tokens are billed on the same `OPENAI_API_KEY`. |
+| Asks a connected task for work | Calls `Emit`, and says what it wants | The same |
+| Shows text in the chat | Yes, with `Emit` on `output` | The same |
+| Talking over it | Stops it, and clears what is queued to play | Both can talk at once |
+| A dropped connection | Carries on over a new one | Ends the call |
+| A long reply from a connected task | Read as one message | Sent in pieces of at most 500 bytes |
+
+GPT-Live does not say when a turn ends, so a turn ends after 1.5 seconds with nobody talking.
 
 A workflow with a task on one of these models allows that model's host, whatever its
 `egress_allowlist` says. See [Gateway and egress](#gateway-and-egress).
@@ -759,7 +781,8 @@ the entry to that file, or type the name under **Another id…**.
 ### What is sent to the voice model's provider
 
 During a call, your audio, the task's prompt, its memory and the results of its
-tools go to the provider of its voice model.
+tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
 
 What the provider may do with that content depends on your terms with it. For
 example, on a free-tier Gemini key Google may use it to improve its products and people
@@ -1458,6 +1481,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
 | `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and start the workflow again. |
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
+| `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
 | Call button does not appear | Calls work in Local chats only, on a workflow with a voice task. |
 | `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
