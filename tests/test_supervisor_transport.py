@@ -34,6 +34,7 @@ from semagentic.runtime.errors import (  # noqa: E402
     ProviderError,
     SecretStoreError,
 )
+from semagentic.constants import AGENT_RUNTIME_IMAGE  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.root import Root  # noqa: E402
 from semagentic.supervisor import SandboxBackend  # noqa: E402
@@ -543,6 +544,8 @@ def test_a_listening_supervisor_serves_clients_one_after_another(monkeypatch):
     monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
     monkeypatch.setattr(server, "RelayProcess", FakeRelay)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+    # The fake gateway listens on no port for a real proxy to reach.
+    monkeypatch.setattr(server.EgressProxy, "require_gateway_reachable", lambda self: None)
 
     served = {}
 
@@ -622,6 +625,28 @@ def _serving_loop(monkeypatch, gateway_factory):
         time.sleep(0.01)
     assert listeners, "the listener was never bound"
     return loop, listeners, gateways, served
+
+
+def test_the_server_downloads_images_before_it_starts_anything(monkeypatch):
+    """So the first run shows the download, and not a failure at the first node."""
+    built = []
+    pulled = []
+
+    def build_gateway():
+        built.append(FakeGateway())
+        return built[-1]
+
+    def pull(images):
+        pulled.append((list(images), [gateway.started for gateway in built]))
+
+    monkeypatch.setattr(server, "pull_published_images", pull)
+    loop, listeners, _gateways, _served = _serving_loop(monkeypatch, build_gateway)
+    try:
+        assert pulled == [([AGENT_RUNTIME_IMAGE], [False])]
+    finally:
+        for listener in listeners:
+            listener.close()
+        loop.join(timeout=10)
 
 
 def test_the_gateway_is_the_servers_and_outlives_every_client_on_it(monkeypatch):
@@ -893,6 +918,8 @@ def test_a_client_that_dies_mid_turn_leaves_its_session_running(monkeypatch):
     monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
     monkeypatch.setattr(server, "RelayProcess", FakeRelay)
     monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+    # The fake gateway listens on no port for a real proxy to reach.
+    monkeypatch.setattr(server.EgressProxy, "require_gateway_reachable", lambda self: None)
 
     served = {}
 

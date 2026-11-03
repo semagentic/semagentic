@@ -13,6 +13,9 @@ would pull the supervisor into the sandbox image behind it.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 # -- where the install lives -------------------------------------------------
 
 # The folder inside a project that holds what running it produces: each node's
@@ -34,14 +37,35 @@ QUEUE_DIR = "queue"
 
 # -- containers --------------------------------------------------------------
 
-# The image the container backend runs. It must already exist locally: the
-# supervisor inspects it first and reports the ``build`` command, rather than
-# letting ``docker`` write pull progress into the stream the runtime protocol
-# uses.
-AGENT_RUNTIME_IMAGE = "semagentic/runtime:dev"
+
+
+def _published_images(path: Path = Path(__file__).with_name("images.json")) -> dict:
+    """The images a release runs, keyed ``runtime`` and ``proxy``.
+
+    The release workflow writes this file into the wheel, naming each image by
+    version and digest, so a wheel runs exactly the images built with it. A
+    source checkout has no such file. An unreadable file raises: falling back
+    would run images this release did not ship.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    return json.loads(text)
+
+
+PUBLISHED_IMAGES = _published_images()
+
+# The image the container backend runs. ``semagentic serve`` downloads a
+# published one before it starts anything. A source checkout builds its own and
+# never downloads one, so it cannot run a published image in place of its own
+# code. Either way the supervisor inspects the image before ``docker run``,
+# because ``docker`` would otherwise write pull progress into the stream the
+# runtime protocol uses.
+AGENT_RUNTIME_IMAGE = PUBLISHED_IMAGES.get("runtime", "semagentic/runtime:dev")
 
 # The image the managed egress proxy runs, under the same rule.
-EGRESS_PROXY_IMAGE = "semagentic/proxy:dev"
+EGRESS_PROXY_IMAGE = PUBLISHED_IMAGES.get("proxy", "semagentic/proxy:dev")
 
 # The command used for ``run``, ``stop``, ``image inspect`` and
 # ``network inspect``. Any Docker-compatible CLI works in its place.
@@ -49,10 +73,12 @@ CONTAINER_CLI = "docker"
 
 # -- the tool gateway --------------------------------------------------------
 
-# Only processes on this machine can connect to a socket bound here, which is
-# what the local and subprocess backends need. The container backend passes a
-# different address on the gateway's command line, because a container's own
-# ``127.0.0.1`` is the container rather than this host.
+# Only processes on this machine can connect to a socket bound here. A container
+# cannot name it, because a container's own ``127.0.0.1`` is the container, so
+# the supervisor passes the address of Docker's network on the gateway's command
+# line where this machine holds it. Where Docker runs in a VM this machine does
+# not hold that address, and the gateway binds here and containers reach it by
+# Docker's name for this machine.
 DEFAULT_GATEWAY_BIND_HOST = "127.0.0.1"
 
 # -- providers ---------------------------------------------------------------

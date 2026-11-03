@@ -24,7 +24,7 @@ from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.errors import EigenError, FatalError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.backends import ContainerSandboxBackend  # noqa: E402
-from semagentic.supervisor.launcher import docker_host_address  # noqa: E402
+from semagentic.supervisor.launcher import docker_host_address, gateway_bind_address  # noqa: E402
 from support import RunningGateway, declare_workspace  # noqa: E402
 
 IMAGE = os.environ.get("AGENT_RUNTIME_IMAGE", "semagentic/runtime:dev")
@@ -55,7 +55,7 @@ def _no_approval(rid, tool_name, input_dict) -> bool:  # pragma: no cover - neve
 
 
 def _container_gateway() -> RunningGateway:
-    return RunningGateway(bind_host=docker_host_address())
+    return RunningGateway(bind_host=gateway_bind_address(docker_host_address()))
 
 
 # -- parity -----------------------------------------------------------------

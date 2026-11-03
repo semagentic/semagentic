@@ -21,3 +21,5 @@ logs/
 
 # Per-user vscode settings
 .vscode/settings.json
+# Written by the release workflow into the wheel it builds
+semagentic/images.json

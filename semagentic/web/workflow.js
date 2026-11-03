@@ -961,6 +961,12 @@ function holdVoiceInteractive(task) {
   if (isVoiceModel(task.agent.model) && !isScheduled(task)) task.agent.canInteract = true;
 }
 
+/** Remove `task`'s schedules if it is on a voice model, which works only during a call. */
+function dropVoiceSchedules(task) {
+  if (!isVoiceModel(task.agent.model)) return;
+  workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== task.node);
+}
+
 /** Whether a Local chat in this workflow can start a voice call. */
 function voiceTaskExists() {
   return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
@@ -1515,8 +1521,12 @@ function drawDetail() {
     tabs.push({ key: "code", icon: "code", label: "Code" });
   }
   tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
-  // A schedule is saved under the task it starts, so only a task authored here can have one.
-  if (task.authored) tabs.push({ key: "schedules", icon: "clock", label: "Schedule" });
+  // A schedule is saved under the task it starts, so only a task authored here can
+  // have one. A task on a voice model cannot, unless its file was edited by hand, and
+  // then the tab stays so the schedule can be deleted.
+  if (task.authored && (isScheduled(task) || !isVoiceModel(task.agent.model))) {
+    tabs.push({ key: "schedules", icon: "clock", label: "Schedule" });
+  }
   tabs.push({ key: "test", icon: "flask", label: "Test" });
   if (!tabs.some((t) => t.key === view.tab)) view.tab = "agent";
 
@@ -2037,18 +2047,18 @@ function renderAgentTab(task) {
     if (e.key !== "Enter") return;
     e.preventDefault();
     compose();
-    renderAgentTab(task);
+    // Here and not in `compose`, where a half-typed id could match a voice model.
+    dropVoiceSchedules(task);
+    renderDetail();
   };
 
   modelBtn.onclick = function (e) {
     e.stopPropagation();
     const choices = [];
     for (const group of modelGroups()) {
-      // A scheduled task cannot be interactive, so it cannot be on a voice model.
-      const ids = group.ids.filter((id) => !(isScheduled(task) && isVoiceModel(id)));
-      if (!ids.length) continue;
+      if (!group.ids.length) continue;
       choices.push({ heading: group.section });
-      for (const id of ids) {
+      for (const id of group.ids) {
         // Only what the install noticed can be forgotten. See `modelGroups`.
         choices.push({ value: id, label: id, after: voiceModelMark(id), removable: Boolean(group.removable) });
       }
@@ -2087,13 +2097,14 @@ function renderAgentTab(task) {
           // another's, so a new model starts from its own.
           task.agent.historyChars = null;
           task.agent.model = id;
+          dropVoiceSchedules(task);
           syncBaseUrl(task);
           const capabilities = modelCapabilities(id);
           if (capabilities && task.agent.maxTokens === previousDefault) {
             task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
           }
         }
-        renderAgentTab(task);
+        renderDetail();
       },
       (id) => forgetModel(id)
     );
@@ -3107,9 +3118,7 @@ function renderSchedulesTab(task) {
     // A task has one schedule. A file edited by hand may give it more, and
     // all are drawn so the extra ones can be deleted.
     (own.length ? "" : '<div class="empty" style="padding:6px 0">No schedules yet.</div>' +
-      (isVoiceModel(task.agent.model)
-        ? '<div class="panel-note">A task on a voice model works only on calls, so it cannot have a schedule.</div>'
-        : '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>"));
+      '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>");
 
   const add = document.getElementById("addSchedule");
   if (add) {

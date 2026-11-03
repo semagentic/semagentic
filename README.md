@@ -14,23 +14,28 @@ The adversary is not another customer — it is the agent itself, behaving badly
 
 - **Python 3.10+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
-- **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy. On macOS and Windows, Docker Desktop is the tested path.
-- **Linux or macOS.** On Windows, install inside a WSL2 distribution with Docker Desktop WSL2 integration enabled — see [Windows](docs/user/users.md#windows).
+- **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux.
+- **macOS on Apple silicon, Linux, or Windows through WSL2.** Windows needs extra setup; see [Windows](docs/user/users.md#windows).
 - **A model to talk to** — an Anthropic or OpenAI API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
 The agent runtime itself imports only the standard library, which is why its container image has no `pip install` step. The dependencies above belong to the processes that stay on your machine.
 
 ## Install
 
+With Docker installed and running, and [uv](https://docs.astral.sh/uv/) installed:
+
 ```bash
-pip install semagentic
+uv tool install --python 3.12 semagentic
 ```
-Credential setup is described in the [user guide](docs/user/users.md#api-keys).
+
+The first `semagentic serve` downloads the two container images. The user guide has
+the exact steps from a new machine for [macOS](docs/user/users.md#macos) and
+[Linux](docs/user/users.md#linux), and for [credentials](docs/user/users.md#api-keys).
 
 ### Development from source
 
-Until a PyPI release is available, or when contributing, clone the repository
-and install it in editable mode:
+Until a release is published, or when contributing, clone the repository and
+install it in editable mode:
 
 ```bash
 git clone <repository URL>
@@ -40,8 +45,8 @@ source .venv/bin/activate
 python -m pip install -e .
 ```
 
-The source checkout contains the Dockerfiles required to build the development
-images:
+A source checkout never downloads images, so build the development images
+yourself:
 
 ```bash
 docker build -t semagentic/runtime:dev .

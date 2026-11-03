@@ -24,6 +24,12 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import pytest  # noqa: E402
 
+from semagentic.supervisor.launcher import (  # noqa: E402
+    HOST_ALIAS,
+    docker_host_address,
+    gateway_bind_address,
+    gateway_host_in_container,
+)
 from semagentic.supervisor.proxy_process import (  # noqa: E402
     DEFAULT_IMAGE,
     EgressProxy,
@@ -106,10 +112,12 @@ def egress(tmp_path_factory):
     grants = {
         "alpha": "tok-alpha",
         "beta": "tok-beta",
+        "anywhere": "tok-anywhere",
     }
     networks = {}
     for session_id, token in grants.items():
-        proxy.register_session(session_id, token, node=session_id)
+        allowlist = ["*"] if session_id == "anywhere" else None
+        proxy.register_session(session_id, token, node=session_id, allowlist=allowlist)
         networks[session_id] = proxy.network_for(session_id)
 
     # Captured here rather than resolved in a test. A per-test fixture moves
@@ -196,9 +204,10 @@ def test_a_sandbox_has_no_route_to_the_internet_of_its_own(egress):
 def test_a_sandbox_cannot_reach_the_tool_gateway_except_through_the_proxy(egress):
     """The tunnel is the only route, which is what puts it in the access log."""
     proxy, gateway, grants, networks, _log = egress
+    host = gateway_host_in_container(gateway.host)
     out = _probe(
         networks["alpha"], _url(proxy, "alpha", grants),
-        f'print(direct({gateway.host!r}, {gateway.port}))',
+        f'print(direct({host!r}, {gateway.port}))',
     )
     assert out == "UNREACHABLE", out
 
@@ -209,7 +218,7 @@ def test_a_sandbox_reaches_the_tool_gateway_through_the_proxy(egress):
     body = (
         "sys.path.insert(0, '/repo')\n"
         "from semagentic.runtime.socket_gateway_link import GatewayEndpoint\n"
-        f"ep = GatewayEndpoint({gateway.host!r}, {gateway.port}, 'alpha', "
+        f"ep = GatewayEndpoint({gateway_host_in_container(gateway.host)!r}, {gateway.port}, 'alpha', "
         f"{grants['alpha']!r}, proxy=P, tunnel=True)\n"
         "print(ep.link().describe(rid=1)[0]['name'])"
     )
@@ -219,6 +228,89 @@ def test_a_sandbox_reaches_the_tool_gateway_through_the_proxy(egress):
         mounts=[(str(REPO_ROOT), "/repo")],
     )
     assert out == "WebSearch", out
+
+
+def test_a_wildcard_allowlist_does_not_reach_services_on_this_machine(egress):
+    """The tunnel to the gateway is the one way from a sandbox to this machine.
+
+    A service here may trust whatever reaches it, and on a VM-based Docker the
+    host name leads to services listening only on loopback.
+    """
+    proxy, gateway, grants, networks, _log = egress
+    service = FakeGateway(gateway.host)
+    try:
+        host = gateway_host_in_container(gateway.host)
+        body = (
+            f'print(through_proxy("http://{host}:{service.port}/"))\n'
+            f'print(through_proxy("http://{HOST_ALIAS}:{service.port}/"))\n'
+            f'print(through_proxy("http://{HOST_ALIAS}:{gateway.port}/"))\n'
+        )
+        out = _probe(networks["anywhere"], _url(proxy, "anywhere", grants), body)
+    finally:
+        service.close()
+    assert out.split() == ["REFUSED", "REFUSED", "REFUSED"], out
+
+
+def test_a_wildcard_allowlist_still_reaches_the_internet(egress):
+    proxy, _gw, grants, networks, _log = egress
+    out = _probe(networks["anywhere"], _url(proxy, "anywhere", grants),
+                 'print(through_proxy("https://www.google.com/"))')
+    assert out == "ALLOWED", out
+
+
+@pytest.fixture(scope="module")
+def egress_to_named_gateway(tmp_path_factory):
+    """A proxy configured to reach the gateway by Docker's name for this machine.
+
+    What a VM-based Docker needs. The name resolves on every Docker, so this runs
+    against the bridge address where Docker runs directly on this machine.
+    """
+    from semagentic import home as home_mod
+    from semagentic.root.project import init_project
+
+    previous = home_mod._project
+    home_mod.set_project(init_project(tmp_path_factory.mktemp("egress-named")))
+    proxy = EgressProxy()
+    gateway = FakeGateway(gateway_bind_address(docker_host_address()))
+    proxy.start(HOST_ALIAS, gateway.port, allowlist=["example.com"])
+    proxy.register_session("named", "tok-named", node="named", allowlist=["*"])
+    network = proxy.network_for("named")
+
+    yield proxy, gateway, network
+
+    proxy.end_session("named")
+    proxy.release_network("named")
+    proxy.close()
+    gateway.close()
+    home_mod._project = previous
+
+
+def test_a_sandbox_tunnels_to_a_gateway_named_by_dockers_host_name(egress_to_named_gateway):
+    proxy, gateway, network = egress_to_named_gateway
+    url = proxy.proxy_url("named", "tok-named")
+    body = (
+        "sys.path.insert(0, '/repo')\n"
+        "from semagentic.runtime.socket_gateway_link import GatewayEndpoint\n"
+        f"ep = GatewayEndpoint({HOST_ALIAS!r}, {gateway.port}, 'named', "
+        "'tok-named', proxy=P, tunnel=True)\n"
+        "print(ep.link().describe(rid=1)[0]['name'])"
+    )
+    out = _in_sandbox(network, _PROBE.format(proxy=url, body=body), mounts=[(str(REPO_ROOT), "/repo")])
+    assert out == "WebSearch", out
+
+
+def test_a_gateway_named_by_host_name_leaves_only_its_own_port_open(egress_to_named_gateway):
+    proxy, gateway, network = egress_to_named_gateway
+    service = FakeGateway(gateway.host)
+    try:
+        body = (
+            f'print(through_proxy("http://{HOST_ALIAS}:{service.port}/"))\n'
+            'print(through_proxy("http://gateway.docker.internal/"))\n'
+        )
+        out = _probe(network, proxy.proxy_url("named", "tok-named"), body)
+    finally:
+        service.close()
+    assert out.split() == ["REFUSED", "REFUSED"], out
 
 
 def test_one_sandbox_cannot_reach_another(egress):

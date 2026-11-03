@@ -27,7 +27,7 @@ from semagentic.egress import (  # noqa: E402
     host_matches,
 )
 from semagentic.graph.workflow_settings import WorkflowSettings, normalized_allowlist  # noqa: E402
-from semagentic.runtime.errors import GraphError  # noqa: E402
+from semagentic.runtime.errors import EigenError, GraphError  # noqa: E402
 from semagentic.proxy import session_acl, session_auth  # noqa: E402
 from semagentic.proxy.sessions import SessionFile  # noqa: E402
 from semagentic.supervisor.proxy_process import EgressProxy, sessions_path  # noqa: E402
@@ -195,6 +195,35 @@ def test_proxy_urls_escape_session_ids_used_for_relay_channels():
     assert proxy.gateway_proxy_url("relay/telegram", "tok") == (
         f"http://relay%2Ftelegram:tok@127.0.0.1:{proxy.host_port}"
     )
+
+
+def test_a_loopback_gateway_is_configured_by_dockers_name_for_this_machine(monkeypatch):
+    """Loopback inside squid's container is squid's container."""
+    proxy = EgressProxy(url="")
+    rendered = []
+    for step in ("reconcile", "_network", "_run_container", "_await_ready"):
+        monkeypatch.setattr(proxy, step, lambda *args, **kwargs: None)
+    monkeypatch.setattr(proxy, "_render", lambda host, port: rendered.append((host, port)))
+
+    proxy.start("127.0.0.1", 4242)
+
+    assert rendered == [("host.docker.internal", 4242)]
+
+
+def test_an_unreachable_gateway_stops_the_proxy_starting(monkeypatch):
+    proxy = EgressProxy(url="")
+
+    class Refused:
+        returncode = 1
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(proxy, "_docker", lambda args, check=True: Refused())
+    proxy._endpoint = ("host.docker.internal", 4242)
+
+    with pytest.raises(EigenError) as caught:
+        proxy.require_gateway_reachable()
+    assert caught.value.code == "supervisor.proxy_process.gateway_unreachable"
 
 
 def test_the_managed_proxy_does_not_require_raw_socket_access():

@@ -40,8 +40,12 @@ import semagentic.supervisor.launcher as launcher_mod  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.supervisor.launcher import (  # noqa: E402
+    HOST_ALIAS,
     ContainerLauncher,
     docker_host_address,
+    gateway_bind_address,
+    gateway_host_in_container,
+    pull_published_images,
 )
 from semagentic.supervisor.backends import ContainerSandboxBackend  # noqa: E402
 
@@ -102,6 +106,15 @@ def test_the_runtime_is_told_where_it_actually_is(session):
     assert inner_endpoint.session_id == endpoint.session_id
     assert inner_endpoint.token == endpoint.token
     assert replace(inner_cfg, working_dir=cfg.working_dir) == cfg
+
+
+def test_a_runtime_on_a_session_network_names_a_loopback_gateway_by_docker_host_name(session):
+    """Its CONNECT is opened by the proxy, for which loopback is the proxy itself."""
+    cfg, endpoint, _, _ = session
+    _, inner = ContainerLauncher().as_seen_by_runtime(cfg, endpoint, "semagentic-s-abc")
+
+    assert inner.host == HOST_ALIAS
+    assert inner.port == endpoint.port
 
 
 def test_the_host_view_is_left_alone(session):
@@ -190,6 +203,82 @@ def test_a_backend_with_no_container_says_so(session):
 
 # -- the gateway has to be reachable from inside ---------------------------
 
+def test_the_gateway_binds_an_address_this_machine_holds():
+    assert gateway_bind_address("127.0.0.2") == "127.0.0.2"
+
+
+@pytest.mark.parametrize("address", [
+    "203.0.113.1",  # Docker's bridge, held by the VM Docker runs in
+    "172.18.0.1fd00::1",  # the same, as a dual-stack network reports it
+])
+def test_the_gateway_falls_back_to_loopback_for_an_address_this_machine_lacks(address):
+    assert gateway_bind_address(address) == "127.0.0.1"
+
+
+def test_only_loopback_is_renamed_for_a_container():
+    assert gateway_host_in_container("127.0.0.1") == HOST_ALIAS
+    assert gateway_host_in_container("172.18.0.1") == "172.18.0.1"
+    assert gateway_host_in_container(HOST_ALIAS) == HOST_ALIAS
+
+
+class _FakeDocker:
+    """The container CLI, answering ``inspect`` from a list of present images."""
+
+    def __init__(self, monkeypatch, present=(), pull_code=0):
+        self.pulled = []
+        self.present = list(present)
+        self.pull_code = pull_code
+        monkeypatch.setattr(launcher_mod.subprocess, "run", self)
+
+    def __call__(self, argv, **_kwargs):
+        image = argv[-1]
+        if argv[1] == "pull":
+            self.pulled.append(image)
+            return subprocess.CompletedProcess(argv, self.pull_code)
+        return subprocess.CompletedProcess(argv, 0 if image in self.present else 1)
+
+
+PUBLISHED = {"runtime": "registry.example/runtime:1@sha256:aa", "proxy": "registry.example/proxy:1@sha256:bb"}
+
+
+def test_a_published_image_is_downloaded_when_it_is_missing(monkeypatch):
+    monkeypatch.setattr(launcher_mod, "PUBLISHED_IMAGES", PUBLISHED)
+    docker = _FakeDocker(monkeypatch, present=[PUBLISHED["proxy"]])
+
+    pull_published_images([PUBLISHED["runtime"], PUBLISHED["proxy"]], docker="docker")
+
+    assert docker.pulled == [PUBLISHED["runtime"]]
+
+
+def test_a_failed_download_stops_the_server_with_an_error(monkeypatch):
+    monkeypatch.setattr(launcher_mod, "PUBLISHED_IMAGES", PUBLISHED)
+    _FakeDocker(monkeypatch, pull_code=1)
+
+    with pytest.raises(EigenError) as caught:
+        pull_published_images([PUBLISHED["runtime"]], docker="docker")
+    assert caught.value.code == "supervisor.launcher.image_download_failed"
+
+
+def test_a_source_checkout_never_downloads_an_image(monkeypatch):
+    """A downloaded image would run published code in place of the checkout's."""
+    monkeypatch.setattr(launcher_mod, "PUBLISHED_IMAGES", {})
+    docker = _FakeDocker(monkeypatch)
+
+    pull_published_images(["semagentic/runtime:dev"], docker="docker")
+
+    assert docker.pulled == []
+
+
+def test_a_missing_published_image_is_not_reported_as_unbuilt(session, monkeypatch):
+    cfg, endpoint, _, _ = session
+    monkeypatch.setattr(launcher_mod, "PUBLISHED_IMAGES", PUBLISHED)
+    _FakeDocker(monkeypatch)
+
+    with pytest.raises(EigenError) as caught:
+        ContainerLauncher(image=PUBLISHED["runtime"]).spawn(cfg, endpoint)
+    assert caught.value.code == "supervisor.launcher.published_image_missing"
+
+
 def test_the_bridge_address_is_never_guessed():
     """Ask the daemon or fail; do not assume Docker's default subnet.
 
@@ -204,8 +293,8 @@ def test_the_bridge_address_is_never_guessed():
 
 @needs_image
 def test_the_container_backend_moves_the_gateway_off_loopback():
-    """A container cannot reach the host's loopback; the backend knows that."""
-    assert ContainerSandboxBackend().gateway_bind_host() != "127.0.0.1"
+    """Docker's own address wherever this machine holds it."""
+    assert ContainerSandboxBackend().gateway_bind_host() == gateway_bind_address(docker_host_address())
 
 
 # -- with a real container -------------------------------------------------
@@ -613,11 +702,12 @@ def test_the_proxy_credential_never_reaches_the_command_line(session):
 
 
 def test_the_runtime_is_told_the_gateways_real_address_on_a_session_network(session):
-    """The proxy is what resolves it, so rewriting it to an alias would break it."""
+    """An address on Docker's network is one the proxy can use as it is."""
     cfg, endpoint, _, _ = session
     launcher = ContainerLauncher(image=IMAGE)
+    on_docker = replace(_proxied(endpoint), host="172.18.0.1")
 
-    _, inner = launcher.as_seen_by_runtime(cfg, _proxied(endpoint), "semagentic-s-abc")
+    _, inner = launcher.as_seen_by_runtime(cfg, on_docker, "semagentic-s-abc")
 
-    assert inner.host == endpoint.host
+    assert inner.host == "172.18.0.1"
     assert inner.tunnel is True

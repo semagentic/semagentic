@@ -2,9 +2,9 @@
 
 The agent runtime connects to the gateway over a socket to call credentialed
 tools, so the address the gateway binds decides who can reach it. ``127.0.0.1``
-is reachable only from this machine. That is correct for a runtime running here
-as a process, and wrong for one in a container, because a container's
-``127.0.0.1`` is the container itself rather than this host.
+is reachable only from this machine, and a container's ``127.0.0.1`` is the
+container itself rather than this host. So a container reaches a gateway bound
+there only where Docker runs in a VM that forwards to this machine's loopback.
 
 The supervisor picks the address: it is the only process that knows which
 backend is about to run, and it starts the gateway before any session exists.

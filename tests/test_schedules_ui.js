@@ -229,6 +229,7 @@ function agentTabOn(run, name) {
        ensureLocalModelInfo = () => {};
        refreshThinkingControls = () => {};
        for (const task of workflow.tasks) task.agent.tools = [];
+       view.taskId = "${name}"; view.tab = "agent";
        renderAgentTab(taskByNode("${name}"));`);
 }
 
@@ -277,17 +278,62 @@ test("the model picker marks voice models, in its menu and on its button", () =>
   assert.match(element("tabContent").innerHTML, /class="model-voice"/);
 });
 
-test("a scheduled task is not offered a voice model, and a voice task cannot add a schedule", () => {
+// The tabs the detail panel draws for the task it is on.
+function tabsDrawn(run, element) {
+  element("tabBar").children = [];
+  run(`drawDetail();`);
+  return element("tabBar").children.map((tab) => tab.innerHTML);
+}
+
+test("choosing a voice model removes the task's schedule and its Schedule tab", () => {
   const { run, element } = editor();
   agentTabOn(run, "research");
-  pickModel(run, element, "typed-1");
-  assert.ok(run(`menuOffered.includes("typed-1")`));
-  assert.ok(!run(`menuOffered.includes("voice-1")`));
+  run(`workflow.schedules.push({ name: "other", task: "summary", repeat: "day", every: 1, on: null, at: "07:00",
+                                 starting: "", timezone: "UTC", message: "", enabled: true });`);
+  assert.ok(tabsDrawn(run, element).includes("Schedule"));
 
-  agentTabOn(run, "summary");
   pickModel(run, element, "voice-1");
-  run(`renderDetail = () => {}; renderSchedulesTab(taskByNode("summary"));`);
-  assert.doesNotMatch(element("tabContent").innerHTML, /id="addSchedule"/);
+
+  assert.ok(run(`menuOffered.includes("voice-1")`));
+  assert.equal(run(`JSON.stringify(workflow.schedules.map((schedule) => schedule.task))`), '["summary"]');
+  assert.equal(run(`taskByNode("research").agent.canInteract`), true);
+  assert.ok(!tabsDrawn(run, element).includes("Schedule"));
+});
+
+test("choosing a text model again brings the tab back, without the schedule", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "research");
+  pickModel(run, element, "voice-1");
+  pickModel(run, element, "typed-1");
+
+  assert.ok(tabsDrawn(run, element).includes("Schedule"));
+  assert.equal(run(`isScheduled(taskByNode("research"))`), false);
+});
+
+test("a typed voice model removes the schedule when Enter finishes it, not while it is typed", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "research");
+  pickModel(run, element, run("OTHER_MODEL"));
+  element("engineModel").value = "voice-1";
+  element("engineModel").oninput();
+  assert.equal(run(`taskByNode("research").agent.model`), "voice-1");
+  assert.equal(run(`isScheduled(taskByNode("research"))`), true);
+
+  element("engineModel").onkeydown({ key: "Enter", preventDefault() {} });
+  assert.equal(run(`isScheduled(taskByNode("research"))`), false);
+  assert.ok(!tabsDrawn(run, element).includes("Schedule"));
+});
+
+test("a voice task that a file gave a schedule keeps the tab, which falls away once the schedule is deleted", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "research");
+  run(`taskByNode("research").agent.model = "voice-1"; view.tab = "schedules";`);
+  assert.ok(tabsDrawn(run, element).includes("Schedule"));
+  assert.equal(run("view.tab"), "schedules");
+
+  element("schDelete0").onclick();
+  assert.ok(!tabsDrawn(run, element).includes("Schedule"));
+  assert.equal(run("view.tab"), "agent");
 });
 
 test("a task's voice settings survive a change of model", () => {

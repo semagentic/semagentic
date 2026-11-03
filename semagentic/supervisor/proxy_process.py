@@ -38,12 +38,20 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import quote, urlsplit
 
-from ..constants import EGRESS_PROXY_IMAGE
+from ..constants import EGRESS_PROXY_IMAGE, PUBLISHED_IMAGES
 from ..egress import effective_allowlist
 from ..home import instance_id, semagentic_home
 from ..runtime.errors import EigenError
 from ..system_settings import system_settings
-from .launcher import INSTANCE_LABEL, SESSION_LABEL, container_cli, no_docker
+from .launcher import (
+    HOST_ALIAS,
+    INSTANCE_LABEL,
+    SESSION_LABEL,
+    container_cli,
+    gateway_bind_address,
+    gateway_host_in_container,
+    no_docker,
+)
 
 DEFAULT_IMAGE = EGRESS_PROXY_IMAGE
 
@@ -173,6 +181,7 @@ class EgressProxy:
         """
         if not self.managed:
             return
+        gateway_host = gateway_host_in_container(gateway_host)
         self.set_allowlist(allowlist)
         if (
             self._endpoint == (gateway_host, gateway_port)
@@ -330,8 +339,11 @@ class EgressProxy:
         """The address the tool gateway should bind for the proxy to reach it.
 
         The uplink network's gateway, which is this machine as seen from the
-        container squid runs in. One address for the project, because only squid
-        ever connects to it — the sandboxes reach it through squid.
+        container squid runs in, where this machine holds that address. Otherwise
+        loopback, which the container reaches by Docker's name for this machine
+        (:func:`~semagentic.supervisor.launcher.gateway_bind_address`). One address
+        for the project, because only squid ever connects to it — the sandboxes
+        reach it through squid.
         """
         self._network(self.uplink_network, internal=False)
         out = self._docker(
@@ -345,7 +357,7 @@ class EgressProxy:
                 "network, so the egress proxy has no address it could reach the tool "
                 "gateway on.", code="supervisor.proxy_process.reported_no_gateway_address"
             )
-        return address
+        return gateway_bind_address(address)
 
     # -- housekeeping ------------------------------------------------------
 
@@ -412,6 +424,9 @@ class EgressProxy:
             "--label", f"{INSTANCE_LABEL}={self.instance}",
             "--network", self.uplink_network,
             "--network-alias", PROXY_ALIAS,
+            # How squid reaches a gateway listening on this machine's loopback.
+            # The rules in squid.conf.in refuse this name to everything else.
+            "--add-host", f"{HOST_ALIAS}:host-gateway",
             # Loopback only, for the host processes that egress through it: the
             # gateway and the relay. Sandboxes in containers never use this;
             # they have the alias above on their own network.
@@ -461,9 +476,35 @@ class EgressProxy:
             f"{log_dir() / 'cache.log'}. {last[:200]}", code="supervisor.proxy_process.egress_proxy_did_not"
         )
 
+    def require_gateway_reachable(self) -> None:
+        """Check that squid can open a connection to the tool gateway.
+
+        A server asks this once as it starts, because the alternative is every
+        tool call failing later with a proxy error that does not name the cause.
+        """
+        if not self.managed or self._endpoint is None:
+            return
+        host, port = self._endpoint
+        probe = self._docker(
+            ["exec", self.container_name, "python3", "-c",
+             "import socket;socket.create_connection((%r,%d),5).close()" % (host, port)],
+            check=False,
+        )
+        if probe.returncode != 0:
+            raise EigenError(
+                f"the egress proxy cannot reach the tool gateway at {host}:{port}. "
+                "Check that a firewall allows containers to connect to this machine.",
+                code="supervisor.proxy_process.gateway_unreachable",
+            )
+
     def _require_image(self) -> None:
         found = self._docker(["image", "inspect", self.image], check=False)
         if found.returncode != 0:
+            if self.image in PUBLISHED_IMAGES.values():
+                raise EigenError(
+                    f"the egress proxy image '{self.image}' is not on this machine. "
+                    "Start semagentic serve again to download it.", code="supervisor.proxy_process.published_image_missing"
+                )
             raise EigenError(
                 f"the egress proxy image '{self.image}' is not built. "
                 f"Build it with: {self.docker} build -f Dockerfile.proxy -t {self.image} .", code="supervisor.proxy_process.egress_proxy_image_not"

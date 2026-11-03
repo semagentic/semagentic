@@ -203,6 +203,32 @@ def test_the_container_image_and_cli_are_not_configurable(monkeypatch):
     assert container_cli() == CONTAINER_CLI
 
 
+def test_a_source_checkout_publishes_no_images(tmp_path):
+    from semagentic.constants import _published_images
+
+    assert _published_images(tmp_path / "images.json") == {}
+
+
+def test_a_release_names_its_images_in_the_file_it_ships(tmp_path):
+    from semagentic.constants import _published_images
+
+    path = tmp_path / "images.json"
+    path.write_text('{"runtime": "registry.example/runtime:1@sha256:aa"}', encoding="utf-8")
+
+    assert _published_images(path) == {"runtime": "registry.example/runtime:1@sha256:aa"}
+
+
+def test_a_broken_image_file_is_not_treated_as_a_source_checkout(tmp_path):
+    """Falling back would run images this release did not ship."""
+    from semagentic.constants import _published_images
+
+    path = tmp_path / "images.json"
+    path.write_text("{", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        _published_images(path)
+
+
 def test_the_workspace_root_is_not_configurable(monkeypatch):
     monkeypatch.setenv("AGENT_WORKSPACE_ROOT", "/tmp/somewhere-else")
 

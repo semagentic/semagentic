@@ -40,12 +40,20 @@ acl CONNECT method CONNECT
 acl gateway_host dst @GATEWAY_HOST@
 acl gateway_port port @GATEWAY_PORT@
 
+# The names Docker gives the machine it runs on. They lead to services the user
+# runs there, including ones listening only on loopback, so they are never a
+# destination, whatever an allowlist's wildcard covers. -n keeps squid from
+# looking up the name of a destination given as an address.
+acl machine_names dstdomain -n .docker.internal docker.for.mac.localhost docker.for.mac.host.internal
+
 http_access deny !authenticated
 http_access allow CONNECT gateway_host gateway_port
 # Any other CONNECT is a tunnel to an arbitrary port, which a hostname
 # allowlist says nothing about.
 http_access deny CONNECT !SSL_ports
-http_access allow allowed_by_session
+# The session is checked first, because the address check resolves the
+# destination's name and a host the session may not reach should not be looked up.
+http_access allow allowed_by_session !gateway_host !machine_names
 http_access deny all
 
 # A policy checkpoint, not a cache. A shared cache between two agents would be a
