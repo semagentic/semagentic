@@ -1738,7 +1738,7 @@ embedder could substitute its own.
 
 Secrets are stored per project, keyed by the names in
 `SECRET_NAMES` — `anthropic_api_key`, `openai_api_key`, `parallel_api_key`, `tavily_api_key`,
-`brave_search_api_key`, `serpapi_api_key`. `secret_name_from_env` and
+`brave_search_api_key`. `secret_name_from_env` and
 `env_name_from_secret` map between those and the environment-style names used in
 `.secrets.local`, which exists only as input to the import script.
 

@@ -25,7 +25,6 @@ KNOWN_EGRESS_HOSTS = (
     "api.parallel.ai",
     "api.tavily.com",
     "api.search.brave.com",
-    "serpapi.com",
 )
 
 # Where each voice model's API is, by the name its adapter goes by. Only a workflow

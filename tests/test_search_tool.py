@@ -140,7 +140,7 @@ def test_auto_reads_every_keyed_engine_because_it_may_use_any():
         tool = WebSearchTool()
         with pytest.raises(ToolError):
             tool._resolve_candidates("auto")
-        assert recorder.reads == ["parallel_api_key", "brave_search_api_key", "tavily_api_key", "serpapi_api_key"]
+        assert recorder.reads == ["parallel_api_key", "brave_search_api_key", "tavily_api_key"]
     finally:
         secrets_mod.configure_secret_backend(old)
 

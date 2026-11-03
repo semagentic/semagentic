@@ -114,7 +114,6 @@ available.
 | `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
-| `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram relay |
 | `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord relay |
 | `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack bot token (`xoxb-...`) |
@@ -521,9 +520,9 @@ all processed. Wired messages reach downstream tasks, while open outputs are
 recorded in the conversation transcript and sent to its browser/channel.
 The outbox itself lasts only until the next turn.
 
-`WebSearch` defaults to `engine: auto`: Parallel, Brave, Tavily, then SerpAPI,
+`WebSearch` defaults to `engine: auto`: Parallel, Brave, then Tavily,
 skipping missing keys and falling back after failures. Specify `parallel`,
-`brave`, `tavily`, or `serpapi` to use only that engine. Results identify the
+`brave`, or `tavily` to use only that engine. Results identify the
 engine and include titles, URLs, and snippets; Parallel includes publication
 dates when available. No configured search key makes the call fail.
 
@@ -1283,7 +1282,6 @@ api.openai.com
 api.parallel.ai
 api.search.brave.com
 api.tavily.com
-serpapi.com
 ```
 
 `egress_allowlist` adds hosts to this baseline. **An empty workflow list still
@@ -1470,7 +1468,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | Local model hits `api.openai.com` | Set that node's `base_url`; a `vllm/` prefix does not select a local port. |
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
-| WebSearch has no configured key | Store at least one Parallel, Brave, Tavily, or SerpAPI key; a specifically chosen engine needs its own key. |
+| WebSearch has no configured key | Store at least one Parallel, Brave, or Tavily key; a specifically chosen engine needs its own key. |
 | Schedule did not run | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `Write` grant, and whether the schedule says **Last run published nothing new**. |
 | Publish event reached no chat | Enable publishing, select the event and its files on a conversation task, and run the workflow/channel. External chats must first send an admitted message. Unchanged successful runs still raise events. |
