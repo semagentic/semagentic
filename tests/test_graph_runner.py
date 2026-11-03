@@ -12,7 +12,7 @@ Four claims:
 * **An edge is a copy between two workspaces**, so a consumer reads what its
   producer wrote, and fan-out gives each consumer its own copy.
 * **Every node owns one retained session per run**, with its own token and
-    grant, registered before its first firing and revoked when the run ends.
+    grant, registered before its first turn and revoked when the run ends.
 * **A failed node fails its descendants, not the run.**
 """
 
@@ -82,7 +82,7 @@ class ScriptedBackend(SandboxBackend):
     """
 
     # Every backend in one run shares this unless a test hands over its own.
-    # A node may fire more than once in its retained backend, and a count kept
+    # A node may take more than one turn in its retained backend, and a count kept
     # per instance would not be visible to the scripts for the other nodes.
     counts: dict = {}
 
@@ -90,7 +90,7 @@ class ScriptedBackend(SandboxBackend):
         self.script = script
         self.recorder = recorder
         self.hold = hold
-        # How often each node has fired, including repeated turns on its
+        # How many turns each node has taken, including repeated ones on its
         # retained backend.
         self.counts = counts if counts is not None else ScriptedBackend.counts
         self.node = None
@@ -110,9 +110,9 @@ class ScriptedBackend(SandboxBackend):
             spec = read_node_spec(self.workspace)
             # What this node could see when it ran, which is how a test tells a
             # delivery that arrived in time from one that did not.
-            # The first firing's, not the last. A node fires more than once and
+            # The first turn's, not the last. A node takes more than one turn and
             # a test asking what it was given means the message it was started
-            # on, which a later firing would otherwise overwrite.
+            # on, which a later turn would otherwise overwrite.
             self.recorder.inboxes.setdefault(self.node, {
                 port: [mailbox.text_of(e, port) for e in mailbox.inbox(port)]
                 for port in spec.input_names()
@@ -126,7 +126,7 @@ class ScriptedBackend(SandboxBackend):
             action = self.script.get(self.node)
             if isinstance(action, Exception):
                 raise action
-            # A script entry may depend on the firing number, which is how a
+            # A script entry may depend on the turn number, which is how a
             # test writes a node that answers differently the second time.
             if callable(action):
                 action = action(self.counts[self.node])
@@ -196,12 +196,12 @@ class FakeGateway:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_firing_counts():
-    """One test's firings are not the next one's.
+def _fresh_turn_counts():
+    """One test's turns are not the next one's.
 
-    The count is shared across a run's backends because a backend is built per
-    firing; shared across *tests* it would carry a graph's history into the next
-    one's first firing.
+    The count is shared across a run's backends because a run builds one backend
+    per node; shared across *tests* it would carry a graph's history into the next
+    one's first turn.
     """
     ScriptedBackend.counts = {}
     yield
@@ -284,8 +284,8 @@ def test_graph_is_ready_for_input_before_the_first_prompt():
 
 
 _PIPELINE = {
-    # Dispatches on the first firing, reports on the second — the two edges back
-    # are different labels, so the second firing waits for both.
+    # Dispatches on the first turn, reports on the second — the two edges back
+    # are different labels, so the second turn waits for both.
     "operator": lambda n: [("brief", "look into Q3")] if n == 1 else [("output", "all done")],
     "researcher": [("draft", "the draft")],
     "critic": [("review", "sharp")],
@@ -354,7 +354,7 @@ def test_every_node_of_a_channel_workflow_is_told_the_channels_rendering():
 def test_a_node_runs_only_after_what_it_depends_on():
     _, recorder, _ = _run(_PIPELINE)
 
-    # The front door goes first because the pass's own input is what fires it,
+    # The front door goes first because the pass's own input is what starts it,
     # and the researcher only once the front door has dispatched.
     assert recorder.started[:2] == ["operator", "researcher"]
     assert recorder.finished[1] == "researcher"
@@ -456,7 +456,7 @@ def test_a_run_does_not_read_the_previous_runs_deliveries():
 def test_every_node_keeps_one_session_with_its_own_token_for_the_run():
     _, recorder, gateway = _run(_PIPELINE)
 
-    # One per reached node, not one per firing: the front door fires twice but
+    # One per reached node, not one per turn: the front door takes two turns but
     # retains its runtime for the second turn.
     ids = [session for _, session, _ in recorder.sessions]
     tokens = [token for _, _, token in recorder.sessions]
@@ -498,7 +498,7 @@ class StoppableBackend(ScriptedBackend):
         self.cancelled.set()
 
 
-def test_a_cancel_stops_the_node_in_its_turn_and_fires_nothing_after_it():
+def test_a_cancel_stops_the_node_in_its_turn_and_no_node_takes_one_after_it():
     """Stopping a workflow ends its pass now, not when the model finishes."""
     graph = _graph()
     recorder = Recorder()
@@ -541,7 +541,7 @@ def test_a_cancel_stops_the_node_in_its_turn_and_fires_nothing_after_it():
     assert gateway.live == set()
 
 
-def test_a_runner_cancelled_before_its_pass_fires_nothing():
+def test_a_runner_cancelled_before_its_pass_gives_no_node_a_turn():
     """A stop that arrives before the pass starts must not let it start."""
     graph = _graph()
     recorder = Recorder()
@@ -608,10 +608,10 @@ def test_grants_for_nodes_running_together_are_live_together():
 
 # -- failure ----------------------------------------------------------------
 
-def test_a_failed_node_is_reported_and_what_it_feeds_never_fires():
+def test_a_failed_node_is_reported_and_what_it_feeds_never_takes_a_turn():
     """Nothing is skipped, because nothing was scheduled to begin with.
 
-    A consumer fires when a message reaches it. A producer that failed sent
+    A consumer takes a turn when a message reaches it. A producer that failed sent
     none, so its consumers simply never come up — there is no pass through the
     graph for them to be passed over in.
     """
@@ -622,7 +622,7 @@ def test_a_failed_node_is_reported_and_what_it_feeds_never_fires():
     assert "provider unreachable" in outcomes["researcher"]["detail"]
     assert "critic" not in outcomes
     assert "scorer" not in outcomes
-    # The front door fired to dispatch the work; nothing downstream of the
+    # The front door took a turn to dispatch the work; nothing downstream of the
     # failure came up at all.
     assert recorder.started == ["operator", "researcher"]
 
@@ -633,7 +633,7 @@ def test_a_failure_on_one_branch_leaves_the_other_running():
             "operator": _SPECS["operator"],
             "researcher": _SPECS["researcher"],
             "critic": _SPECS["critic"],
-            # No inputs at all, so it fires once at the start of the pass and
+            # No inputs at all, so it takes one turn at the start of the pass and
             # owes nothing to the branch that failed.
             "loner": _spec("loner"),
         },
@@ -674,12 +674,12 @@ def test_a_node_that_produced_nothing_leaves_its_consumers_unfired():
     assert recorder.started == ["operator", "researcher"]
 
 
-# -- firing -----------------------------------------------------------------
+# -- turns ------------------------------------------------------------------
 
 class CountingBackend(ScriptedBackend):
-    """A sandbox whose script may depend on how often its node has fired.
+    """A sandbox whose script may depend on how many turns its node has taken.
 
-    A script entry may be a callable taking the firing number, which is what
+    A script entry may be a callable taking the turn number, which is what
     lets a test write a node that answers differently the second time — a
     reviewer that approves, a drafter that revises.
     """
@@ -716,8 +716,8 @@ class CountingBackend(ScriptedBackend):
             self.recorder.leave(self.node)
 
 
-def _fire(graph, script, seeds):
-    """Run `graph` with a backend that can answer differently each firing."""
+def _run_counting(graph, script, seeds):
+    """Run `graph` with a backend that can answer differently each turn."""
     recorder = Recorder()
     counts: dict = {}
     runner = GraphRunner(
@@ -731,7 +731,7 @@ def _fire(graph, script, seeds):
     return runner.run(rid=1, seeds=seeds), recorder, counts
 
 
-def test_a_node_waits_for_every_wired_input_before_it_fires():
+def test_a_node_waits_for_every_wired_input_before_it_takes_a_turn():
     """Two edge names arriving is a join, and nothing had to declare it so."""
     graph = GraphSpec(
         nodes={
@@ -752,16 +752,16 @@ def test_a_node_waits_for_every_wired_input_before_it_fires():
         "left": [("a", "L")], "right": [("b", "R")], "join": [("both", "joined")],
     }
 
-    result, _, counts = _fire(graph, script, {"front:input": ["x"]})
+    result, _, counts = _run_counting(graph, script, {"front:input": ["x"]})
 
-    # Once, not twice: it waited for the second message rather than firing on
+    # Once, not twice: it waited for the second message rather than taking a turn on
     # the first and again on the other.
     assert counts["join"] == 1
     assert [o["text"] for o in result["outputs"]] == ["reported"]
 
 
-def test_one_edge_name_from_two_places_fires_the_node_on_either():
-    """Same label, one port, one queue — so each arrival is its own firing."""
+def test_one_edge_name_from_two_places_gives_the_node_a_turn_on_either():
+    """Same label, one port, one queue — so each arrival is its own turn."""
     graph = GraphSpec(
         nodes={
             "front": _spec("front", can_interact=True),
@@ -780,17 +780,17 @@ def test_one_edge_name_from_two_places_fires_the_node_on_either():
         "left": [("work", "L")], "right": [("work", "R")], "sink": [("noted", "got one")],
     }
 
-    _, recorder, counts = _fire(graph, script, {"front:input": ["x"]})
+    _, recorder, counts = _run_counting(graph, script, {"front:input": ["x"]})
 
     assert counts["sink"] == 2
     assert sorted(sum((list(f["work"]) for f in recorder.inboxes["sink"]), [])) == ["L", "R"]
 
 
-def test_a_message_on_an_open_port_fires_a_node_that_is_also_wired():
-    """The outside does not wait its turn.
+def test_a_message_on_an_open_port_gives_a_turn_to_a_node_that_is_also_wired():
+    """The outside does not wait for the other ports.
 
     An interactive node has a wired input from the work it delegated and an open
-    one the person speaks on. Firing on the open port alone is the whole of what
+    one the person speaks on. Taking a turn on the open port alone is the whole of what
     makes it able to answer while the work is still going.
     """
     graph = GraphSpec(
@@ -801,19 +801,19 @@ def test_a_message_on_an_open_port_fires_a_node_that_is_also_wired():
         edges=(Edge("investigate", "operator", "worker"), Edge("outcome", "worker", "operator")),
     ).derive_ports()
     script = {
-        # Speaks on the first firing, and again when the result comes back.
+        # Speaks on the first turn, and again when the result comes back.
         "operator": lambda n: [("output", "one moment"), ("investigate", "look")] if n == 1
         else [("output", "here it is")],
         "worker": [("outcome", "found it")],
     }
 
-    result, _, counts = _fire(graph, script, {"operator:input": ["my order never arrived"]})
+    result, _, counts = _run_counting(graph, script, {"operator:input": ["my order never arrived"]})
 
     assert counts["operator"] == 2
     assert [o["text"] for o in result["outputs"]] == ["one moment", "here it is"]
 
 
-def test_feedback_fires_a_node_again_and_the_pass_ends_when_it_settles():
+def test_feedback_gives_a_node_another_turn_and_the_pass_ends_when_it_settles():
     """A reviewer sending work back is an edge like any other."""
     graph = GraphSpec(
         nodes={
@@ -830,15 +830,15 @@ def test_feedback_fires_a_node_again_and_the_pass_ends_when_it_settles():
         "reviewer": lambda n: [("verdict", "again please")] if n == 1 else [("verdict", "approved")],
     }
 
-    result, _, counts = _fire(graph, script, {"drafter:input": ["write it"]})
+    result, _, counts = _run_counting(graph, script, {"drafter:input": ["write it"]})
 
     assert counts["drafter"] == 3
     assert counts["reviewer"] == 2
     assert [o["text"] for o in result["outputs"]] == ["good"]
 
 
-def test_a_firing_reads_the_messages_it_was_given_and_no_others():
-    """One firing is one message per port. A backlog fires the node again rather
+def test_a_turn_reads_the_messages_it_was_given_and_no_others():
+    """One turn is one message per port. A backlog gives the node another turn rather
     than arriving all at once, or a node could not tell two items apart."""
     graph = GraphSpec(
         nodes={"fan": _spec("fan", can_interact=True), "sink": _spec("sink")},
@@ -849,7 +849,7 @@ def test_a_firing_reads_the_messages_it_was_given_and_no_others():
         "sink": [("noted", "ok")],
     }
 
-    _, recorder, counts = _fire(graph, script, {"fan:input": ["x"]})
+    _, recorder, counts = _run_counting(graph, script, {"fan:input": ["x"]})
 
     assert counts["sink"] == 2
     assert [f["item"] for f in recorder.inboxes["sink"]] == [["one"], ["two"]]
@@ -920,7 +920,7 @@ def test_a_graph_run_streams_agent_lifecycle_transitions_and_completion():
         ("scorer", "turn_done"),
         ("scorer", "agent_finished"),
         ("scorer", "work_transitioned"),
-        # The front door fires again once both answers are in, and what it puts
+        # The front door takes another turn once both answers are in, and what it puts
         # on its communication port is announced as it happens — that is the
         # workflow speaking to whatever asked it to run.
         ("operator", "turn_done"),
@@ -1262,7 +1262,7 @@ class EndingBackend(ScriptedBackend):
         return self.gone
 
 
-def test_a_node_whose_runtime_ended_gets_a_new_one_on_its_next_firing():
+def test_a_node_whose_runtime_ended_gets_a_new_one_on_its_next_turn():
     def researcher(n):
         if n == 1:
             raise FatalError("unknown: ConnectionResetError(104, 'Connection reset by peer')")
@@ -1338,13 +1338,13 @@ def test_a_graph_run_requires_a_backend_factory_for_retained_node_runtimes():
 
 
 class InboxBackend(ScriptedBackend):
-    """Records what every firing of a node was given, not only its first."""
+    """Records what every turn of a node was given, not only its first."""
 
     def run_turn(self, rid: int, prompt: str):
         mailbox = Mailbox(self.workspace, self.node)
         spec = read_node_spec(self.workspace)
-        self.recorder.firings = getattr(self.recorder, "firings", [])
-        self.recorder.firings.append((self.node, {
+        self.recorder.turns = getattr(self.recorder, "turns", [])
+        self.recorder.turns.append((self.node, {
             port: [mailbox.text_of(e, port) for e in mailbox.inbox(port)] for port in spec.input_names()
         }))
         yield from super().run_turn(rid, prompt)
@@ -1373,7 +1373,7 @@ def _desk_runner(script, recorder):
     )
 
 
-def test_a_task_whose_turn_failed_fires_again_on_the_next_message_that_reaches_it():
+def test_a_task_whose_turn_failed_takes_another_on_the_next_message_that_reaches_it():
     def desk(n):
         if n == 1:
             return [("brief_a", "go"), ("brief_b", "go")]
@@ -1411,11 +1411,11 @@ def test_a_message_still_queued_when_a_pass_ends_is_read_in_the_next_pass():
     runner = _desk_runner({"desk": desk, "alpha": [("plan_a", "plan A")], "beta": beta}, recorder)
 
     runner.run(rid=1, seeds={"desk:input": ["plan a trip"]})
-    # Beta failed, so the desk could not fire on alpha's plan alone.
+    # Beta failed, so the desk could not take a turn on alpha's plan alone.
     runner.run(rid=2, seeds={"desk:input": ["any news?"]})
     runner.close(rid=3)
 
-    second = [inbox for node, inbox in recorder.firings if node == "desk"][1]
+    second = [inbox for node, inbox in recorder.turns if node == "desk"][1]
     assert second["input"] == ["any news?"]
     assert second["plan_a"] == ["plan A"]
 

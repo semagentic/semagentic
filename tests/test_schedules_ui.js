@@ -221,6 +221,83 @@ test("the Interactive control is greyed out while a task has schedules, and only
   assert.doesNotMatch(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
 });
 
+function agentTabOn(run, name) {
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       workflow.voiceModelPrefixes = ["voice-"];
+       workflow.knownModels = [{ provider: "P", model: "typed-1" }, { provider: "V", model: "voice-1" }];
+       loadMissingMcpServers = () => {};
+       ensureLocalModelInfo = () => {};
+       refreshThinkingControls = () => {};
+       for (const task of workflow.tasks) task.agent.tools = [];
+       renderAgentTab(taskByNode("${name}"));`);
+}
+
+// Stands in for the menu: records what it was offered, and chooses `pick` from it.
+function pickModel(run, element, pick) {
+  run(`menuOffered = [];
+       openDropdown = (anchor, choices, chosen) => {
+         menuOffered = choices.filter((choice) => choice.value).map((choice) => choice.value);
+         chosen(${JSON.stringify(pick)});
+       };`);
+  element("modelBtn").onclick({ stopPropagation() {} });
+}
+
+test("the Interactive control has two states, whichever model the task is on", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "summary");
+  const values = () => [...element("tabContent").innerHTML.split('id="acceptUserSelect"')[1]
+    .split("</select>")[0].matchAll(/<option value="(\w+)"/g)].map((match) => match[1]);
+  assert.deepEqual(values(), ["yes", "no"]);
+  pickModel(run, element, "voice-1");
+  assert.deepEqual(values(), ["yes", "no"]);
+});
+
+test("choosing a voice model holds Interactive on until another model is chosen", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "summary");
+  assert.equal(run(`taskByNode("summary").agent.canInteract`), false);
+
+  pickModel(run, element, "voice-1");
+  assert.equal(run(`taskByNode("summary").agent.canInteract`), true);
+  assert.match(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
+
+  pickModel(run, element, "typed-1");
+  assert.equal(run(`taskByNode("summary").agent.canInteract`), true);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
+});
+
+test("the model picker marks voice models, in its menu and on its button", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "summary");
+  assert.equal(run(`voiceModelMark("typed-1")`), "");
+  assert.match(run(`voiceModelMark("voice-1")`), /model-voice/);
+  assert.match(run(`voiceModelMark("voice-1-preview")`), /model-voice/);
+  assert.doesNotMatch(element("tabContent").innerHTML, /class="model-voice"/);
+  pickModel(run, element, "voice-1");
+  assert.match(element("tabContent").innerHTML, /class="model-voice"/);
+});
+
+test("a scheduled task is not offered a voice model, and a voice task cannot add a schedule", () => {
+  const { run, element } = editor();
+  agentTabOn(run, "research");
+  pickModel(run, element, "typed-1");
+  assert.ok(run(`menuOffered.includes("typed-1")`));
+  assert.ok(!run(`menuOffered.includes("voice-1")`));
+
+  agentTabOn(run, "summary");
+  pickModel(run, element, "voice-1");
+  run(`renderDetail = () => {}; renderSchedulesTab(taskByNode("summary"));`);
+  assert.doesNotMatch(element("tabContent").innerHTML, /id="addSchedule"/);
+});
+
+test("a task's voice settings survive a change of model", () => {
+  const { run } = editor();
+  const graph = { ...CHAIN_GRAPH, nodes: CHAIN_GRAPH.nodes.map((node) =>
+    node.name === "summary" ? { ...node, spec: { ...node.spec, voice: { prompt: "be brief" } } } : node) };
+  run(`graphIntoWorkflow(${JSON.stringify(graph)});`);
+  assert.equal(run(`JSON.stringify(nodeSpec(taskByNode("summary")).voice)`), JSON.stringify({ prompt: "be brief" }));
+});
+
 test("the graph marks each task that has a schedule with a clock in its block's corner", () => {
   const { run, element } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
@@ -233,6 +310,32 @@ test("the graph marks each task that has a schedule with a clock in its block's 
   assert.match(blocks.research, /#i-clock/);
   assert.doesNotMatch(blocks.summary, /#i-clock/);
   assert.doesNotMatch(blocks.operator, /#i-clock/);
+});
+
+test("the graph marks an interactive task with a microphone when it is on a voice model", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       workflow.voiceModelPrefixes = ["voice-"];
+       renderGraph(taskByNode("operator"));`);
+  const block = () => element("graphSvg").innerHTML.match(/<g class="graph-node" data-node="operator">([\s\S]*?)<\/g>/)[1];
+  assert.match(block(), /#i-message-chatbot/);
+  assert.doesNotMatch(block(), /#i-microphone/);
+
+  run(`taskByNode("operator").agent.model = "voice-1"; renderGraph(taskByNode("operator"));`);
+  assert.match(block(), /#i-microphone/);
+  assert.doesNotMatch(block(), /#i-message-chatbot/);
+});
+
+test("typing reaches a voice task only when the workflow's way in is on a voice model", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       workflow.voiceModelPrefixes = ["voice-"];
+       workflowOpenInputs = () => [{ endpoint: "operator:input" }];`);
+  assert.equal(run(`promptReachesVoiceTask()`), false);
+  run(`taskByNode("operator").agent.model = "voice-1";`);
+  assert.equal(run(`promptReachesVoiceTask()`), true);
+  run(`workflowOpenInputs = () => [];`);
+  assert.equal(run(`promptReachesVoiceTask()`), false);
 });
 
 test("the graph draws a dashed line with a bolt from each task that raises an event to each task listening to it", () => {

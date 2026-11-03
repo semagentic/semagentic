@@ -5,7 +5,6 @@ Dependency-free web search with backend fallback:
   1. Parallel (PARALLEL_API_KEY)
   2. Brave (BRAVE_SEARCH_API_KEY)
   3. Tavily (TAVILY_API_KEY)
-  4. SerpAPI (SERPAPI_API_KEY)
 
 Every engine needs its key. With none stored, a search fails with an error that
 names the keys to set.
@@ -33,7 +32,6 @@ _KEYED_ENGINES = (
     ("parallel", "Parallel", "PARALLEL_API_KEY"),
     ("brave", "Brave Search", "BRAVE_SEARCH_API_KEY"),
     ("tavily", "Tavily", "TAVILY_API_KEY"),
-    ("serpapi", "SerpAPI", "SERPAPI_API_KEY"),
 )
 
 DEFAULT_MAX_RESULTS = 5
@@ -60,7 +58,7 @@ class WebSearchTool(Tool):
     description = (
         "Search the web and return concise result snippets with titles and URLs. "
         "Supports engine='auto' (default) with fallback across Parallel, Brave, "
-        "Tavily, then SerpAPI, whichever have a key configured. Use this for up-to-date external facts "
+        "then Tavily, whichever have a key configured. Use this for up-to-date external facts "
         "(news, sports, 'today', 'latest', etc.). The output starts with "
         "'Source: <engine>'."
     )
@@ -79,8 +77,8 @@ class WebSearchTool(Tool):
                 },
                 "engine": {
                     "type": "string",
-                    "description": "Search backend: auto|parallel|brave|tavily|serpapi",
-                    "enum": ["auto", "parallel", "brave", "tavily", "serpapi"],
+                    "description": "Search backend: auto|parallel|brave|tavily",
+                    "enum": ["auto", "parallel", "brave", "tavily"],
                 },
             },
             "required": ["query"],
@@ -148,8 +146,6 @@ class WebSearchTool(Tool):
             return self._search_tavily(query, max_results, backend.key or "")
         if backend.name == "brave":
             return self._search_brave(query, max_results, backend.key or "")
-        if backend.name == "serpapi":
-            return self._search_serpapi(query, max_results, backend.key or "")
         raise ToolError(f"unknown search engine: {backend.name}")
 
     def _search_parallel(self, query: str, max_results: int, key: str) -> str:
@@ -216,27 +212,6 @@ class WebSearchTool(Tool):
             title = (row.get("title") or "").strip()
             url = (row.get("url") or "").strip()
             snippet = (row.get("description") or "").strip()
-            lines.append(f"{i + 1}. {title} ({url})\n   {snippet}")
-        return "No results found." if not lines else "\n\n".join(lines)
-
-    def _search_serpapi(self, query: str, max_results: int, key: str) -> str:
-        params = urllib.parse.urlencode(
-            {
-                "engine": "google",
-                "q": query,
-                "num": str(max_results),
-                "api_key": key,
-            }
-        )
-        req = urllib.request.Request(f"https://serpapi.com/search.json?{params}", method="GET")
-        req.add_header("User-Agent", _UA)
-        data = self._load_json(req, "serpapi")
-        rows = (data.get("organic_results") or [])[:max_results]
-        lines = []
-        for i, row in enumerate(rows):
-            title = (row.get("title") or "").strip()
-            url = (row.get("link") or "").strip()
-            snippet = (row.get("snippet") or "").strip()
             lines.append(f"{i + 1}. {title} ({url})\n   {snippet}")
         return "No results found." if not lines else "\n\n".join(lines)
 

@@ -494,7 +494,7 @@ def test_an_agent_node_without_a_prompt_is_refused():
 def test_a_task_granted_no_way_to_emit_is_reported():
     """`allowed_tools` is literal, so a list without `Emit` silences the task.
 
-    It would run, end its turn and deliver nothing, on every firing — a failure
+    It would run, end its turn and deliver nothing, on every turn — a failure
     with no error in it. Checking the authored graph is the only moment anyone
     can be told.
     """
@@ -631,7 +631,7 @@ def test_a_cycle_is_allowed_because_feedback_is_ordinary():
     """A reviewer sending work back is an edge like any other.
 
     The drafter starts on its open input and comes round again on the wired one,
-    so neither firing waits on the other.
+    so neither turn waits on the other.
     """
     graph = _graph(
         [_node("drafter", can_interact=True), _node("reviewer")],
@@ -668,7 +668,7 @@ def test_two_edge_names_arriving_at_a_node_are_two_input_ports():
 
 
 def test_one_edge_name_arriving_from_two_places_is_one_input_port():
-    """Either supplier fires the node, which is how feedback shares a queue."""
+    """Either supplier gives the node a turn, which is how feedback shares a queue."""
     graph = _graph(
         [_node("planner", can_interact=True), _node("reviewer"), _node("drafter")],
         [
@@ -758,7 +758,7 @@ def test_a_workflow_with_no_interactive_task_is_refused():
     """It has no interface at all.
 
     Every port that is not an edge belongs to an interactive task, so a workflow
-    without one consumes everything it produces inside itself. It would fire
+    without one consumes everything it produces inside itself. It would run
     perfectly well and then tell nobody anything, which is why this is checked
     rather than left to be discovered by running it.
     """

@@ -7,7 +7,7 @@ against the graph they came from. It is what stands between a bad graph and a
 run that half-starts.
 
 **A node is not always an agent.** The two kinds differ in what runs, not in how
-they are fired or how their inputs and outputs travel — an agent, or a python
+they take turns or how their inputs and outputs travel — an agent, or a python
 function, both consume envelopes on input ports and produce them on output
 ports. That is what lets the runner treat them alike and what lets a graph mix
 them.
@@ -15,7 +15,7 @@ them.
 **A port is an edge, named.** Nothing declares one. Every edge carries a name
 and that name is the port at both of its ends, so two edges sharing a name are
 one port and two edges with different names are two — which is the whole of how
-an author says whether a node joins its inputs or fires on either. The one kind
+an author says whether a node joins its inputs or takes a turn on either. The one kind
 a node does declare is an open port, because there is no edge to name it: it is
 where the graph meets whatever is outside it.
 
@@ -34,9 +34,10 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from ..runtime.errors import GraphError
+from ..runtime.live_providers import live_provider_class
 from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
 from .problems import Problem, problem_details
-from .workflow_settings import Schedule, WorkflowSettings, schedules_from
+from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -66,6 +67,40 @@ def _dedup(ports: List["Port"]) -> List["Port"]:
         seen.add(port.name)
         kept.append(port)
     return kept
+
+
+@dataclass(frozen=True)
+class VoiceSpec:
+    """How a task on a voice model talks. Neither field makes it a voice task: its model does.
+
+    ``prompt`` is added to the task's own prompt during a call, for what only
+    speech needs: how long to talk, what to do with a number read aloud.
+    """
+
+    voice_name: str = ""
+    prompt: str = ""
+
+    @staticmethod
+    def from_data(data, task: str) -> "VoiceSpec":
+        if data is None:
+            return VoiceSpec()
+        if not isinstance(data, dict):
+            raise GraphError(f"task '{task}': 'voice' must be an object", code="graph.spec.voice_must_object")
+        unknown = sorted(set(data) - {"voice_name", "prompt"})
+        if unknown:
+            raise GraphError(f"task '{task}': 'voice' has unknown keys: {', '.join(unknown)}", code="graph.spec.voice_unknown_keys")
+        return VoiceSpec(
+            voice_name=str(data.get("voice_name") or ""),
+            prompt=str(data.get("prompt") or ""),
+        )
+
+    def to_dict(self) -> dict:
+        data = {}
+        if self.voice_name:
+            data["voice_name"] = self.voice_name
+        if self.prompt:
+            data["prompt"] = self.prompt
+        return data
 
 
 class NodeKind(str, Enum):
@@ -116,7 +151,7 @@ class Port:
     # Output ports only: the input ports of this same node that what leaves here
     # can come back on. Derived from the wiring, because a node reads its own
     # spec and no edges — without it a task cannot tell that dispatching work
-    # will fire it again, and cannot plan past the turn it is in.
+    # will give it another turn, and cannot plan past the turn it is in.
     returns: Tuple[str, ...] = ()
 
     @staticmethod
@@ -180,7 +215,7 @@ class NodeSpec:
     # When this task starts on its own: at most one schedule, kept as a list
     # because that is how the file holds it. A task with one is scheduled: it
     # and every task connected to it run apart from every conversation, once
-    # per firing (``GraphSpec.chain``).
+    # each time it comes due (``GraphSpec.chain``).
     schedules: Tuple[Schedule, ...] = ()
     # The tasks whose published files this task reads, each mounted
     # read-only. Reading wakes nothing: the task reads them when its own work
@@ -194,8 +229,20 @@ class NodeSpec:
     # write in, and publishes what is there when the work it was part of
     # finishes. A task that publishes raises ``publish`` (``graph.events``).
     publishes: bool = False
+    # How this task talks if it is on a voice model. Left out of the file when empty.
+    voice: VoiceSpec = VoiceSpec()
 
     # -- accessors ---------------------------------------------------------
+
+    @property
+    def voice_model(self) -> str:
+        """The voice model this task is on, or "" for a task on any other model.
+
+        A task on a voice model works only during a call. A model the workflow's
+        ``defaults`` name does not count: a voice task names its own.
+        """
+        model = str(self.config.get("model") or "")
+        return model if self.kind is NodeKind.AGENT and live_provider_class(model) else ""
 
     def input_names(self) -> List[str]:
         return [p.name for p in self.inputs]
@@ -286,6 +333,7 @@ class NodeSpec:
             uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
             listens_to=_listens_to(data.get("listens_to"), name),
             publishes=_publishes(data.get("publishes", False), name),
+            voice=VoiceSpec.from_data(data.get("voice"), name),
         )
 
     @staticmethod
@@ -329,7 +377,7 @@ class NodeSpec:
         return {"name": self.name, "spec": self.to_dict(), "prompt": self.prompt}
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "name": self.name,
             "kind": self.kind.value,
             "description": self.description,
@@ -341,6 +389,10 @@ class NodeSpec:
             "uses_files_from": list(self.uses_files_from),
             "listens_to": [str(ref) for ref in self.listens_to],
         }
+        voice = self.voice.to_dict()
+        if voice:
+            data["voice"] = voice
+        return data
 
     def to_workspace_dict(self) -> dict:
         """This node as its own workspace holds it: the authored fields, and the
@@ -393,6 +445,13 @@ class NodeSpec:
                 ))
 
         found.extend(self._tool_grant_problems())
+        if self.voice_model and not self.can_interact:
+            found.append(Problem(
+                "voice_not_interactive",
+                f"task '{self.name}': a task on a voice model takes calls, so it must be "
+                "interactive. Turn on 'can_interact', or choose another model",
+                task=self.name,
+            ))
         return found
 
     def _tool_grant_problems(self) -> List[str]:
@@ -400,7 +459,7 @@ class NodeSpec:
 
         ``allowed_tools`` is taken literally — a task may call what it names and
         nothing else — so a list that leaves out ``Emit`` describes a task that
-        runs, ends its turn and delivers nothing, on every firing, for as long as
+        runs, ends its turn and delivers nothing, on every turn, for as long as
         the workflow exists. That is a silent failure, and the only moment it can
         be caught is here, before anything runs.
 
@@ -444,7 +503,7 @@ class Edge:
     * Two edges arriving at one node under *different* names are two input
       ports, and the node waits for both — a join.
     * Two edges arriving at one node under the *same* name are one input port
-      fed from two places, and whichever arrives first fires the node. That is
+      fed from two places, and whichever arrives first gives the node a turn. That is
       also how feedback closes a cycle without adding a port the first pass
       would deadlock waiting on.
     """
@@ -615,7 +674,7 @@ class GraphSpec:
         return [name for name, spec in sorted(self.nodes.items()) if spec.schedules]
 
     def chain(self, task: str) -> FrozenSet[str]:
-        """The tasks that run when ``task``'s schedule fires: ``task`` and every task connected to it.
+        """The tasks that run when ``task``'s schedule comes due: ``task`` and every task connected to it.
 
         Connected either way along the edges. A chain shares no edge with the
         rest of the workflow, because an edge between the two would join them
@@ -635,11 +694,15 @@ class GraphSpec:
         """The tasks that publish. These are the tasks root publishes for."""
         return frozenset(name for name, spec in self.nodes.items() if spec.publishes)
 
+    def voice_tasks(self) -> FrozenSet[str]:
+        """The tasks that take voice calls."""
+        return frozenset(name for name, spec in self.nodes.items() if spec.voice_model)
+
     def listeners(self, task: str, event: str) -> FrozenSet[str]:
         """The conversation tasks listening to ``task``'s ``event``: the ones it starts a turn for, in every chat.
 
         A background task may listen too, to read the files, but it runs only
-        when its chain's schedule fires, so an event does not start it.
+        when its chain's schedule comes due, so an event does not start it.
         """
         ref = EventRef(task, event)
         return frozenset(
@@ -778,7 +841,7 @@ class GraphSpec:
         # A workflow with no interactive task has no interface. Nothing outside
         # it has anywhere to deliver, and nothing it produces has anywhere to go
         # — every port is an edge, so every message it makes is consumed inside
-        # it. Such a graph may still fire, which is exactly why this is checked
+        # it. Such a graph may still run, which is exactly why this is checked
         # rather than left to be noticed: it runs, and then nobody is told
         # anything.
         #
@@ -796,6 +859,7 @@ class GraphSpec:
         found.extend(self._schedule_problems())
         found.extend(self._file_problems())
         found.extend(self._event_problems())
+        found.extend(self._voice_problems())
 
         if seeded is not None:
             open_now = set(self.open_inputs())
@@ -813,15 +877,15 @@ class GraphSpec:
     def _schedule_problems(self) -> List[str]:
         """Whether each scheduled task's chain can run on its own, apart from every conversation.
 
-        A firing starts the scheduled task with nothing in its inbox, so no edge
+        A run starts the scheduled task with nothing in its inbox, so no edge
         may lead into it. Nothing in its chain may be interactive, because the
         chain has nobody on the other end. And a chain has one scheduled task:
-        each firing is a fresh run, so a task waiting on two scheduled tasks
-        would wait in every run for the one whose schedule did not fire.
+        each run starts fresh, so a task waiting on two scheduled tasks
+        would wait in every run for the one whose schedule did not come due.
 
-        A task has one schedule. Two would start the same chain, and a firing
+        A task has one schedule. Two would start the same chain, and a run
         that comes due while that chain is running is skipped, so the second
-        adds only skipped firings.
+        adds only skipped runs.
 
         A schedule's name is unique across the workflow, because root keeps
         what became of each schedule under its name.
@@ -882,6 +946,37 @@ class GraphSpec:
                         "on a schedule. Turn off 'can_interact', or disconnect it",
                         task=name, scheduled=task,
                     ))
+        return found
+
+    def _voice_problems(self) -> List[str]:
+        """Whether each voice task can be reached, and sends to one worker at most.
+
+        Calls are made from a Local chat, and a voice task takes no typed turn, so
+        a chat service would have nothing to talk to.
+
+        A voice model cannot be relied on to say which of several a request is for,
+        so a task that needs several puts one coordinating task in front of them.
+        Held for every voice model, so changing a task's model cannot break its wiring.
+        """
+        found: List[str] = []
+        for name in sorted(self.voice_tasks()):
+            if self.settings.input != INPUT_LOCAL:
+                found.append(Problem(
+                    "voice_not_local",
+                    f"task '{name}' is on a voice model, which works only on calls from a Local "
+                    "chat, and this workflow takes its input from a chat service",
+                    task=name,
+                ))
+            edges = self.edges_from(name)
+            if len(edges) > 1:
+                workers = sorted({edge.target for edge in edges})
+                found.append(Problem(
+                    "voice_too_many_workers",
+                    f"task '{name}' takes voice calls, so it can send to one task through one "
+                    f"connection, and it has {len(edges)}: {', '.join(workers)}. Connect it to "
+                    "one task, which can pass the work on to the others",
+                    task=name, workers=",".join(workers),
+                ))
         return found
 
     def _event_problems(self) -> List[str]:

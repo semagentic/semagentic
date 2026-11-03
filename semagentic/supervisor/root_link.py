@@ -12,8 +12,9 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 class RootLink:
     """Gateway and proxy lifecycle calls carried to root over the child wire."""
 
-    def __init__(self, request: Callable[[str, dict], dict]):
+    def __init__(self, request: Callable[[str, dict], dict], emit: Optional[Callable[[dict], None]] = None):
         self._request = request
+        self._emit = emit
 
     def get_endpoint(self, rid: int):
         result = self._request("gateway_endpoint", {"rid": rid})
@@ -35,6 +36,14 @@ class RootLink:
 
     def end_session(self, session_id: str, rid: int) -> None:
         self._request("end_gateway_session", {"session_id": session_id, "rid": rid})
+
+    def call_audio(self, frame: dict) -> None:
+        """Pass one frame of what a voice call plays to root. Nothing answers it."""
+        if self._emit is not None:
+            self._emit({**frame, "type": "call_audio"})
+
+    def grant_voice(self, session_id: str, provider: str, rid: int) -> None:
+        self._request("grant_voice_session", {"session_id": session_id, "provider": provider, "rid": rid})
 
     def take_mcp_app(self, session_id: str, app_id: str, rid: int) -> dict:
         return self._request("take_mcp_app", {"session_id": session_id, "app_id": app_id, "rid": rid})

@@ -110,10 +110,10 @@ available.
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | Anthropic models |
 | `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API |
+| `GEMINI_API_KEY` | `gemini_api_key` | [Voice calls](#voice-calls) on Gemini models |
 | `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
-| `SERPAPI_API_KEY` | `serpapi_api_key` | WebSearch via SerpAPI |
 | `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram relay |
 | `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord relay |
 | `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack bot token (`xoxb-...`) |
@@ -318,7 +318,7 @@ its own workflow snapshot and each node has its own sandbox.
       transcript.jsonl        conversation events
       publishing/<task>/      this execution's publish staging folders
     published/<task>/         published versions and current link
-    schedules.json            schedule outcomes and firing state
+    schedules.json            schedule outcomes and timing state
     logs/                     audit logs and proxy logs
     proxy/                    managed proxy configuration and session state
 ```
@@ -386,6 +386,7 @@ each node's `config`; workflow settings apply across the execution.
 | `can_interact` | `false` by default; `true` opens `input` and `output` to the outside. |
 | `schedules` | At most one [schedule](#running-on-a-schedule), written under the task it starts. |
 | `publishes` | `false` by default; gives the task `/publish` and raises `publish` after successful work. |
+| `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
 | `uses_files_from` | Publishing tasks whose files this task may read; defaults to none. |
 | `listens_to` | Event references such as `researcher:publish`; defaults to none. Listening to `publish` also requires its task in `uses_files_from`. |
 
@@ -403,7 +404,7 @@ must be unique across the workflow.
 - Different incoming edge names are different ports; the task waits for all
   wired inputs (**join**).
 - Several incoming edges with the same name feed one port; either sender can
-  fire it. Feedback can use this without introducing an input the first turn
+  give the node a turn. Feedback can use this without introducing an input the first turn
   would wait on.
 - Interactive tasks have open `input` and `output` ports. Avoid those edge
   names at an interactive task: a wired/open port collision is refused.
@@ -448,13 +449,13 @@ needed. The function runs inside the same sandbox as an agent.
 ```text
 mount/<name>/
   spec/          node config and prompt copied in by the supervisor
-  inbox/<port>/  messages delivered for this firing
-  outbox/<port>/ messages produced by this firing
+  inbox/<port>/  messages delivered for this turn
+  outbox/<port>/ messages produced by this turn
   state/         node's persistent working state
   ...            other working files
 ```
 
-Mailboxes are cleared before each firing. Other files and model history
+Mailboxes are cleared before each turn. Other files and model history
 survive within the conversation, including suspension and resumption, but
 not into a new conversation. Scheduled runs start fresh.
 
@@ -517,11 +518,11 @@ options** if reasoning consumed the response budget.
 An emission ends the turn; several emissions in the same model response are
 all processed. Wired messages reach downstream tasks, while open outputs are
 recorded in the conversation transcript and sent to its browser/channel.
-The outbox itself lasts only until the next firing.
+The outbox itself lasts only until the next turn.
 
-`WebSearch` defaults to `engine: auto`: Parallel, Brave, Tavily, then SerpAPI,
+`WebSearch` defaults to `engine: auto`: Parallel, Brave, then Tavily,
 skipping missing keys and falling back after failures. Specify `parallel`,
-`brave`, `tavily`, or `serpapi` to use only that engine. Results identify the
+`brave`, or `tavily` to use only that engine. Results identify the
 engine and include titles, URLs, and snippets; Parallel includes publication
 dates when available. No configured search key makes the call fail.
 
@@ -655,6 +656,118 @@ change does not update a running test: end it and test again. Task tests do
 not display static image attachments, but supported interactive Mapbox results
 can be opened while the test session is retained.
 
+## Voice calls
+
+A task on a [voice model](#voice-models) is a voice task: a person talks to it out
+loud, from a Local chat. It keeps its prompt, its memory and its connections to
+other tasks. The other tasks in the workflow work as they always do and do not know
+a call is happening.
+
+To set one up:
+
+1. Add the voice model's key under **Manage secrets**.
+2. On the task's **Agent** tab, choose the voice model under **Model**. Voice models
+   have a microphone beside their name. **Interactive** turns to **Yes** and stays
+   grayed out until you choose another model.
+3. Press **Start workflow**, then **Call**, which takes the place of **Begin chat**.
+   Allow the browser to use your microphone. The chat page opens and shows what each
+   of you says.
+
+Press **Hang up** to end the call and the conversation. The page goes back to
+Conversations, where the ended chat keeps its transcript. Press **Call** there to start a
+new one. In `workflow.yaml` the task's `model` is what makes
+it a voice task. An optional `voice` block says how it talks:
+
+```yaml
+nodes:
+  - name: concierge
+    kind: agent
+    can_interact: true
+    config:
+      model: gemini-3.8-live
+    voice:
+      voice_name: Puck
+      prompt: Keep answers to a sentence or two. Spell out numbers.
+```
+
+| Key | Meaning |
+| --- | --- |
+| `voice_name` | One of the voices that model offers. Unset leaves the choice to the model. |
+| `prompt` | Added to the task's prompt during a call only, for what only speech needs. |
+
+### What happens during a call
+
+- **The chat shows the conversation.** What each person said appears when that
+  exchange ends. Interrupt the model by talking over it.
+- **`Emit` is the task's only tool on a call, whichever voice model it uses.** Anything
+  that needs another tool goes to a connected task, which does it with its own tools.
+  The voice task carries on talking meanwhile.
+- **With no connection, the task cannot look anything up.** It is told to say so. `Emit` on
+  its `output` port shows text in the chat, such as a link, without reading it aloud. Nobody
+  replies to that text.
+- **A voice task sends to one worker.** It can have one outgoing connection. If it needs
+  several workers, connect it to one that passes the work on to the others.
+- **To hear back, connect an edge back.** As with any interactive task, an answer is a
+  message arriving on one of its input ports, so wire one from the worker to the voice
+  task. The task then tells you what it says. With no edge back, nothing comes back.
+  Images in a message are not passed on to the call.
+- **Typing works during a call.** A message you type goes into the call. It does not queue.
+- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
+  conversation ends once it has. What those tasks publish is published then. A reply that
+  arrives after you hang up has nobody to go to.
+  If any task fails during the call, nothing is published, as with any pass.
+- **A call started while the chat is working waits** for that work to finish.
+
+Only one call can be open per chat, and one per browser page. If a workflow has
+several voice tasks, the call goes to the first by name.
+
+Closing the page is the same as hanging up. A call can also end without you hanging up: a
+call that gets no audio for 30 seconds ends itself, and so does one the model's provider
+closes. The chat then stays open, with **Call** to carry on and **End this chat** to finish.
+
+### Testing a voice task
+
+The task's **Test** tab has a **Call** button, which calls that task alone. The workflow does not
+have to be running. It works like a typed test: the conversation is not kept, what the task emits on
+`output` is shown in the chat, and a message it sends on a connection is shown too, marked as the
+message it intended to send. No other task runs, so nothing replies to that message. **Hang up** ends the test.
+
+### Outside a call
+
+A voice task works only during a call, because a voice model cannot take a typed
+turn. So:
+
+- The chat's message box is disabled until you press **Call**.
+- If a call ended without you hanging up, a message that reaches the task before you call
+  again waits and goes into that call. Calls in one chat share one memory. What the model
+  remembers of a call is the transcript, not the audio.
+- The workflow's channel has to be Local, and the task cannot have a schedule.
+
+### Voice models
+
+| Model names | Key | Audio goes to | Host allowed through the egress proxy |
+| --- | --- | --- | --- |
+| `gemini-3.8-live`, and names starting with it | `GEMINI_API_KEY` | Google's Gemini API | `generativelanguage.googleapis.com` |
+
+A workflow with a task on one of these models allows that model's host, whatever its
+`egress_allowlist` says. See [Gateway and egress](#gateway-and-egress).
+
+The model picker offers the ones in the project's `system/known_models.yaml`. A project
+created before a voice model was added to the shipped list does not have its entry. Add
+the entry to that file, or type the name under **Another id…**.
+
+### What is sent to the voice model's provider
+
+During a call, your audio, the task's prompt, its memory and the results of its
+tools go to the provider of its voice model.
+
+What the provider may do with that content depends on your terms with it. For
+example, on a free-tier Gemini key Google may use it to improve its products and people
+may review it, so do not say anything sensitive there. On a paid key, Google says it
+does not use the content that way.
+
+Audio is not written to the logs or to the conversation's record.
+
 ## Chat channels
 
 Configure the service under **System > Channels**, store its credentials
@@ -782,15 +895,16 @@ the two parts with an edge.
    of conversation permissions; nobody is there to approve calls.
 3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
    time, and time zone; optionally expand **Message** for run instructions.
-   Adding a schedule turns Interactive off and disables it while scheduled.
+   Adding a schedule turns Interactive off and disables it while scheduled. A task on
+   a [voice model](#voice-models) cannot have a schedule.
 4. Set **Publishes files** on tasks producing shared results. Configure
    readers/listeners as described under [Publishing files](#publishing-files).
 5. Press **Start workflow**. **Start now** runs the job immediately, including
    publishing; it is not a dry run and does not move the next automatic time.
    It also works for a paused schedule while the workflow is active.
 
-**Enabled / Paused** controls automatic firing without deleting the schedule.
-Each card shows its next firing, last outcome, and any error. Runs appear in
+**Enabled / Paused** controls automatic runs without deleting the schedule.
+Each card shows its next run, last outcome, and any error. Runs appear in
 Conversations with a clock and schedule name, and take no chat replies.
 
 ### Schedule fields
@@ -810,20 +924,20 @@ Write this under the task, not under workflow `settings`.
 | Field | Meaning |
 | --- | --- |
 | `name` | Workflow-unique schedule name, using the node-name rules. |
-| `repeat` | `quarter-hour`, `hour`, `day`, `weekday`, `week`, or `month`. Quarter-hour fires on each quarter hour; an ordinary hourly schedule fires on the hour. |
+| `repeat` | `quarter-hour`, `hour`, `day`, `weekday`, `week`, or `month`. Quarter-hour runs on each quarter hour; an ordinary hourly schedule runs on the hour. |
 | `timezone` | Required IANA name, such as `America/Los_Angeles`. New editor schedules use the browser's zone. |
-| `at` | Quoted 24-hour `"HH:MM"` for day/weekday/week/month, or the first firing for an hourly schedule with `every > 1`. |
+| `at` | Quoted 24-hour `"HH:MM"` for day/weekday/week/month, or the first run for an hourly schedule with `every > 1`. |
 | `on` | Weekday such as `monday` for `week`; day 1-28 for `month`. Not used by other repeats. |
 | `every` | Default `1`; 1-10. Values above 1 are supported for hour/day/week/month only. |
 | `starting` | ISO date required when `every > 1`, anchoring the count. |
-| `message` | Optional text after the line identifying the schedule and firing time. |
-| `enabled` | Default `true`; `false` pauses automatic firing. |
+| `message` | Optional text after the line identifying the schedule and start time. |
+| `enabled` | Default `true`; `false` pauses automatic runs. |
 
 An **Every 3 hours** schedule counts from `at` on `starting`. Weekly counts
-start with the Monday of the starting week, without firing before the
+start with the Monday of the starting week, without running before the
 starting date. Time-zone picker offsets are standard-time labels; actual
-firings follow daylight saving. A skipped local time does not fire, a
-repeated time fires once, and hourly intervals can be an hour longer/shorter
+runs follow daylight saving. A skipped local time does not run, a
+repeated time runs once, and hourly intervals can be an hour longer/shorter
 across a clock change.
 
 ### Scheduling limits
@@ -832,16 +946,16 @@ across a clock change.
   background run. Schedule names are unique across the workflow.
 - No incoming edge to the scheduled task; no interactive task anywhere in
   its background run. Hand-authored violations are refused.
-- Runs of one background job never overlap, including publishing. A firing
+- Runs of one background job never overlap, including publishing. A run
   due while it is busy is **skipped**; different background jobs can overlap.
 - A run exceeding 60 minutes stops and publishes nothing.
-- After three consecutive failed/timed-out runs, automatic firing stops.
+- After three consecutive failed/timed-out runs, automatic runs stop.
   Its card offers **Resume**.
-- On reactivation, a previously armed schedule catches up once if a firing
-  was due in the last hour. Older firings are **missed**. A newly created or
+- On reactivation, a previously armed schedule catches up once if a run
+  was due in the last hour. Older runs are **missed**. A newly created or
   re-enabled schedule starts counting from activation, not its past.
 
-Schedules fire only while the server and workflow are running. Each run
+Schedules run only while the server and workflow are running. Each run
 starts with fresh workspaces and model history; only `/publish` carries
 results from earlier runs.
 
@@ -873,7 +987,7 @@ lines with a bolt.
 
 ### Versions and failures
 
-A **pass** is the work started by one chat message, schedule firing, or event.
+A **pass** is the work started by one chat message, scheduled run, or event.
 Before a pass, each publishing task's `/publish` is filled from the latest
 version. Afterward:
 
@@ -1168,13 +1282,13 @@ api.openai.com
 api.parallel.ai
 api.search.brave.com
 api.tavily.com
-serpapi.com
 ```
 
 `egress_allowlist` adds hosts to this baseline. **An empty workflow list still
 allows that baseline, not the whole internet.** Configured non-loopback model
-endpoints are also added when their nodes start. Use `*` only if you deliberately
-want unrestricted host matching.
+endpoints are also added when their nodes start, and a workflow with a
+[voice task](#voice-calls) adds the host of its [voice model](#voice-models). Use `*` only if
+you deliberately want unrestricted host matching.
 
 - Matching ignores case; `*` and `?` are wildcards.
 - `example.com` allows it and `www.example.com`, not other subdomains.
@@ -1340,14 +1454,22 @@ logging. Entries identify the node/channel; a denied destination appears as
 | Encrypted-keyring backend unavailable | Install the declared Linux dependency with the interpreter running Semagentic. |
 | `the keychain did not open with that passphrase` / `keychain access failed` | Retry the passphrase. A corrupt file can look like a wrong passphrase. If it is lost, back up the encrypted file, then remove **this project's** `semagentic-<instance-id>.cfg` and re-import all needed keys. Do not delete the library's unrelated `cryptfile_pass.cfg`. |
 | No startup passphrase prompt | Normal for an absent/cleared store or one already unlocked. The prompt belongs to the browser, not server stdin. |
+| `voice calls on this model need ...` | Add the named key under **Manage secrets**, then call again. |
+| `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
+| `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and start the workflow again. |
+| `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
+| `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
+| Call button does not appear | Calls work in Local chats only, on a workflow with a voice task. |
+| `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
+| A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | Runtime/proxy image is not built | Run the image's `docker build` command from the checkout. |
 | `'docker' is not installed` | Install a supported runtime providing the `docker` command, and ensure its daemon is accessible. |
 | Local model hits `api.openai.com` | Set that node's `base_url`; a `vllm/` prefix does not select a local port. |
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
-| WebSearch has no configured key | Store at least one Parallel, Brave, Tavily, or SerpAPI key; a specifically chosen engine needs its own key. |
-| Schedule did not fire | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
+| WebSearch has no configured key | Store at least one Parallel, Brave, or Tavily key; a specifically chosen engine needs its own key. |
+| Schedule did not run | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `Write` grant, and whether the schedule says **Last run published nothing new**. |
 | Publish event reached no chat | Enable publishing, select the event and its files on a conversation task, and run the workflow/channel. External chats must first send an admitted message. Unchanged successful runs still raise events. |
 | Host is refused | Add it to **Workflow > Settings > Egress allowlist** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |

@@ -448,13 +448,12 @@ def test_a_run_clears_the_mailboxes_and_keeps_the_working_area():
     assert (workspace / "notes.md").read_text(encoding="utf-8") == "also kept"
 
 
-def test_a_conversation_survives_a_firing_and_ends_when_it_is_ended():
+def test_a_conversation_survives_a_turn_and_ends_when_it_is_ended():
     """The memory that makes a task able to do anything across more than one turn.
 
-    Every firing is its own process and its own session, so a task keeps nothing
-    on its own. This is what carries a conversation from one to the next, and
-    it lasts until somebody says the exchange is over — not until the end of a
-    turn, which is where a pass ends.
+    A session's runtime does not outlive it, so a task keeps nothing there. This
+    is what carries a conversation from one session to the next, and it lasts
+    until somebody says the exchange is over — not until the end of a pass.
     """
     declare_graph({"researcher": {"can_interact": True}})
     _serve(CapturingBackend(), [_start(node="researcher")])
@@ -462,7 +461,7 @@ def test_a_conversation_survives_a_firing_and_ends_when_it_is_ended():
 
     write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
 
-    # Preparing a workspace for the next firing empties the mailboxes and leaves
+    # Preparing a workspace for the next turn empties the mailboxes and leaves
     # the conversation where it is.
     _serve(CapturingBackend(), [_start(node="researcher")])
     assert [m["content"][0]["text"] for m in read_memory(workspace)] == ["earlier"]

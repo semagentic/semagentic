@@ -34,9 +34,11 @@ from ..graph.mailbox import Mailbox
 from ..graph.spec import COMM_IN, NodeKind, NodeSpec
 from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.errors import GraphError
+from ..runtime.live_providers import live_provider_class
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
+from .call import TestCall, VoiceEnabledRunner, allow_live_hosts
 from .gateway_process import GatewayProcess
 from .models import known_history_chars, remember_model
 from .proxy_process import apply_workflow_allowlist
@@ -99,6 +101,9 @@ def _seeds_from(raw) -> dict:
     return seeds
 
 
+# How long ending a session waits for its call to hang up before stopping the runtime anyway.
+_TEST_CALL_JOIN_SECONDS = 5.0
+
 class Session:
     """One node's session: the runtime it runs in, and what it runs with."""
 
@@ -111,6 +116,9 @@ class Session:
         proxy=None,
     ):
         self.backend = backend
+        # The call this Test session has open, and what its status was when it started.
+        self.test_call: Optional[TestCall] = None
+        self._status_on_call: dict = {}
         # How a graph run gets a backend per node. A backend hosts one session,
         # so running nodes at the same time needs one each; without a factory
         # there is only the instance above, and a run is held to one node at a
@@ -208,12 +216,15 @@ class Session:
         **Which port depends on what the node is.** An interactive node hears on
         the communication port the flag opened for it. That port is the
         workflow's way in, whether what comes through it is somebody typing, a
-        schedule firing, or a message from another system; a chat is the channel
+        scheduled run, or a message from another system; a chat is the channel
         bound to it here. A node that is not interactive has no way in from
         outside, and the only reason to type at one is to try it out — so the
         text arrives on the port its upstream would have used, which is the
         message it is missing rather than a conversation it cannot hold.
         """
+        if self.node_spec is not None and self.node_spec.voice_model:
+            raise GraphError(f"task '{self.node_spec.name}' works only on a call", code="supervisor.session.voice_task_call_only")
+        self._refuse_during_call()
         if prompt.strip() and self.node_spec is not None:
             self._deliver_turn(self.node_spec, prompt)
         session_id = self.session_id
@@ -221,6 +232,29 @@ class Session:
             with_gateway_app(event, self.gateway, session_id, rid)
             for event in self.backend.run_turn(rid, "")
         )
+
+    def start_test_call(self, rid: int, on_event, audio, on_end) -> None:
+        """Start a call on the task this Test session holds. Returns at once, and ``on_end`` is told when it is over.
+
+        The session's runtime is reading its own stdin for the call's frames until
+        then, so nothing else may ask it anything (:meth:`_refuse_during_call`).
+        """
+        spec = self.node_spec
+        if spec is None or not self._testing or not spec.voice_model:
+            raise GraphError("this session is not a test of a voice task", code="supervisor.session.not_voice_test")
+        self._refuse_during_call()
+        self._status_on_call = self.status(rid)
+
+        def ended(failure) -> None:
+            self.test_call = None
+            on_end(failure)
+
+        self.test_call = TestCall(self.backend, spec, rid, on_event, audio, ended)
+        self.test_call.start()
+
+    def _refuse_during_call(self) -> None:
+        if self.test_call is not None:
+            raise GraphError("this session has a call open", code="supervisor.session.call_open")
 
     def spoken(self) -> List[dict]:
         """What the node produced in the turn just run.
@@ -255,7 +289,7 @@ class Session:
     def _deliver_turn(self, spec: NodeSpec, text: str) -> None:
         """Put one typed message in the node's inbox, on the port that suits it.
 
-        The inbox is emptied first. A turn is a firing, and a firing reads the
+        The inbox is emptied first. A turn reads the
         messages it was given rather than those and everything said before.
         """
         port = self._turn_port(spec)
@@ -278,9 +312,11 @@ class Session:
         return spec.input_names()[0] if spec.inputs else None
 
     def clear_history(self, rid: int) -> None:
+        self._refuse_during_call()
         self.backend.clear_history(rid)
 
     def list_models(self, rid: int) -> list:
+        self._refuse_during_call()
         return self.backend.list_models(rid)
 
     def set_config(self, overrides: dict, rid: int) -> dict:
@@ -293,6 +329,7 @@ class Session:
         self._overrides.update(overrides)
         cfg = self._cfg_for(self._node(self.node_name or ""))
         cfg.working_dir = str(node_workspace(self.node_name or ""))
+        self._refuse_during_call()
         self.backend.update_config(cfg, rid)
         return self.status(rid)
 
@@ -368,7 +405,9 @@ class Session:
         # Before either, because the mount, the runtime's file tools and the
         # node's own copy of its spec all need the folder to be there already.
         cfg = self._cfg_for(spec)
-        if self.proxy is not None:
+        if spec.voice_model:
+            allow_live_hosts(self.proxy, [spec])
+        elif self.proxy is not None:
             self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
         # Recorded here because this is where the chain ends: what a client
         # asked for, what the node's spec says and what the install defaults to
@@ -415,6 +454,8 @@ class Session:
             self.backend.start_session(
                 cfg, lambda _rid, n, i: approver(_rid, n, i), endpoint, rid, network
             )
+            if spec.voice_model:
+                self.gateway.grant_voice(session_id, live_provider_class(spec.voice_model).name, rid)
         except Exception:
             # A session that never started must leave nothing behind: no live
             # grant at the gateway, and no link still bound in the runtime.
@@ -472,18 +513,29 @@ class Session:
                 raise GraphError(f"'{task}' is not a conversation task this pass can wake", code="supervisor.session.not_conversation_task_pass")
         openings = {task: opening for task in ([chain] if chain else wake)}
 
+        # A pass that is a voice call on this task.
+        call = str(params.get("call") or "")
+        if call and (chain or call not in graph.voice_tasks() & tasks):
+            raise GraphError(f"'{call}' is not a task here that takes voice calls", code="supervisor.session.not_voice_task")
+
         # Before any node starts, so a node's first tool call is already under
         # this workflow's policy. Left until later, a node could egress under
         # the previous run's allowlist and reach a host this workflow does not
         # name.
         apply_workflow_allowlist(self.proxy, graph.settings)
+        # After it, which replaces the list. Every pass sets the list again for
+        # the whole install, and a call reconnects for as long as it lasts.
+        voice_tasks = graph.voice_tasks() & tasks
+        if voice_tasks:
+            allow_live_hosts(self.proxy, [graph.nodes[task] for task in voice_tasks])
 
         if self.backend_factory is None:
             raise GraphError("running a workflow requires a backend factory for its node runtimes", code="supervisor.session.running_workflow_requires_backend")
         max_parallel = params.get("max_parallel") or graph.settings.max_parallel
 
         if self._graph_runner is None:
-            self._graph_runner = GraphRunner(
+            runner_class = VoiceEnabledRunner if voice_tasks else GraphRunner
+            self._graph_runner = runner_class(
                 graph=graph,
                 backend_factory=self.backend_factory,
                 gateway=self.gateway,
@@ -505,7 +557,15 @@ class Session:
         # none to stop and left only the flag.
         if self._cancelled:
             self._graph_runner.cancel()
+        if call:
+            return self._graph_runner.run_call(rid, call)
         return self._graph_runner.run(rid, seeds, openings)
+
+    def call_frame(self, frame: dict) -> None:
+        """Pass one frame from the page to the voice call this session is running, if any."""
+        runner = self._graph_runner
+        if isinstance(runner, VoiceEnabledRunner):
+            runner.call_frame(frame)
 
     def cancel_workflow(self) -> None:
         """Stop the running pass, and any pass after it, from another thread.
@@ -548,7 +608,12 @@ class Session:
         in a container it only ever sees ``/workspace``, and the host path
         behind that mount is deliberately never told to it.
         """
+        if self.test_call is not None:
+            return self._status_on_call
         payload = asdict(self.backend.status(rid))
+        # The runtime names the provider its typed turns would use, and this task takes none.
+        if self.node_spec is not None and self.node_spec.voice_model:
+            payload["provider_kind"] = live_provider_class(self.node_spec.voice_model).name
         if self.node_name:
             payload["workspace"] = str(node_workspace(self.node_name))
         return payload
@@ -571,6 +636,10 @@ class Session:
                 pass
 
     def teardown(self, rid: Optional[int], *, forget: bool = True) -> None:
+        call = self.test_call
+        if call is not None:
+            call.hang_up()
+            call.join(_TEST_CALL_JOIN_SECONDS)
         if self._graph_runner is not None:
             self.end_workflow(rid, forget=forget)
         try:

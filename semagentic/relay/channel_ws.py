@@ -45,6 +45,11 @@ class ChannelSocket:
         """The status code the provider closed with, if it sent one."""
         return self._conn.close_code
 
+    @property
+    def close_reason(self) -> str:
+        """What the provider said when it closed, if it said anything."""
+        return self._conn.close_reason
+
     def send_text(self, text: str) -> None:
         try:
             self._conn.send_text(text)
@@ -103,6 +108,7 @@ class ChannelWebSocket:
         *,
         headers: Optional[Mapping[str, str]] = None,
         timeout: float = 30.0,
+        binary_as_text: bool = False,
     ) -> ChannelSocket:
         target = urlsplit(url)
         if target.scheme not in ("ws", "wss") or not target.hostname:
@@ -128,7 +134,7 @@ class ChannelWebSocket:
                 raise
         except OSError as e:
             raise ProviderError(f"cannot reach channel provider {host}: {e}", code="relay.channel_ws.cannot_reach_channel_provider") from e
-        return ChannelSocket(sock, WebSocketConnection(reader, writer, client=True))
+        return ChannelSocket(sock, WebSocketConnection(reader, writer, client=True, binary_as_text=binary_as_text))
 
 
 def _tunnel(proxy_url: str, host: str, port: int, timeout: float) -> socket.socket:

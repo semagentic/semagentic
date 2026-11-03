@@ -371,7 +371,7 @@ class RuntimeServer:
                 yield serialize_agent_event(ev)
         finally:
             # Written even when the turn ends badly. What the node said before
-            # it failed is still what it said, and the firing that follows a
+            # it failed is still what it said, and the turn that follows a
             # failure is the one that most needs to know how it got here.
             if self.cfg is not None and self.cfg.working_dir:
                 write_memory(self.cfg.working_dir, self.node.memory())

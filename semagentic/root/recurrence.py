@@ -1,27 +1,27 @@
-"""When a schedule fires: its next time, the ones after, and whether it can fire at all.
+"""When a schedule comes due: its next time, the ones after, and whether it can come due at all.
 
 A schedule says how often it repeats and when (see
 ``graph.workflow_settings.Schedule``). Root works out the moments from that
-here, and :mod:`semagentic.root.scheduler` fires them from inside the running
+here, and :mod:`semagentic.root.scheduler` runs them from inside the running
 server. Nothing here involves the system's cron daemon.
 
-**The repeats.** ``quarter-hour`` fires at :00, :15, :30 and :45 of every hour,
-and ``hour`` at :00. ``hour`` with an ``every`` of more than one fires first at
-``at`` on ``starting`` and then every ``every`` hours, counted on the clock. The rest fire once on each day they name, at their ``at``:
+**The repeats.** ``quarter-hour`` comes due at :00, :15, :30 and :45 of every hour,
+and ``hour`` at :00. ``hour`` with an ``every`` of more than one comes due first at
+``at`` on ``starting`` and then every ``every`` hours, counted on the clock. The rest come due once on each day they name, at their ``at``:
 ``day`` every day, ``weekday`` Monday to Friday, ``week`` on its ``on``
 weekday, and ``month`` on its ``on`` day.
 
 **Counting.** A ``day``, ``week`` or ``month`` schedule whose ``every`` is more
-than one fires on every ``every``-th one, counted from its ``starting`` date,
-which is the first that may fire. Weeks are counted from the Monday of the week
+than one comes due on every ``every``-th one, counted from its ``starting`` date,
+which is the first that may come due. Weeks are counted from the Monday of the week
 ``starting`` falls in, and months from its month. Hours are counted from ``at``
 on ``starting``, in wall-clock hours, so across a daylight-saving change one
 gap is an hour longer or shorter than the rest.
 
 **Wall-clock times.** ``at`` is a time in the schedule's own zone. A time that
-a daylight-saving change skips does not fire that day. A time that a change
-repeats fires once, at its first occurrence. The quarter hours and hours are
-wall-clock times too, so the hour a change skips has no firings.
+a daylight-saving change skips does not come due that day. A time that a change
+repeats comes due once, at its first occurrence. The quarter hours and hours are
+wall-clock times too, so the hour a change skips has no runs.
 """
 
 from __future__ import annotations
@@ -34,22 +34,22 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..graph.workflow_settings import WEEKDAYS, Schedule
 from ..runtime.errors import GraphError
 
-# How many days ahead of where it starts a search for the next firing looks.
+# How many days ahead of where it starts a search for the next due time looks.
 # The search starts no earlier than a schedule's ``starting``, and from there
-# every repeat fires within ten months, or twenty when a daylight-saving change
-# skips one firing's time, so two years is past every real gap.
+# every repeat comes due within ten months, or twenty when a daylight-saving change
+# skips one due time, so two years is past every real gap.
 _SEARCH_DAYS = 366 * 2
 
 
 @dataclass(frozen=True)
 class Recurrence:
-    """A schedule's firing rule, read once: what the next-firing search needs, with the zone resolved."""
+    """A schedule's timing rule, read once: what the search for its next due time needs, with the zone resolved."""
 
     repeat: str
     every: int
     # A weekly schedule's weekday, Monday 0, or a monthly schedule's day.
     on: Optional[int]
-    # The times of day it fires at, in order, as (hour, minute).
+    # The times of day it comes due at, in order, as (hour, minute).
     times: Tuple[Tuple[int, int], ...]
     # The hour of day counting starts from, for an hourly schedule that skips.
     first_hour: int
@@ -75,7 +75,7 @@ def standard_offset_minutes(name: str, now: datetime) -> int:
 
 
 def recurrence(schedule: Schedule) -> Recurrence:
-    """``schedule``'s firing rule. Raises :class:`GraphError` for a time zone this machine does not know."""
+    """``schedule``'s timing rule. Raises :class:`GraphError` for a time zone this machine does not know."""
     first_hour = 0
     if schedule.repeat == "quarter-hour":
         times = tuple((hour, minute) for hour in range(24) for minute in (0, 15, 30, 45))
@@ -116,26 +116,26 @@ def problem(schedule: Schedule) -> str:
 
 
 def next_after(rule: Recurrence, after: datetime) -> datetime:
-    """The first time ``rule`` fires strictly after ``after``, in UTC. ``after`` must carry a time zone."""
+    """The first time ``rule`` comes due strictly after ``after``, in UTC. ``after`` must carry a time zone."""
     after = after.astimezone(timezone.utc)
     day = after.astimezone(rule.zone).date()
-    # Nothing fires before the start, however far off it is.
+    # Nothing comes due before the start, however far off it is.
     if rule.starting is not None and day < rule.starting:
         day = rule.starting
     for _ in range(_SEARCH_DAYS):
-        if _fires_on(rule, day):
+        if _due_on(rule, day):
             for hour, minute in rule.times:
-                if not _fires_at(rule, day, hour):
+                if not _due_at(rule, day, hour):
                     continue
                 candidate = _wall_clock(day, hour, minute, rule.zone)
                 if candidate is not None and candidate > after:
                     return candidate
         day += timedelta(days=1)
-    raise GraphError("this schedule names no time that comes, so it never fires", code="root.recurrence.schedule_names_no_time")
+    raise GraphError("this schedule names no time that comes, so it never comes due", code="root.recurrence.schedule_names_no_time")
 
 
 def upcoming(rule: Recurrence, after: datetime, count: int) -> List[datetime]:
-    """The next ``count`` times ``rule`` fires after ``after``, in UTC."""
+    """The next ``count`` times ``rule`` comes due after ``after``, in UTC."""
     times: List[datetime] = []
     moment = after
     for _ in range(count):
@@ -144,8 +144,8 @@ def upcoming(rule: Recurrence, after: datetime, count: int) -> List[datetime]:
     return times
 
 
-def _fires_on(rule: Recurrence, day: date) -> bool:
-    """Whether ``rule`` fires at all on ``day``, a date in its own zone."""
+def _due_on(rule: Recurrence, day: date) -> bool:
+    """Whether ``rule`` comes due at all on ``day``, a date in its own zone."""
     if rule.repeat == "weekday":
         return day.weekday() < 5
     if rule.repeat == "week" and day.weekday() != rule.on:
@@ -168,8 +168,8 @@ def _fires_on(rule: Recurrence, day: date) -> bool:
     return counted % rule.every == 0
 
 
-def _fires_at(rule: Recurrence, day: date, hour: int) -> bool:
-    """Whether an hourly schedule that skips fires at ``hour`` on ``day``. True for every other schedule."""
+def _due_at(rule: Recurrence, day: date, hour: int) -> bool:
+    """Whether an hourly schedule that skips comes due at ``hour`` on ``day``. True for every other schedule."""
     if rule.repeat != "hour" or rule.every == 1:
         return True
     counted = (day - rule.starting).days * 24 + hour - rule.first_hour

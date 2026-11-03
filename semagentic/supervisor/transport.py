@@ -372,7 +372,7 @@ class _SocketTransport(Transport):
             payload = json.loads(text)
         except json.JSONDecodeError as e:
             raise TransportError(f"invalid JSON from the {self.peer}: {e}", code="supervisor.transport.invalid_json")
-        if self.stamp is not None and isinstance(payload, dict) and payload.get("method") not in (None, "log"):
+        if self.stamp is not None and isinstance(payload, dict) and payload.get("method") not in (None, "log", "call_audio"):
             self.stamp(payload)
         if not is_unlogged(payload):
             log_message(self.far, self.near, payload, "receive")

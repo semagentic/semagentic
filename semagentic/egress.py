@@ -25,8 +25,12 @@ KNOWN_EGRESS_HOSTS = (
     "api.parallel.ai",
     "api.tavily.com",
     "api.search.brave.com",
-    "serpapi.com",
 )
+
+# Where each voice model's API is, by the name its adapter goes by. Only a workflow
+# with a voice task on that model needs one, so these are not among the hosts above,
+# which every install allows: the supervisor allows them for that workflow.
+LIVE_HOSTS = {"gemini": "generativelanguage.googleapis.com"}
 
 
 def host_matches(host: str, pattern: str) -> bool:

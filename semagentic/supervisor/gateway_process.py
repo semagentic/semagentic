@@ -278,6 +278,11 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway refused the session registration")
         self._sessions.add(session_id)
 
+    def grant_voice(self, session_id: str, provider: str, rid: Optional[int]) -> None:
+        """Let ``session_id`` open sessions with one voice model provider. Over the pipe, so no sandbox can ask for it."""
+        resp = self._call({"rid": rid, "method": "grant_voice", "session_id": session_id, "provider": provider})
+        self._raise_for_status(resp, "gateway refused the voice grant")
+
     def take_mcp_app(self, session_id: str, app_id: str, rid: Optional[int]) -> dict:
         """The interactive-app result the gateway holds under ``app_id`` for ``session_id``.
 

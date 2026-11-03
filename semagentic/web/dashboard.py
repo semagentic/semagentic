@@ -37,6 +37,8 @@ _ROUTES = {
     "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
     "/mcp-apps.js": ("mcp-apps.js", "text/javascript; charset=utf-8"),
     "/messages.js": ("messages.js", "text/javascript; charset=utf-8"),
+    "/voice.js": ("voice.js", "text/javascript; charset=utf-8"),
+    "/voice-worklet.js": ("voice-worklet.js", "text/javascript; charset=utf-8"),
     # The two faces the page is designed in. Served from here rather than
     # linked from a font CDN: a page served from loopback must not need
     # somebody else's host to finish drawing itself, and a request to one

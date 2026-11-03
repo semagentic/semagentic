@@ -262,12 +262,12 @@ def outbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
 
 
 def memory_file(workspace: Path) -> Path:
-    """Where a node's conversation is kept between firings.
+    """Where a node's conversation is kept between turns.
 
     Beside the mailboxes rather than in ``state/``, because it has a lifetime of
     its own: ``state/`` is what the node made and outlives everything, the
-    mailboxes are one firing, and this is one conversation. It survives a
-    firing. A session ended on its own drops it; a workflow conversation keeps
+    mailboxes are one turn, and this is one conversation. It survives a
+    turn. A session ended on its own drops it; a workflow conversation keeps
     it, frozen or ended, until root deletes the conversation's folder.
     """
     return Path(workspace) / MEMORY_FILE
@@ -291,14 +291,14 @@ def read_memory(workspace: Path) -> List[dict]:
 
 
 def write_memory(workspace: Path, messages: List[dict]) -> None:
-    """Keep what the node has said, for the next firing to carry on from."""
+    """Keep what the node has said, for the next turn to carry on from."""
     try:
         memory_file(workspace).write_text(
             json.dumps(messages, indent=2) + "\n", encoding="utf-8"
         )
     except (OSError, ValueError):
         # A node that could not save its memory has still done its work. The
-        # next firing starts cold, which is the behaviour without any of this.
+        # next turn starts cold, which is the behaviour without any of this.
         pass
 
 
@@ -367,7 +367,7 @@ def prepare_workspace(
 def empty_inbox(workspace: Path) -> None:
     """Drop everything waiting in a node's inbox.
 
-    One turn is one firing, and a firing reads what it was handed rather than
+    A turn reads what it was handed rather than
     that and everything handed over before it.
     """
     confined.empty_dir(Path(workspace), inbox_dir(workspace))

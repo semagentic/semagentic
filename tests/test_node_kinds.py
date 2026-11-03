@@ -328,7 +328,7 @@ def test_a_function_node_is_given_its_inputs_as_plain_data(tmp_path):
 def test_a_node_runs_on_whatever_it_was_given(tmp_path):
     """Whether a node has enough to work on is the supervisor's question.
 
-    Firing is decided where the wiring is known, and a sandbox knows only its own
+    Who takes a turn is decided where the wiring is known, and a sandbox knows only its own
     workspace. A node handed an empty inbox runs and produces nothing, which is
     an ordinary outcome rather than a refusal.
     """

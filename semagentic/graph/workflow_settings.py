@@ -27,19 +27,19 @@ PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO, PERMISSION_PLAN)
 # records and shown as labels.
 _SCHEDULE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
-# How often a schedule fires. ``quarter-hour`` fires on the quarter hour, and
+# How often a schedule comes due. ``quarter-hour`` comes due on the quarter hour, and
 # ``hour`` on the hour, or every ``every`` hours from ``at`` on ``starting``.
-# The rest fire once on each day they name, at ``at``.
+# The rest come due once on each day they name, at ``at``.
 REPEATS = ("quarter-hour", "hour", "day", "weekday", "week", "month")
-# The repeats that fire at a time of day, and so have an ``at``. An hourly
-# schedule has one too when its ``every`` is more than one: the first firing.
+# The repeats that come due at a time of day, and so have an ``at``. An hourly
+# schedule has one too when its ``every`` is more than one: the first run.
 TIMED_REPEATS = ("day", "weekday", "week", "month")
 # The repeats that may skip: every second hour, day, week or month, and so on.
 COUNTED_REPEATS = ("hour", "day", "week", "month")
 MAX_EVERY = 10
-# The days a weekly schedule may fire on, Monday first, as Python numbers them.
+# The days a weekly schedule may come due on, Monday first, as Python numbers them.
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-# The last day of the month a monthly schedule may fire on. Every month has it.
+# The last day of the month a monthly schedule may come due on. Every month has it.
 LAST_MONTH_DAY = 28
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -51,7 +51,7 @@ class Schedule:
 
     A schedule is written under the task it starts. Its shape is checked here.
     Whether its time zone exists is decided in :mod:`semagentic.root.recurrence`:
-    root is the only process that fires a schedule, and this package is copied
+    root is the only process that runs a schedule, and this package is copied
     into the sandbox image, which need not have the time-zone database.
     """
 
@@ -61,21 +61,21 @@ class Schedule:
     # An IANA time zone name, such as ``America/Los_Angeles``. ``at`` is a
     # wall-clock time there.
     timezone: str
-    # Fire on every ``every``-th day, week or month, counted from ``starting``.
+    # Come due on every ``every``-th day, week or month, counted from ``starting``.
     # One for every other repeat.
     every: int = 1
     # A weekly schedule's weekday, one of WEEKDAYS, or a monthly schedule's day,
     # from 1 to LAST_MONTH_DAY. ``None`` for the other repeats.
     on: Optional[Union[str, int]] = None
-    # The 24-hour ``HH:MM`` time a timed repeat fires at. Empty for the others.
+    # The 24-hour ``HH:MM`` time a timed repeat comes due at. Empty for the others.
     at: str = ""
     # The ISO date counting starts from when ``every`` is more than one: the
-    # first day, week or month that may fire. Empty otherwise.
+    # first day, week or month that may come due. Empty otherwise.
     starting: str = ""
     # Added after the line that tells the task which schedule started the run.
     # Blank for a task whose prompt is the whole job.
     message: str = ""
-    # Off keeps the schedule in the workflow without firing it.
+    # Off keeps the schedule in the workflow without running it.
     enabled: bool = True
     # The task this schedule starts. Not authored: it is the task the schedule
     # is written under, filled in by ``GraphSpec.schedules``.
@@ -94,7 +94,7 @@ class Schedule:
         where = f"{where}: schedule '{name}'"
         if "cron" in data:
             raise GraphError(
-                f"{where}: 'cron' is not a schedule field. Say when it fires with 'repeat', "
+                f"{where}: 'cron' is not a schedule field. Say when it runs with 'repeat', "
                 "'every', 'on' and 'at'", code="graph.workflow_settings.cron_not_schedule_field"
             )
         repeat = data.get("repeat")
@@ -163,7 +163,7 @@ def _on(raw, repeat: str, where: str) -> Optional[Union[str, int]]:
 
 
 def _at(raw, repeat: str, every: int, where: str) -> str:
-    """A timed repeat's ``HH:MM``, or the first firing of one every few hours. Refused for the others.
+    """A timed repeat's ``HH:MM``, or the first run of one every few hours. Refused for the others.
 
     YAML 1.1 reads an unquoted ``7:00`` as the number 420, counting in sixties,
     so a whole number is taken as minutes after midnight.
@@ -198,7 +198,7 @@ def _starting(raw, every: int, where: str) -> str:
     try:
         return date_type.fromisoformat(str(raw).strip()).isoformat()
     except ValueError:
-        raise GraphError(f"{where}: 'starting' must be a date such as 2026-11-02, the first day it may fire", code="graph.workflow_settings.starting_must_date_such")
+        raise GraphError(f"{where}: 'starting' must be a date such as 2026-11-02, the first day it may run", code="graph.workflow_settings.starting_must_date_such")
 
 
 @dataclass(frozen=True)

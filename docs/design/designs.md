@@ -386,7 +386,7 @@ how long it waits. The setting is whole minutes from 1 to 60, and
 `WorkflowSettings` refuses a fraction or a number outside that rather than
 rounding or clamping it. The timer starts
 only where a pass ends with nothing queued, so a running or queued pass is
-never cut off. A new message and the firing timer both take `_idle_lock`: the
+never cut off. A new message and the expiring timer both take `_idle_lock`: the
 message either reaches the old child or thaws the conversation once it has
 frozen, never meets one half frozen.
 
@@ -396,7 +396,7 @@ would carry its whole history forever, and the model would slow down as it
 grew. Freezing arms a second timer, for the workflow's
 `suspended_timeout_minutes`, read from the same snapshot as the idle timeout
 and held to whole minutes from 60 to 300 the same way.
-When it fires, the conversation is ended as *End this chat* ends one: its
+When it expires, the conversation is ended as *End this chat* ends one: its
 folder is kept, and a channel user's next message starts a new conversation in
 a new folder. *End this chat* is offered on a channel conversation too, because
 a chat service has no end-of-chat of its own. The page sends `end_workflow` with
@@ -415,7 +415,7 @@ server is stopped and counts the stopped time when it restarts.
 and the user guide call `frozen` *suspended*. Both are stored the same way:
 freezing and ending each stop the child and keep `conv/<id>/` whole, because a
 conversation is everything its nodes made, files included, not only what was
-said. The cutoff fires only with nothing running or queued, so the folder then
+said. The cutoff acts only with nothing running or queued, so the folder then
 holds everything the conversation has: each node's workspace, with its
 `memory.json` written after every turn. No runtime keeps anything in its
 process between calls (`bash` starts a process per call). Root always sends the
@@ -464,7 +464,7 @@ so `GraphRunner.cancel` kills the container of each node that is in a turn
 (`SandboxBackend.cancel`, then `ContainerLauncher.kill`). It is `docker kill`, not
 `docker stop`: the runtime is the container's first process and ignores SIGTERM,
 so a stop always waits out its five seconds and then kills anyway. The worker reading that turn sees the runtime's output
-end, the node fails with "the workflow was stopped", nothing more fires, and
+end, the node fails with "the workflow was stopped", no node takes another turn, and
 the pass ends. The cut-short turn is not remembered: a runtime writes its memory
 when a turn ends. Earlier turns are already on disk. The cancel is sticky. A
 session cancelled before its pass has made a runner cancels the runner when it
@@ -479,15 +479,15 @@ root revokes whatever is still recorded. A child torn down in order leaves
 nothing. One that was terminated or crashed would otherwise leave a live gateway
 session, and the gateway would keep relaying a model stream that nobody reads.
 
-**Schedules are fired by root.** Choosing what runs next is policy, so it stays
+**Schedules are run by root.** Choosing what runs next is policy, so it stays
 outside every sandbox (architecture §1). `root/scheduler.py` holds one thread
-that waits until the next firing, reads the wall clock again, and calls
+that waits until the next schedule comes due, reads the wall clock again, and calls
 `Scheduler.tick`. The thread never waits longer than a minute, because a
 sleeping machine stops the monotonic clock a wait is measured on. `tick` makes
 every decision from a time it is handed, so the tests drive it directly.
-`root/recurrence.py` works out the next firing in the schedule's time zone
+`root/recurrence.py` works out the next due time in the schedule's time zone
 with `zoneinfo`. It lives in root rather than in `graph/`, because `graph/` is
-copied into the sandbox image and nothing there fires a schedule. A schedule is
+copied into the sandbox image and nothing there starts a schedule. A schedule is
 authored under the task it starts, in `NodeSpec.schedules`, as named fields:
 `repeat`, `every`, `on`, `at` and `starting`.
 Their shape is checked in `Schedule.from_data`, and each field is refused for a
@@ -497,11 +497,11 @@ time zone when it arms a schedule, at **Start workflow**, and when the editor as
 for a preview, which sends the schedule as the editor holds it.
 
 **Counting needs a start.** "Every 2 weeks" is not a set of matching dates the
-way "every Monday" is: which Mondays fire depends on where counting began. So a
+way "every Monday" is: which Mondays count depends on where counting began. So a
 schedule whose `every` is more than one carries `starting`, the first date that
-may fire. Weeks are counted from the Monday of that date's week, and months
+may come due. Weeks are counted from the Monday of that date's week, and months
 from its month. Hours are counted from `at` on that date, in wall-clock hours,
-so an hourly schedule that skips fires at the same times of day as its author
+so an hourly schedule that skips comes due at the same times of day as its author
 reads them, and one gap is an hour off across a daylight-saving change. A monthly schedule's day stops at the 28th, which every month
 has, so a count never lands on a month that skips it.
 
@@ -518,21 +518,21 @@ updates do not replace the input or move focus.
 edges, followed in either direction. `conversation_tasks()` is everything
 outside every chain. The two parts share no edge by construction: an edge
 between them would join them into one chain. That is what makes a chain's run
-one per firing rather than one per conversation, since no conversation's task
+one each time it comes due rather than one per conversation, since no conversation's task
 waits on a message from it or sends it one. `GraphSpec.problems` keeps a chain
 able to run with nobody there. A scheduled task has no edge into it, because a
-firing hands it nothing but the schedule's text. No task in a chain is
+run hands it nothing but the schedule's text. No task in a chain is
 `can_interact`, because a chain has no counterpart. A chain holds one scheduled
-task, because each firing is a fresh run: a task joining two scheduled tasks
-would wait in every run for the one whose schedule did not fire. A task holds
-one schedule: a second would start the same chain, and a firing that comes due
-while the chain runs is skipped, so it would add only skipped firings. Schedule
+task, because each run starts fresh: a task joining two scheduled tasks
+would wait in every run for the one whose schedule did not come due. A task holds
+one schedule: a second would start the same chain, and a run that comes due
+while the chain runs is skipped, so it would add only skipped runs. Schedule
 names are unique across the workflow, because the scheduler's record is keyed by
 name. The check that a workflow has an interactive task applies only to its
 conversation part, so a workflow that is nothing but a chain is valid.
 
 **Every task in a chain runs in `auto`.** Nobody is attached when a schedule
-fires, so `ask` would refuse every gated tool call (§5.2 of the architecture),
+comes due, so `ask` would refuse every gated tool call (§5.2 of the architecture),
 and `plan` would leave the run unable to act. Root passes `auto` as the run's
 `config`, whatever `WorkflowSettings.permissions` says. That setting is the
 conversations' mode, and a chain's existence does not change it. Chains are
@@ -541,12 +541,12 @@ event starts a pass in each chat's own conversation, which runs in that
 conversation's mode.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
-holds, per schedule, the time up to which its firings have been dealt with, its
+holds, per schedule, the time up to which its due times have been dealt with, its
 last outcome, and its failures in a row. **Start workflow** arms the schedules,
 **Stop workflow** and shutdown disarm them, and a save while the workflow runs
-arms them again. Arming starts from the remembered time, so a firing that came
+arms them again. Arming starts from the remembered time, so a run that came
 due while nothing was armed is found by the next tick. If one came due within
-`CATCH_UP_SECONDS` (an hour), the schedule fires once; otherwise it is recorded
+`CATCH_UP_SECONDS` (an hour), the schedule runs once; otherwise it is recorded
 as missed. A schedule switched off and back on starts from now. Three failed or
 timed-out runs in a row stop a schedule until the page sends `resume_schedule`.
 
@@ -559,7 +559,7 @@ it: a `schedule` run is sent no notices and no replies. The pass names the
 chain's scheduled task as `chain`, and the child's `Session.run_graph` hands the
 runner that chain's tasks only. A conversation's pass names none, and its runner
 gets `conversation_tasks()`. Without that split, the rule that a task with no
-inputs fires once at the start would run the scheduled task in every
+inputs takes one turn at the start would run the scheduled task in every
 conversation. The scheduled task's first turn is the schedule's text, passed as
 `opening`, because it has no input port to deliver it on. When the pass ends,
 `_finish_scheduled` ends the conversation and works out the outcome from the
@@ -567,7 +567,7 @@ node results: `failed` when any task did not finish. When every task finished,
 `_close_scheduled` publishes, and records `published` if a new version went
 out and `unchanged` if no publishing folder differed from its current version.
 A run still going after an hour is stopped as timed out. **Stop workflow** ends
-a running scheduled run rather than freezing it, because the next firing starts
+a running scheduled run rather than freezing it, because the next run starts
 afresh anyway.
 
 **Each run starts empty, apart from what its chain published.** A run's tasks
@@ -575,7 +575,7 @@ start with empty workspaces and no memory, like any new conversation's. Runs are
 as isolated from each other as two people's chats, except through the published
 folders, which are what a chain chose to keep. `run_scheduled` refuses to start
 a run of a chain while that chain's last run is going or still being published,
-and the scheduler records that firing as skipped. Runs of two chains may
+and the scheduler records that run as skipped. Runs of two chains may
 overlap: they publish into different folders. A server that dies during a run
 leaves that run's record frozen, and `restore` marks it ended.
 
@@ -827,7 +827,7 @@ nothing the model wrote can notify anyone. The pattern is that narrow so
 `ConversationSupervisors` keeps one record per conversation, called a job in
 the code and the protocol, with its transcript, status, times and
 `last_active`. A browser job is listed by the message that started it; later
-messages are turns within it. A channel job is listed by its latest message,
+messages are passes within it. A channel job is listed by its latest message,
 with that message's sender and the name the plugin gave the conversation.
 Browser jobs and channel jobs follow one path. Every
 change is sent as a `job` frame through `Dispatcher.send_job_event`, with a
@@ -1738,7 +1738,7 @@ embedder could substitute its own.
 
 Secrets are stored per project, keyed by the names in
 `SECRET_NAMES` — `anthropic_api_key`, `openai_api_key`, `parallel_api_key`, `tavily_api_key`,
-`brave_search_api_key`, `serpapi_api_key`. `secret_name_from_env` and
+`brave_search_api_key`. `secret_name_from_env` and
 `env_name_from_secret` map between those and the environment-style names used in
 `.secrets.local`, which exists only as input to the import script.
 
@@ -2054,7 +2054,7 @@ by hand names it like any other tool.
 What makes that safe rather than a trap is `NodeSpec._tool_grant_problems`: a
 task with an output port whose grants leave out `Emit` is reported by
 `GraphSpec.problems`, and so by `graph check`, before anything runs. It is the
-one failure with no error in it — the task fires, ends its turn and delivers
+one failure with no error in it — the task runs, ends its turn and delivers
 nothing, every time — so it is caught where the graph is read rather than left to
 be noticed in a transcript.
 
@@ -2618,7 +2618,7 @@ separate decisions into one:
 * two edges arriving under *different* names are two input ports, and the node
   waits for both — a join, with nothing marked required to obtain it;
 * two edges arriving under the *same* name are one port fed from two places, and
-  whichever arrives first fires the node — which is also how feedback closes a
+  whichever arrives first gives the node a turn — which is also how feedback closes a
   cycle without adding a port the first pass would wait on forever.
 
 **A workflow's interface is its interactive nodes, and nothing else.** No port is
@@ -2637,8 +2637,8 @@ The node cannot tell which, and nothing in the runtime depends on knowing.
 
 **Cycles are allowed.** Feedback is ordinary — a reviewer sending work back is an
 edge like any other — and refusing one was a consequence of scheduling by
-topological order rather than a position anyone held. Firing (§Scheduling)
-replaces that order, and a DAG is the case of it where every node fires once.
+topological order rather than a position anyone held. Taking turns (§Scheduling)
+replaces that order, and a DAG is the case of it where every node takes one turn.
 
 ### An edge is a copy between two workspaces
 
@@ -2701,7 +2701,7 @@ conversation and every message after that names it.
   runtime checks each path is an image in the workspace so the model can fix a
   mistake, and records the list in `Envelope.attachments`.
 - **The supervisor stores each one once.** In `GraphRunner._settle`, before the
-  firing's messages are queued or shown, `MediaStore.collect`
+  turn's messages are queued or shown, `MediaStore.collect`
   (`supervisor/media.py`) reads each named path from the producer's workspace
   through `confined`, so a link carries nothing. It checks the type from the
   bytes again, because the runtime shares its sandbox with `Bash`. It writes the
@@ -2811,7 +2811,7 @@ gets a no-reply notice in the full transcript.
 
 the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
-runtime lazily on its first firing and retains it until the workflow ends, so a
+runtime lazily on its first turn and retains it until the workflow ends, so a
 task carries its in-memory conversation through later user messages and graph
 deliveries. The supervisor still writes `memory.json` after each turn, so a
 workflow restart or later resource-driven runtime eviction can restore it. A
@@ -2820,14 +2820,14 @@ turn. `GraphRunner._run_node` asks the backend whether it has `ended()`, and if
 so releases it and starts a new one, which reads the node's `memory.json` and
 carries on its conversation.
 
-So a firing loads `memory.json` from its own workspace before it runs and writes
+So a turn loads `memory.json` from its own workspace before it runs and writes
 it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
 agent's history. The file sits beside the mailboxes rather than in `state/`
 because it has a lifetime of its own: `state/` is what the task made and outlives
-everything, the mailboxes are one firing, and this is one conversation.
+everything, the mailboxes are one turn, and this is one conversation.
 
-**A conversation is not a pass.** A pass is one `run_graph` — seed, fire until
-nothing can fire, return — which for a chat is one turn. The conversation is the
+**A conversation is not a pass.** A pass is one `run_graph` — seed, run turns until
+no node can take one, return — which for a chat is one message. The conversation is the
 identity minted on the first prompt and dropped by `end_workflow`, which is what
 the *End this chat* button calls; `Dispatcher.close_workflow` forgets it, and
 `Session.forget` clears every task's memory with it. Every task, not only the one
@@ -2855,7 +2855,7 @@ every message whole, because a Read path is useless to a node that cannot call
 Read.
 Topology and lifecycle rules are not repeated in user-role context.
 
-**An Emit completes the turn, on any port.** A *turn* is one firing of a node:
+**An Emit completes the turn, on any port.** A *turn* is one round of a node's work:
 the agent loop run once over the messages delivered to it, from the first model
 call to the last. The word is for developers only. Nothing the model reads uses
 it, because the model is never told what it means; the prompt and the Emit
@@ -2863,7 +2863,7 @@ description describe the same mechanism in what the model observes, and
 `test_nothing_the_model_reads_says_turn` keeps it that way. Once a successful Emit call is
 made, the agent loop records the results of that response's tool calls and
 stops without asking the model for another completion. What a node emits is
-delivered only when its firing ends, so a completion after an Emit to another
+delivered only when its turn ends, so a completion after an Emit to another
 task holds that task back while producing nothing it can deliver: text is not
 sent, and any other message the node means to send belongs in the same
 response. The Emit tool's description and the node communication section tell
@@ -2871,7 +2871,7 @@ the model this.
 
 **What the node emits is the answer.** A tool call is a step; the Emit is the
 reply. `Dispatcher` sends what the node put on a communication port after the
-turn, and `GraphRunner` announces the same thing as each firing produces it — a
+turn, and `GraphRunner` announces the same thing as each turn produces it — a
 client drawing only the event stream would show a node reporting how many bytes
 it wrote and never what they said. Because a communication port is the only kind
 that leaves the graph, there is no second category of output to tell apart from
@@ -2879,40 +2879,40 @@ this one.
 
 ### Scheduling
 
-`supervisor/runner.py` starts a pass, fires each node once its ports hold what it
+`supervisor/runner.py` starts a pass, gives each node a turn once its ports hold what it
 needs, and collects what came out.
 
-**A node is not scheduled, it fires.** There is no order to walk. A node fires
-when all of its wired input ports hold a message; a message on an *open* port
-fires it on its own, because an open port is the outside speaking and the outside
-does not wait its turn. Both conditions are read off the wiring — nothing
+**A node takes a turn when its messages have arrived.** There is no order to walk. A
+node takes a turn when all of its wired input ports hold a message; a message on an *open* port
+gives it a turn on its own, because an open port is the outside speaking, and the outside
+does not wait for the other ports. Both conditions are read off the wiring — nothing
 declares them, and there is no required/optional flag on a port, because an input
 port with an edge into it already has a supplier the graph promised. A node with
-no input ports at all fires once at the start, since nothing will ever arrive to
-fire it later. Ready nodes run on a bounded thread pool.
+no input ports at all takes one turn at the start, since nothing will ever arrive to
+give it another. Ready nodes run on a bounded thread pool.
 
-**A runner fires one part of the graph.** `GraphRunner` is given the tasks it
-fires: a conversation's runner gets the tasks outside every scheduled chain,
+**A runner runs one part of the graph.** `GraphRunner` is given the tasks it
+gives turns to: a conversation's runner gets the tasks outside every scheduled chain,
 and a scheduled run's gets one chain. It still reads the whole graph, for the
-edges and the checks, but nothing outside its tasks fires. A chain's pass has
+edges and the checks, but nothing outside its tasks takes a turn. A chain's pass has
 no seeds. It is started by `openings`, which maps the scheduled task to the
 schedule's text, its first turn. A pass that a publish started has no seeds
 either, and maps each listener it wakes to the publish's text. A task with an
-opening fires whatever waits on its ports, the way a message on an open port
-fires it.
+opening takes a turn whatever waits on its ports, the way a message on an open port
+gives it one.
 
-**A node may fire many times in one pass.** That is what makes feedback ordinary:
-a reviewer sending work back to a drafter is an edge like any other. Each firing
+**A node may take many turns in one pass.** That is what makes feedback ordinary:
+a reviewer sending work back to a drafter is an edge like any other. Each turn
 takes one message per port and those messages are gone, which is what keeps a
 cycle from going round on work it has already done. Nothing else bounds a cycle:
-a loop whose condition is never met fires until the workflow or the server is
-stopped. **A pass ends when nothing can fire** — not when every node has run, because with a cycle there
+a loop whose condition is never met keeps taking turns until the workflow or the server is
+stopped. **A pass ends when no node can take a turn** — not when every node has run, because with a cycle there
 is no such moment.
 
 **Messages wait in a queue outside every mount point.** A workspace is prepared
-before each firing, and preparing clears the two mailboxes so a node reads the
-firing it was given rather than that one and everything before it. A producer may
-fire again before its consumer does, so a message left in the producer's outbox
+before each turn, and preparing clears the two mailboxes so a node reads the
+messages it was given rather than those and everything before them. A producer may
+take another turn before its consumer does, so a message left in the producer's outbox
 would be erased by the producer itself — the supervisor copies the payload out at
 produce time and parks it under `queue/<node>/<port>/`, which no sandbox can see.
 The queue belongs to the conversation, not to one pass. A message still waiting
@@ -2922,13 +2922,13 @@ being lost. `Session.end_workflow` empties the queue when the conversation ends.
 A frozen conversation keeps it, with what its tasks remember.
 
 **Each reached node owns one session for the workflow.** Its id, token and grant
-are registered before its first firing and revoked when the workflow ends. The
-same live runtime receives later firings, while distinct nodes retain distinct
+are registered before its first turn and revoked when the workflow ends. The
+same live runtime takes the later turns, while distinct nodes retain distinct
 sessions and grants.
 
-**A failed node fires again only on a new message; nothing is skipped.** A
+**A failed node takes another turn only on a new message; nothing is skipped.** A
 failure is often a moment's, such as a dropped connection, so a message that
-reaches the node afterwards fires it again. Each firing takes the messages it
+reaches the node afterwards gives it another turn. Each turn takes the messages it
 was given, so a node that keeps failing uses them up rather than looping. Its
 consumers are not marked anything at all: they were never
 scheduled, and a node waiting for a message that never came is the ordinary state
@@ -2936,9 +2936,9 @@ of a node with nothing to do rather than a fault to report. An error nobody
 declared is deliberately not caught there — it happened in the supervisor rather
 than in a sandbox, so it goes to the fatal boundary like any other unknown.
 
-The pass's outcome is everything put on an open output port, kept as each firing
-produced it rather than read out of the outboxes at the end — a node fires more
-than once, and by the end its outbox holds only the last thing it said. Each is
+The pass's outcome is everything put on an open output port, kept as each turn
+produced it rather than read out of the outboxes at the end — a node takes more
+than one turn, and by the end its outbox holds only the last thing it said. Each is
 also announced as it happens, because an open output is somebody outside waiting.
 Nothing is filed: the result answers a request, and an archive would be a staler
 second copy of it.
@@ -2957,6 +2957,168 @@ callers the gateway can tell apart. Tokens are compared with
 several threads with a session to register or revoke, and a reply is identified
 by arriving next — two writers interleaving would leave each thread reading the
 other's answer.
+
+### Voice calls
+
+A voice call is held by the runtime of the task it is on, in its container. The
+session with the voice model goes through the gateway, which holds the key. The page
+only captures and plays audio. So a tool call reaches the runtime directly and the page
+cannot forge one, and no token ever reaches a browser. The channel model of §1.7 is
+unchanged: a voice task is an interactive task.
+
+```
+page ⇄ root ⇄ child supervisor ⇄ runtime ⇄ (egress proxy) ⇄ gateway ⇄ (egress proxy) ⇄ voice model
+```
+
+**A task chooses its voice model, and no shared code knows which it chose.** A task is a
+voice task when its own `model` starts with a prefix an adapter claims
+(`NodeSpec.voice_model`). There is no flag to disagree with that, and `known_models.yaml`
+says nothing about it. A model named only in the workflow's `defaults` does not count.
+The page gets the prefixes from `list_known_models`, so a name typed by hand is recognised
+as well as a listed one. The `voice` block holds how the task talks and does not make it
+a voice task. It is kept on any model, so changing the model back and forth loses nothing.
+`runtime/live_providers/` holds one adapter for each API, the only code that
+knows that API's messages. `LiveCall` tells an adapter what it means to say, and reads
+what it sends back as events (`Heard`, `Said`, `Audio`, `TurnComplete`, `ToolCall` and
+so on). `tests/test_voice_neutral.py` fails if a vendor's name reaches the shared code,
+and a made-up protocol in `tests/test_voice_runtime.py` runs a whole call.
+
+These are not `runtime/providers/`, whose `Provider.stream` takes one request and streams
+one reply, where a voice model holds a two-way session open for the whole call.
+
+To add a voice model, add its adapter, its row in `_ENDPOINTS` in `gateway/live.py`, its
+host in `LIVE_HOSTS` in `egress.py`, and its key in `secrets.py` if it needs a new one.
+The last three are outside the adapter on purpose: an adapter runs in the sandbox, and
+where to connect with which key is what a sandbox must not choose.
+
+**A voice task works only during a call.** A voice model cannot take a typed turn, and a
+task has one model. `VoiceEnabledRunner._ready` never offers a voice task a typed turn, so
+what reaches its ports between calls stays queued until `Call.feed` passes it into the next
+call. Each place typing could start from refuses: root's `run_graph` handler
+(`root.server.voice_task_call_only`), `Session.run_turn` for a Test session
+(`supervisor.session.voice_task_call_only`), and `GraphSpec._voice_problems` for a
+workflow whose input is a chat service (`voice_not_local`). The agent still builds a typed
+provider it never calls, and `_allow_model_host` keeps that provider's address out of the
+egress allowlist. An event a voice task listens to starts no turn, and its text is lost.
+
+**A Test session can hold a call, with no runner or child supervisor.** `TestCall` in
+`supervisor/call.py` holds the session's runtime through the same `call` verb. It runs on its own
+thread, unlike a typed test turn on the dispatcher's worker, because a call lasts minutes and the
+request that hangs up has to get through. While it is open the runtime is reading its stdin for
+call frames, and a request sent to it would never be answered, so `Session._refuse_during_call`
+turns them away and `status` answers from what it held when the call started. Ending the session
+hangs up first. Audio comes in through `Dispatcher._read_from`, named by `node` rather than `job_id`.
+Nothing answers what the task emits, so each spoken turn's Emits are only shown.
+
+**Hanging up ends the conversation, once its pass has finished.** `hang_up` marks the pending
+pass, and `_event` ends the conversation at `pass_complete`, after publishing. Ending it at
+once would stop the child, and discard what connected tasks are still working on and what
+they publish. A call that ends any other way (no audio, or the provider closing it) leaves
+the conversation open, so a person can call again. Only then can a message wait for a next call.
+
+**Voice has its own code path.** The rule to keep is that a workflow with no voice
+task runs no voice code, and that typed code has no branch for a call:
+
+| Layer | Voice code | What it adds to shared code |
+| --- | --- | --- |
+| Runner | `supervisor/call.py` | `Session.run_graph` picks the runner class, `_allow_model_host` |
+| Backend | `call`, `call_write` | Nothing in `run_turn`, `_stream` or `_write` |
+| Runtime | `runtime/live.py` | The `call` verb, and dropping call frames outside a call |
+| Gateway | `gateway/live.py` | One method in `_serve_frame`, the grant in `_Sessions` |
+| Root | Parts of `conversations.py` | A `call` field on a pending pass, like `chain` and `wake` |
+| Page | `web/voice.js`, `web/voice-worklet.js` | The Call button, and drawing the call's events |
+
+**A call is one pass, and each spoken exchange is one turn.** A turn is the same thing
+it is for a typed node: one round of a node's work, with its output collected at the
+end. Two things differ, and they are why `VoiceEnabledRunner._schedule` is a loop of
+its own rather than branches in `GraphRunner._schedule`:
+
+- The typed loop ends when nothing is running, and a silence on a call is exactly that.
+- The typed loop runs each node's turn on the worker pool. A call would hold one of
+  the `max_parallel` slots throughout, which could leave none for the workers it is
+  waiting on. So a call runs on threads of its own.
+
+The rules for who takes a turn stay shared: `_ready`, `_can_take_turn`, `_take` and
+`_settle`. A change to the shape of the typed loop does not reach the call's loop by
+itself, so change both. A retained runner is `VoiceEnabledRunner` only if a voice task
+is among its tasks. A scheduled chain cannot contain one, so its runner is always plain.
+
+**The voice model decides when a turn happens**, not the runner. The runtime reports the
+end of one with `call_turn_done`, on an adapter's `TurnComplete` or `Interrupted`. An Emit
+made with no speech under way is a turn of its own, because nothing else would end one.
+
+**A call never empties the node's mailbox.** `_take` empties it to prepare a turn, and
+could then wipe an Emit that has not been collected. So `Call.feed` passes queued
+messages straight into the session, and `Call.forget_collected` removes only the
+outbox files it delivered. It collects envelopes and not loose files, because an Emit
+may be under way, and its payload is written before its envelope. A message in the
+session cannot be read back with the Read tool, and its images are not passed on.
+
+**Emit is the only tool on a call, on every voice model.** Not every voice model can call
+tools, and a workflow has to mean the same thing whichever one it is on. So work that
+needs a tool goes to a connected node, whose own tools do it. An adapter is offered Emit
+and nothing else, and `LiveCall` refuses any other name, because a model can name a tool
+it was never offered. Since Emit needs no approval, nothing on a call asks for one. A call
+therefore has no way to reach `approve`, which reads stdin for its one answer and would
+discard the audio.
+
+**What a call tells the model depends on its wiring.** `_call_instructions` describes handing work off only
+when a task has a connection to another node. With none, nothing can answer an Emit, and a model told otherwise
+says it is waiting for an answer that never comes. So it is told it cannot look anything up. An open `output` port
+is described as what it does on a call: text on the user's screen, not read aloud, with no reply. A tool that is
+refused is still recorded as a call and a failed result, so the transcript shows what the model tried.
+
+**A voice task sends to one worker, through one connection.** `GraphSpec._voice_problems`
+reports anything more. A voice model cannot be relied on to say which of several a request
+is for. A task needing several puts one in front of them that passes the work on, which
+keeps the routing in the workflow where the author can see it. It holds for every voice
+model, so changing a task's model cannot break its wiring.
+
+**A reply is a message, not an answer to a call.** The author wires an edge back, and what
+comes back arrives on the voice node's input port as it would for a typed interactive
+node, under the same rules, so two wired input ports are a join here as well. Nothing
+pairs an Emit with what returns. So Emit is answered at once, and a voice node with no
+edge back is told, through `Port.returns`, that no reply will come. What an adapter does
+with an arriving message is its own: Gemini's goes in as `realtimeInput.text`.
+
+**The runtime cannot interrupt its own read of stdin.** So a call that ends from its
+side (the model going away, or no audio from the page for `NO_AUDIO_SECONDS`) sends
+`call_over`, and the supervisor answers `call_end`. Frames may still be on their way
+when a call ends. Nothing answers them, or the reply would be read as the answer to
+the next request, so the main loop drops them. For the same reason nothing is sent
+after the verb has answered, even by a tool still running on its own thread.
+
+**Audio is marked `unlogged`, and `message_entry` honours that** at every hop. Root's
+`_call_audio_out` also keeps it out of the conversation's record. On the way in it is
+read in `Dispatcher._read_from` rather than queued for the worker, because speech that
+waits is speech that arrives late, and transport does not give it a rid, because each
+rid is a write to disk. `Call` drops audio past `_OUTGOING_FRAMES`, so a stall on the
+way to the model loses a moment of speech rather than building up a delay or blocking the
+wire to root, which also carries root's answers. What is said is recorded as
+`call_said` events, and each turn's transcript is written to the node's memory.
+
+**The gateway dials, and only for a granted session.** The supervisor grants one provider
+over the pipe when it starts the runtime of a voice task (`grant_voice`), the one that
+task's model needs, so no sandbox can ask for it or spend another provider's key. The
+destination is that provider's row in `gateway/live.py`, not named by the caller. A key
+may be in the URL, where a provider documents no other way, and the URL is written to the
+socket and nowhere else. `worker.py` reads the key, keeping
+`gateway/live.py` out of the set of modules that can reach the keychain. After the
+upgrade, a connection is the session's: one line each way is one WebSocket message, and
+none is logged. `_Sessions.end` closes open sockets itself, because the proxy checks a
+tunnel only when it opens.
+
+**A voice model's host is allowed per workflow.** Its row in `LIVE_HOSTS` is not in
+`KNOWN_EGRESS_HOSTS`, which applies to every install. `run_graph` adds it after
+`apply_workflow_allowlist` on every pass of a workflow with a task on that model, because
+that call replaces the list and a call reconnects as long as it lasts. Under an org proxy,
+that proxy decides.
+
+**A connection may not last a call.** When an adapter says `MoveConnection`, or a
+connection ends and `can_resume` says it can carry on, `LiveCall` opens a new one. A close
+code that says the request was refused (`_NOT_RETRIED`) ends the call instead. How a call
+resumes, how much memory it starts with, and how a message arrives without cutting off
+what the model is saying all differ by API, so each is the adapter's.
 
 ## A node's prompt
 
@@ -3409,6 +3571,9 @@ It also writes an image's bytes as their length. An image travels as base64 in a
 runtime, and from root to the relay. A map is hundreds of kilobytes, and the log
 is for reading. A `data` field with no type beside it is kept.
 
+A frame marked `unlogged` makes no entry at all. That is how the audio of a voice
+call stays out of the log at every hop it crosses.
+
 **Which frames are logged at all is decided above the logger**, by
 `transport.is_unlogged()` — the logger writes what it is given and knows nothing
 about the protocol. Two kinds are withheld. A **log frame** would produce another
@@ -3476,6 +3641,7 @@ semagentic/
     session.py      one node's session: its runtime, and what it runs with
     backends.py     the container backend, which starts and drives the runtime
     runner.py       scheduling a graph, and carrying data along its edges
+    call.py         a voice call, and the runner of a workflow that can hold one
     memory.py       settings.yaml: the settings this install runs with
     proxy_process.py  the egress proxy container: its lifetime, the session
                     file it is read from, and one network per node run
@@ -3526,6 +3692,8 @@ semagentic/
   runtime/          the agent loop, providers, workspace tools — the sandboxed half
     server.py       one node's session, its verbs, and its system prompt
     nodes.py        what runs when a node is scheduled: agent, function or tool
+    live.py         a voice call: threads, tools and turns, on any voice model
+    live_providers/ one adapter for each voice model's API
     providers/      anthropic, openai, ollama adapters over a common event set
     tools/          read, write, edit, ls, glob, grep, bash, todo, emit
   egress.py         the host matcher used by the managed egress proxy

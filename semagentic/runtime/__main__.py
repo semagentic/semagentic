@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 from typing import IO, Optional
 
 from ..config import AgentConfig
@@ -33,6 +34,11 @@ from .socket_gateway_link import GatewayEndpoint
 
 _SUPERVISOR = "super"
 _AGENT = "agent"
+
+# What the supervisor sends during a voice call. Any of them may still be on the
+# way when the call ends, and nothing answers them, so here they are dropped: a
+# reply would be read as the answer to the next request.
+_CALL_FRAMES = {"call_audio", "call_input", "call_end"}
 
 
 def _send(writer: IO[str], payload: dict) -> None:
@@ -105,6 +111,25 @@ class _Session:
             _send(self.writer, {"rid": rid, "type": "event", "event": event})
         return {"done": True}
 
+    def call(self, rid: int, params: dict) -> dict:
+        """Hold one voice call. Reads stdin itself until the call ends (:mod:`.live`)."""
+        from .live import SHUT_DOWN, LiveCall
+
+        spec = self.runtime.spec
+        if self.runtime.node is None or spec is None or not spec.voice_model or self._link is None:
+            raise EigenError("this node does not take voice calls", code="runtime.call_not_voice_node")
+        lock = threading.Lock()
+
+        def send(frame: dict) -> None:
+            with lock:
+                _send(self.writer, frame)
+
+        if LiveCall(rid, self.runtime, self.reader, send, self._link.open_live).run() == SHUT_DOWN:
+            self.stop_session(rid, {})
+            _send(self.writer, {"rid": rid, "ok": True, "result": {"bye": True}})
+            sys.exit(EXIT_OK)
+        return {"done": True}
+
     def stop_session(self, rid: int, params: dict) -> dict:
         self.runtime.stop_session()
         link, self._link = self._link, None
@@ -143,6 +168,7 @@ def main(argv=None) -> int:
     verbs = {
         "start_session": session.start_session,
         "run_turn": session.run_turn,
+        "call": session.call,
         "stop_session": session.stop_session,
         "clear_history": session.clear_history,
         "set_config": session.set_config,
@@ -179,6 +205,9 @@ def main(argv=None) -> int:
                 pass
             _send(session.writer, {"rid": rid, "ok": True, "result": {"bye": True}})
             return EXIT_OK
+
+        if method in _CALL_FRAMES:
+            continue
 
         verb = verbs.get(method)
         if verb is None:

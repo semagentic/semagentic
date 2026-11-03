@@ -297,7 +297,7 @@ supervisor; information does not.*
 1. The concierge calls `Emit("ask", "what does unit 4B owe?")`. The envelope lands in
    the concierge's own outbox.
 2. The supervisor copies it into a queue outside every mount, then into the
-   bookkeeper's inbox when the bookkeeper fires. Nothing about the sender travels with
+   bookkeeper's inbox when the bookkeeper takes its turn. Nothing about the sender travels with
    it except the message and the port it arrived on.
 3. The bookkeeper reads `/src/ledger.csv` — its own read-only mount, which it was
    always allowed to read. It never learns what the concierge can or cannot see.
@@ -492,7 +492,7 @@ conversation.
 **A schedule starts a chain.** The task a schedule is written under, and every task
 joined to it by edges in either direction, form that schedule's chain. Every other
 task serves conversations. The two parts share no edge: an edge between them would
-make them one chain. Each firing runs the chain once, however many conversations
+make them one chain. Each time it comes due, the schedule runs the chain once, however many conversations
 are open, and when none are.
 
 **Nothing crosses between a chain and a conversation on an edge.** An edge from a
@@ -506,16 +506,16 @@ drawn.
 
 **A chain runs with nobody there.** Root checks four things before any chain runs:
 
-- No edge leads into the scheduled task. A firing hands it the schedule's text and
+- No edge leads into the scheduled task. A run hands it the schedule's text and
   nothing else.
 - No task in the chain is interactive. A chain has no counterpart.
-- A chain has one scheduled task. Each firing is a fresh run, so a task waiting on
+- A chain has one scheduled task. Each run starts fresh, so a task waiting on
   two scheduled tasks would wait in every run for the one whose schedule did not
-  fire.
+  come due.
 - Every task in the chain runs in `auto`. A tool call waiting for approval would
   wait for nobody.
 
-**Root starts a supervisor for each firing.** The run is a conversation with no
+**Root starts a supervisor for each scheduled run.** The run is a conversation with no
 counterpart: root gives it a folder of its own and a child supervisor, and ends it
 when its pass ends. The supervisor runs only the chain. Its tasks start with empty
 workspaces and no memory, like any new conversation's. One run of a chain goes at a
@@ -528,7 +528,7 @@ run, so no supervisor can own it. Deciding what every conversation sees is polic
 so it sits outside the sandboxes with the rest of root's decisions. Root does not
 drive the sandboxes to do this. The process that holds Docker access never parses
 model output (§3.4), so root only prepares folders and copies them. A pass is the
-work one message starts: a chat message, a schedule's firing, or an event.
+work one message starts: a chat message, a scheduled run, or an event.
 
 - Before its supervisor starts, root gives each publishing task a folder to publish
   in, inside that conversation's or run's own folder. It starts as a copy of the
@@ -591,7 +591,7 @@ conversation for a chat that has none.
 Three rules keep this bounded:
 
 - Only conversation tasks are woken. A listening task in a chain runs only when its
-  own schedule fires.
+  own schedule comes due.
 - A chat joins the list only through admission (§1.7), so an event reaches only
   people the workflow already answers.
 - A pass that an event started publishes but raises no events, so two tasks that
@@ -677,7 +677,7 @@ runtime. Root holds the gateway and proxy handles. A supervisor asks root for ga
 and proxy operations over its pipe, and never holds those handles itself.
 
 Process 7 is the only one that runs code the model influences. There is one per node
-per conversation. It starts on the node's first firing and stays until the
+per conversation. It starts on the node's first turn and stays until the
 conversation ends. A conversation through three nodes has three sandboxes, each with
 its own mounts, network and session (§1.5). Processes 2, 4, 5 and 6 live as long as the
 project is being served, and every conversation of that project shares them. That is why the gateway must
@@ -754,8 +754,8 @@ Everything in this system has one of three lifetimes, and each has a different o
 | | **Project** | **Conversation** | **Node run** |
 |---|---|---|---|
 | What | root, gateway, relay, egress proxy | one supervisor | one sandbox |
-| How many | exactly one of each per served project | one per active conversation | one per node that has fired in that conversation |
-| Started by | `semagentic serve` starts root; root starts the rest | root, on the conversation's first message | the supervisor, on the node's first firing |
+| How many | exactly one of each per served project | one per active conversation | one per node that has taken a turn in that conversation |
+| Started by | `semagentic serve` starts root; root starts the rest | root, on the conversation's first message | the supervisor, on the node's first turn |
 | Ends when | the server stops | *End this chat*, or a channel conversation's idle timeout | its conversation ends |
 | Owns | the authored workflow, the keychain unlock, the allowlist | `jobs/<id>/`: a workflow snapshot, node workspaces, message queues | its session id, gateway token, proxy token and network |
 
@@ -766,7 +766,7 @@ Each `start` is idempotent and is called again on every client connection. A chi
 died between clients therefore comes back without any separate recovery code.
 
 A scheduled run (§1.9) has the conversation lifetime. Root starts its supervisor
-when a schedule fires rather than on a message, and the run ends when its pass ends.
+when a schedule comes due rather than on a message, and the run ends when its pass ends.
 What any task published outlives the conversation or run that published it: the
 published folders, and the list of chats events are delivered in, have the project
 lifetime, and root owns them.
@@ -807,7 +807,7 @@ creates it imperatively.
 *Figure 4 — What must be ready before what, at each lifetime, and teardown in reverse.*
 {: .caption }
 
-**Startup.** The supervisor does all of this on a node's first firing. Root has already
+**Startup.** The supervisor does all of this on a node's first turn. Root has already
 guaranteed that the gateway and the proxy are up.
 
 1. **Workspace prepared.** The supervisor creates the node's folder, writes a fresh copy

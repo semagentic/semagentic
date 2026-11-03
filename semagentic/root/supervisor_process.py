@@ -102,6 +102,10 @@ class SupervisorProcess:
         """Hand one pass to the child, under the rid of the message it is for."""
         return self._enqueue({"type": "run_graph", "rid": rid, "request": request})
 
+    def call_frame(self, frame: dict) -> bool:
+        """Pass one frame to the voice call the child is running. Not logged: most are audio."""
+        return self._enqueue({"type": "call_frame", "frame": frame, "unlogged": True})
+
     def close(self, *, forget_memory: bool = True, rid: Optional[int] = None) -> None:
         """Ask the child to stop, and wait for it to finish its teardown.
 

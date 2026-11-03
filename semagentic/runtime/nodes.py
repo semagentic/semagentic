@@ -83,7 +83,7 @@ class Node(ABC):
     def memory(self) -> List[dict]:
         """What this node has said so far, in a form that survives a restart.
 
-        A workflow normally retains a node's runtime between firings, but this
+        A workflow normally retains a node's runtime between turns, but this
         is written after every turn so the conversation survives a restart.
         """
         return []
@@ -185,7 +185,7 @@ class AgentNode(Node):
     def remember(self, messages: List[dict]) -> None:
         """Put a conversation back in front of the agent before it runs.
 
-        Whatever cannot be read back is dropped rather than failing the firing.
+        Whatever cannot be read back is dropped rather than failing the turn.
         A node that has lost part of its history can still work on what is in
         its inbox, and refusing to start would turn a lossy record into a
         conversation that cannot continue at all.

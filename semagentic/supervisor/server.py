@@ -31,7 +31,7 @@ def main() -> int:
             sys.stdout.flush()
 
     requests = RootRequests(emit)
-    root = RootLink(requests.request)
+    root = RootLink(requests.request, emit)
     dispatcher = None
     stopping = None
     stop_code = EXIT_OK
@@ -89,6 +89,9 @@ def main() -> int:
             )
             dispatcher.start()
             emit({"type": "ready", "rid": frame.get("rid")})
+            continue
+        if kind == "call_frame" and dispatcher is not None:
+            session.call_frame(frame.get("frame") or {})
             continue
         if kind == "run_graph" and dispatcher is not None:
             # The rid root gave the message this pass is for. Every frame the

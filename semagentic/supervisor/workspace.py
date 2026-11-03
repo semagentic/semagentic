@@ -119,7 +119,7 @@ def source_mount(name: str) -> Optional[Path]:
     holding nothing and a briefing naming a folder with nothing to run.
 
     Decided here rather than by the launcher, and read at startup rather than
-    per firing: what a node may reach is the supervisor's to decide, and a
+    per turn: what a node may reach is the supervisor's to decide, and a
     sandbox already running must not gain a mount it was not started with.
     """
     path = node_source_dir(name)

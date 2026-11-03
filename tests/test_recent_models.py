@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from semagentic.runtime.context_manager import history_chars_for  # noqa: E402
 from semagentic.runtime.providers import kind_from_model  # noqa: E402
 
+from semagentic.runtime.live_providers import live_provider_class  # noqa: E402
 from semagentic.supervisor.models import (  # noqa: E402
     LIMIT,
     forget_model,
@@ -67,7 +68,7 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
     known = known_models()
 
     providers = [entry["provider"] for entry in known["models"]]
-    assert set(providers) == {"OpenAI", "Anthropic"}
+    assert set(providers) == {"OpenAI", "Anthropic", "Google"}
     # Contiguous: a run starts wherever the provider changes, and there are as
     # many runs as providers only if none of them is split in two.
     runs = sum(1 for i, name in enumerate(providers) if i == 0 or providers[i - 1] != name)
@@ -97,7 +98,9 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
 def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
     """A curated id whose prefix routes elsewhere would name the wrong account."""
     for entry in known_models()["models"]:
-        assert kind_from_model(entry["model"]).value == entry["provider"].lower()
+        # A voice model takes no typed turn. Its name routes to an adapter instead.
+        if live_provider_class(entry["model"]) is None:
+            assert kind_from_model(entry["model"]).value == entry["provider"].lower()
 
 
 def test_thinking_capabilities_are_offered_with_curated_models():

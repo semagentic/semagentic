@@ -95,6 +95,8 @@ class Dispatcher:
         mint_rid: Optional[Callable[[], int]] = None,
     ):
         self.session = session
+        # Given the params of each frame of a page's audio, on a server that takes voice calls.
+        self.call_audio: Optional[Callable[[dict], None]] = None
         # Gives each request a connection delivers its rid
         # (:mod:`semagentic.root.request_ids`). ``None`` where requests arrive
         # already numbered, which is how a child supervisor is handed its
@@ -389,6 +391,14 @@ class Dispatcher:
             return True
         return self.relay_keychain is not None and self.relay_keychain.locked()
 
+    def _test_call_ended(self, rid: int, failure: Optional[Exception]) -> None:
+        # An event rather than a failed result, so it is in the record a chat is redrawn from.
+        if failure is not None:
+            self._send({"rid": rid, "type": "event", "event": {
+                "type": "call_failed", "detail": str(failure), "code": error_code(failure),
+            }})
+        self._send({"rid": rid, "type": "result", "ok": True, "result": {"done": failure is None}})
+
     def send_result(self, rid, result) -> None:
         """Send a successful command result to the attached client."""
         self._send({"rid": rid, "type": "result", "ok": True, "result": result})
@@ -677,6 +687,17 @@ class Dispatcher:
             if method == "approval_decision":
                 self._deliver_approval(msg)
                 continue
+            if method == "call_audio":
+                # Not behind whatever request the worker is on. Speech that waits
+                # is speech that arrives late.
+                params = msg.get("params") or {}
+                tested = self.sessions.get(str(params.get("node") or ""))
+                if tested is not None:
+                    if tested.test_call is not None:
+                        tested.test_call.spoken_audio(params.get("data"))
+                elif self.call_audio is not None:
+                    self.call_audio(params)
+                continue
             self._requests.put(msg)
 
     def _deliver_approval(self, msg: dict) -> None:
@@ -954,7 +975,7 @@ class Dispatcher:
                     with self._send_lock:
                         self._workflow_run_id = uuid.uuid4().hex[:12]
                         self._workflow_transcript = []
-                self._workflow_status = "running" if params.get("inputs") or params.get("chain") or params.get("wake") else "ready"
+                self._workflow_status = "running" if params.get("inputs") or params.get("chain") or params.get("wake") or params.get("call") else "ready"
 
                 inputs = params.get("inputs") or {}
                 if inputs:
@@ -1084,6 +1105,33 @@ class Dispatcher:
                     self._send({"rid": rid, "type": "event",
                                 "event": {"type": "output", "output": message}})
                 self._send({"rid": rid, "type": "result", "ok": True, "result": {"done": True}})
+            elif method == "start_test_call":
+                # Answered when the call ends, like a turn. It runs on its own thread,
+                # so this worker is free to take the request that hangs up.
+                node = str(params.get("node") or "")
+                self.session_for(node, create=False).start_test_call(
+                    rid,
+                    lambda event, rid=rid, node=node: self._send(
+                        {"rid": rid, "type": "event", "event": {**event, "node": node}}),
+                    lambda frame, node=node: self._send(
+                        {**{key: frame[key] for key in ("data", "clear") if key in frame},
+                         "type": "call_audio", "node": node, "unlogged": True},
+                        record=False),
+                    lambda failure, rid=rid: self._test_call_ended(rid, failure),
+                )
+            elif method == "end_test_call":
+                call = self.session_for(str(params.get("node") or ""), create=False).test_call
+                if call is not None:
+                    call.hang_up()
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"ended": call is not None}})
+            elif method == "test_call_input":
+                call = self.session_for(str(params.get("node") or ""), create=False).test_call
+                if call is None:
+                    raise EigenError("this session has no call open", code="supervisor.dispatcher.no_call_open")
+                text = str(params.get("text") or "")
+                self._record({"rid": call.rid, "type": "event", "event": {"type": "prompt", "text": text}})
+                call.typed(text)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": {"sent": True}})
             elif method == "clear_history":
                 node = str(params.get("node") or "")
                 target = self.session_for(node, create=False)

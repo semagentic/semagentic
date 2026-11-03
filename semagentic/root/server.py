@@ -65,6 +65,7 @@ from ..runtime.errors import (
     error_code,
 )
 from ..egress import effective_allowlist
+from ..runtime.live_providers import live_provider_class
 from ..supervisor.backends import (
     SandboxBackend,
     CONTAINER,
@@ -115,18 +116,19 @@ from .project import (
 SCHEDULES_FILE = "schedules.json"
 # How long one scheduled run may take before it is stopped.
 SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
-# How many coming firings a schedule's preview lists.
+# How many coming runs a schedule's preview lists.
 _PREVIEW_COUNT = 3
+CALL_METHODS = frozenset({"call_info", "start_call", "end_call"})
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
 
 
-def scheduled_prompt(schedule: Schedule, fired_at: float) -> str:
-    """What the scheduled task receives when ``schedule`` starts a run at ``fired_at``.
+def scheduled_prompt(schedule: Schedule, started_at: float) -> str:
+    """What the scheduled task receives when ``schedule`` starts a run at ``started_at``.
 
     The time is the schedule's own wall-clock time, so a task working out
     "since the last run" reads it in the zone its author thinks in.
     """
-    when = datetime.fromtimestamp(fired_at, tz=recurrence.time_zone(schedule.timezone))
+    when = datetime.fromtimestamp(started_at, tz=recurrence.time_zone(schedule.timezone))
     line = f'This run was started by the schedule "{schedule.name}" at {when.isoformat(timespec="minutes")}.'
     message = schedule.message.strip()
     return f"{line}\n\n{message}" if message else line
@@ -309,6 +311,8 @@ def _new_served_session(
     app: Optional[Callable[[str, str, str], dict]] = None,
     schedule_handler: Optional[Callable[[dict], None]] = None,
     workflow_saved: Optional[Callable[[], None]] = None,
+    call_handler: Optional[Callable[[dict], None]] = None,
+    call_audio: Optional[Callable[[dict], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -333,6 +337,8 @@ def _new_served_session(
         app=app,
         schedule_handler=schedule_handler,
         workflow_saved=workflow_saved,
+        call_handler=call_handler,
+        call_audio=call_audio,
     )
     session.start()
     return session
@@ -382,6 +388,8 @@ class Root:
         app: Optional[Callable[[str, str, str], dict]] = None,
         schedule_handler: Optional[Callable[[dict], None]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
+        call_handler: Optional[Callable[[dict], None]] = None,
+        call_audio: Optional[Callable[[dict], None]] = None,
     ):
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
@@ -419,11 +427,13 @@ class Root:
         self.media = media
         self.app = app
         # Answers the requests in SCHEDULE_METHODS, which are about the
-        # schedules root fires rather than about any session.
+        # schedules root runs rather than about any session.
         self.schedule_handler = schedule_handler
         # Told after a save of the authored workflow has been answered, so the
         # schedules that are armed follow what was saved.
         self.workflow_saved = workflow_saved
+        # Answers the requests that start and end a voice call.
+        self.call_handler = call_handler
         # Told once a reset has emptied the project, which takes every saved
         # conversation's folder with it.
         self.project_reset_done = project_reset_done
@@ -451,6 +461,8 @@ class Root:
             # it is served; one of its own otherwise.
             mint_rid=mint_rid if mint_rid is not None else itertools.count(1).__next__,
         )
+        # Given each frame of a page's audio, on the thread reading the page.
+        self.dispatcher.call_audio = call_audio
 
     # -- what a client asks of this supervisor ------------------------------
 
@@ -507,6 +519,9 @@ class Root:
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
             self.schedule_handler(request)
+            return
+        if request.get("method") in CALL_METHODS and self.call_handler is not None:
+            self.call_handler(request)
             return
         self.dispatcher.dispatch_request(request)
         if request.get("method") == "save_graph" and self.workflow_saved is not None:
@@ -1050,8 +1065,8 @@ def serve_clients(address: str) -> int:
     # graph while the workflow is still being authored.
     workflow_active = False
 
-    def start_scheduled_run(schedule: Schedule, fired_at: float) -> bool:
-        # Read from the authored workflow at each firing, the same document the
+    def start_scheduled_run(schedule: Schedule, started_at: float) -> bool:
+        # Read from the authored workflow at each run, the same document the
         # run's folder is given a copy of.
         graph = read_graph()
         problems = graph.problems()
@@ -1061,7 +1076,7 @@ def serve_clients(address: str) -> int:
             raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'", code="root.server.no_task_workflow_schedule")
         # Nobody is there to approve a tool call, whatever the workflow's mode.
         return conversations.run_scheduled(
-            scheduled_message(schedule.name, scheduled_prompt(schedule, fired_at)),
+            scheduled_message(schedule.name, scheduled_prompt(schedule, started_at)),
             schedule.task,
             {"permissions": PERMISSION_AUTO},
             SCHEDULED_RUN_LIMIT_SECONDS,
@@ -1213,15 +1228,78 @@ def serve_clients(address: str) -> int:
             text=text,
             sender_label="operator",
         )
+        if conversations.typed_into_call(message):
+            session.dispatcher.send_result(rid, {"job_id": job_id, "in_call": True})
+            return
         # Answered once the pass is accepted, not when it ends. What the pass
         # does, its end included, reaches the page as updates to the job, the
         # same way a channel job's do.
         try:
+            task = read_graph().nodes.get(endpoint.partition(":")[0])
+            if task is not None and task.voice_model:
+                raise EigenError("this task works only on a call. Press Call to talk to it", code="root.server.voice_task_call_only")
             conversations.submit(message, endpoint, rid)
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
             return
         session.dispatcher.send_result(rid, {"job_id": job_id})
+
+    def call_info(rid, graph, node: str) -> None:
+        """What the page needs before it opens the microphone: the audio's rates."""
+        spec = graph.nodes.get(node)
+        provider = live_provider_class(spec.voice_model) if spec is not None else None
+        if provider is None:
+            session.dispatcher.send_error(rid, "this task's voice model is not one this build has", code="root.server.unknown_voice_model")
+            return
+        session.dispatcher.send_result(rid, {
+            "node": node,
+            "input_rate": provider.input_rate, "output_rate": provider.output_rate,
+        })
+
+    def handle_call(request: dict) -> None:
+        if session is None:
+            return
+        rid = request.get("rid")
+        job_id = str((request.get("params") or {}).get("job_id") or "")
+        if request.get("method") == "end_call":
+            conversations.hang_up(job_id, rid)
+            session.dispatcher.send_result(rid, {"job_id": job_id})
+            return
+        node = str((request.get("params") or {}).get("node") or "")
+        if request.get("method") == "call_info" and node:
+            # A call in a Test session, which needs no workflow running.
+            call_info(rid, read_graph(), node)
+            return
+        if not workflow_active:
+            session.dispatcher.send_error(rid, "start the workflow before starting a call", code="root.server.workflow_not_running")
+            return
+        graph = read_graph()
+        voice = sorted(graph.voice_tasks() & graph.conversation_tasks())
+        if not voice:
+            session.dispatcher.send_error(rid, "no task in this workflow takes voice calls", code="root.server.no_voice_task")
+            return
+        if request.get("method") == "call_info":
+            call_info(rid, graph, voice[0])
+            return
+        message = InboundMessage(
+            channel="browser",
+            conversation=job_id,
+            sender="operator",
+            message_id=f"browser-{rid}",
+            text="",
+            sender_label="operator",
+        )
+        # One call at a time per conversation. A call started during a pass waits
+        # for it, like a message would.
+        try:
+            conversations.submit(message, "", rid, call=voice[0])
+        except EigenError as e:
+            session.dispatcher.send_error(rid, str(e), code=error_code(e))
+            return
+        session.dispatcher.send_result(rid, {"job_id": job_id, "node": voice[0]})
+
+    def call_audio(params: dict) -> None:
+        conversations.call_audio(str(params.get("job_id") or ""), params.get("data"))
 
     def end_workflow_job(job_id: str, rid: Optional[int]) -> None:
         conversations.end_job(job_id, rid)
@@ -1266,6 +1344,8 @@ def serve_clients(address: str) -> int:
                     app=conversations.app,
                     schedule_handler=handle_schedule,
                     workflow_saved=workflow_saved,
+                    call_handler=handle_call,
+                    call_audio=call_audio,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1295,7 +1375,7 @@ def serve_clients(address: str) -> int:
     def stop_workflow(rid: Optional[int]) -> Optional[str]:
         nonlocal workflow_active
         workflow_active = False
-        # First, so nothing fires into a workflow being stopped.
+        # First, so nothing starts in a workflow being stopped.
         scheduler.disarm()
         if channel_driver is not None:
             channel_driver.specs = {}
@@ -1391,6 +1471,8 @@ def serve_clients(address: str) -> int:
                             app=conversations.app,
                             schedule_handler=handle_schedule,
                             workflow_saved=workflow_saved,
+                            call_handler=handle_call,
+                            call_audio=call_audio,
                         )
                         signals.serving(session)
                     configure_channels()
