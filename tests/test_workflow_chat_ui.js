@@ -37,6 +37,54 @@ function page({ refuse = false } = {}) {
   return { sent, run: (code) => vm.runInContext(code, context) };
 }
 
+function conversations(p, voice) {
+  p.run(`
+    globalThis.CHANNELS = {};
+    promptReachesVoiceTask = () => ${voice};
+    esc = (text) => text;
+    icon = () => "";
+    jobIcon = () => "";
+    jobLabel = () => "";
+    jobWhen = () => "";
+    jobStatusHtml = () => "";
+    session.jobs = [];
+    session.workflowActive = true;
+    globalThis.panel = { querySelectorAll: () => [] };
+    renderJobQueue(panel);
+  `);
+  return p.run("panel.innerHTML");
+}
+
+test("Conversations offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
+  const onVoice = conversations(page(), true);
+  assert.match(onVoice, /id="beginCall"/);
+  assert.doesNotMatch(onVoice, /id="beginChat"/);
+  const typed = conversations(page(), false);
+  assert.match(typed, /id="beginChat"/);
+  assert.doesNotMatch(typed, /id="beginCall"/);
+});
+
+for (const [status, closes] of [["ended", 1], ["frozen", 1], ["running", 0]]) {
+  test(`a chat whose conversation is ${status} ${closes ? "closes" : "keeps"} its call`, () => {
+    const p = page();
+    p.run(`
+      globalThis.closed = 0;
+      globalThis.endCallFor = () => { closed += 1; };
+      globalThis.renderDetail = () => {};
+      jobById("job-1").run.status = "waiting_for_input";
+      updateJob({ job_id: "job-1", status: ${JSON.stringify(status)}, events: [] });
+    `);
+    assert.equal(p.run("closed"), closes);
+  });
+}
+
+test("Conversations shows why a call did not start", () => {
+  const p = page();
+  assert.doesNotMatch(conversations(p, true), /run-problem/);
+  p.run(`session.callFailure = "no microphone"`);
+  assert.match(conversations(p, true), /run-problem">no microphone</);
+});
+
 test("a prompt sent while the chat is working is sent to root, which queues it", async () => {
   const p = page();
 

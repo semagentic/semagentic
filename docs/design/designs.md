@@ -2958,6 +2958,168 @@ several threads with a session to register or revoke, and a reply is identified
 by arriving next — two writers interleaving would leave each thread reading the
 other's answer.
 
+### Voice calls
+
+A voice call is held by the runtime of the task it is on, in its container. The
+session with the voice model goes through the gateway, which holds the key. The page
+only captures and plays audio. So a tool call reaches the runtime directly and the page
+cannot forge one, and no token ever reaches a browser. The channel model of §1.7 is
+unchanged: a voice task is an interactive task.
+
+```
+page ⇄ root ⇄ child supervisor ⇄ runtime ⇄ (egress proxy) ⇄ gateway ⇄ (egress proxy) ⇄ voice model
+```
+
+**A task chooses its voice model, and no shared code knows which it chose.** A task is a
+voice task when its own `model` starts with a prefix an adapter claims
+(`NodeSpec.voice_model`). There is no flag to disagree with that, and `known_models.yaml`
+says nothing about it. A model named only in the workflow's `defaults` does not count.
+The page gets the prefixes from `list_known_models`, so a name typed by hand is recognised
+as well as a listed one. The `voice` block holds how the task talks and does not make it
+a voice task. It is kept on any model, so changing the model back and forth loses nothing.
+`runtime/live_providers/` holds one adapter for each API, the only code that
+knows that API's messages. `LiveCall` tells an adapter what it means to say, and reads
+what it sends back as events (`Heard`, `Said`, `Audio`, `TurnComplete`, `ToolCall` and
+so on). `tests/test_voice_neutral.py` fails if a vendor's name reaches the shared code,
+and a made-up protocol in `tests/test_voice_runtime.py` runs a whole call.
+
+These are not `runtime/providers/`, whose `Provider.stream` takes one request and streams
+one reply, where a voice model holds a two-way session open for the whole call.
+
+To add a voice model, add its adapter, its row in `_ENDPOINTS` in `gateway/live.py`, its
+host in `LIVE_HOSTS` in `egress.py`, and its key in `secrets.py` if it needs a new one.
+The last three are outside the adapter on purpose: an adapter runs in the sandbox, and
+where to connect with which key is what a sandbox must not choose.
+
+**A voice task works only during a call.** A voice model cannot take a typed turn, and a
+task has one model. `VoiceEnabledRunner._ready` never offers a voice task a typed turn, so
+what reaches its ports between calls stays queued until `Call.feed` passes it into the next
+call. Each place typing could start from refuses: root's `run_graph` handler
+(`root.server.voice_task_call_only`), `Session.run_turn` for a Test session
+(`supervisor.session.voice_task_call_only`), and `GraphSpec._voice_problems` for a
+workflow whose input is a chat service (`voice_not_local`). The agent still builds a typed
+provider it never calls, and `_allow_model_host` keeps that provider's address out of the
+egress allowlist. An event a voice task listens to starts no turn, and its text is lost.
+
+**A Test session can hold a call, with no runner or child supervisor.** `TestCall` in
+`supervisor/call.py` holds the session's runtime through the same `call` verb. It runs on its own
+thread, unlike a typed test turn on the dispatcher's worker, because a call lasts minutes and the
+request that hangs up has to get through. While it is open the runtime is reading its stdin for
+call frames, and a request sent to it would never be answered, so `Session._refuse_during_call`
+turns them away and `status` answers from what it held when the call started. Ending the session
+hangs up first. Audio comes in through `Dispatcher._read_from`, named by `node` rather than `job_id`.
+Nothing answers what the task emits, so each spoken turn's Emits are only shown.
+
+**Hanging up ends the conversation, once its pass has finished.** `hang_up` marks the pending
+pass, and `_event` ends the conversation at `pass_complete`, after publishing. Ending it at
+once would stop the child, and discard what connected tasks are still working on and what
+they publish. A call that ends any other way (no audio, or the provider closing it) leaves
+the conversation open, so a person can call again. Only then can a message wait for a next call.
+
+**Voice has its own code path.** The rule to keep is that a workflow with no voice
+task runs no voice code, and that typed code has no branch for a call:
+
+| Layer | Voice code | What it adds to shared code |
+| --- | --- | --- |
+| Runner | `supervisor/call.py` | `Session.run_graph` picks the runner class, `_allow_model_host` |
+| Backend | `call`, `call_write` | Nothing in `run_turn`, `_stream` or `_write` |
+| Runtime | `runtime/live.py` | The `call` verb, and dropping call frames outside a call |
+| Gateway | `gateway/live.py` | One method in `_serve_frame`, the grant in `_Sessions` |
+| Root | Parts of `conversations.py` | A `call` field on a pending pass, like `chain` and `wake` |
+| Page | `web/voice.js`, `web/voice-worklet.js` | The Call button, and drawing the call's events |
+
+**A call is one pass, and each spoken exchange is one turn.** A turn is the same thing
+it is for a typed node: one round of a node's work, with its output collected at the
+end. Two things differ, and they are why `VoiceEnabledRunner._schedule` is a loop of
+its own rather than branches in `GraphRunner._schedule`:
+
+- The typed loop ends when nothing is running, and a silence on a call is exactly that.
+- The typed loop runs each node's turn on the worker pool. A call would hold one of
+  the `max_parallel` slots throughout, which could leave none for the workers it is
+  waiting on. So a call runs on threads of its own.
+
+The rules for who takes a turn stay shared: `_ready`, `_can_take_turn`, `_take` and
+`_settle`. A change to the shape of the typed loop does not reach the call's loop by
+itself, so change both. A retained runner is `VoiceEnabledRunner` only if a voice task
+is among its tasks. A scheduled chain cannot contain one, so its runner is always plain.
+
+**The voice model decides when a turn happens**, not the runner. The runtime reports the
+end of one with `call_turn_done`, on an adapter's `TurnComplete` or `Interrupted`. An Emit
+made with no speech under way is a turn of its own, because nothing else would end one.
+
+**A call never empties the node's mailbox.** `_take` empties it to prepare a turn, and
+could then wipe an Emit that has not been collected. So `Call.feed` passes queued
+messages straight into the session, and `Call.forget_collected` removes only the
+outbox files it delivered. It collects envelopes and not loose files, because an Emit
+may be under way, and its payload is written before its envelope. A message in the
+session cannot be read back with the Read tool, and its images are not passed on.
+
+**Emit is the only tool on a call, on every voice model.** Not every voice model can call
+tools, and a workflow has to mean the same thing whichever one it is on. So work that
+needs a tool goes to a connected node, whose own tools do it. An adapter is offered Emit
+and nothing else, and `LiveCall` refuses any other name, because a model can name a tool
+it was never offered. Since Emit needs no approval, nothing on a call asks for one. A call
+therefore has no way to reach `approve`, which reads stdin for its one answer and would
+discard the audio.
+
+**What a call tells the model depends on its wiring.** `_call_instructions` describes handing work off only
+when a task has a connection to another node. With none, nothing can answer an Emit, and a model told otherwise
+says it is waiting for an answer that never comes. So it is told it cannot look anything up. An open `output` port
+is described as what it does on a call: text on the user's screen, not read aloud, with no reply. A tool that is
+refused is still recorded as a call and a failed result, so the transcript shows what the model tried.
+
+**A voice task sends to one worker, through one connection.** `GraphSpec._voice_problems`
+reports anything more. A voice model cannot be relied on to say which of several a request
+is for. A task needing several puts one in front of them that passes the work on, which
+keeps the routing in the workflow where the author can see it. It holds for every voice
+model, so changing a task's model cannot break its wiring.
+
+**A reply is a message, not an answer to a call.** The author wires an edge back, and what
+comes back arrives on the voice node's input port as it would for a typed interactive
+node, under the same rules, so two wired input ports are a join here as well. Nothing
+pairs an Emit with what returns. So Emit is answered at once, and a voice node with no
+edge back is told, through `Port.returns`, that no reply will come. What an adapter does
+with an arriving message is its own: Gemini's goes in as `realtimeInput.text`.
+
+**The runtime cannot interrupt its own read of stdin.** So a call that ends from its
+side (the model going away, or no audio from the page for `NO_AUDIO_SECONDS`) sends
+`call_over`, and the supervisor answers `call_end`. Frames may still be on their way
+when a call ends. Nothing answers them, or the reply would be read as the answer to
+the next request, so the main loop drops them. For the same reason nothing is sent
+after the verb has answered, even by a tool still running on its own thread.
+
+**Audio is marked `unlogged`, and `message_entry` honours that** at every hop. Root's
+`_call_audio_out` also keeps it out of the conversation's record. On the way in it is
+read in `Dispatcher._read_from` rather than queued for the worker, because speech that
+waits is speech that arrives late, and transport does not give it a rid, because each
+rid is a write to disk. `Call` drops audio past `_OUTGOING_FRAMES`, so a stall on the
+way to the model loses a moment of speech rather than building up a delay or blocking the
+wire to root, which also carries root's answers. What is said is recorded as
+`call_said` events, and each turn's transcript is written to the node's memory.
+
+**The gateway dials, and only for a granted session.** The supervisor grants one provider
+over the pipe when it starts the runtime of a voice task (`grant_voice`), the one that
+task's model needs, so no sandbox can ask for it or spend another provider's key. The
+destination is that provider's row in `gateway/live.py`, not named by the caller. A key
+may be in the URL, where a provider documents no other way, and the URL is written to the
+socket and nowhere else. `worker.py` reads the key, keeping
+`gateway/live.py` out of the set of modules that can reach the keychain. After the
+upgrade, a connection is the session's: one line each way is one WebSocket message, and
+none is logged. `_Sessions.end` closes open sockets itself, because the proxy checks a
+tunnel only when it opens.
+
+**A voice model's host is allowed per workflow.** Its row in `LIVE_HOSTS` is not in
+`KNOWN_EGRESS_HOSTS`, which applies to every install. `run_graph` adds it after
+`apply_workflow_allowlist` on every pass of a workflow with a task on that model, because
+that call replaces the list and a call reconnects as long as it lasts. Under an org proxy,
+that proxy decides.
+
+**A connection may not last a call.** When an adapter says `MoveConnection`, or a
+connection ends and `can_resume` says it can carry on, `LiveCall` opens a new one. A close
+code that says the request was refused (`_NOT_RETRIED`) ends the call instead. How a call
+resumes, how much memory it starts with, and how a message arrives without cutting off
+what the model is saying all differ by API, so each is the adapter's.
+
 ## A node's prompt
 
 A node's own prompt is the whole of its system prompt. There is no shared base
@@ -3409,6 +3571,9 @@ It also writes an image's bytes as their length. An image travels as base64 in a
 runtime, and from root to the relay. A map is hundreds of kilobytes, and the log
 is for reading. A `data` field with no type beside it is kept.
 
+A frame marked `unlogged` makes no entry at all. That is how the audio of a voice
+call stays out of the log at every hop it crosses.
+
 **Which frames are logged at all is decided above the logger**, by
 `transport.is_unlogged()` — the logger writes what it is given and knows nothing
 about the protocol. Two kinds are withheld. A **log frame** would produce another
@@ -3476,6 +3641,7 @@ semagentic/
     session.py      one node's session: its runtime, and what it runs with
     backends.py     the container backend, which starts and drives the runtime
     runner.py       scheduling a graph, and carrying data along its edges
+    call.py         a voice call, and the runner of a workflow that can hold one
     memory.py       settings.yaml: the settings this install runs with
     proxy_process.py  the egress proxy container: its lifetime, the session
                     file it is read from, and one network per node run
@@ -3526,6 +3692,8 @@ semagentic/
   runtime/          the agent loop, providers, workspace tools — the sandboxed half
     server.py       one node's session, its verbs, and its system prompt
     nodes.py        what runs when a node is scheduled: agent, function or tool
+    live.py         a voice call: threads, tools and turns, on any voice model
+    live_providers/ one adapter for each voice model's API
     providers/      anthropic, openai, ollama adapters over a common event set
     tools/          read, write, edit, ls, glob, grep, bash, todo, emit
   egress.py         the host matcher used by the managed egress proxy

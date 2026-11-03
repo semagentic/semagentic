@@ -65,6 +65,14 @@ const PROBLEM_MESSAGES = {
   scheduled_tasks_connected: (p) =>
     `${problemTaskName(p.task)} and ${problemTaskName(p.other)} both run on schedules and are connected. ` +
     "Keep one schedule, or disconnect them.",
+  voice_not_interactive: (p) =>
+    `${problemTaskName(p.task)} is on a voice model, so it must be interactive. Choose another model, or remove its schedule.`,
+  voice_too_many_workers: (p) =>
+    `${problemTaskName(p.task)} takes voice calls, so it can send to one task through one connection. It connects to ` +
+    `${p.workers.split(",").map(problemTaskName).join(", ")}. Connect it to one task, which can pass the work on.`,
+  voice_not_local: (p) =>
+    `${problemTaskName(p.task)} is on a voice model, which works only on calls from a Local chat. ` +
+    "Choose another model, or set the workflow's channel to Local.",
   scheduled_interactive: (p) =>
     `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Turn off Interactive.`,
   interactive_in_scheduled_run: (p) =>

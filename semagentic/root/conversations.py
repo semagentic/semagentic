@@ -111,6 +111,10 @@ class _Pending:
     # A pass an event started: the tasks it wakes, given the message's text as
     # their turn. Empty for a pass a message to the workflow started.
     wake: tuple = ()
+    # A pass that is a voice call: the task it is on. It stays open until the call ends.
+    call: str = ""
+    # Whether the conversation ends when this pass does, because the user hung up.
+    end_when_done: bool = False
 
 
 @dataclass
@@ -397,13 +401,14 @@ class ConversationSupervisors:
             else:
                 self._freeze(key, rid)
 
-    def submit(self, message: InboundMessage, endpoint: str, rid: Optional[int] = None, wake: tuple = ()) -> None:
+    def submit(self, message: InboundMessage, endpoint: str, rid: Optional[int] = None, wake: tuple = (), call: str = "") -> None:
         """Run one message in its conversation, thawing or starting the conversation first.
 
         ``rid`` is the one the message was given when it arrived, if it has
         one yet; a message without one is given one here. ``wake`` makes it an
         event's message rather than one to the workflow: it goes to those
-        tasks as a turn of their own, and ``endpoint`` is not used.
+        tasks as a turn of their own, and ``endpoint`` is not used. ``call`` makes
+        it a voice call on that task, and its text and ``endpoint`` are not used.
 
         Raises ``EigenError`` for a browser job that has already ended. Its
         name is the conversation key, so running it again would put a second
@@ -439,15 +444,60 @@ class ConversationSupervisors:
                         job = self._jobs.get(self._job_of[key])
                         if job is not None:
                             job["suspended"] = None
-        pending = _Pending(message, endpoint, rid, wake=tuple(wake))
-        self._job_event(message, {"type": "workflow_prompt", "text": message.text,
-                        "origin": {"channel": message.channel, "sender_label": message.sender_label}})
+        pending = _Pending(message, endpoint, rid, wake=tuple(wake), call=call)
+        if call:
+            self._job_event(message, {"type": "call_requested"}, status="running")
+        else:
+            self._job_event(message, {"type": "workflow_prompt", "text": message.text,
+                            "origin": {"channel": message.channel, "sender_label": message.sender_label}})
         if child in self._pending:
             self._queues[key].append(pending)
             if message.channel != "browser" and not pending.wake:
                 self._notice(message, "Your message is queued.")
             return
         self._run(child, pending)
+
+    def _open_call(self, job_id: str) -> Optional[SupervisorProcess]:
+        """The child of the browser conversation ``job_id`` if it has a voice call open."""
+        child = self._children.get((BROWSER_CHANNEL, job_id))
+        pending = self._pending.get(child) if child is not None else None
+        return child if pending is not None and pending.call else None
+
+    def call_audio(self, job_id: str, data) -> None:
+        """Pass one frame of the page's audio to the call. With no call open it goes nowhere."""
+        child = self._open_call(job_id)
+        if child is not None:
+            child.call_frame({"method": "call_audio", "params": {"data": data}, "unlogged": True})
+
+    def hang_up(self, job_id: str, rid: Optional[int] = None) -> None:
+        """End the voice call of ``job_id``, and with it the conversation.
+
+        The conversation ends when the pass does, not now. Stopping the child now
+        would discard what the call's tasks are still working on and what they
+        publish when the pass finishes.
+        """
+        key = (BROWSER_CHANNEL, job_id)
+        queued = self._queues.get(key)
+        if queued:
+            self._queues[key] = deque(pending for pending in queued if not pending.call)
+        child = self._children.get(key)
+        pending = self._pending.get(child) if child is not None else None
+        if pending is None:
+            self.end(*key, rid=rid)
+            return
+        pending.end_when_done = True
+        if pending.call:
+            child.call_frame({"method": "call_end"})
+
+    def typed_into_call(self, message: InboundMessage) -> bool:
+        """Give a typed message to the conversation's open call. False if it has none."""
+        child = self._open_call(message.conversation) if message.channel == BROWSER_CHANNEL else None
+        if child is None:
+            return False
+        self._job_event(message, {"type": "workflow_prompt", "text": message.text,
+                        "origin": {"channel": message.channel, "sender_label": message.sender_label}})
+        child.call_frame({"method": "call_input", "params": {"text": message.text}})
+        return True
 
     def latest_browser_conversation(self) -> str:
         """The browser conversation most recently active that has not ended, or "" when there is none."""
@@ -481,6 +531,9 @@ class ConversationSupervisors:
             params["inputs"] = {}
             params["chain"] = pending.chain
             params["opening"] = message.text
+        elif pending.call:
+            params["inputs"] = {}
+            params["call"] = pending.call
         elif pending.wake:
             # The event's text is a turn of their own for each task it wakes.
             params["inputs"] = {}
@@ -849,6 +902,9 @@ class ConversationSupervisors:
         raise EigenError("could not allocate a unique execution root", code="root.conversations.could_not_allocate_unique")
 
     def _event(self, child: SupervisorProcess, frame: dict) -> None:
+        if frame.get("type") == "call_audio":
+            self._call_audio_out(child, frame)
+            return
         if frame.get("type") != "workflow_event":
             return
         nested = frame.get("event") or {}
@@ -870,6 +926,9 @@ class ConversationSupervisors:
                 self._publish_pass(key, child, pending, event.get("result"))
                 if _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
+                if pending.end_when_done:
+                    self.end(*key, rid=pending.rid)
+                    return
                 queued = self._queues[key]
                 if queued:
                     self._run(child, queued.popleft())
@@ -899,6 +958,19 @@ class ConversationSupervisors:
                 message.channel, message.conversation, without_media_links(text),
                 reply_to=message.reply_to, images=images,
             ))
+
+    def _call_audio_out(self, child: SupervisorProcess, frame: dict) -> None:
+        """Pass what the call says to the page. Kept nowhere: the transcript is the record."""
+        pending = self._pending.get(child)
+        if pending is None or self.on_job_event is None:
+            return
+        message = pending.message
+        job_id = self._job_of.get((message.channel, message.conversation))
+        if job_id is not None:
+            self.on_job_event({
+                "type": "call_audio", "job_id": job_id, "unlogged": True,
+                **{key: frame[key] for key in ("data", "clear") if key in frame},
+            })
 
     # -- scheduled runs -------------------------------------------------------
 

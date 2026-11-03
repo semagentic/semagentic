@@ -327,6 +327,8 @@ const workflow = {
   // gave them. Empty until a connection answers, and empty is a picker with
   // fewer rows rather than one that fails.
   knownModels: [],
+  // What a voice model's name starts with. See `isVoiceModel`.
+  voiceModelPrefixes: [],
   // What the server of each model served on this machine says about it, by
   // model id, in the shape of a known model's capabilities. `key` is the
   // address and output tokens it was asked with, since the history budget
@@ -441,6 +443,8 @@ function addTask() {
       // at all and would be reported as broken the moment it was made; every
       // task after it is a worker until somebody says otherwise.
       canInteract: !workflow.tasks.some((other) => other.authored && other.agent.canInteract),
+      // The task's `voice` block, kept whole: how it talks when on a voice model.
+      voice: null,
       usesFilesFrom: [],
       listensTo: [],
       publishes: false,
@@ -937,7 +941,36 @@ function nodeSpec(task) {
     publishes: publishes(task),
     uses_files_from: task.agent.usesFilesFrom.slice(),
     listens_to: task.agent.listensTo.slice(),
+    ...(task.agent.voice ? { voice: task.agent.voice } : {}),
   };
+}
+
+/** Whether `model` is a voice model. A task on one works only during a call. */
+function isVoiceModel(model) {
+  return workflow.voiceModelPrefixes.some((prefix) => String(model || "").startsWith(prefix));
+}
+
+/** The mark beside a voice model's name, wherever the name is shown. */
+function voiceModelMark(model) {
+  return isVoiceModel(model) ? '<span class="model-voice" title="Voice model">' + icon("microphone") + "</span>" : "";
+}
+
+/** A task on a voice model is interactive. A schedule rules that out, so a scheduled
+ * one is left for the workflow's problems to report. */
+function holdVoiceInteractive(task) {
+  if (isVoiceModel(task.agent.model) && !isScheduled(task)) task.agent.canInteract = true;
+}
+
+/** Whether a Local chat in this workflow can start a voice call. */
+function voiceTaskExists() {
+  return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
+}
+
+/** Whether what is typed in a Local chat would reach a task that works only during a call. */
+function promptReachesVoiceTask() {
+  const open = workflowOpenInputs()[0];
+  const task = open && taskByNode(open.endpoint.split(":")[0]);
+  return Boolean(task && task.agent && isVoiceModel(task.agent.model));
 }
 
 /** This workflow as one graph, in the shape `save_graph` takes.
@@ -1020,6 +1053,8 @@ function taskFromNode(node) {
         : Object.keys(TOOLS),
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
+      // The task's `voice` block, kept whole: how it talks when on a voice model.
+      voice: spec.voice || null,
       // The tasks whose published files this task reads.
       usesFilesFrom: (spec.uses_files_from || []).slice(),
       // The events of other tasks this task listens to, each `<task>:<event>`.
@@ -1193,7 +1228,7 @@ function openDropdown(anchor, choices, chosen, remove, wide) {
     const draw = () => {
       // An unticked row keeps the tick's width, so the labels stay in a line.
       const mark = choice.checked ? icon("check", choice.checked() ? "" : "unticked") : choice.markup || "";
-      item.innerHTML = mark + esc(choice.label);
+      item.innerHTML = mark + esc(choice.label) + (choice.after || "");
     };
     draw();
     if (choice.checked) ticks.push(draw);
@@ -1726,6 +1761,7 @@ function resizeFieldTextarea(input) {
 function renderAgentTab(task) {
   if (!task.authored) return renderExistingNodeTab(task);
 
+  holdVoiceInteractive(task);
   loadMissingMcpServers();
   ensureLocalModelInfo(task);
   // A built-in tool is one tag, under Actions allowed. A server's tools are one
@@ -1798,7 +1834,7 @@ function renderAgentTab(task) {
     '<div class="prop-grid">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
     '<button class="prop-input mono prop-picker" id="modelBtn" type="button">' +
-    esc(task.agent.model) + "</button>" +
+    esc(task.agent.model) + voiceModelMark(task.agent.model) + "</button>" +
     (showsUrl
       ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
         'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' +
@@ -1820,7 +1856,8 @@ function renderAgentTab(task) {
     // non-interactive for as long as it has one.
     '<select class="prop-input" id="acceptUserSelect"' +
     (isScheduled(task) ? ' disabled title="Not while this task has schedules: a schedule starts it, ' +
-      'and nobody is there to reply to"' : "") + ">" +
+      'and nobody is there to reply to"'
+      : isVoiceModel(task.agent.model) ? ' disabled title="A voice model takes calls from people"' : "") + ">" +
     '<option value="yes"' + (task.agent.canInteract ? " selected" : "") +
     ">Yes — this agent responds to user messages</option>" +
     '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
@@ -1946,7 +1983,11 @@ function renderAgentTab(task) {
     // on several ports, and which of them this is cannot be inferred from the
     // name it is served under.
     task.agent.baseUrl = engineUrl.value.trim();
-    modelBtn.textContent = task.agent.model;
+    modelBtn.innerHTML = esc(task.agent.model) + voiceModelMark(task.agent.model);
+    holdVoiceInteractive(task);
+    const interactive = document.getElementById("acceptUserSelect");
+    interactive.value = task.agent.canInteract ? "yes" : "no";
+    interactive.disabled = isScheduled(task) || isVoiceModel(task.agent.model);
     refreshThinkingControls(task);
   };
 
@@ -2003,10 +2044,13 @@ function renderAgentTab(task) {
     e.stopPropagation();
     const choices = [];
     for (const group of modelGroups()) {
+      // A scheduled task cannot be interactive, so it cannot be on a voice model.
+      const ids = group.ids.filter((id) => !(isScheduled(task) && isVoiceModel(id)));
+      if (!ids.length) continue;
       choices.push({ heading: group.section });
-      for (const id of group.ids) {
+      for (const id of ids) {
         // Only what the install noticed can be forgotten. See `modelGroups`.
-        choices.push({ value: id, label: id, removable: Boolean(group.removable) });
+        choices.push({ value: id, label: id, after: voiceModelMark(id), removable: Boolean(group.removable) });
       }
     }
     // Last, and under no heading of its own: it is not a model but the way to
@@ -2765,13 +2809,15 @@ function renderGraph(current) {
       `rx="${here ? 10 : 8}" style="fill:${here ? tint(task.color) : "var(--surface-1)"};` +
       `stroke:${here ? task.color : "var(--border-strong)"};stroke-width:${here ? 1.5 : 0.5}"/>`;
     // The top-left corner says how the task is started: by a message from
-    // outside, or by a schedule. A task that is both is a graph problem, and
-    // both are drawn, side by side, so neither hides the other.
+    // outside, by a voice call, or by a schedule. A task that is interactive and
+    // scheduled is a graph problem, and both are drawn, side by side, so neither
+    // hides the other.
     let corner = p.x - nodeW / 2 + 7;
     if (task.agent.canInteract) {
       markup +=
         `<svg class="ic" x="${corner}" y="${p.y - nodeH / 2 + 7}" width="14" height="14" ` +
-        'style="font-size:14px;color:var(--text-success)"><use href="#i-message-chatbot"/></svg>';
+        'style="font-size:14px;color:var(--text-success)"><use href="#i-' +
+        (isVoiceModel(task.agent.model) ? "microphone" : "message-chatbot") + '"/></svg>';
       corner += 18;
     }
     if (isScheduled(task)) {
@@ -3061,7 +3107,9 @@ function renderSchedulesTab(task) {
     // A task has one schedule. A file edited by hand may give it more, and
     // all are drawn so the extra ones can be deleted.
     (own.length ? "" : '<div class="empty" style="padding:6px 0">No schedules yet.</div>' +
-      '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>");
+      (isVoiceModel(task.agent.model)
+        ? '<div class="panel-note">A task on a voice model works only on calls, so it cannot have a schedule.</div>'
+        : '<button class="btn success" id="addSchedule" type="button">' + icon("plus") + " Add schedule</button>"));
 
   const add = document.getElementById("addSchedule");
   if (add) {

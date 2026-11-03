@@ -7,8 +7,9 @@ and ``relay/channel_ws.py`` has that one. The frames are the same at both ends
 but for one rule: a client masks every frame it sends and a server masks none.
 
 Only what those two need, and deliberately no more: text messages, the control
-frames (ping, pong, close), and fragmentation. No extensions, no compression
-and no binary messages.
+frames (ping, pong, close), and fragmentation. No extensions and no compression.
+A binary message is refused unless the connection is told its peer sends text
+that way (``binary_as_text``).
 
 Written against the standard library because the supervisor has no third-party
 dependency and this is not the place to acquire one: the whole protocol here is
@@ -89,16 +90,19 @@ class WebSocketConnection:
     dead, and it is nothing to the protocol above.
     """
 
-    def __init__(self, reader: IO[bytes], writer: IO[bytes], *, client: bool = False):
+    def __init__(self, reader: IO[bytes], writer: IO[bytes], *, client: bool = False, binary_as_text: bool = False):
         self._reader = reader
         self._writer = writer
         self._client = client
+        self._binary_as_text = binary_as_text
         self._closed = False
         # A ping is answered from the thread that reads, while another thread
         # may be sending. Two frames written at once would interleave.
         self._write_lock = threading.Lock()
         # The status code of the peer's close frame, once one has arrived.
         self.close_code: Optional[int] = None
+        # And what the peer said with it, which is often the only explanation there is.
+        self.close_reason = ""
         # When the last frame of any kind arrived, control frames included, as
         # ``time.monotonic()``. A peer that sends nothing at all, not even a
         # pong, may be gone without the socket having noticed.
@@ -160,6 +164,7 @@ class WebSocketConnection:
             if opcode == _OP_CLOSE:
                 if len(payload) >= 2:
                     self.close_code = struct.unpack("!H", payload[:2])[0]
+                    self.close_reason = payload[2:].decode("utf-8", "replace")
                 self._closed = True
                 return None
             if opcode == _OP_PING:
@@ -168,9 +173,9 @@ class WebSocketConnection:
             if opcode == _OP_PONG:
                 continue
 
-            if opcode == _OP_BINARY:
+            if opcode == _OP_BINARY and not self._binary_as_text:
                 raise WebSocketError("binary messages are not part of this protocol", code="websocket.binary_messages_not_part")
-            if opcode == _OP_TEXT:
+            if opcode in (_OP_TEXT, _OP_BINARY):
                 if started:
                     raise WebSocketError("a new message began before the last one finished", code="websocket.new_message_began_before")
                 started = True

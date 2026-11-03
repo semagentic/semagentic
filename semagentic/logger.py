@@ -347,6 +347,10 @@ def message_entry(
     """
     if status not in {_STATUS_SEND, _STATUS_RECEIVE}:
         return None
+    # Marked by whoever made the frame, which is how the audio of a voice call
+    # stays out of every log it passes on its way through the processes.
+    if isinstance(message_body, dict) and message_body.get("unlogged") is True:
+        return None
 
     # Do not invent a turn id. A missing ``rid`` is legitimate for some process
     # lifecycle frames, and a synthetic ``-1`` hides the fact that the caller

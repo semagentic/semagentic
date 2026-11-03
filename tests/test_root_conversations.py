@@ -1216,3 +1216,66 @@ def test_closing_the_registry_waits_for_the_teardowns_it_started():
     root.close()
 
     assert [child.closed for child in FakeProcess.instances] == [True, True]
+
+
+
+def _call_on(root):
+    """A browser conversation with a voice call open, and its child."""
+    message = InboundMessage("browser", "job-1", "operator", "browser-1", "", "operator")
+    root.submit(message, "", 1, call="front")
+    child = FakeProcess.instances[-1]
+    child.frames = []
+    child.call_frame = child.frames.append
+    return child
+
+
+def _voice_root():
+    write_workflow(GraphSpec(nodes={"front": NodeSpec(name="front", prompt="help", can_interact=True)}), authored_graph_file())
+    FakeProcess.instances = []
+    return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess)
+
+
+def _job(root):
+    return next(job for job in root.jobs() if job["job_id"] == "job-1")
+
+
+def test_hanging_up_ends_the_call_and_the_conversation_only_when_its_pass_has_finished():
+    root = _voice_root()
+    child = _call_on(root)
+
+    root.hang_up("job-1")
+
+    assert [frame["method"] for frame in child.frames] == ["call_end"]
+    # Connected tasks may still be working, and they publish when the pass finishes.
+    assert not child.closed
+    assert _job(root)["status"] != "ended"
+
+    child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "pass_complete"}}})
+    assert _job(root)["status"] == "ended"
+    assert not root.typed_into_call(InboundMessage("browser", "job-1", "operator", "m", "hi", "operator"))
+
+
+def test_a_call_that_ends_without_a_hang_up_leaves_the_conversation_open():
+    root = _voice_root()
+    child = _call_on(root)
+
+    child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "pass_complete"}}})
+
+    assert _job(root)["status"] != "ended"
+    assert not child.closed
+
+
+def test_hanging_up_with_no_pass_running_ends_the_conversation_at_once():
+    root = _voice_root()
+    child = _call_on(root)
+    child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "pass_complete"}}})
+
+    root.hang_up("job-1")
+
+    assert _job(root)["status"] == "ended"
+
+
+def test_hanging_up_a_call_that_never_started_does_nothing():
+    root = _voice_root()
+    root.hang_up("job-1")
+    assert root.jobs() == []

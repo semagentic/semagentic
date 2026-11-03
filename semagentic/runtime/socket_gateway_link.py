@@ -99,6 +99,43 @@ class GatewayEndpoint:
         )
 
 
+class LiveChannel:
+    """A connection to the gateway given over to one voice model session.
+
+    One line each way is one message to or from the model. None of them is logged:
+    most are audio, and the supervisor has the transcript.
+    """
+
+    def __init__(self, sock: socket.socket, reader, writer):
+        self._sock = sock
+        self._reader = reader
+        self._writer = writer
+        self._write_lock = threading.Lock()
+
+    def send(self, text: str) -> None:
+        try:
+            with self._write_lock:
+                self._writer.write(text + "\n")
+                self._writer.flush()
+        except (OSError, ValueError) as e:
+            raise GatewayClientError(f"the connection to the voice session failed: {e}", code="runtime.socket_gateway_link.live_write_failed")
+
+    def receive(self) -> Optional[str]:
+        """The next message, or ``None`` once the connection has ended."""
+        try:
+            return self._reader.readline() or None
+        except (OSError, ValueError):
+            return None
+
+    def close(self) -> None:
+        """From any thread. Shutting the socket down is what releases a blocked read."""
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._sock.close()
+
+
 class SocketGatewayLink(GatewayLink):
     """A connection to the tool gateway, opened on first use.
 
@@ -393,6 +430,22 @@ class SocketGatewayLink(GatewayLink):
                     return
         except (GatewayClientError, OSError):
             self.close()
+
+    def open_live(self, rid: int, provider: str) -> LiveChannel:
+        """Ask the gateway for a session with this voice model provider, on a connection of its own."""
+        link = SocketGatewayLink(self.host, self.port, self._session_id, self._token, self._timeout, self._proxy)
+        try:
+            with link._lock:
+                link._connect()
+                link._send({"rid": rid, "method": "live_open", "provider": provider})
+                resp = link._receive()
+            self._raise_for_status(resp, "the gateway did not open a voice session")
+            # Read with no timeout from here on: a quiet call is an ordinary one.
+            link._sock.settimeout(None)
+        except GatewayClientError:
+            link.close()
+            raise
+        return LiveChannel(link._sock, link._reader, link._writer)
 
     # -- wire --------------------------------------------------------------
 

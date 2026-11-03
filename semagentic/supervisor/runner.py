@@ -620,6 +620,11 @@ class GraphRunner:
             )
         return mailbox.harvest(spec.output_names())
 
+    def _allow_model_host(self, spec: NodeSpec, cfg) -> None:
+        """Let this node's model through the egress proxy."""
+        if self.proxy is not None:
+            self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
+
     def _start_runtime(self, rid: int, spec: NodeSpec, workspace: Path) -> NodeRuntime:
         cfg = self.config_for(spec)
         remember_model(cfg.model)
@@ -633,8 +638,7 @@ class GraphRunner:
                 raise GraphError(f"nothing was prepared for task '{spec.name}' to publish in", code="supervisor.runner.nothing_prepared_task_publish")
             cfg.publish_dir = str(publishing)
         cfg.rendering = rendering_for_input(self.graph.settings.input)
-        if self.proxy is not None:
-            self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
+        self._allow_model_host(spec, cfg)
 
         session_id = mint_session_id()
         token = mint_session_token()

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import asdict
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from ..config import AgentConfig
 from ..logger import log_message
@@ -61,6 +62,14 @@ class SandboxBackend(ABC):
 
     @abstractmethod
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
+        raise NotImplementedError
+
+    def call(self, rid: int, audio: Callable[[dict], None]) -> Iterator[dict]:
+        """Start a voice call, and yield its events until it ends. ``audio`` gets each audio frame."""
+        raise NotImplementedError
+
+    def call_write(self, frame: dict) -> None:
+        """Send one frame to the runtime during a call, from any thread."""
         raise NotImplementedError
 
     @abstractmethod
@@ -123,6 +132,8 @@ class ContainerSandboxBackend(SandboxBackend):
         # what it sent rather than from ``poll()``, which reports the process
         # and not the loop inside it.
         self._runtime_ended = False
+        # During a call the runtime is written to from several threads.
+        self._call_write_lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -199,6 +210,28 @@ class ContainerSandboxBackend(SandboxBackend):
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         yield from self._stream(rid, "run_turn", {"prompt": prompt})
+
+    def call(self, rid: int, audio: Callable[[dict], None]) -> Iterator[dict]:
+        # Sent here rather than when the events are first read, so that whatever
+        # the caller sends next arrives after it.
+        self.call_write({"rid": rid, "method": "call", "params": {}})
+        return self._call_events(self._proc_or_raise(), audio)
+
+    def _call_events(self, proc: subprocess.Popen, audio: Callable[[dict], None]) -> Iterator[dict]:
+        while True:
+            frame = self._read(proc)
+            kind = frame.get("type")
+            if kind == "call_audio":
+                audio(frame)
+            elif kind == "event":
+                yield frame.get("event", {})
+            else:
+                self._raise_for_status(frame)
+                return
+
+    def call_write(self, frame: dict) -> None:
+        with self._call_write_lock:
+            self._write(self._proc_or_raise(), frame)
 
     def clear_history(self, rid: int) -> None:
         self._request(rid, "clear_history", {})

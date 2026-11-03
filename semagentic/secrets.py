@@ -57,6 +57,7 @@ SERVICE_NAME = "semagentic"
 SECRET_NAMES = {
     "ANTHROPIC_API_KEY": "anthropic_api_key",
     "OPENAI_API_KEY": "openai_api_key",
+    "GEMINI_API_KEY": "gemini_api_key",
     "PARALLEL_API_KEY": "parallel_api_key",
     "TAVILY_API_KEY": "tavily_api_key",
     "BRAVE_SEARCH_API_KEY": "brave_search_api_key",
@@ -72,7 +73,7 @@ SECRET_NAMES = {
 # draws them. Every name in :data:`SECRET_NAMES` is in exactly one group: a UI
 # writes back the fields it drew, and a secret it did not draw is cleared.
 SECRET_GROUPS = {
-    "Models": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
+    "Models": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"),
     "Tools": ("PARALLEL_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "SERPAPI_API_KEY"),
     "Channels": ("TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"),
 }

@@ -44,6 +44,7 @@ import yaml
 from ..home import project_root
 from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import EigenError
+from ..runtime.live_providers import live_prefixes
 from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model
 from ..runtime.providers.openai import max_context_from_models
 from ..system_settings import SYSTEM_DIR
@@ -147,6 +148,7 @@ def known_models() -> dict:
     account can reach.
     """
     return {
+        "voice_model_prefixes": live_prefixes(),
         "models": [
             {
                 "provider": entry.provider,

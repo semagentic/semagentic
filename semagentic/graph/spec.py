@@ -34,9 +34,10 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from ..runtime.errors import GraphError
+from ..runtime.live_providers import live_provider_class
 from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
 from .problems import Problem, problem_details
-from .workflow_settings import Schedule, WorkflowSettings, schedules_from
+from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -66,6 +67,40 @@ def _dedup(ports: List["Port"]) -> List["Port"]:
         seen.add(port.name)
         kept.append(port)
     return kept
+
+
+@dataclass(frozen=True)
+class VoiceSpec:
+    """How a task on a voice model talks. Neither field makes it a voice task: its model does.
+
+    ``prompt`` is added to the task's own prompt during a call, for what only
+    speech needs: how long to talk, what to do with a number read aloud.
+    """
+
+    voice_name: str = ""
+    prompt: str = ""
+
+    @staticmethod
+    def from_data(data, task: str) -> "VoiceSpec":
+        if data is None:
+            return VoiceSpec()
+        if not isinstance(data, dict):
+            raise GraphError(f"task '{task}': 'voice' must be an object", code="graph.spec.voice_must_object")
+        unknown = sorted(set(data) - {"voice_name", "prompt"})
+        if unknown:
+            raise GraphError(f"task '{task}': 'voice' has unknown keys: {', '.join(unknown)}", code="graph.spec.voice_unknown_keys")
+        return VoiceSpec(
+            voice_name=str(data.get("voice_name") or ""),
+            prompt=str(data.get("prompt") or ""),
+        )
+
+    def to_dict(self) -> dict:
+        data = {}
+        if self.voice_name:
+            data["voice_name"] = self.voice_name
+        if self.prompt:
+            data["prompt"] = self.prompt
+        return data
 
 
 class NodeKind(str, Enum):
@@ -194,8 +229,20 @@ class NodeSpec:
     # write in, and publishes what is there when the work it was part of
     # finishes. A task that publishes raises ``publish`` (``graph.events``).
     publishes: bool = False
+    # How this task talks if it is on a voice model. Left out of the file when empty.
+    voice: VoiceSpec = VoiceSpec()
 
     # -- accessors ---------------------------------------------------------
+
+    @property
+    def voice_model(self) -> str:
+        """The voice model this task is on, or "" for a task on any other model.
+
+        A task on a voice model works only during a call. A model the workflow's
+        ``defaults`` name does not count: a voice task names its own.
+        """
+        model = str(self.config.get("model") or "")
+        return model if self.kind is NodeKind.AGENT and live_provider_class(model) else ""
 
     def input_names(self) -> List[str]:
         return [p.name for p in self.inputs]
@@ -286,6 +333,7 @@ class NodeSpec:
             uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
             listens_to=_listens_to(data.get("listens_to"), name),
             publishes=_publishes(data.get("publishes", False), name),
+            voice=VoiceSpec.from_data(data.get("voice"), name),
         )
 
     @staticmethod
@@ -329,7 +377,7 @@ class NodeSpec:
         return {"name": self.name, "spec": self.to_dict(), "prompt": self.prompt}
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "name": self.name,
             "kind": self.kind.value,
             "description": self.description,
@@ -341,6 +389,10 @@ class NodeSpec:
             "uses_files_from": list(self.uses_files_from),
             "listens_to": [str(ref) for ref in self.listens_to],
         }
+        voice = self.voice.to_dict()
+        if voice:
+            data["voice"] = voice
+        return data
 
     def to_workspace_dict(self) -> dict:
         """This node as its own workspace holds it: the authored fields, and the
@@ -393,6 +445,13 @@ class NodeSpec:
                 ))
 
         found.extend(self._tool_grant_problems())
+        if self.voice_model and not self.can_interact:
+            found.append(Problem(
+                "voice_not_interactive",
+                f"task '{self.name}': a task on a voice model takes calls, so it must be "
+                "interactive. Turn on 'can_interact', or choose another model",
+                task=self.name,
+            ))
         return found
 
     def _tool_grant_problems(self) -> List[str]:
@@ -635,6 +694,10 @@ class GraphSpec:
         """The tasks that publish. These are the tasks root publishes for."""
         return frozenset(name for name, spec in self.nodes.items() if spec.publishes)
 
+    def voice_tasks(self) -> FrozenSet[str]:
+        """The tasks that take voice calls."""
+        return frozenset(name for name, spec in self.nodes.items() if spec.voice_model)
+
     def listeners(self, task: str, event: str) -> FrozenSet[str]:
         """The conversation tasks listening to ``task``'s ``event``: the ones it starts a turn for, in every chat.
 
@@ -796,6 +859,7 @@ class GraphSpec:
         found.extend(self._schedule_problems())
         found.extend(self._file_problems())
         found.extend(self._event_problems())
+        found.extend(self._voice_problems())
 
         if seeded is not None:
             open_now = set(self.open_inputs())
@@ -882,6 +946,37 @@ class GraphSpec:
                         "on a schedule. Turn off 'can_interact', or disconnect it",
                         task=name, scheduled=task,
                     ))
+        return found
+
+    def _voice_problems(self) -> List[str]:
+        """Whether each voice task can be reached, and sends to one worker at most.
+
+        Calls are made from a Local chat, and a voice task takes no typed turn, so
+        a chat service would have nothing to talk to.
+
+        A voice model cannot be relied on to say which of several a request is for,
+        so a task that needs several puts one coordinating task in front of them.
+        Held for every voice model, so changing a task's model cannot break its wiring.
+        """
+        found: List[str] = []
+        for name in sorted(self.voice_tasks()):
+            if self.settings.input != INPUT_LOCAL:
+                found.append(Problem(
+                    "voice_not_local",
+                    f"task '{name}' is on a voice model, which works only on calls from a Local "
+                    "chat, and this workflow takes its input from a chat service",
+                    task=name,
+                ))
+            edges = self.edges_from(name)
+            if len(edges) > 1:
+                workers = sorted({edge.target for edge in edges})
+                found.append(Problem(
+                    "voice_too_many_workers",
+                    f"task '{name}' takes voice calls, so it can send to one task through one "
+                    f"connection, and it has {len(edges)}: {', '.join(workers)}. Connect it to "
+                    "one task, which can pass the work on to the others",
+                    task=name, workers=",".join(workers),
+                ))
         return found
 
     def _event_problems(self) -> List[str]:

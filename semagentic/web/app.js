@@ -376,6 +376,17 @@ class Connection {
     }
   }
 
+  /** One frame of the microphone, for this job's voice call. Nothing answers it. */
+  sendCallAudio(jobId, data) {
+    if (!this.isOpen()) return;
+    this.socket.send(JSON.stringify({ method: "call_audio", params: { job_id: jobId, data }, unlogged: true }));
+  }
+
+  sendTestCallAudio(node, data) {
+    if (!this.isOpen()) return;
+    this.socket.send(JSON.stringify({ method: "call_audio", params: { node, data }, unlogged: true }));
+  }
+
   /** Answer an approval request. Its own result is acknowledgement, not news. */
   sendApproval(approvalId, approved) {
     const id = ++this.nextId;
@@ -420,6 +431,11 @@ class Connection {
 
     if (msg.type === "job") {
       this.onJob(msg);
+      return;
+    }
+
+    if (msg.type === "call_audio") {
+      if (this.onCallAudio) this.onCallAudio(msg);
       return;
     }
 
@@ -587,6 +603,9 @@ function updateJob(frame) {
   job.ended = frame.ended;
   job.lastActive = frame.last_active;
   job.run.status = frame.status;
+  // Root sends no `call_ended` for a conversation it stops, and the microphone is still open.
+  if (statusChanged && (frame.status === "ended" || frame.status === "frozen") &&
+      typeof endCallFor === "function") endCallFor(frame.job_id);
   if (statusChanged) showWorkflowState();
   const ev = frame.event;
   if (ev) {
@@ -596,6 +615,7 @@ function updateJob(frame) {
     if (ev.type === "workflow_prompt" && (job.channel || !job.run.prompt)) job.run.prompt = ev.text;
     job.run.events.push({ type: "event", event: ev });
     if (ev.type === "pass_complete") refreshRecentModels(session.conn);
+    if (ev.type === "call_ended" && typeof endCallFor === "function") endCallFor(frame.job_id);
   }
   // Only what this frame changed is drawn again, and only where it is on
   // screen. A frame arrives for every event of every conversation, and drawing
@@ -853,6 +873,7 @@ async function enterApp() {
   session.schedules = [];
   conn.onJob = updateJob;
   conn.onSchedules = updateSchedules;
+  conn.onCallAudio = playCallAudio;
   forgetChannelSettings();
   forgetMcpServers();
   conn.onWaiting = () => setState("working", "still connecting");
@@ -1213,6 +1234,11 @@ class TurnView {
       case "notice":         return;
       case "turn_done":      return this._done(ev);
       case "approval_request": return this._approval(ev);
+      case "call_started":   return this._plain("Call started", "system");
+      case "call_ended":     return this._plain("Call ended", "system");
+      case "call_failed":    return this._plain(serverErrorText(ev.detail, ev.code || ""), "system bad");
+      case "call_said":
+        return ev.role === "user" ? this._plain(ev.text || "", "user") : say(ev.text || "", "agent spoken", ev.node || "");
       default:               return this._plain(JSON.stringify(ev), "system");
     }
   }
@@ -1496,7 +1522,21 @@ class WorkflowView {
       this.turns.set(node, new TurnView(node));
       return;
     }
-    if (ev.type === "work_transitioned") {
+    if (ev.type === "work_transitioned" || ev.type === "call_requested") {
+      return;
+    }
+    if (ev.type === "call_started") {
+      this.inCall = true;
+      say("Call started", "system");
+      return;
+    }
+    if (ev.type === "call_ended") {
+      say("Call ended", "system");
+      return;
+    }
+    if (ev.type === "call_said") {
+      if (ev.role === "user") say(ev.text || "", "user");
+      else say(ev.text || "", "agent spoken", node);
       return;
     }
     if (ev.type === "agent_finished") {
@@ -1513,7 +1553,10 @@ class WorkflowView {
       // is that the pass is over, which a workflow that spoke has no need of and
       // one that said nothing does.
       const result = ev.result || {};
-      if (!this.channel && !(result.outputs || []).length && result.status !== "ready" &&
+      // A call answers out loud, so a pass that was one has said what it had to.
+      const called = this.inCall;
+      this.inCall = false;
+      if (!called && !this.channel && !(result.outputs || []).length && result.status !== "ready" &&
           (result.nodes || []).length &&
           result.nodes.every((outcome) => outcome.status === "ok" &&
             !Object.values(outcome.produced || {}).some(Boolean))) {
@@ -1648,6 +1691,7 @@ function renderTestSetup(task, content) {
   let blocked = session.conn ? "" : "Not connected to a supervisor.";
   const chats = testIsInteractive(task);
   const port = chats ? "input" : firstInputPort(task);
+  const voice = Boolean(task.agent) && isVoiceModel(task.agent.model);
   if (!blocked && !chats && !port) {
     blocked = "This task has no input port to be given anything on. Make it " +
       "interactive, or connect something to it.";
@@ -1659,6 +1703,10 @@ function renderTestSetup(task, content) {
     '<div class="panel-note">' +
     (!task.authored
       ? "This node is already in your graph, so nothing here is written over it. "
+      : voice
+        ? "This task is on a voice model, so you talk to it and hear it answer. What it emits on " +
+          '<span style="font-family:var(--font-mono)">output</span> is shown here, and nothing answers ' +
+          "what it sends on a connection. The conversation is not kept."
       : chats
         ? 'This task is interactive, so what you type arrives on its ' +
           '<span style="font-family:var(--font-mono)">input</span> port and what it ' +
@@ -1670,12 +1718,12 @@ function renderTestSetup(task, content) {
           "the way its upstream would have delivered it.") +
     "</div>" +
     '<button class="chat-btn" id="startTestBtn"' + (blocked ? ' disabled title="' + esc(blocked) + '"' : "") + ">" +
-    icon("message-chatbot") + (chats ? " Chat" : " Send a message") + "</button>" +
+    (voice ? icon("phone") + " Call" : icon("message-chatbot") + (chats ? " Chat" : " Send a message")) + "</button>" +
     (blocked ? '<div class="empty" style="margin-top:8px">' + esc(blocked) + "</div>" : "") +
     "</div>";
 
   const button = el("startTestBtn");
-  if (!blocked) button.onclick = () => chats ? startTest(task) : renderTestSeed(task, content);
+  if (!blocked) button.onclick = () => voice ? startTestCall(task) : chats ? startTest(task) : renderTestSeed(task, content);
 }
 
 /** Collect the one input a non-interactive task may receive in a Test run. */
@@ -1754,6 +1802,7 @@ async function loadWorkflow(conn) {
     // are what the machine has actually run.
     const known = await conn.request("list_known_models", {});
     workflow.knownModels = known.models || [];
+    workflow.voiceModelPrefixes = known.voice_model_prefixes || [];
     workflow.engines = known.engines || [];
     await refreshRecentModels(conn);
   } catch (e) {
@@ -2632,6 +2681,10 @@ function renderChat(task, content) {
   const status = session.status || {};
   const stale = status.model && status.model !== task.agent.model;
   const chats = testIsInteractive(task);
+  const voice = Boolean(task.agent) && isVoiceModel(status.model || task.agent.model);
+  const callOpen = voice && testCallOpen();
+  // A voice task works only during a call, so there is nothing to type to until one is open.
+  const needsCall = voice && !callOpen;
 
   content.innerHTML =
     (stale
@@ -2640,9 +2693,10 @@ function renderChat(task, content) {
       : "") +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
     (chats ? '<div class="chat-input-wrap">' +
-    '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Message the agent…" ' +
-    'spellcheck="false"></textarea>' +
-    '<button class="chat-send" id="chatSend" title="Send">' + icon("arrow-up") + "</button>" +
+    '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
+    (needsCall ? "Press Call to talk to this task" : "Message the agent…") + '" ' +
+    'spellcheck="false"' + (needsCall ? " disabled" : "") + "></textarea>" +
+    '<button class="chat-send" id="chatSend" title="Send"' + (needsCall ? " disabled" : "") + ">" + icon("arrow-up") + "</button>" +
     "</div>" : "") +
     // What this chat is running, and the one thing that ends it. Under the
     // conversation rather than over it: the model is what the answers came
@@ -2653,15 +2707,22 @@ function renderChat(task, content) {
     (status.provider_kind ? " · " + esc(status.provider_kind) : "") + "</span>" +
     '<span class="chat-state"><span class="dot" id="chatDot"></span>' +
     '<span id="chatState"></span></span>' +
-    '<button class="chat-end" id="chatEnd" >' +
-    icon("player-stop") + "End this chat</button>" +
+    (voice
+      ? '<button class="chat-call' + (callOpen ? " on" : "") + '" id="testCall">' + icon("phone") +
+        (callOpen ? "Hang up" : "Call") + "</button>"
+      : "") +
+    // Hang up ends the test, so a call in progress has no need of this as well.
+    (callOpen ? "" : '<button class="chat-end" id="chatEnd" >' + icon("player-stop") + "End this chat</button>") +
     "</div></div>";
 
   chat.msgs = el("chatMsgs");
   chat.input = el("chatInput");
   chat.send = el("chatSend");
 
-  el("chatEnd").onclick = () => endSession();
+  const endBtn = el("chatEnd");
+  if (endBtn) endBtn.onclick = () => endSession();
+  const callBtn = el("testCall");
+  if (callBtn) callBtn.onclick = () => toggleTestCall(task);
   // The footer exists now, so the state belongs in it rather than in the
   // sidebar. Painted here as well as from `render`, because a chat can be
   // drawn without a full redraw behind it.
@@ -2702,6 +2763,7 @@ function resizeInput() {
 }
 
 async function submit(text) {
+  if (typeof testCallOpen === "function" && testCallOpen()) return typeIntoTestCall(text);
   if (session.busy || !session.conn || !text.trim()) return;
   const line = text.trim();
   if (chat.input) {
@@ -2786,6 +2848,8 @@ function transcriptOf(run, clean) {
       lines.push("user: " + String(ev.text || "").trim());
     } else if (ev.type === "output") {
       lines.push(who + ": " + String((ev.output || {}).text || "").trim());
+    } else if (ev.type === "call_said") {
+      lines.push((ev.role === "user" ? "user" : who) + ": " + String(ev.text || "").trim());
     } else if (clean) {
       continue;
     } else if (ev.type === "text_chunk") {
@@ -2997,6 +3061,7 @@ function whenText(seconds) {
 }
 
 function renderJobQueue(panel) {
+  const takesCalls = promptReachesVoiceTask();
   const live = session.jobs.filter((job) => !isSavedJob(job));
   const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
   const rows = [...live, ...saved].map((job) => (
@@ -3011,15 +3076,20 @@ function renderJobQueue(panel) {
     : '<div class="empty" style="padding:6px 14px">' +
       (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
         CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
-          "No chats yet. Begin one to send the workflow its first message.") + '</div>';
+          takesCalls ? "No calls yet. Press Call to talk to this workflow." :
+            "No chats yet. Begin one to send the workflow its first message.") + '</div>';
 
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
     '<span class="dt-hdr-end">' +
     (workflow.input === LOCAL_INPUT && session.workflowActive ?
-      '<button class="btn success" id="beginChat" title="Start a new conversation">' +
-      icon("plus") + " Begin chat</button>" : "") + '</span></div>' +
-    '<div class="dt-body"><div class="sb-list">' + rows.join("") + empty + "</div></div>";
+      (takesCalls
+        ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
+        : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
+          icon("plus") + " Begin chat</button>") : "") + '</span></div>' +
+    '<div class="dt-body">' +
+    (session.callFailure ? '<div class="panel-card run-problem">' + esc(session.callFailure) + "</div>" : "") +
+    '<div class="sb-list">' + rows.join("") + empty + "</div></div>";
 
   for (const row of panel.querySelectorAll(".job-row")) {
     row.onclick = () => {
@@ -3028,6 +3098,8 @@ function renderJobQueue(panel) {
       render();
     };
   }
+  const callBtn = el("beginCall");
+  if (callBtn) callBtn.onclick = () => beginCall();
   const beginBtn = el("beginChat");
   if (beginBtn) beginBtn.onclick = () => {
     const job = newJob();
@@ -3047,10 +3119,16 @@ function renderWorkflowRun(panel, jobId) {
   const run = job ? job.run : null;
   const ended = Boolean(run && run.status === "ended");
   const showPromptBox = !ended && !job?.channel && workflow.input === LOCAL_INPUT;
+  const callOpen = typeof callOpenFor === "function" && callOpenFor(jobId);
+  // A voice task works only during a call, so there is nothing to type to until one is open.
+  const needsCall = showPromptBox && !callOpen && promptReachesVoiceTask();
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
-      '<textarea class="chat-input" id="chatInput" rows="1" placeholder="Type a prompt for the workflow…" spellcheck="false"></textarea>' +
-      '<button class="chat-send" id="chatSend" title="Run workflow with this prompt">' + icon("arrow-up") + '</button>' +
+      '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
+      (needsCall ? "Press Call to talk to this task" : "Type a prompt for the workflow…") + '" spellcheck="false"' +
+      (needsCall ? " disabled" : "") + '></textarea>' +
+      '<button class="chat-send" id="chatSend" title="Run workflow with this prompt"' + (needsCall ? " disabled" : "") + '>' +
+      icon("arrow-up") + '</button>' +
       '</div>'
     : "";
 
@@ -3085,7 +3163,12 @@ function renderWorkflowRun(panel, jobId) {
     '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
     // A channel's chat has no end of its own, so this is where one is ended:
     // the sender's next message starts a new conversation.
-    (ended ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") +
+    (showPromptBox && voiceTaskExists()
+      ? '<button class="chat-call' + (callOpen ? " on" : "") + '" id="chatCall">' + icon("phone") +
+        (callOpen ? "Hang up" : "Call") + "</button>"
+      : "") +
+    // Hang up ends the chat, so a call in progress has no need of this as well.
+    (ended || callOpen ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") +
       (job?.channel === SCHEDULE_CHANNEL ? "Stop this run" : "End this chat") + "</button>") +
     '</div>';
 
@@ -3156,6 +3239,8 @@ function renderWorkflowRun(panel, jobId) {
     view.panel = "jobs";
     render();
   };
+  const callBtn = el("chatCall");
+  if (callBtn) callBtn.onclick = () => toggleCall(jobId);
   const endBtn = el("chatEnd");
   if (endBtn) endBtn.onclick = async () => {
     if (session.conn) {
@@ -3180,7 +3265,7 @@ function renderWorkflowRun(panel, jobId) {
  *
  * What "input" means depends on `workflow.input`: for a channel it is the
  * channel root configures on the relay behind this; for local it is just Conversations opening
- * for **Begin chat** to use. Either way nothing may reach the graph before
+ * for **Begin chat** or **Call** to use. Either way nothing may reach the graph before
  * this, which is what keeps a workflow still being authored from taking a
  * message meant for whatever was saved last.
  */
@@ -3278,10 +3363,11 @@ async function runWorkflow(jobId) {
     showWorkflowState();
     // Accepted is all this answers. The pass's events, and its end, arrive as
     // updates to the job (`updateJob`).
-    await session.conn.runGraph(
+    const reply = await session.conn.runGraph(
       { config: { permissions: workflow.permissions }, inputs: runInputs, job_id: jobId }
     );
-    if (queued) say("Queued. It runs after the current work finishes.", "system");
+    // During a call it has gone into the call instead of waiting.
+    if (queued && !(reply && reply.in_call)) say("Queued. It runs after the current work finishes.", "system");
   } catch (e) {
     // Refused before it ran, so the job is waiting for a prompt again. A job
     // that was already running is still running its pass.

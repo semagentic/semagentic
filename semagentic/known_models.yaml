@@ -5,13 +5,14 @@
 # typed by hand, so this list only decides what the picker offers.
 #
 # Each entry has these fields:
-#   provider               the account that serves the model: OpenAI or Anthropic
+#   provider               the account that serves the model: OpenAI, Anthropic or Google
 #   model                  the id sent to the provider
 #   context_window         tokens the model accepts in one request
 #   max_output_tokens      the most tokens the model can write in one reply
 #   default_output_tokens  the reply budget a task starts with when this model is picked
 #
-# The history budget is worked out from context_window.
+# The history budget is worked out from context_window. Whether a model is a voice
+# model is not set here: it follows from the name, which a voice adapter claims.
 
 models:
   - provider: OpenAI
@@ -73,4 +74,9 @@ models:
     model: claude-haiku-4-5-20251001
     context_window: 200000
     max_output_tokens: 64000
+    default_output_tokens: 32768
+  - provider: Google
+    model: gemini-3.8-live
+    context_window: 131072
+    max_output_tokens: 65536
     default_output_tokens: 32768

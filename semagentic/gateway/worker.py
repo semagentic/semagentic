@@ -33,7 +33,7 @@ import threading
 import urllib.error
 import urllib.request
 from contextvars import ContextVar
-from typing import IO, Callable, Dict, Optional
+from typing import IO, Callable, Dict, List, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
 from ..runtime.tools import ToolRegistry
@@ -66,6 +66,7 @@ from ..secrets import (
 from . import default as gateway_default
 from .bind import resolve_bind_host
 from .egress_opener import egress_as, urlopen as egress_urlopen
+from .live import LIVE_OPEN, serve_live
 from ..mcp.tools import SessionGrant
 from .request_preparer import GatewayRequest
 
@@ -79,7 +80,7 @@ _AGENT = "agent"
 # What the socket will answer to. Everything else — registering a session,
 # ending one, stopping this process — is the supervisor's, and reaches this
 # process only over the pipe it owns.
-_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app"}
+_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app", LIVE_OPEN}
 
 # How many interactive-app results one session may have waiting for the
 # supervisor to take. Each is up to the snapshot limit in ``mcp/apps.py``.
@@ -365,6 +366,12 @@ class _Sessions:
         # given only the id, so the copy root shows is this process's and not
         # one the sandbox could rewrite on its way past.
         self._apps: Dict[str, Dict[str, dict]] = {}
+        # The voice model provider each session may open a session with, which the
+        # supervisor names for the nodes with a ``voice`` block, and how to close
+        # each one they have open. Ending a session has to close them itself: the
+        # proxy checks a tunnel once, when it is opened.
+        self._voice: Dict[str, str] = {}
+        self._live: Dict[str, List[Callable[[], None]]] = {}
         # The pipe and every socket connection touch this from their own
         # threads, and a half-applied registration would authorize the wrong
         # caller.
@@ -393,6 +400,34 @@ class _Sessions:
             self._tags.pop(session_id, None)
             self._grants.pop(session_id, None)
             self._apps.pop(session_id, None)
+            self._voice.pop(session_id, None)
+            closers = self._live.pop(session_id, [])
+        for close in closers:
+            close()
+
+    def grant_voice(self, session_id, provider) -> None:
+        with self._lock:
+            if not isinstance(session_id, str) or session_id not in self._tokens:
+                raise GatewaySessionError("grant_voice for a session that is not registered", code="gateway.worker.grant_voice_session_not")
+            self._voice[session_id] = str(provider)
+
+    def may_use_voice(self, session_id, provider) -> bool:
+        with self._lock:
+            return isinstance(session_id, str) and self._voice.get(session_id) == provider
+
+    def keep_live(self, session_id, close: Callable[[], None]) -> bool:
+        """Note an open voice model session. False if ``session_id`` has already ended."""
+        with self._lock:
+            if session_id not in self._tokens:
+                return False
+            self._live.setdefault(session_id, []).append(close)
+            return True
+
+    def drop_live(self, session_id, close: Callable[[], None]) -> None:
+        with self._lock:
+            held = self._live.get(session_id)
+            if held is not None and close in held:
+                held.remove(close)
 
     def keep_app(self, session_id, app: dict) -> str:
         """Hold one app result for ``session_id`` and return the id that names it.
@@ -675,12 +710,12 @@ class ToolChannel:
             try:
                 with reader, writer:
                     for raw in reader:
-                        if not self._serve_frame(raw, writer):
+                        if not self._serve_frame(raw, writer, reader, conn):
                             return
             except OSError:
                 return
 
-    def _serve_frame(self, raw: str, writer: IO[str]) -> bool:
+    def _serve_frame(self, raw: str, writer: IO[str], reader: IO[str], conn: socket.socket) -> bool:
         """Answer one frame. False ends the connection."""
         line = raw.strip()
         if not line:
@@ -713,6 +748,16 @@ class ToolChannel:
                 writer,
             )
             return True
+
+        if method == LIVE_OPEN:
+            # The connection is the session's from here on, so nothing more is
+            # served on it.
+            serve_live(
+                req, self._sessions, reader, writer, conn,
+                lambda reply: _emit(reply, _AGENT, writer),
+                lambda name: get_secret(secret_name_from_env(name)) or "",
+            )
+            return False
 
         try:
             _handle_tool_frame(self._registry, self._sessions, req, writer)
@@ -857,6 +902,14 @@ def main() -> int:
             try:
                 sessions.end(req.get("session_id"))
                 _emit({"rid": rid, "ok": True, "result": "ended"}, _SUPERVISOR)
+            except EigenError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
+            continue
+
+        if method == "grant_voice":
+            try:
+                sessions.grant_voice(req.get("session_id"), req.get("provider"))
+                _emit({"rid": rid, "ok": True, "result": "granted"}, _SUPERVISOR)
             except EigenError as e:
                 _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue

@@ -40,6 +40,7 @@ packages = [
 	"semagentic.root",
 	"semagentic.runtime",
 	"semagentic.runtime.providers",
+	"semagentic.runtime.live_providers",
 	"semagentic.runtime.tools",
 	"semagentic.supervisor",
 	"semagentic.web",

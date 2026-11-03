@@ -699,6 +699,10 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
    menu carries a second control — the one that forgets it. */
 .prop-picker { text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
 .prop-picker:hover { border-color: var(--text-accent); }
+/* Beside a voice model's name, in the picker's button and in its menu. */
+.model-voice { margin-left: 6px; color: var(--text-accent); }
+.model-voice .ic { vertical-align: -2px; }
+.dropdown .model-voice { margin-left: auto; padding-left: 6px; }
 
 /* The "Another id…" helper: the engine that serves a local model, and the name
    it is served under. Side by side because they compose one id — the engine is
@@ -1513,6 +1517,22 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .chat-end .ic { font-size: 16px; }
 .chat-end:hover { border-color: var(--text-danger); }
+.chat-call {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 14px;
+  font-family: var(--font-sans);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.chat-call .ic { font-size: 16px; }
+.chat-call.on { color: var(--text-danger); border-color: var(--text-danger); }
 
 .chat-wrap {
   display: flex;
