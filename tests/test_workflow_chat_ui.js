@@ -78,6 +78,41 @@ for (const [status, closes] of [["ended", 1], ["frozen", 1], ["running", 0]]) {
   });
 }
 
+test("a conversation's row has a microphone once a call was asked for in it", () => {
+  const p = page();
+  p.run(`
+    globalThis.CHANNELS = {};
+    globalThis.SCHEDULE_CHANNEL = "schedule";
+    globalThis.called = { channel: "", run: { events: [{ type: "event", event: { type: "call_requested" } }] } };
+    globalThis.typed = { channel: "", run: { events: [{ type: "event", event: { type: "workflow_prompt", text: "hi" } }] } };
+  `);
+  assert.equal(p.run("jobIcon(called)"), "microphone");
+  assert.equal(p.run("jobIcon(typed)"), "message-chatbot");
+  assert.equal(p.run("jobIcon({ channel: '', run: null })"), "message-chatbot");
+});
+
+test("a row already on screen changes its icon when a call is asked for", () => {
+  const p = page();
+  p.run(`
+    globalThis.CHANNELS = {};
+    globalThis.SCHEDULE_CHANNEL = "schedule";
+    globalThis.job = { jobId: "j1", channel: "", run: { status: "running", prompt: "", events: [] } };
+    globalThis.drawn = { href: "" };
+    globalThis.row = {
+      dataset: { jobId: "j1", saved: "false" },
+      querySelector: (selector) => selector === "use"
+        ? { setAttribute: (name, value) => { drawn[name] = value; } }
+        : {},
+    };
+    document.querySelectorAll = () => [row];
+    paintStatus = () => {};
+    refreshJobRow(job);
+  `);
+  assert.equal(p.run("drawn.href"), "#i-message-chatbot");
+  p.run(`job.run.events.push({ type: "event", event: { type: "call_requested" } }); refreshJobRow(job);`);
+  assert.equal(p.run("drawn.href"), "#i-microphone");
+});
+
 test("Conversations shows why a call did not start", () => {
   const p = page();
   assert.doesNotMatch(conversations(p, true), /run-problem/);

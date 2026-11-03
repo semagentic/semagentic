@@ -3054,19 +3054,65 @@ outbox files it delivered. It collects envelopes and not loose files, because an
 may be under way, and its payload is written before its envelope. A message in the
 session cannot be read back with the Read tool, and its images are not passed on.
 
-**Emit is the only tool on a call, on every voice model.** Not every voice model can call
-tools, and a workflow has to mean the same thing whichever one it is on. So work that
-needs a tool goes to a connected node, whose own tools do it. An adapter is offered Emit
-and nothing else, and `LiveCall` refuses any other name, because a model can name a tool
-it was never offered. Since Emit needs no approval, nothing on a call asks for one. A call
-therefore has no way to reach `approve`, which reads stdin for its one answer and would
-discard the audio.
+**GPT-Live's tools are called by a second model, and `LiveCall` cannot tell.** GPT-Live has no tool
+calls of its own. Its session uses Responses delegation: it hands work to `_RESPONSES_MODEL` over the same
+connection, on the same key and host. The adapter offers that model what `LiveCall._offered` returns, and
+reads each of its function calls as `ToolCall`. So a call takes the path every voice model's does, through
+`_call_tool` and `Agent._dispatch`. The result goes back as `function_call_output`, followed by `response.create`,
+because a result alone does not resume that model. Parallel calls are off, because a call runs its tools one
+at a time. Every tool is a function and none is a hosted tool such as `web_search`, which would run outside
+the task's grants and the gateway. The second model is a constant, so an author chooses one model for a task,
+as on any other voice model. Its validation of the tools happens after the session starts, so the adapter
+reports that failure as `WorkFailed`, as it does a failed response. `LiveCall` then tells the model, which tells
+the user, rather than leaving it waiting.
 
-**What a call tells the model depends on its wiring.** `_call_instructions` describes handing work off only
-when a task has a connection to another node. With none, nothing can answer an Emit, and a model told otherwise
-says it is waiting for an answer that never comes. So it is told it cannot look anything up. An open `output` port
-is described as what it does on a call: text on the user's screen, not read aloud, with no reply. A tool that is
-refused is still recorded as a call and a failed result, so the transcript shows what the model tried.
+**A model that marks no turns has them ended by a timer.** GPT-Live is full duplex and reports no
+turn end or interruption. `turn_gap_seconds` makes `_watch_audio` end a turn after that long with
+no transcript text either way. Audio does not count: on real calls its traffic matched a continuous
+24 kHz stream for the whole call, however little was said, so it would keep a turn open until the
+call ended. A pause in the middle of what someone is saying splits their turn, which costs a second
+chat bubble and nothing else.
+
+**A voice model has the task's tools on a call, except any that cannot run with nobody there to ask.**
+`approve` reads stdin for its one answer, and on a call stdin carries the audio, so reaching it would
+discard the audio and any hang-up. `LiveCall._offered` leaves out each tool `Agent.can_run_unattended`
+rules out: one that `asks_approval` says would stop to ask, or that `plan` would refuse. `_run_tool` refuses
+one that would ask if a model names it anyway, and `_dispatch` uses the same `asks_approval`, so the two
+cannot disagree. A task with `permissions: auto` therefore has all its tools, and one on `ask` has those
+that need no approval, such as `WebSearch` and `Read`. For a voice task, `RuntimeServer.status` reports the
+same list as `tool_names`.
+
+**A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool
+the model does not have. `NodeSpec.tools_a_call_cannot_run` finds these from `allowed_tools` and the workflow's
+`permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow starting
+like any other problem. It is decided without the gateway: a built-in tool says whether it asks, and only `plan`
+refuses an MCP tool, because its server's page already approved it. A test in `test_voice_runtime.py` holds this
+to what `Agent.can_run_unattended` does. A task with no `allowed_tools` is given every tool and has named none,
+so it is not reported.
+
+**A command run by `Bash` gets no stdin.** The runtime's stdin carries every frame the supervisor sends,
+and on a call that includes the audio and `call_end`. A command that inherited it could read them.
+
+**A tool never holds up the call.** `_read_model` is what moves the model's audio to the page, so a tool
+run there would silence the model until it finished. Any tool but Emit runs on the `live-tools` thread,
+one at a time in the order asked, as a typed turn runs anything that changes something. Emit stays on the
+reading thread because it only writes a file, and a request for a worker should not wait behind a slow
+tool. So an Emit asked for after a slow tool can go out before that tool finishes. A result does not end a turn, because it leaves
+nothing to collect. It is not written to the node's memory either, which holds the transcript, so the next
+call has what was said about it. A tool still running when a call ends finishes, and what it found goes
+nowhere: `LiveCall.send` drops it and the connection is closed.
+
+**`speak` says whether a result is worth talking about.** `LiveCall` passes it to `tool_result`, and an
+adapter turns it into what its API offers. A message going out is nothing to speak about, and a failure or
+a tool's result is, once the model has finished what it is saying. On Gemini these are `SILENT` and
+`WHEN_IDLE`. GPT-Live has no equivalent, so its adapter ignores `speak`.
+
+**What a call tells the model depends on its wiring and its tools.** `_call_instructions` describes handing work
+off only when a task has a connection to another node. With none, nothing can answer an Emit, and a model told otherwise
+says it is waiting for an answer that never comes. So with no tools either, it is told it cannot look anything up. An
+open `output` port is described as what it does on a call: text on the user's screen, not read aloud, with no reply. The
+source and published folders are named only to a model with a tool besides Emit. A tool that is refused is still
+recorded as a call and a failed result, so the transcript shows what the model tried.
 
 **A voice task sends to one worker, through one connection.** `GraphSpec._voice_problems`
 reports anything more. A voice model cannot be relied on to say which of several a request
@@ -3079,7 +3125,8 @@ comes back arrives on the voice node's input port as it would for a typed intera
 node, under the same rules, so two wired input ports are a join here as well. Nothing
 pairs an Emit with what returns. So Emit is answered at once, and a voice node with no
 edge back is told, through `Port.returns`, that no reply will come. What an adapter does
-with an arriving message is its own: Gemini's goes in as `realtimeInput.text`.
+with an arriving message is its own: Gemini's goes in as `realtimeInput.text`, and GPT-Live's as
+`session.commentary.append`, which holds at most 500 tokens, so a long one goes in pieces.
 
 **The runtime cannot interrupt its own read of stdin.** So a call that ends from its
 side (the model going away, or no audio from the page for `NO_AUDIO_SECONDS`) sends
@@ -3108,7 +3155,7 @@ upgrade, a connection is the session's: one line each way is one WebSocket messa
 none is logged. `_Sessions.end` closes open sockets itself, because the proxy checks a
 tunnel only when it opens.
 
-**A voice model's host is allowed per workflow.** Its row in `LIVE_HOSTS` is not in
+**A voice model's host is allowed per workflow.** A row in `LIVE_HOSTS` need not be in
 `KNOWN_EGRESS_HOSTS`, which applies to every install. `run_graph` adds it after
 `apply_workflow_allowlist` on every pass of a workflow with a task on that model, because
 that call replaces the list and a call reconnects as long as it lasts. Under an org proxy,

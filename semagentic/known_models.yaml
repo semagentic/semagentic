@@ -50,6 +50,11 @@ models:
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
+  - provider: OpenAI
+    model: gpt-live-1
+    context_window: 128000
+    max_output_tokens: 32768
+    default_output_tokens: 32768
   - provider: Anthropic
     model: claude-fable-5-1
     context_window: 1000000

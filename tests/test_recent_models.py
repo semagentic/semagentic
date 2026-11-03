@@ -85,6 +85,7 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         "gpt-5.6-sol",
         "gpt-5.6-terra",
         "gpt-5.6-luna",
+        "gpt-live-1",
     ]
     assert by_provider["Anthropic"] == [
         "claude-fable-5-1",

@@ -3026,10 +3026,16 @@ function jobLabel(job) {
   return name + " · " + sender + run.prompt;
 }
 
-/** The icon on a job's row: its chat service's, a clock for a scheduled run, or a chat bubble. */
+/** Whether a voice call was asked for in this job. Its transcript says so, including after a reload. */
+function jobHadCall(job) {
+  return Boolean(job.run) && job.run.events.some((frame) => frame.event && frame.event.type === "call_requested");
+}
+
+/** The icon on a job's row: its chat service's, a clock for a scheduled run, a microphone for a voice call, or a chat bubble. */
 function jobIcon(job) {
   if (CHANNELS[job.channel]) return CHANNELS[job.channel].icon;
-  return job.channel === SCHEDULE_CHANNEL ? "clock" : "message-chatbot";
+  if (job.channel === SCHEDULE_CHANNEL) return "clock";
+  return jobHadCall(job) ? "microphone" : "message-chatbot";
 }
 
 /** When a saved job was last active, as its row says it; nothing for a running one. */
@@ -3039,7 +3045,7 @@ function jobWhen(job) {
 
 /** Bring one job's row in Conversations up to date.
  *
- * In place, label and status, when the row is already in the group it belongs
+ * In place, icon, label and status, when the row is already in the group it belongs
  * to — running, or saved. A job new to the list, or one that moved between the
  * groups, changes the order, and only then is the list drawn again; the rest of
  * the page is left alone either way.
@@ -3050,6 +3056,7 @@ function refreshJobRow(job) {
     renderDetail();
     return;
   }
+  row.querySelector("use").setAttribute("href", "#i-" + jobIcon(job));
   row.querySelector(".label").textContent = jobLabel(job);
   paintStatus(row.querySelector(".job-status"), jobStatus(job), jobWhen(job));
 }

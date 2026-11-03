@@ -415,6 +415,19 @@ test("a call is drawn in the chat, and none of its events shows as raw data", ()
   assert.ok(!texts.some((t) => t.startsWith("{")));
 });
 
+test("a tool a call cannot run is said as what it does, not by its internal name", () => {
+  const page = appPage();
+  page.run(`
+    globalThis.toolLabel = (name) => ({ Bash: "Run shell commands", Write: "Write files" })[name] || name;
+    globalThis.isMcpTool = (name) => name.startsWith("mcp__");
+    globalThis.mcpRemoteName = (name) => name.split("__")[2];
+  `);
+  const said = page.run(`friendlyProblem({ code: "voice_tools_need_auto", text: "t",
+    params: { task: "front", tools: "Bash,Write,mcp__s__lookup", permissions: "plan" } })`);
+  assert.ok(said.includes("run shell commands") && said.includes("write files") && said.includes("lookup"));
+  assert.ok(!said.includes("Bash") && !said.includes("mcp__"));
+});
+
 test("a typed pass that sent nothing is still told so after a call", () => {
   const page = appPage();
   page.run(`
