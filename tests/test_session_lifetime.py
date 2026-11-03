@@ -60,6 +60,8 @@ class _Server:
         monkeypatch.setattr(server, "build_backend", build_backend)
         monkeypatch.setattr(server, "GatewayProcess", FakeGateway)
         monkeypatch.setattr(server, "SupervisorListener", spy_listener)
+        # The fake gateway listens on no port for a real proxy to reach.
+        monkeypatch.setattr(server.EgressProxy, "require_gateway_reachable", lambda self: None)
         # The server starts a relay beside the gateway. Faked unless the test
         # already put its own in place, so no test reads the real keychain.
         if server.RelayProcess is RelayProcess:
@@ -158,6 +160,9 @@ class _RecordingProxy:
 
     def __init__(self):
         self.closed = False
+
+    def require_gateway_reachable(self) -> None:
+        pass
 
     def close(self) -> None:
         self.closed = True

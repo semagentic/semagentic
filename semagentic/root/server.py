@@ -53,6 +53,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     # these anyway. Absent means the quit key is simply not offered.
     termios = tty = None
 
+from ..constants import AGENT_RUNTIME_IMAGE
 from ..logger import clear_log, set_output_type, write_entry
 from ..runtime.errors import (
     EXIT_ERROR,
@@ -78,6 +79,7 @@ from ..supervisor.channel_store import (
     read_chats, set_channel_admission, set_channel_rendering, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
+from ..supervisor.launcher import pull_published_images
 from ..supervisor.memory import load_system_settings
 from ..supervisor.models import local_model_info
 from ..supervisor.dispatcher import Dispatcher
@@ -1402,6 +1404,11 @@ def serve_clients(address: str) -> int:
     # inside the ``finally`` and skip every step after it, the proxy included.
     with _StopSignals(listener) as signals:
         try:
+            # Before anything needs them, so the first run shows the download
+            # here rather than failing at the proxy or at the first node.
+            pull_published_images(
+                [AGENT_RUNTIME_IMAGE, *([proxy.image] if proxy is not None and proxy.managed else [])]
+            )
             # Before the first client, so a gateway that cannot start is reported
             # by the process that failed to start it rather than by whoever
             # happened to connect first.
@@ -1409,6 +1416,8 @@ def serve_clients(address: str) -> int:
             # After it, because the proxy is configured against the port the gateway
             # was just given.
             start_proxy(proxy, gateway)
+            if proxy is not None:
+                proxy.require_gateway_reachable()
             # Server-lifetime like the gateway, so the passphrase a client gives at
             # attach opens both stores once, and a relay that cannot start is a
             # startup failure here rather than a failed Start workflow later.

@@ -2437,6 +2437,17 @@ Injecting a provider key would make it a man in the middle; that stays in the
 gateway, because an org-supplied proxy could never do it and §4.1 argues against
 growing the key's blast radius to include a network-facing C proxy.
 
+The machine running Docker is not a destination. A tunnel to the gateway's own
+address and port is the one way from a sandbox to it. The rule that allows what a
+session's allowlist covers also excludes the gateway's address, and the names
+Docker gives that machine, whatever the allowlist says. A wildcard would otherwise
+reach any service the user runs there, and under a VM-based Docker those names lead
+to services listening only on the host's loopback. The session check comes first in
+that rule because the address check resolves the destination's name, and a host the
+session may not reach should not be looked up. Docker Desktop's other internal
+addresses are not covered when written as literal addresses, which only an
+allowlist of `*` or a matching address pattern would permit.
+
 `read_timeout` is set to one hour rather than squid's default fifteen minutes.
 It applies to every tunnel, and the runtime's tunnel to the gateway is idle
 whenever its task waits on other tasks. The timeout bounds how long an idle
@@ -3486,15 +3497,39 @@ stdin, so it appears neither in `docker inspect` nor in what `Bash` reads from
 `env`.
 
 **The gateway binds an address the container can reach.** A container's own
-`127.0.0.1` is the container, so the supervisor binds the
-Docker bridge address, asked of the daemon rather than assumed — a daemon with a
-custom `bip` uses another range, and binding an address the machine does not hold
-fails inside the gateway with "Cannot assign requested address", a long way from
-the cause. The runtime reaches it through an `--add-host` alias.
+`127.0.0.1` is the container, so the supervisor binds the address of Docker's
+network, asked of the daemon rather than assumed — a daemon with a custom `bip`
+uses another range. That address is on this machine only where Docker runs directly
+on it. Docker Desktop runs Docker in a VM, so its networks and their gateways exist
+only inside the VM, and binding one fails with "Cannot assign requested address".
+
+`gateway_bind_address` therefore tries the bind and falls back to loopback, which
+the VM forwards to under `host.docker.internal`. It tries rather than checking the
+platform because holding the address is the condition that matters. The worker
+still reports the address it bound, because the supervisor's own connections to the
+gateway come from this machine. `gateway_host_in_container` renames loopback only
+where an address is handed to a container: the proxy's configuration in
+`EgressProxy.start`, and the endpoint in `as_seen_by_runtime`.
+
+Both the proxy and a runtime without a session network get `host.docker.internal`
+from `--add-host`. `semagentic serve` checks that squid can connect to the gateway
+before it accepts a client, because otherwise a host that blocks the connection
+shows up later as every tool call failing with a proxy error.
 
 **The image is checked before it is run.** `docker run` on a missing image writes
 pull progress to the same stdout the JSONL protocol uses, so `_require_image()`
-inspects first and reports the `build` command as a plain startup failure.
+inspects first and reports what to do as a plain startup failure.
+
+**A release runs only the images built with it.** `.github/workflows/release.yml`
+pushes both images to GHCR, then writes their references, each with its version tag
+and digest, into `semagentic/images.json` in the wheel. The images have to be pushed
+first because the digest does not exist until then. `constants.py` reads that file,
+so the image is still fixed by the build and not by the user's environment.
+`pull_published_images` downloads what is missing when `semagentic serve` starts, and
+sends the progress to stderr, where it cannot reach the protocol. The file is
+gitignored, so a source checkout has none: it runs the `:dev` images and never
+downloads them, because a downloaded image would run published code in place of the
+checkout's.
 
 **Stopping means stopping the container.** `docker run` is only a client; killing
 it leaves the container running with nothing reading its output, so `stop()` stops

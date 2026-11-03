@@ -28,45 +28,210 @@ design and planned features, see
 
 | Requirement | Supported setup |
 | --- | --- |
-| Python | 3.10 or newer |
-| Container runtime | Docker, for both the agent runtime and managed egress proxy. Docker Desktop is the tested path on macOS and Windows. |
-| Operating system | Linux or macOS. On Windows, run inside WSL2 with Docker Desktop integration; see [Windows](#windows). Native Windows Python is not a supported server setup. |
+| Python | 3.10 or newer. The install steps below get one for you. |
+| Container runtime | Docker, for both the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux. |
+| Operating system | macOS on Apple silicon, or Linux on arm64 or x86-64. On Windows, run inside WSL2 with Docker Desktop integration; see [Windows](#windows). Native Windows Python is not a supported server setup. |
 | Model | An Anthropic or OpenAI API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
 
-The install command supplies the host dependencies, including `keyring`,
-`PyYAML`, `telegramify-markdown`, and `keyrings.cryptfile` on Linux.
+The install supplies the host dependencies, including `keyring`, `PyYAML`,
+`telegramify-markdown`, and `keyrings.cryptfile` on Linux.
 
 ## Install
+
+These steps install a published release. You do not need to clone the repository
+or build anything: `semagentic serve` downloads its two container images the
+first time it runs. Until the first release is published, use
+[From a source checkout](#from-a-source-checkout).
+
+### macOS
+
+This needs a Mac with Apple silicon, at least 4 GB of memory, and one of the three
+latest major macOS releases.
+
+**1. Install Docker Desktop.** It runs Semagentic's Linux containers in a small
+virtual machine.
+
+1. Download [Docker Desktop for Mac with Apple silicon](https://docs.docker.com/desktop/setup/install/mac-install/).
+2. Open `Docker.dmg` and drag Docker to **Applications**. On a standard account,
+   macOS may ask for an administrator's name and password.
+3. Open **Docker** from Applications and accept the agreement.
+4. Wait until Docker Desktop says it is running.
+
+Docker Desktop is free for personal use and small businesses. Larger companies
+need a paid subscription; see [Docker's terms](https://docs.docker.com/subscription/desktop-license/).
+
+**2. Install uv.** It installs Semagentic and the Python it runs on, in your home
+folder. Open **Terminal** (press Cmd+Space and type "Terminal") and run:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Close Terminal and open it again so it finds the new command.
+
+**3. Install Semagentic.**
+
+```bash
+uv tool install --python 3.12 semagentic
+```
+
+**4. Create a project.** Keep it in your home folder, which Docker Desktop shares
+with its containers. Run this once for each project: running `init` on an
+existing project resets it without asking.
+
+```bash
+semagentic init ~/bots/first
+```
+
+**5. Start the server.**
+
+```bash
+semagentic serve ~/bots/first
+```
+
+The first run takes longer while it downloads the images. It then prints:
+
+```text
+supervisor listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=...
+  press q to stop, or Ctrl-C
+```
+
+Leave Terminal open. Closing it stops the server.
+
+**6. Open the page.** Copy the whole `open` address, including the token, into your
+browser.
+
+**7. Add an API key.** On a project's first visit, **Manage secrets** opens by
+itself. Paste your Anthropic or OpenAI key and press **OK**. The key goes in your
+login Keychain, and there is no passphrase to set. If macOS asks for permission to
+use the Keychain, enter your Mac login password and choose **Always Allow**.
+
+To use it again later:
+
+1. Open **Docker** from Applications and wait until it says it is running.
+2. In Terminal, run `semagentic serve ~/bots/first`.
+3. Open the newly printed address. The token changes each time.
+4. Press **q** in Terminal when you are done.
+
+Other Docker-compatible runtimes may work if they support user-defined and
+`--internal` networks, DNS aliases and loopback port publishing, and forward
+`host.docker.internal` to the Mac's own loopback address. These steps use Docker
+Desktop.
+
+### Linux
+
+**1. Install Docker Engine.** Follow [Docker's instructions for your distribution](https://docs.docker.com/engine/install/).
+On Ubuntu and Debian, this script does it:
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+```
+
+Let your own account use Docker, then log out and back in:
+
+```bash
+sudo usermod -aG docker "$USER"
+```
+
+Membership of the `docker` group is equivalent to root access on the machine.
+After logging back in, check that Docker works:
+
+```bash
+docker run --rm hello-world
+```
+
+**2. Install uv.** It installs Semagentic and the Python it runs on, in your home
+folder.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Open a new terminal so it finds the new command.
+
+**3. Install Semagentic.**
+
+```bash
+uv tool install --python 3.12 semagentic
+```
+
+**4. Create a project.** Run this once for each project: running `init` on an
+existing project resets it without asking.
+
+```bash
+semagentic init ~/bots/first
+```
+
+**5. Start the server.**
+
+```bash
+semagentic serve ~/bots/first
+```
+
+The first run takes longer while it downloads the images. It then prints:
+
+```text
+supervisor listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=...
+  press q to stop, or Ctrl-C
+```
+
+Leave the terminal open. Closing it stops the server.
+
+**6. Open the page.** Copy the whole `open` address, including the token, into your
+browser. If the server is on another machine, forward the port first; see
+[The server, and the address it prints](#the-server-and-the-address-it-prints).
+
+**7. Add an API key.** On a project's first visit, **Manage secrets** opens by
+itself. Paste your Anthropic or OpenAI key, press **OK**, and choose a passphrase.
+The keys are stored in a file encrypted with it. Keep the passphrase: the page asks
+for it again each time the server restarts. See
+[The keychain passphrase](#the-keychain-passphrase-linux).
+
+To use it again later, run `semagentic serve ~/bots/first`, open the newly printed
+address, and enter your passphrase.
+
+### Updating
+
+```bash
+uv tool upgrade semagentic
+```
+
+The next `semagentic serve` downloads the images for the new version. End affected
+chats and task tests and start new ones: existing containers keep their original
+image.
+
+### From a source checkout
+
+Use this to work on Semagentic, or to run code that has not been released. First
+install Docker and uv as in the steps above, and git. On macOS, `xcode-select
+--install` installs git.
 
 ```bash
 git clone https://github.com/semagentic/semagentic.git
 cd semagentic
-python -m venv .venv
+uv venv --python 3.12 .venv
 source .venv/bin/activate
-pip install -e .
+uv pip install -e .
 docker build -t semagentic/runtime:dev .
 docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 ```
 
-The editable install provides the `semagentic` command. Alternatively,
-`pip install -r requirements.txt` installs the runtime dependencies without
-installing the package; run `python -m semagentic` from the source tree.
+The editable install provides the `semagentic` command while the environment is
+active. Alternatively, `uv pip install -r requirements.txt` installs the runtime
+dependencies without installing the package; run `python -m semagentic` from the
+source tree. Then continue from step 4 of the [macOS](#macos) or [Linux](#linux)
+steps.
 
-Both images must exist locally; Semagentic does not pull them. A missing image
-produces an error with the build command to run. The runtime image contains
+A source checkout runs the two `:dev` images and never downloads them. A missing
+image produces an error with the build command to run. The runtime image contains
 the standard-library-only agent code, not the host's credential store.
 
 Rebuild the runtime image after changing runtime, provider, or packaged graph
 code. End affected chats or task tests and start new ones: existing containers
 keep their original image. Rebuild the proxy image after changing its packaged
 code or configuration template.
-
-### macOS
-
-Install Docker Desktop for Mac before building the images. It supplies the
-Linux container runtime. Other Docker-compatible runtimes may work if they
-support user-defined and `--internal` networks, DNS aliases, and loopback port
-publishing, but Docker Desktop is the tested path.
 
 ### Windows
 
@@ -124,7 +289,8 @@ Custom secrets supply [MCP servers](#mcp-servers). A custom name such as
 
 ### Importing keys from a file
 
-For a project already created with `semagentic init`, copy
+This tool is in the [source checkout](#from-a-source-checkout), not in a release
+install. For a project already created with `semagentic init`, copy
 `.secrets.local.example` to `.secrets.local` in the source checkout and fill in
 the built-in keys you need:
 
@@ -919,7 +1085,8 @@ the two parts with an edge.
 3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
    time, and time zone; optionally expand **Message** for run instructions.
    Adding a schedule turns Interactive off and disables it while scheduled. A task on
-   a [voice model](#voice-models) cannot have a schedule.
+   a [voice model](#voice-models) has no **Schedule** tab, and choosing a voice model
+   for a task deletes its schedule.
 4. Set **Publishes files** on tasks producing shared results. Configure
    readers/listeners as described under [Publishing files](#publishing-files).
 5. Press **Start workflow**. **Start now** runs the job immediately, including
@@ -1324,6 +1491,12 @@ per-node host list. A new run applies its workflow policy; it does not affect
 another project's proxy. Gateway calls to `localhost` and literal loopback
 addresses bypass the proxy.
 
+No allowlist entry, not even `*`, lets a task reach services on the machine running
+Docker through `host.docker.internal` or the other names Docker gives it, or through
+the address the tool gateway listens on. To let a node use such a service, give the
+node a tool through the gateway, or run the service on another host and allow that
+host.
+
 An `egress_proxy_url` in system settings replaces the managed proxy. Semagentic
 then creates no managed proxy or per-session internal networks and enforces no
 workflow host allowlist; destination/network restrictions belong to that
@@ -1487,8 +1660,15 @@ logging. Entries identify the node/channel; a denied destination appears as
 | `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
-| Runtime/proxy image is not built | Run the image's `docker build` command from the checkout. |
-| `'docker' is not installed` | Install a supported runtime providing the `docker` command, and ensure its daemon is accessible. |
+| `semagentic: command not found` | Open a new terminal after installing uv and Semagentic. In a source checkout, activate the environment with `source .venv/bin/activate`. |
+| `Cannot connect to the Docker daemon` | Docker is not running. On macOS, open **Docker** from Applications and wait until it says it is running. On Linux, run `sudo systemctl start docker`. |
+| `permission denied` on the Docker socket (Linux) | Run `sudo usermod -aG docker "$USER"`, then log out and back in. |
+| `docker could not download ...` | Check that Docker is running and this machine can reach `ghcr.io`, then run `semagentic serve` again. |
+| Runtime/proxy image `is not on this machine` | The image was removed while the server ran. Run `semagentic serve` again to download it. |
+| Runtime/proxy image is not built | In a source checkout, run the image's `docker build` command from the checkout. |
+| `'docker' is not installed` | Install a supported runtime providing the `docker` command, and ensure its daemon is accessible. On macOS, start Docker Desktop once, then open a new Terminal: the command is in `~/.docker/bin`. |
+| `mounts denied`, or a path that `is not shared` (macOS) | Keep the project in your home folder, or add its folder under Docker Desktop's **Settings > Resources > File sharing**. |
+| `the egress proxy cannot reach the tool gateway` | The proxy container could not connect to this machine. On Linux, check that a firewall such as `ufw` allows connections from Docker's networks. On macOS, quit Docker Desktop, open it again, and check that it is up to date. |
 | Local model hits `api.openai.com` | Set that node's `base_url`; a `vllm/` prefix does not select a local port. |
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |

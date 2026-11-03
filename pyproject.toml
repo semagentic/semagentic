@@ -57,4 +57,6 @@ packages = [
 "semagentic.proxy" = ["*.in"]
 # The known models list a project is created with. Not optional: without it a
 # new project has no curated models to offer in the picker.
-"semagentic" = ["known_models.yaml"]
+# images.json is written by the release workflow and names the images that wheel
+# runs. A wheel built without it runs the locally built :dev images.
+"semagentic" = ["known_models.yaml", "images.json"]

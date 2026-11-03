@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import subprocess
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from ..config import AgentConfig
-from ..constants import AGENT_RUNTIME_IMAGE, CONTAINER_CLI
+from ..constants import (
+    AGENT_RUNTIME_IMAGE,
+    CONTAINER_CLI,
+    DEFAULT_GATEWAY_BIND_HOST,
+    PUBLISHED_IMAGES,
+)
 from ..home import current_instance_id
 from ..logger import NO_LOG_FLAG, discarding
 from ..runtime.errors import EigenError
@@ -30,11 +37,11 @@ _SOURCE = "/src"
 _PUBLISHED = "/published"
 _PUBLISH = "/publish"
 
-# The hostname the container uses to reach this machine. The --add-host flag in
-# _argv points it at the Docker bridge address, which is where the tool gateway
-# is listening. It is used only when there is no session network; with one,
-# the runtime reaches the gateway through the proxy instead (§1.3).
-_HOST_ALIAS = "host.docker.internal"
+# The hostname a container uses to reach this machine. --add-host points it at
+# the address Docker reserves for the host: the bridge address where Docker runs
+# on this machine, and an address that forwards to this machine's loopback where
+# Docker runs in a VM.
+HOST_ALIAS = "host.docker.internal"
 
 _DEFAULT_IMAGE = AGENT_RUNTIME_IMAGE
 
@@ -186,13 +193,12 @@ class ContainerLauncher(Launcher):
             publish_dir=_PUBLISH if cfg.publish_dir else "",
         )
         if network is not None:
-            # The gateway's address is left as it is. On a session network the
-            # runtime never resolves or routes to it: it hands that address to
-            # the proxy in a CONNECT, and the proxy is what reaches it. Naming
-            # the container's own alias for this machine here would be naming a
-            # route the sandbox does not have.
-            return cfg, endpoint
-        return cfg, replace(endpoint, host=_HOST_ALIAS)
+            # On a session network the runtime never resolves or routes to the
+            # gateway: it hands this address to the proxy in a CONNECT, and the
+            # proxy is what reaches it. So the address is the one the proxy can
+            # use.
+            return cfg, replace(endpoint, host=gateway_host_in_container(endpoint.host))
+        return cfg, replace(endpoint, host=HOST_ALIAS)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -312,7 +318,7 @@ class ContainerLauncher(Launcher):
         else:
             # No session network, so the runtime reaches the gateway directly
             # and needs a name for this machine to reach it by.
-            argv += ["--add-host", f"{_HOST_ALIAS}:host-gateway"]
+            argv += ["--add-host", f"{HOST_ALIAS}:host-gateway"]
 
         # Named without values, so docker copies them from this process's own
         # environment. The credential in the proxy address is a per-run secret;
@@ -354,6 +360,11 @@ class ContainerLauncher(Launcher):
             raise EigenError(f"could not ask {self.docker} about the runtime image: {e}", code="supervisor.launcher.could_not_ask_about")
 
         if found.returncode != 0:
+            if self.image in PUBLISHED_IMAGES.values():
+                raise EigenError(
+                    f"the agent runtime image '{self.image}' is not on this machine. "
+                    "Start semagentic serve again to download it.", code="supervisor.launcher.published_image_missing"
+                )
             raise EigenError(
                 f"the agent runtime image '{self.image}' is not built. "
                 f"Build it with: {self.docker} build -t {self.image} .", code="supervisor.launcher.agent_runtime_image_not"
@@ -384,12 +395,73 @@ def _invoking_user() -> Optional[str]:
     return f"{os.getuid()}:{os.getgid()}"
 
 
-def docker_host_address(docker: str = "docker") -> str:
-    """This machine's address on the Docker bridge network.
+def pull_published_images(images: Iterable[str], docker: Optional[str] = None) -> None:
+    """Download each of ``images`` that is published and not yet on this machine.
 
-    The gateway binds this address so containers can connect to it. Binding one
-    address rather than 0.0.0.0 keeps the gateway off every other network
-    interface, so nothing outside this machine can reach it.
+    Its progress goes to this process's stderr, where the user who started the
+    server sees it. An image a source checkout builds for itself is left alone,
+    so a missing one is reported with the command that builds it.
+    """
+    docker = docker or container_cli()
+    for image in images:
+        if image not in PUBLISHED_IMAGES.values():
+            continue
+        try:
+            found = subprocess.run([docker, "image", "inspect", image], capture_output=True, timeout=30)
+            if found.returncode == 0:
+                continue
+            print(f"downloading {image}", file=sys.stderr, flush=True)
+            # No timeout: how long this takes depends on the user's connection,
+            # and they can see the progress and press Ctrl-C.
+            pulled = subprocess.run([docker, "pull", image], stdout=sys.stderr)
+        except FileNotFoundError:
+            raise no_docker(docker)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise EigenError(f"could not ask {docker} for {image}: {e}", code="supervisor.launcher.could_not_ask_image")
+        if pulled.returncode != 0:
+            raise EigenError(
+                f"{docker} could not download {image}. Check that Docker is running "
+                "and that this machine can reach the registry, then start semagentic "
+                "serve again.", code="supervisor.launcher.image_download_failed"
+            )
+
+
+def gateway_bind_address(address: str) -> str:
+    """Where the gateway listens, given the address Docker reports for this machine.
+
+    ``address`` where this machine holds it, which is true where Docker runs
+    directly on this machine. Where Docker runs in a VM the address exists only
+    inside the VM, so binding it would fail, and the gateway binds loopback
+    instead: the VM forwards :data:`HOST_ALIAS` to it.
+
+    Decided by trying the bind rather than by platform, because holding the
+    address is the condition that matters.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((address, 0))
+    except OSError:
+        return DEFAULT_GATEWAY_BIND_HOST
+    return address
+
+
+def gateway_host_in_container(host: str) -> str:
+    """The name a container uses for the gateway listening on ``host``.
+
+    Loopback means something else inside a container, so it becomes
+    :data:`HOST_ALIAS`. Any other address is on Docker's network and works as
+    it is.
+    """
+    return HOST_ALIAS if host == DEFAULT_GATEWAY_BIND_HOST else host
+
+
+def docker_host_address(docker: str = "docker") -> str:
+    """The address of the Docker bridge network, as the daemon reports it.
+
+    The gateway binds this address so containers can connect to it, where this
+    machine holds it (:func:`gateway_bind_address`). Binding one address rather
+    than 0.0.0.0 keeps the gateway off every other network interface, so nothing
+    outside this machine can reach it.
 
     The daemon is asked rather than assumed. The default bridge is conventionally
     172.17.0.0/16, but a daemon configured with a different ``bip`` or address

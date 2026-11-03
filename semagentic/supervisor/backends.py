@@ -22,7 +22,7 @@ from ..runtime.errors import EigenError, FatalError, ReportedError, reply_code
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
 from .gateway_process import SHUTDOWN_REPLY_TIMEOUT
-from .launcher import ContainerLauncher, docker_host_address
+from .launcher import ContainerLauncher, docker_host_address, gateway_bind_address
 from .log_drain import LogDrain
 
 # The labels ``logger`` uses for the hops between this process and the runtime.
@@ -249,7 +249,7 @@ class ContainerSandboxBackend(SandboxBackend):
 
     def gateway_bind_host(self) -> str:
         docker = getattr(self.launcher, "docker", "docker")
-        return docker_host_address(docker)
+        return gateway_bind_address(docker_host_address(docker))
 
     # -- wire --------------------------------------------------------------
 
