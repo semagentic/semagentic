@@ -2663,7 +2663,7 @@ async function startTest(task, seed = "") {
     renderDetail();
     await catchUp(session.conn, task.node);
     say(
-      `session started · ${session.status.node || task.node} · ${session.status.model} · ` +
+      `session started · ${session.status.node || task.node} · ${modelLabel(session.status.model)} · ` +
       `${session.status.provider_kind} · permissions ${session.status.permissions}`,
       "system"
     );
@@ -2679,7 +2679,7 @@ async function startTest(task, seed = "") {
 
 function renderChat(task, content) {
   const status = session.status || {};
-  const stale = status.model && status.model !== task.agent.model;
+  const stale = status.model && modelIdFor(status.model) !== modelIdFor(task.agent.model);
   const chats = testIsInteractive(task);
   const voice = Boolean(task.agent) && isVoiceModel(status.model || task.agent.model);
   const callOpen = voice && testCallOpen();
@@ -2688,7 +2688,7 @@ function renderChat(task, content) {
 
   content.innerHTML =
     (stale
-      ? '<div class="panel-note">This session is running ' + esc(status.model) +
+      ? '<div class="panel-note">This session is running ' + esc(modelLabel(status.model)) +
         ". The model on the Agent tab changed; start the test again to apply it.</div>"
       : "") +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
@@ -2703,7 +2703,7 @@ function renderChat(task, content) {
     // from, and a button that ends a session should not sit where a button
     // that navigates would.
     '<div class="chat-foot">' +
-    '<span class="chat-with">' + esc(status.model || task.agent.model) +
+    '<span class="chat-with">' + esc(modelLabel(status.model || task.agent.model)) +
     (status.provider_kind ? " · " + esc(status.provider_kind) : "") + "</span>" +
     '<span class="chat-state"><span class="dot" id="chatDot"></span>' +
     '<span id="chatState"></span></span>' +
@@ -3216,6 +3216,9 @@ function renderWorkflowRun(panel, jobId) {
       }
     };
     resizeInput();
+    // A voice workflow's box is for the middle of a call, so only a typed one
+    // is ready to take a prompt as soon as the page shows.
+    if (!promptReachesVoiceTask()) chat.input.focus();
   }
   const cleanToggle = el("cleanChat");
   // Ended jobs open at the beginning; open ones follow their latest message

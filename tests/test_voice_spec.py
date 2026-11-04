@@ -222,6 +222,23 @@ def test_a_workflow_with_a_voice_task_gets_the_voice_runner_and_allows_gemini_ea
     assert [url for url in proxy.allowed if GEMINI_LIVE_HOST in url] == [f"https://{GEMINI_LIVE_HOST}"] * 2
 
 
+@pytest.mark.parametrize("config,address", [
+    ({"model": "accounts/fireworks/models/kimi-k3"}, "https://api.fireworks.ai/inference/v1"),
+    ({"model": "gemini-3.8-flash"}, "https://generativelanguage.googleapis.com/v1"),
+    ({"model": "vllm/my-model", "base_url": "https://models.example.com/v1"}, "https://models.example.com/v1"),
+])
+def test_a_second_pass_keeps_the_model_host_of_a_runtime_that_is_still_up(config, address):
+    """Each pass replaces the proxy's list, and a runtime from an earlier pass does not start again."""
+    declare_graph({"a": {"can_interact": True, "config": config}})
+    session, proxy = _session()
+    proxy.set_allowlist = lambda allowlist: proxy.allowed.clear()
+
+    _pass(session, inputs={"a:input": "hello"})
+    assert address in proxy.allowed
+    _pass(session, inputs={"a:input": "again"})
+    assert address in proxy.allowed
+
+
 def test_a_scheduled_chain_of_a_workflow_with_a_voice_task_gets_the_plain_runner():
     declare_graph({
         "a": {"can_interact": True, "config": {"model": MODEL}},

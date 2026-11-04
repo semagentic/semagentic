@@ -1203,6 +1203,23 @@ still matches the previous model's curated default. It is here rather than in
 the page because it is knowledge about the providers the runtime routes to,
 and every client that connects should offer the same list.
 
+**A label is a name for people, and only the id is saved.** An entry's optional
+`label` is what the page shows, and the wire form always carries one, the id
+itself when the entry names none. The page writes the id into the task, so a
+saved workflow still runs in a project whose list differs. The label is also
+accepted as input, because someone who sees `kimi-k3` will type it, and
+`kind_from_model` would send it to Ollama. `modelIdFor` resolves it in the page
+and `known_model_id` in `_cfg_for`, the one path to a runtime, which has no list.
+
+`cost_band` works out an entry's cost mark from its `cached_input_price`, against
+two fixed limits. The ranges are the same for every provider, because people compare
+models across providers. They are fixed rather than worked out from the list, so
+adding or repricing one model does not move the marks of the others. The limits, 0.05
+and 0.20, are round numbers near the points that split the list's prices into three
+equal ratios. Prices span more than 100x, so equal-width ranges would put nearly every
+model in the cheapest band. Prices are a guide, updated with the list. A voice model
+has no cached rate to compare, so its entry sets `cost_band` by hand instead.
+
 The list is data, in `<project>/system/known_models.yaml`, so adding a model
 needs no code change. `semagentic/known_models.yaml` is the seed, shipped as
 package data. `init` and a project reset copy it into the project, and a read
@@ -2308,6 +2325,49 @@ Opus 5.5 leaves thinking to the model's always-on adaptive default, rejects
 numeric budgets and off settings, and rejects non-default temperatures.
 Anthropic usage updates replace cumulative counts rather than adding them.
 An Anthropic stream without `message_stop` raises `ProviderError`.
+
+The Gemini adapter speaks the Interactions API at `/v1/interactions`, and the
+gateway alone injects `x-goog-api-key`. Every request sets `store: false`: the
+API stores requests unless told otherwise, and the agent loop already resends
+the whole conversation. That mode requires each `thought` step back as received.
+Signatures appear only on `thought` steps, so a `Thinking` block is all that has
+to survive, and `ToolUse` needs none. The host is not in `KNOWN_EGRESS_HOSTS`. It
+is allowed from the provider's `base_url`, like a configured endpoint. `run_graph`
+adds each agent task's host after `apply_workflow_allowlist` on every pass, because
+that call replaces the list and a runtime from an earlier pass does not start again.
+
+The Fireworks adapter speaks chat completions, not the Responses API, because that
+is where Fireworks documents replaying reasoning. Kimi K3 was trained with its
+reasoning in its history, and Fireworks says its quality becomes unstable without
+it. So every unsigned `Thinking` block goes back as `reasoning_content` on its
+assistant message. A signed block came from another provider and is skipped.
+`reasoning_history` is not sent, because its supported values differ by model and
+leaving it out gives each model its own default. A tool message has to follow the
+assistant message that made the call, so a user message's tool results go out
+before its text. Calls are held until the stream ends, and a response cut off at
+the output limit reports none, because the last call's arguments may be incomplete.
+A node with an output port sends `tool_choice: "required"`, through
+`StreamRequest.tool_required`. Only Emit delivers from such a node, and Kimi K3 was
+seen reasoning that it should call Emit and then writing plain text, on both this
+API and the Responses API. A forced tool call cannot end the loop by itself, so it
+relies on Emit ending the turn, and on `max_iterations` and the repeated-call check
+for a model that keeps calling other tools.
+
+Routing on `accounts/` is what selects the adapter, so it needs no entry in
+`LOCAL_ENGINES`. The address is fixed rather than taken from `base_url` because the
+editor can leave a local address beside a typed id. It has its own
+`FIREWORKS_API_KEY`: the gateway picks a key by host, so sharing a name with OpenAI
+would send one account's key to the other provider. Its host is allowed the way
+Gemini's is. It reports no context window, because the agent's lookup is uncaught
+and Fireworks documents no `/models` route on its inference API.
+
+**A signature is only good at the provider that issued it.** A task can change
+model with its history kept, and that history is saved between sessions. So the
+Gemini adapter labels its `ThinkingSignatureDelta` with its `ProviderKind`, and
+`Thinking.provider` keeps the label through assembly and the saved form. The
+Gemini adapter replays only blocks with its own label, and the Anthropic adapter
+skips any labelled block. An unlabelled signature is Anthropic's, which is what
+lets saved conversations keep working.
 
 **Prompt caching depends on an unchanging request prefix.** The Anthropic
 adapter sets top-level `cache_control: {type: "ephemeral"}` on every request,

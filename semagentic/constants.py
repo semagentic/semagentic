@@ -89,6 +89,8 @@ DEFAULT_GATEWAY_BIND_HOST = "127.0.0.1"
 # two ports, and a single install-wide value cannot be both.
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1"
+FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
 OLLAMA_BASE_URL = "http://localhost:11434"
 
 # -- logging -----------------------------------------------------------------

@@ -70,6 +70,9 @@ class AnthropicProvider(Provider):
                 if isinstance(b, Text):
                     content.append({"type": "text", "text": b.text})
                 elif isinstance(b, Thinking):
+                    # Issued by another provider, so this API would refuse it.
+                    if b.provider:
+                        continue
                     blk = {"type": "thinking", "thinking": b.content}
                     if b.signature:
                         blk["signature"] = b.signature

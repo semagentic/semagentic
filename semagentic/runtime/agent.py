@@ -238,6 +238,7 @@ class Agent:
                 thinking_budget=self.thinking_budget,
                 temperature=self.temperature,
                 chunk_timeout=self.stream_chunk_timeout_secs or None,
+                tool_required=bool(self._emit_ports()),
             )
 
             try:
@@ -374,6 +375,7 @@ class Agent:
         text_buf: List[str] = []
         think_buf: List[str] = []
         signature_buf: List[str] = []
+        signature_provider = None
         pending_tool = None  # {"id","name","buf":[]}
         stop_reason = None
         usage = Usage()
@@ -384,13 +386,16 @@ class Agent:
                 text_buf.clear()
 
         def flush_thinking():
+            nonlocal signature_provider
             if think_buf or signature_buf:
                 content.append(Thinking(
                     content="".join(think_buf),
                     signature="".join(signature_buf) if signature_buf else None,
+                    provider=signature_provider,
                 ))
                 think_buf.clear()
                 signature_buf.clear()
+                signature_provider = None
 
         def finalize_tool():
             nonlocal pending_tool
@@ -419,6 +424,7 @@ class Agent:
                 yield ThinkingChunk(text=ev.text)
             elif isinstance(ev, ThinkingSignatureDelta):
                 signature_buf.append(ev.signature)
+                signature_provider = ev.provider
             elif isinstance(ev, RedactedThinkingStart):
                 flush_text()
                 flush_thinking()

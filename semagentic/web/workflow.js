@@ -955,6 +955,28 @@ function voiceModelMark(model) {
   return isVoiceModel(model) ? '<span class="model-voice" title="Voice model">' + icon("microphone") + "</span>" : "";
 }
 
+const COST_BAND_NAMES = ["cheap", "moderate", "expensive"];
+
+/** A price with at least two decimals, and more only where it has them: 0.30, 1.00, 0.006. */
+function priceText(price) {
+  const cents = price.toFixed(2);
+  return Number(cents) === price ? cents : String(price);
+}
+
+/** $, $$ or $$$ for a listed model. A mark means the same for every provider.
+ *
+ * Its tooltip gives the price. A model billed some other way says how in its note.
+ */
+function modelCostMark(model) {
+  const known = knownModel(model);
+  const band = known?.cost_band;
+  if (!band) return "";
+  const title = known.cached_input_price
+    ? "$" + priceText(known.cached_input_price) + " per million cached input tokens"
+    : known.cost_note || "Cost: " + COST_BAND_NAMES[band - 1];
+  return '<span class="model-cost" title="' + esc(title) + '">' + icon("currency-dollar").repeat(band) + "</span>";
+}
+
 /** A task on a voice model is interactive. A schedule rules that out, so a scheduled
  * one is left for the workflow's problems to report. */
 function holdVoiceInteractive(task) {
@@ -1588,10 +1610,25 @@ function modelGroups() {
   return groups;
 }
 
+/** The curated entry `name` means, by its id or by the label shown for it. An id wins. */
+function knownModel(name) {
+  const models = workflow.knownModels;
+  return models.find((entry) => entry === name || entry.model === name) ||
+    models.find((entry) => entry.label === name) || null;
+}
+
+/** What the page shows for a model. A name outside the list shows as itself. */
+function modelLabel(name) {
+  return knownModel(name)?.label || name;
+}
+
+/** The id a typed name stands for. A name outside the list is its own id. */
+function modelIdFor(name) {
+  return knownModel(name)?.model || name;
+}
+
 function modelCapabilities(model) {
-  const known = workflow.knownModels.find((entry) =>
-    typeof entry === "string" ? entry === model : entry.model === model
-  );
+  const known = knownModel(model);
   if (known && typeof known === "object") return known;
   return workflow.localModels[model]?.capabilities || null;
 }
@@ -1843,8 +1880,9 @@ function renderAgentTab(task) {
   document.getElementById("tabContent").innerHTML =
     '<div class="prop-grid">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
-    '<button class="prop-input mono prop-picker" id="modelBtn" type="button">' +
-    esc(task.agent.model) + voiceModelMark(task.agent.model) + "</button>" +
+    '<button class="prop-input mono prop-picker" id="modelBtn" type="button" title="' +
+    esc(task.agent.model) + '">' +
+    esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model) + "</button>" +
     (showsUrl
       ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
         'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' +
@@ -1986,14 +2024,15 @@ function renderAgentTab(task) {
   const compose = () => {
     const typed = engineModel.value.trim();
     if (!typed) return;
-    task.agent.model = engine ? engine + "/" + typed : typed;
+    task.agent.model = engine ? engine + "/" + typed : modelIdFor(typed);
     // Written together with the id, because they are one decision: the id says
     // which model and the address says which of this machine's servers has it.
     // Taken as given under every engine — one machine may serve several models
     // on several ports, and which of them this is cannot be inferred from the
     // name it is served under.
     task.agent.baseUrl = engineUrl.value.trim();
-    modelBtn.innerHTML = esc(task.agent.model) + voiceModelMark(task.agent.model);
+    modelBtn.innerHTML = esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model);
+    modelBtn.title = task.agent.model;
     holdVoiceInteractive(task);
     const interactive = document.getElementById("acceptUserSelect");
     interactive.value = task.agent.canInteract ? "yes" : "no";
@@ -2060,7 +2099,7 @@ function renderAgentTab(task) {
       choices.push({ heading: group.section });
       for (const id of group.ids) {
         // Only what the install noticed can be forgotten. See `modelGroups`.
-        choices.push({ value: id, label: id, after: voiceModelMark(id), removable: Boolean(group.removable) });
+        choices.push({ value: id, label: modelLabel(id), after: voiceModelMark(id) + modelCostMark(id), removable: Boolean(group.removable) });
       }
     }
     // Last, and under no heading of its own: it is not a model but the way to
@@ -2076,7 +2115,7 @@ function renderAgentTab(task) {
           // controls, so editing one of them is editing and not retyping.
           const split = splitModelId(task.agent.model);
           engine = split.engine;
-          engineModel.value = split.name;
+          engineModel.value = modelLabel(split.name);
           showEngine();
           // This task's own address, which for a local id it already has. The
           // page default is only for one that has never been given one.

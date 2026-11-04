@@ -64,6 +64,43 @@ test("Conversations offers Call on a workflow whose way in is a voice task, and 
   assert.doesNotMatch(typed, /id="beginCall"/);
 });
 
+function focusAfterDrawing(p, { voice = false, status = null, channel = null } = {}) {
+  p.run(`
+    globalThis.CHANNELS = {};
+    globalThis.SCHEDULE_CHANNEL = "schedule";
+    globalThis.requestAnimationFrame = () => {};
+    globalThis.callOpenFor = () => false;
+    promptReachesVoiceTask = () => ${voice};
+    voiceTaskExists = () => ${voice};
+    WorkflowView = class { handle() {} };
+    esc = (text) => text;
+    icon = () => "";
+    jobStatusHtml = () => "";
+    globalThis.focused = 0;
+    const input = { style: {}, focus() { focused += 1; } };
+    const msgs = { classList: { add() {} } };
+    globalThis.panel = {};
+    document.getElementById = (id) => (
+      { chatInput: panel.innerHTML.includes('id="chatInput"') ? input : null, chatSend: {}, chatMsgs: msgs }
+    )[id] || null;
+    session.jobs = [{ jobId: "job-1", channel: ${JSON.stringify(channel)},
+                      run: ${status ? `{ status: ${JSON.stringify(status)}, events: [] }` : "null"} }];
+    renderWorkflowRun(panel, "job-1");
+  `);
+  return p.run("focused");
+}
+
+test("a typed workflow's chat page takes the keyboard as soon as it is drawn", () => {
+  assert.equal(focusAfterDrawing(page()), 1);
+  assert.equal(focusAfterDrawing(page(), { status: "waiting_for_input" }), 1);
+});
+
+test("a chat page with nothing to type into right away leaves the keyboard alone", () => {
+  assert.equal(focusAfterDrawing(page(), { voice: true }), 0);
+  assert.equal(focusAfterDrawing(page(), { status: "ended" }), 0);
+  assert.equal(focusAfterDrawing(page(), { channel: "telegram" }), 0);
+});
+
 for (const [status, closes] of [["ended", 1], ["frozen", 1], ["running", 0]]) {
   test(`a chat whose conversation is ${status} ${closes ? "closes" : "keeps"} its call`, () => {
     const p = page();

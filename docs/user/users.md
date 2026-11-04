@@ -31,7 +31,7 @@ design and planned features, see
 | Python | 3.10 or newer. The install steps below get one for you. |
 | Container runtime | Docker, for both the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux. |
 | Operating system | macOS on Apple silicon, or Linux on arm64 or x86-64. On Windows, run inside WSL2 with Docker Desktop integration; see [Windows](#windows). Native Windows Python is not a supported server setup. |
-| Model | An Anthropic or OpenAI API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
+| Model | An Anthropic, OpenAI, Gemini or Fireworks API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
 
 The install supplies the host dependencies, including `keyring`, `PyYAML`,
 `telegramify-markdown`, and `keyrings.cryptfile` on Linux.
@@ -275,7 +275,8 @@ available.
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | Anthropic models |
 | `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
-| `GEMINI_API_KEY` | `gemini_api_key` | [Voice calls](#voice-calls) on Gemini models |
+| `GEMINI_API_KEY` | `gemini_api_key` | Gemini models, and [voice calls](#voice-calls) on them |
+| `FIREWORKS_API_KEY` | `fireworks_api_key` | Open-weight models hosted by Fireworks |
 | `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
@@ -1353,13 +1354,33 @@ Routing is case-sensitive by model-id prefix:
 | Model id | Provider | Default endpoint |
 | --- | --- | --- |
 | `claude-*` | Anthropic | `https://api.anthropic.com` |
+| `gemini-*` | Google's Gemini API | `https://generativelanguage.googleapis.com/v1` |
+| `accounts/...` | Fireworks, through its chat completions API | `https://api.fireworks.ai/inference/v1` |
 | `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/...`, `vllm/...` | OpenAI-compatible Responses API | `https://api.openai.com/v1` |
 | `ollama/...` and every other id | Ollama | `http://localhost:11434` |
 
 Bare local tags such as `qwen3.5` or `codellama:13b` route to Ollama.
 `ollama/`, `oai/`, and `vllm/` are stripped before sending the model id.
-OpenAI-compatible and Ollama nodes may set `base_url`; the Anthropic builder
-uses its fixed hosted endpoint.
+OpenAI-compatible and Ollama nodes may set `base_url`; the Anthropic, Gemini and
+Fireworks builders use their fixed hosted endpoints.
+
+Fireworks model ids are full resource names, such as
+`accounts/fireworks/models/kimi-k3`, which the editor shows as `kimi-k3`. Type any
+other one under **Another id…**. An
+account needs a Fireworks key of its own: an OpenAI key does not work there, and
+a Fireworks key stored as `OPENAI_API_KEY` is sent to OpenAI, not Fireworks.
+
+`kimi-k3-fast` is the same model on Fireworks' Fast tier, for lower latency at a
+price 50% above `kimi-k3`.
+
+A Fireworks model's earlier reasoning is sent back with each request, so it counts
+toward the input tokens you pay for.
+
+Gemini requests are sent with `store: false`, so Google does not keep them as
+stored requests, which it otherwise does by default. Fireworks keeps no prompts or
+replies on the API these models use. The provider's own terms for your key still
+apply. See
+[What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider).
 
 The gateway attaches hosted provider credentials only to their provider's
 host (including its `www.` match), not arbitrary OpenAI-compatible endpoints.
@@ -1379,10 +1400,14 @@ budget. There is no separate `thinking` config field.
 | Claude Sonnet 5, Haiku 5.5 | Zero can disable thinking; positive budgets are rejected. |
 | Manual-thinking Claude models, including Haiku 4.5 | Zero disables; positive budgets request manual extended thinking. |
 | OpenAI-compatible | Unset omits reasoning guidance; zero requests effort `none`, a positive budget maps to effort `low`, not an exact token budget. The server must support that request. |
+| Gemini 4 Argon, 3.8 Flash, 3.5 Flash-Lite | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
+| Other `gemini-*` ids | Zero requests thinking level `minimal`, a positive budget maps to level `low`, not an exact token budget. The model must support that level. |
+| Fireworks | Unset leaves the model's default, which for Kimi K3 is its highest effort, `Max`. Zero requests effort `none`; a positive budget maps to effort `low`, not an exact token budget. A model that cannot turn reasoning off refuses effort `none`. |
 | Ollama | The adapter does not send `thinking_budget`; its UI switch does not control server reasoning. |
 
-Incompatible known-Claude settings fail explicitly. Leave `temperature`
-unset for Claude Opus 5.5; non-default custom temperatures are rejected.
+Incompatible settings on a known Claude or Gemini model fail explicitly. Leave
+`temperature` unset for Claude Opus 5.5; non-default custom temperatures are
+rejected. Gemini models have no temperature setting, so the value is not sent.
 
 ### The known models list
 
@@ -1400,15 +1425,43 @@ models:
 
 | Field | Meaning |
 | --- | --- |
-| `provider` | Picker section, normally OpenAI or Anthropic; routing still uses the id prefix. |
-| `model` | Model id. |
+| `provider` | Picker section, such as OpenAI, Anthropic, Google or Fireworks; routing still uses the id prefix. |
+| `model` | Model id, as sent to the provider and saved in the task. |
+| `label` | Optional. The name the editor and chat show, and that may be typed or written in a task's `model` in place of the id. Defaults to `model`. |
 | `context_window` | Request token capacity, used to size automatic history. |
 | `max_output_tokens` | Response ceiling used by the editor. |
 | `default_output_tokens` | Response budget assigned when choosing this model. |
+| `cached_input_price` | Optional. The provider's standard US dollars per million cached input tokens. Sets the entry's cost mark. |
+| `cost_band` | Optional. `1`, `2` or `3` for the `$`, `$$` or `$$$` mark, for a model with no cached input price. Ignored when a price is set. |
+| `cost_note` | Optional. The price in words, shown when you hover over the mark of a model with no cached input price. |
+
+The picker marks each priced model by its cached input price. The ranges are the
+same for every provider, so marks can be compared across providers:
+
+| Mark | Meaning | Dollars per million cached input tokens |
+| --- | --- | --- |
+| `$` | Cheap | Under 0.05 |
+| `$$` | Moderate | 0.05 to under 0.20 |
+| `$$$` | Expensive | 0.20 and up |
+
+Voice models have no cached input price, so their marks are set by hand. `gpt-live-1`
+is `$$$`, at $0.05 a minute plus any backend model and tools. `gemini-3.8-live` is `$$`,
+at $0.005 a minute of audio in and $0.018 a minute out.
+
+Hover over a mark to see the model's price. The prices are a guide. The list is
+updated from time to time, so a provider's current price may differ. A model with neither a price nor a band shows no mark.
+
+The shipped list orders each provider cheapest first, by `cached_input_price`. A
+voice model has no such price, so it goes last.
+Existing projects keep their own copy, so delete `system/known_models.yaml` to get
+a newer shipped list. Any edits you made to it are lost.
 
 Entries remain in file order. Missing fields or non-positive/non-integer
 numbers skip an entry; unreadable/malformed YAML leaves the hosted picker
-empty. A missing file is seeded again. Typing an unlisted id still works.
+empty. A missing file is seeded again. Typing an unlisted id still works, and it
+shows as typed. A label takes priority over a bare Ollama tag of the same name:
+write `ollama/kimi-k3` to reach the local one. Hover over the model button to see
+the full id.
 Reset/re-initialization restores the shipped list.
 
 ### Local models on vLLM
@@ -1476,7 +1529,9 @@ api.tavily.com
 
 `egress_allowlist` adds hosts to this baseline. **An empty workflow list still
 allows that baseline, not the whole internet.** Configured non-loopback model
-endpoints are also added when their nodes start, and a workflow with a
+endpoints, `generativelanguage.googleapis.com` for a task on a Gemini model and
+`api.fireworks.ai` for a task on a Fireworks model are also added on every pass,
+and a workflow with a
 [voice task](#voice-calls) adds the host of its [voice model](#voice-models). Use `*` only if
 you deliberately want unrestricted host matching.
 

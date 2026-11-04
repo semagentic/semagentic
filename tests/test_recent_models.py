@@ -29,9 +29,11 @@ from semagentic.supervisor.models import (  # noqa: E402
     LIMIT,
     forget_model,
     known_history_chars,
+    known_model_id,
     known_models,
     known_models_path,
     models_path,
+    read_known_models,
     recent_models,
     remember_model,
 )
@@ -68,7 +70,7 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
     known = known_models()
 
     providers = [entry["provider"] for entry in known["models"]]
-    assert set(providers) == {"OpenAI", "Anthropic", "Google"}
+    assert set(providers) == {"OpenAI", "Anthropic", "Google", "Fireworks"}
     # Contiguous: a run starts wherever the provider changes, and there are as
     # many runs as providers only if none of them is split in two.
     runs = sum(1 for i, name in enumerate(providers) if i == 0 or providers[i - 1] != name)
@@ -78,21 +80,37 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
     for entry in known["models"]:
         by_provider.setdefault(entry["provider"], []).append(entry["model"])
     assert by_provider["OpenAI"] == [
-        "gpt-6-astra",
-        "gpt-6.1-sol",
-        "gpt-6.1-terra",
         "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
         "gpt-5.6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-6-astra",
         "gpt-live-1",
     ]
     assert by_provider["Anthropic"] == [
-        "claude-fable-5-1",
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
         "claude-haiku-5-5",
         "claude-haiku-4-5-20251001",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-1",
+    ]
+    assert by_provider["Google"] == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-3.8-live",
+    ]
+    assert by_provider["Fireworks"] == [
+        "accounts/fireworks/models/deepseek-v4p1-flash-1017",
+        "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
+        "accounts/fireworks/models/glm-5p3-flash",
+        "accounts/fireworks/models/minimax-m3",
+        "accounts/fireworks/models/qwen3p8-max",
+        "accounts/fireworks/models/glm-5p3",
+        "accounts/fireworks/models/kimi-k3",
+        "accounts/fireworks/routers/kimi-k3-fast",
     ]
 
 
@@ -120,6 +138,10 @@ def test_thinking_capabilities_are_offered_with_curated_models():
     assert models["claude-haiku-4-5-20251001"]["thinking"] == {
         "mode": "manual", "can_disable": True, "supports_budget": True,
     }
+    for model in ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        assert models[model]["thinking"] == {
+            "mode": "adaptive", "can_disable": False, "supports_budget": False,
+        }
     assert "thinking" not in models["gpt-5.6-luna"]
 
 
@@ -175,7 +197,7 @@ def test_a_project_without_the_list_is_given_this_builds():
     """A project made before the list was a file still offers the curated ids."""
     known_models_path().unlink()
 
-    assert [entry["model"] for entry in known_models()["models"]][0] == "gpt-6-astra"
+    assert [entry["model"] for entry in known_models()["models"]][0] == "gpt-6-luna"
     assert known_models_path().is_file()
 
 
@@ -320,6 +342,161 @@ def test_a_client_drops_an_id_over_the_seam():
 
     assert sent[0]["result"] == {"models": ["qwen3.5"]}
     assert sent[1]["result"] == {"models": ["qwen3.5"]}
+
+
+def _labelled(name, label=None):
+    entry = f"  - provider: Fireworks\n    model: {name}\n"
+    if label is not None:
+        entry += f"    label: {label}\n"
+    return entry + "    context_window: 1000\n    max_output_tokens: 100\n    default_output_tokens: 10\n"
+
+
+def _priced(provider, name, price):
+    entry = f"  - provider: {provider}\n    model: {name}\n"
+    entry += "    context_window: 1000\n    max_output_tokens: 100\n    default_output_tokens: 10\n"
+    return entry + (f"    cached_input_price: {price}\n" if price is not None else "")
+
+
+def _bands():
+    return {entry["model"]: entry.get("cost_band") for entry in known_models()["models"]}
+
+
+def test_the_shipped_list_runs_cheapest_first_within_each_provider():
+    by_provider = {}
+    for entry in read_known_models():
+        by_provider.setdefault(entry.provider, []).append(entry.cached_input_price)
+    for prices in by_provider.values():
+        priced = [price for price in prices if price is not None]
+        assert priced == sorted(priced)
+        assert prices[:len(priced)] == priced, "an unpriced model goes after the priced ones"
+
+
+@pytest.mark.parametrize("price, band", [
+    (0.006, 1), (0.049, 1), (0.05, 2), (0.199, 2), (0.20, 3), (1, 3), (500, 3),
+])
+def test_a_price_falls_in_a_fixed_band(price, band):
+    known_models_path().write_text("models:\n" + _priced("One", "a", price), encoding="utf-8")
+
+    assert _bands() == {"a": band}
+
+
+def test_a_band_does_not_depend_on_the_provider_or_the_rest_of_the_list():
+    known_models_path().write_text("models:\n" + "".join([
+        _priced("Dear", "dear", 0.10), _priced("Dear", "dearer", 90),
+        _priced("Cheap", "cheap", 0.10), _priced("Cheap", "cheaper", 0.001),
+    ]), encoding="utf-8")
+
+    bands = _bands()
+    assert bands["dear"] == bands["cheap"] == 2
+
+
+def test_the_shipped_list_uses_all_three_bands_and_marks_every_model():
+    assert set(_bands().values()) == {1, 2, 3}
+
+
+def _with_band(band, price=None):
+    return _priced("One", "a", price) + f"    cost_band: {band}\n"
+
+
+def test_a_price_reaches_the_client_and_no_price_is_left_out():
+    known_models_path().write_text("models:\n" + _priced("One", "a", 0.25) + _priced("One", "b", None), encoding="utf-8")
+
+    entries = {entry["model"]: entry for entry in known_models()["models"]}
+    assert entries["a"]["cached_input_price"] == 0.25
+    assert "cached_input_price" not in entries["b"]
+
+
+def test_every_shipped_model_without_a_price_says_what_it_costs():
+    for entry in read_known_models():
+        if entry.cached_input_price is None:
+            assert entry.cost_note and entry.cost_band, entry.model
+
+
+def test_a_cost_note_reaches_the_client_and_no_note_is_left_out():
+    known_models_path().write_text(
+        "models:\n" + _priced("One", "a", None) + '    cost_note: "by the minute"\n' + _priced("One", "b", None),
+        encoding="utf-8",
+    )
+
+    entries = {entry["model"]: entry for entry in known_models()["models"]}
+    assert entries["a"]["cost_note"] == "by the minute"
+    assert "cost_note" not in entries["b"]
+
+
+def test_a_band_set_by_hand_marks_a_model_with_no_price():
+    known_models_path().write_text("models:\n" + _with_band(2), encoding="utf-8")
+
+    assert _bands() == {"a": 2}
+
+
+def test_a_price_wins_over_a_band_set_by_hand():
+    known_models_path().write_text("models:\n" + _with_band(1, price=0.5), encoding="utf-8")
+
+    assert _bands() == {"a": 3}
+
+
+@pytest.mark.parametrize("band", [0, 4, "cheap", "true"])
+def test_an_unusable_band_gives_no_mark_and_keeps_the_entry(band):
+    known_models_path().write_text("models:\n" + _with_band(band), encoding="utf-8")
+
+    assert _bands() == {"a": None}
+
+
+@pytest.mark.parametrize("price", [None, 0, -1, "cheap", True])
+def test_a_missing_or_unusable_price_gives_no_band_and_keeps_the_entry(price):
+    known_models_path().write_text("models:\n" + _priced("One", "a", price) + _priced("One", "b", 2), encoding="utf-8")
+
+    assert _bands() == {"a": None, "b": 3}
+
+
+def test_a_label_defaults_to_the_id():
+    """Which is the whole mapping for a provider whose ids are already short."""
+    labels = {entry["model"]: entry["label"] for entry in known_models()["models"]}
+
+    assert labels["gpt-5.6-luna"] == "gpt-5.6-luna"
+    assert labels["claude-opus-5-5"] == "claude-opus-5-5"
+    assert labels["accounts/fireworks/models/kimi-k3"] == "kimi-k3"
+
+
+def test_a_label_that_is_not_text_does_not_lose_the_entry():
+    known_models_path().write_text("models:\n" + _labelled("accounts/x/models/y", "[1, 2]"), encoding="utf-8")
+
+    [entry] = known_models()["models"]
+    assert entry["label"] == "accounts/x/models/y"
+
+
+def test_each_shipped_label_names_one_model_and_routes_to_its_provider():
+    entries = known_models()["models"]
+    names = [entry["label"] for entry in entries]
+
+    assert len(names) == len(set(names))
+    for entry in entries:
+        assert known_model_id(entry["label"]) == entry["model"]
+        assert known_model_id(entry["model"]) == entry["model"]
+        if live_provider_class(entry["model"]) is None:
+            assert kind_from_model(known_model_id(entry["label"])).value == entry["provider"].lower()
+
+
+def test_an_id_wins_over_a_label_and_an_unlisted_name_is_its_own_id():
+    known_models_path().write_text(
+        "models:\n" + _labelled("accounts/x/models/y", "shared") + _labelled("shared"), encoding="utf-8"
+    )
+
+    assert known_model_id("shared") == "shared"
+    assert known_model_id("typed-by-hand") == "typed-by-hand"
+
+
+def test_a_node_written_with_a_label_runs_on_the_id_it_stands_for():
+    """The runtime has no list, so the name it is given has to route by itself."""
+    from semagentic.graph.spec import NodeSpec
+    from semagentic.supervisor.session import Session
+
+    session = Session(FakeBackend(), gateway=FakeGateway())
+    cfg = session._cfg_for(NodeSpec.from_dict("n", {"config": {"model": "kimi-k3"}}))
+
+    assert cfg.model == "accounts/fireworks/models/kimi-k3"
+    assert kind_from_model(cfg.model).value == "fireworks"
+    assert cfg.max_history_chars == known_history_chars(cfg.model, cfg.max_tokens)
 
 
 def test_a_node_on_a_known_model_is_given_a_history_budget_to_match():

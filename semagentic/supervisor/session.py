@@ -40,7 +40,7 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .call import TestCall, VoiceEnabledRunner, allow_live_hosts
 from .gateway_process import GatewayProcess
-from .models import known_history_chars, remember_model
+from .models import known_history_chars, known_model_id, remember_model
 from .proxy_process import apply_workflow_allowlist
 from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token, with_gateway_app
 from .channel_store import rendering_for_input
@@ -373,6 +373,9 @@ class Session:
                 setattr(cfg, key, value)
         cfg.apply_overrides(spec.config)
         cfg.apply_overrides(self._overrides)
+        # A label is a name for people. Routing needs the id it stands for, and
+        # the runtime cannot see the list that says which that is.
+        cfg.model = known_model_id(cfg.model)
         # Unset is filled from the known models list here, where the list is.
         # The runtime cannot see it, and a hosted provider does not report its
         # context window, so without this the runtime would fall back to its
@@ -473,6 +476,16 @@ class Session:
             self.teardown(rid)
             raise
 
+    def _allow_model_hosts(self, graph, tasks) -> None:
+        """Let the models of the agent tasks ``tasks`` through the egress proxy."""
+        if self.proxy is None:
+            return
+        for task in sorted(tasks):
+            spec = graph.nodes[task]
+            if spec.kind is NodeKind.AGENT:
+                cfg = self._cfg_for(spec, graph.defaults)
+                self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
+
     def run_graph(self, rid: int, params: dict, send, approver) -> dict:
         """Run every node in the graph, in dependency order, and collect the result.
 
@@ -528,6 +541,9 @@ class Session:
         voice_tasks = graph.voice_tasks() & tasks
         if voice_tasks:
             allow_live_hosts(self.proxy, [graph.nodes[task] for task in voice_tasks])
+        # Also after it. A runtime from an earlier pass does not start again, so
+        # the host allowed when it started has to be allowed again here.
+        self._allow_model_hosts(graph, tasks - voice_tasks)
 
         if self.backend_factory is None:
             raise GraphError("running a workflow requires a backend factory for its node runtimes", code="supervisor.session.running_workflow_requires_backend")
