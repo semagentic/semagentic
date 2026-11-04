@@ -51,6 +51,9 @@ _FOR_TYPED_TURNS = {
     ("gateway/worker.py", 'openai_key = get_secret(secret_name_from_env("OPENAI_API_KEY")) or ""'),
     ("gateway/worker.py", "if openai_key:"),
     ("gateway/worker.py", 'provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}'),
+    ("gateway/worker.py", 'gemini_key = get_secret(secret_name_from_env("GEMINI_API_KEY")) or ""'),
+    ("gateway/worker.py", "if gemini_key:"),
+    ("gateway/worker.py", 'provider_headers["generativelanguage.googleapis.com"] = {"x-goog-api-key": gemini_key}'),
 }
 
 

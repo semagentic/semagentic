@@ -67,7 +67,19 @@ class KnownModel:
     context_window: int
     max_output_tokens: int
     default_output_tokens: int
+    # The name people see and may type. The id itself for an entry that names none.
+    label: str = ""
+    # US dollars per million cached input tokens, or None for a model with no such rate.
+    cached_input_price: Optional[float] = None
+    # The cost band set by hand, for a model with no cached input price.
+    cost_band: Optional[int] = None
+    # The price in words, for a model with no cached input price.
+    cost_note: str = ""
 
+
+# Where the cost bands meet, in US dollars per million cached input tokens.
+CHEAP_BELOW = 0.05
+MODERATE_BELOW = 0.20
 
 # How many ids are kept. A picker is a convenience, and a list longer than this
 # is one the user scrolls rather than reads.
@@ -80,6 +92,18 @@ def known_history_chars(model: str, response_tokens: int) -> Optional[int]:
         if entry.model == model:
             return history_chars_for(entry.context_window, response_tokens)
     return None
+
+
+def known_model_id(name: str) -> str:
+    """The id ``name`` stands for: its own, if the list gives it a label.
+
+    An id in the list wins over a label, and a name the list does not hold is
+    returned as it is, so an id typed by hand still reaches the runtime.
+    """
+    entries = read_known_models()
+    if any(entry.model == name for entry in entries):
+        return name
+    return next((entry.model for entry in entries if entry.label == name), name)
 
 
 def models_path() -> Path:
@@ -133,7 +157,31 @@ def _known_model(data) -> Optional[KnownModel]:
     limits = [data.get(name) for name in ("context_window", "max_output_tokens", "default_output_tokens")]
     if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in limits):
         return None
-    return KnownModel(provider.strip(), model.strip(), *limits)
+    label = data.get("label")
+    label = label.strip() if isinstance(label, str) else ""
+    price = data.get("cached_input_price")
+    if not (isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0):
+        price = None
+    band = data.get("cost_band")
+    if band not in (1, 2, 3) or isinstance(band, bool):
+        band = None
+    note = data.get("cost_note")
+    note = note.strip() if isinstance(note, str) else ""
+    return KnownModel(provider.strip(), model.strip(), *limits, label or model.strip(), price, band, note)
+
+
+def cost_band(entry: KnownModel) -> Optional[int]:
+    """An entry's cost band: 1 cheap, 2 moderate, 3 expensive, or None for no mark.
+
+    The price ranges are the same for every provider, so a mark can be compared
+    across them. An entry with no cached input price has the band its file sets.
+    """
+    price = entry.cached_input_price
+    if price is None:
+        return entry.cost_band
+    if price < CHEAP_BELOW:
+        return 1
+    return 2 if price < MODERATE_BELOW else 3
 
 
 def known_models() -> dict:
@@ -153,11 +201,16 @@ def known_models() -> dict:
             {
                 "provider": entry.provider,
                 "model": entry.model,
+                "label": entry.label,
                 "context_window": {"value": entry.context_window, "editable": False},
                 "max_output_tokens": {"value": entry.max_output_tokens, "editable": False},
                 "default_output_tokens": {"value": entry.default_output_tokens, "editable": True},
                 **({"thinking": THINKING_CAPABILITIES[entry.model].to_wire()}
                    if entry.model in THINKING_CAPABILITIES else {}),
+                **({"cost_band": cost_band(entry)} if cost_band(entry) else {}),
+                **({"cached_input_price": entry.cached_input_price}
+                   if entry.cached_input_price is not None else {}),
+                **({"cost_note": entry.cost_note} if entry.cost_note else {}),
                 # Characters of history kept before compaction, worked out from
                 # the context window. What a task is set to when this model is
                 # picked, and the user's to change.

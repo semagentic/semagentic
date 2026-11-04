@@ -67,6 +67,18 @@ class ScriptedProvider(Provider):
             yield ev
 
 
+class RecordingProvider(ScriptedProvider):
+    """A scripted provider that keeps each request it is given."""
+
+    def __init__(self, turns):
+        super().__init__(turns)
+        self.requests = []
+
+    def stream(self, req, rid: int):
+        self.requests.append(req)
+        yield from super().stream(req, rid)
+
+
 class OverflowThenSuccessProvider(Provider):
     """Raises a context-overflow-style provider error once, then succeeds."""
 
@@ -459,6 +471,27 @@ def _planner(d: str, turns: list) -> Agent:
     registry.register(EmitTool(spec, Mailbox(Path(d), "planner")))
     return Agent(provider=ScriptedProvider(turns), registry=registry, system="test", model="fake",
                  permissions="auto")
+
+
+def test_a_task_with_an_output_port_requires_a_tool_call():
+    with tempfile.TemporaryDirectory() as d:
+        provider = RecordingProvider([_emit("plan", "# The balanced plan")])
+        agent = _planner(d, [])
+        agent.provider = provider
+
+        list(agent.run(1, "plan a trip"))
+
+        assert [req.tool_required for req in provider.requests] == [True]
+
+
+def test_a_task_with_no_output_port_can_answer_in_text():
+    provider = RecordingProvider([_reply("done")])
+    agent = Agent(provider=provider, registry=ToolRegistry.default(), system="test", model="fake",
+                  permissions="auto")
+
+    list(agent.run(1, "hello"))
+
+    assert [req.tool_required for req in provider.requests] == [False]
 
 
 def test_a_reply_written_outside_emit_is_asked_for_once_and_then_sent():

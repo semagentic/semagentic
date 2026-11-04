@@ -703,6 +703,21 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 .model-voice { margin-left: 6px; color: var(--text-accent); }
 .model-voice .ic { vertical-align: -2px; }
 .dropdown .model-voice { margin-left: auto; padding-left: 6px; }
+/* The hover area for the tooltip fills the row's height and reaches its right edge.
+   The negative margins cancel the row's padding, so the icons stay where they were. */
+.model-cost {
+  display: inline-flex;
+  align-self: stretch;
+  align-items: center;
+  flex-shrink: 0;
+  margin: -5px -8px -5px auto;
+  padding: 5px 8px 5px 36px;
+  color: var(--text-muted);
+}
+.model-voice + .model-cost { margin-left: -5px; padding-left: 6px; }
+.dropdown .model-cost .ic { font-size: 13px; }
+/* The glyph is narrow in its square, so the squares overlap to set the signs close. */
+.model-cost .ic + .ic { margin-left: -4px; }
 
 /* The "Another id…" helper: the engine that serves a local model, and the name
    it is served under. Side by side because they compose one id — the engine is

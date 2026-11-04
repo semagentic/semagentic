@@ -62,6 +62,9 @@ THINKING_CAPABILITIES = {
     "claude-sonnet-5-5": ThinkingCapabilities("adaptive", True, False, "between_tools"),
     "claude-haiku-5-5": ThinkingCapabilities("adaptive", True, False),
     "claude-haiku-4-5-20251001": ThinkingCapabilities("manual", True, True),
+    "gemini-4-argon": ThinkingCapabilities("adaptive", False, False),
+    "gemini-3.8-flash": ThinkingCapabilities("adaptive", False, False),
+    "gemini-3.5-flash-lite": ThinkingCapabilities("adaptive", False, False),
 }
 
 
@@ -136,6 +139,7 @@ class ThinkingDelta(ProviderEvent):
 @dataclass
 class ThinkingSignatureDelta(ProviderEvent):
     signature: str
+    provider: Optional[str] = None
 
 
 @dataclass
@@ -187,6 +191,10 @@ class StreamRequest:
     # is healthy; one that goes quiet for two is not, and the difference is only
     # expressible against a stream that arrives in pieces.
     chunk_timeout: Optional[float] = None
+    # Set when a response with no tool call cannot answer, which is true of a node
+    # with an output port: only Emit delivers. Only the Fireworks adapter sends it,
+    # because Kimi K3 writes plain text there after reasoning that it should call Emit.
+    tool_required: bool = False
 
 
 class Provider:
@@ -218,12 +226,16 @@ class Provider:
 class ProviderKind(enum.Enum):
     ANTHROPIC = "anthropic"
     OPENAI = "openai"
+    GOOGLE = "google"
+    FIREWORKS = "fireworks"
     OLLAMA = "ollama"
 
     def default_model(self) -> str:
         return {
             ProviderKind.ANTHROPIC: "claude-opus-5-5",
             ProviderKind.OPENAI: "gpt-5.6-luna",
+            ProviderKind.GOOGLE: "gemini-3.8-flash",
+            ProviderKind.FIREWORKS: "accounts/fireworks/models/kimi-k3",
             ProviderKind.OLLAMA: "qwen3.5",
         }[self]
 
@@ -231,13 +243,15 @@ class ProviderKind(enum.Enum):
         return {
             ProviderKind.ANTHROPIC: True,
             ProviderKind.OPENAI: True,
+            ProviderKind.GOOGLE: True,
+            ProviderKind.FIREWORKS: True,
             ProviderKind.OLLAMA: False  # local, no auth
         }[self]
 
 def kind_from_model(model: str) -> ProviderKind:
     """Route a model id to a provider by name prefix.
 
-    Only the three in-scope backends are recognised. ``vllm/`` opts into the
+    Only the five in-scope backends are recognised. ``vllm/`` opts into the
     OpenAI-compatible provider path for locally hosted models such as Qwen
     served by vLLM; bare ``qwen`` family names still route to the local Ollama
     provider.
@@ -245,6 +259,10 @@ def kind_from_model(model: str) -> ProviderKind:
     m = model.strip()
     if m.startswith("claude-"):
         return ProviderKind.ANTHROPIC
+    if m.startswith("gemini-"):
+        return ProviderKind.GOOGLE
+    if m.startswith("accounts/"):
+        return ProviderKind.FIREWORKS
     if (
         m.startswith("gpt-")
         or m.startswith("o1-")
@@ -291,6 +309,8 @@ def build_provider(model: str, cfg=None) -> Provider:
     changes for a node that never had one to name.
     """
     from .anthropic import AnthropicProvider
+    from .fireworks import FireworksProvider
+    from .gemini import GeminiProvider
     from .openai import OpenAIProvider
     from .ollama import OllamaProvider
 
@@ -303,6 +323,10 @@ def build_provider(model: str, cfg=None) -> Provider:
         # Nothing to point anywhere: this provider is one hosted service, and a
         # node naming a local address has not named an Anthropic model.
         return AnthropicProvider()
+    if kind is ProviderKind.GOOGLE:
+        return GeminiProvider()
+    if kind is ProviderKind.FIREWORKS:
+        return FireworksProvider()
     if kind is ProviderKind.OPENAI:
         return OpenAIProvider(base_url=base_url)
     return OllamaProvider(base_url=base_url)

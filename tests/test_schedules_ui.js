@@ -243,6 +243,87 @@ function pickModel(run, element, pick) {
   element("modelBtn").onclick({ stopPropagation() {} });
 }
 
+const LONG_MODEL = "accounts/fireworks/models/kimi-k3";
+
+function agentTabWithLabels(run, name) {
+  agentTabOn(run, name);
+  run(`workflow.knownModels = [
+         { provider: "Anthropic", model: "claude-opus-5-5", label: "claude-opus-5-5" },
+         { provider: "Fireworks", model: "${LONG_MODEL}", label: "kimi-k3" },
+       ];
+       workflow.recentModels = ["${LONG_MODEL}", "vllm/my-model"];
+       workflow.engines = ["vllm", "ollama"];
+       renderDetail = () => renderAgentTab(taskByNode("${name}"));
+       menuRows = [];
+       openDropdown = (anchor, choices, chosen) => { menuRows = choices; menuChosen = chosen; };`);
+}
+
+test("the Agent tab shows a model's label and keeps its id on the task", () => {
+  const { run, element } = editor();
+  agentTabWithLabels(run, "summary");
+  run(`taskByNode("summary").agent.model = "${LONG_MODEL}"; renderDetail();`);
+
+  const button = element("tabContent").innerHTML.split('id="modelBtn"')[1].split("</button>")[0];
+  assert.match(button, />kimi-k3$/);
+  assert.match(button, new RegExp(`title="${LONG_MODEL}"`));
+  assert.equal(run(`taskByNode("summary").agent.model`), LONG_MODEL);
+});
+
+test("the picker lists labels, and picking one saves the id", () => {
+  const { run, element } = editor();
+  agentTabWithLabels(run, "summary");
+  run(`renderDetail();`);
+  element("modelBtn").onclick({ stopPropagation() {} });
+
+  const rows = JSON.parse(run("JSON.stringify(menuRows)"));
+  const row = rows.find((choice) => choice.value === LONG_MODEL && !choice.removable);
+  assert.equal(row.label, "kimi-k3");
+  assert.deepEqual(rows.filter((choice) => choice.removable).map((choice) => choice.label), ["kimi-k3", "vllm/my-model"]);
+  assert.equal(rows.find((choice) => choice.value === "claude-opus-5-5").label, "claude-opus-5-5");
+
+  run(`menuChosen("${LONG_MODEL}");`);
+  assert.equal(run(`taskByNode("summary").agent.model`), LONG_MODEL);
+});
+
+test("a model carries the same cost mark under its provider and under Recent", () => {
+  const { run, element } = editor();
+  agentTabWithLabels(run, "summary");
+  run(`icon = (name) => "<" + name + ">"; workflow.knownModels[1].cost_band = 2; renderDetail();`);
+  element("modelBtn").onclick({ stopPropagation() {} });
+
+  const rows = JSON.parse(run("JSON.stringify(menuRows)")).filter((choice) => choice.value === LONG_MODEL);
+  assert.equal(rows.length, 2);
+  for (const row of rows) assert.equal(row.after.split("<currency-dollar>").length - 1, 2);
+});
+
+test("a label typed under Another id saves the id, and any other name saves as typed", () => {
+  const { run, element } = editor();
+  agentTabWithLabels(run, "summary");
+  run(`renderDetail();`);
+  element("modelBtn").onclick({ stopPropagation() {} });
+  run(`menuChosen(OTHER_MODEL);`);
+
+  element("engineModel").value = "kimi-k3";
+  element("engineModel").oninput();
+  assert.equal(run(`taskByNode("summary").agent.model`), LONG_MODEL);
+  assert.match(element("modelBtn").innerHTML, /^kimi-k3/);
+  assert.equal(element("modelBtn").title, LONG_MODEL);
+
+  element("engineModel").value = "my-local-tag";
+  element("engineModel").oninput();
+  assert.equal(run(`taskByNode("summary").agent.model`), "my-local-tag");
+});
+
+test("Another id opens on the label of a listed model", () => {
+  const { run, element } = editor();
+  agentTabWithLabels(run, "summary");
+  run(`taskByNode("summary").agent.model = "${LONG_MODEL}"; renderDetail();`);
+  element("modelBtn").onclick({ stopPropagation() {} });
+  run(`menuChosen(OTHER_MODEL);`);
+
+  assert.equal(element("engineModel").value, "kimi-k3");
+});
+
 test("the Interactive control has two states, whichever model the task is on", () => {
   const { run, element } = editor();
   agentTabOn(run, "summary");

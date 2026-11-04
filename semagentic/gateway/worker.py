@@ -126,6 +126,14 @@ def _build_gateway_request() -> GatewayRequest:
     if openai_key:
         provider_headers["api.openai.com"] = {"Authorization": f"Bearer {openai_key}"}
 
+    gemini_key = get_secret(secret_name_from_env("GEMINI_API_KEY")) or ""
+    if gemini_key:
+        provider_headers["generativelanguage.googleapis.com"] = {"x-goog-api-key": gemini_key}
+
+    fireworks_key = get_secret(secret_name_from_env("FIREWORKS_API_KEY")) or ""
+    if fireworks_key:
+        provider_headers["api.fireworks.ai"] = {"Authorization": f"Bearer {fireworks_key}"}
+
     return GatewayRequest(provider_headers=provider_headers)
 
 

@@ -137,15 +137,23 @@ class Text:
 @dataclass
 class Thinking:
     """Reasoning / chain-of-thought emitted by thinking models. ``signature``
-    is only set by providers that emit one (Anthropic)."""
+    is only set by providers that emit one (Anthropic, Gemini).
+
+    ``provider`` is the ``ProviderKind`` value of the provider that issued the
+    signature. A provider refuses a signature it did not issue, and a task can
+    change model with its history kept. Unset on an Anthropic signature.
+    """
 
     content: str
     signature: Optional[str] = None
+    provider: Optional[str] = None
 
     def to_wire(self) -> dict:
         d = {"type": "thinking", "content": self.content}
         if self.signature is not None:
             d["signature"] = self.signature
+        if self.provider is not None:
+            d["provider"] = self.provider
         return d
 
 
@@ -207,7 +215,7 @@ def block_from_wire(v: dict) -> ContentBlock:
     if t == "text":
         return Text(text=v.get("text", ""))
     if t == "thinking":
-        return Thinking(content=v.get("content", ""), signature=v.get("signature"))
+        return Thinking(content=v.get("content", ""), signature=v.get("signature"), provider=v.get("provider"))
     if t == "redacted_thinking":
         return RedactedThinking(data=v["data"])
     if t == "tool_use":

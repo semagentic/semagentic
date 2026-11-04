@@ -1,87 +1,189 @@
 # The hosted models the model picker offers, in the order it shows them.
 #
-# Group the entries by provider, newest family first within a provider. The
-# picker shows one section per provider. The runtime still runs any model id
-# typed by hand, so this list only decides what the picker offers.
+# Group the entries by provider. The picker shows one section per provider. Within
+# a provider, list the cheapest first, by cached_input_price. Where two prices match,
+# the lower uncached input price goes first. A voice model has no cached rate, so it
+# goes last. The runtime still runs any model id typed by hand, so this list only
+# decides what the picker offers.
 #
 # Each entry has these fields:
-#   provider               the account that serves the model: OpenAI, Anthropic or Google
+#   provider               the account that serves the model: OpenAI, Anthropic, Google or Fireworks
 #   model                  the id sent to the provider
+#   label                  optional: the name people see and may type. Defaults to model
 #   context_window         tokens the model accepts in one request
 #   max_output_tokens      the most tokens the model can write in one reply
 #   default_output_tokens  the reply budget a task starts with when this model is picked
+#   cached_input_price     optional: the provider's standard US dollars per million cached
+#                          input tokens. The picker marks the entry from it: $ under 0.05,
+#                          $$ from 0.05 to under 0.20, $$$ from 0.20. The prices are a guide,
+#                          brought up to date when this list is
+#   cost_band              optional: 1, 2 or 3 for the same marks, set by hand, for a model
+#                          with no cached input price. A voice model is billed by the
+#                          minute or by audio token, so its band is a judgment
+#   cost_note              optional: the price in words, for the tooltip of a model with no
+#                          cached input price
 #
 # The history budget is worked out from context_window. Whether a model is a voice
 # model is not set here: it follows from the name, which a voice adapter claims.
 
 models:
   - provider: OpenAI
-    model: gpt-6-astra
-    context_window: 1050000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-  - provider: OpenAI
-    model: gpt-6.1-sol
-    context_window: 1050000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-  - provider: OpenAI
-    model: gpt-6.1-terra
-    context_window: 1050000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-  - provider: OpenAI
     model: gpt-6-luna
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
-  - provider: OpenAI
-    model: gpt-5.6-sol
-    context_window: 1050000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-  - provider: OpenAI
-    model: gpt-5.6-terra
-    context_window: 1050000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
+    cached_input_price: 0.01
   - provider: OpenAI
     model: gpt-5.6-luna
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
+    cached_input_price: 0.02
+  - provider: OpenAI
+    model: gpt-6.1-terra
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.05
+  - provider: OpenAI
+    model: gpt-6.1-sol
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.1
+  - provider: OpenAI
+    model: gpt-5.6-terra
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.2
+  - provider: OpenAI
+    model: gpt-5.6-sol
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.4
+  - provider: OpenAI
+    model: gpt-6-astra
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 1
   - provider: OpenAI
     model: gpt-live-1
     context_window: 128000
     max_output_tokens: 32768
     default_output_tokens: 32768
-  - provider: Anthropic
-    model: claude-fable-5-1
-    context_window: 1000000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-  - provider: Anthropic
-    model: claude-opus-5-5
-    context_window: 1000000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-  - provider: Anthropic
-    model: claude-sonnet-5-5
-    context_window: 1000000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
+    cost_band: 3
+    cost_note: "$0.05 per minute, no cached token rate. Backend model and tools cost extra"
   - provider: Anthropic
     model: claude-haiku-5-5
     context_window: 1000000
     max_output_tokens: 128000
     default_output_tokens: 32768
+    cached_input_price: 0.01
   - provider: Anthropic
     model: claude-haiku-4-5-20251001
     context_window: 200000
     max_output_tokens: 64000
     default_output_tokens: 32768
+    cached_input_price: 0.1
+  - provider: Anthropic
+    model: claude-sonnet-5-5
+    context_window: 1000000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.1
+  - provider: Anthropic
+    model: claude-opus-5-5
+    context_window: 1000000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.2
+  - provider: Anthropic
+    model: claude-fable-5-1
+    context_window: 1000000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.25
+  - provider: Google
+    model: gemini-3.5-flash-lite
+    context_window: 1048576
+    max_output_tokens: 65536
+    default_output_tokens: 32768
+    cached_input_price: 0.03
+  - provider: Google
+    model: gemini-3.8-flash
+    context_window: 1048576
+    max_output_tokens: 65536
+    default_output_tokens: 32768
+    cached_input_price: 0.075
+  - provider: Google
+    model: gemini-4-argon
+    context_window: 1048576
+    max_output_tokens: 65536
+    default_output_tokens: 32768
+    cached_input_price: 0.1
   - provider: Google
     model: gemini-3.8-live
     context_window: 131072
     max_output_tokens: 65536
     default_output_tokens: 32768
+    cost_band: 2
+    cost_note: "$0.005 per minute of audio in and $0.018 per minute out, no cached token rate"
+  - provider: Fireworks
+    model: accounts/fireworks/models/deepseek-v4p1-flash-1017
+    label: deepseek-v4p1-flash-1017
+    context_window: 1000000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.006
+  - provider: Fireworks
+    model: accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b
+    label: nemotron-lightning-3p5-30b-a3b
+    context_window: 262144
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.01
+  - provider: Fireworks
+    model: accounts/fireworks/models/glm-5p3-flash
+    label: glm-5p3-flash
+    context_window: 1040000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.03
+  - provider: Fireworks
+    model: accounts/fireworks/models/minimax-m3
+    label: minimax-m3
+    context_window: 512000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.06
+  - provider: Fireworks
+    model: accounts/fireworks/models/qwen3p8-max
+    label: qwen3p8-max
+    context_window: 262144
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.25
+  - provider: Fireworks
+    model: accounts/fireworks/models/glm-5p3
+    label: glm-5p3
+    context_window: 1040000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.26
+  - provider: Fireworks
+    model: accounts/fireworks/models/kimi-k3
+    label: kimi-k3
+    context_window: 1040000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.3
+  - provider: Fireworks
+    model: accounts/fireworks/routers/kimi-k3-fast
+    label: kimi-k3-fast
+    context_window: 1040000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.45
