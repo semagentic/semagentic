@@ -536,6 +536,14 @@ test("a task is offered every event raised outside its own chain", () => {
   assert.equal(run(`listensField(taskByNode("summary"))`), "");
 });
 
+test("an event is shown by its task's name and the event's label", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
+
+  assert.equal(run('eventLabel("summary:publish")'),
+    run('taskByNode("summary").name + ": " + EVENT_KINDS.publish.label'));
+});
+
 test("a task raises publish exactly while it publishes, and listening to it then is marked", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
@@ -1330,9 +1338,9 @@ test("a stopped workflow does not add an activation message to the schedule", ()
        renderSchedulesTab(taskByNode("research"));`);
 
   const html = element("tabContent").innerHTML;
-  assert.match(html, /id="schRun0" disabled title="First activate the workflow using Start workflow in the sidebar/);
+  assert.match(html, /id="schRun0" disabled title="First serve the workflow using Serve workflow in the sidebar/);
   assert.doesNotMatch(html, /Waiting for workflow activation/);
-  assert.doesNotMatch(html, /Off until you click Start workflow/);
+  assert.doesNotMatch(html, /Off until you click Serve workflow/);
   assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "");
 });
 

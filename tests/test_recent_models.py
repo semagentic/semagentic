@@ -103,6 +103,7 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         "gemini-3.8-live",
     ]
     assert by_provider["Fireworks"] == [
+        "accounts/fireworks/models/deepseek-v4p1-flash",
         "accounts/fireworks/models/deepseek-v4p1-flash-1017",
         "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
         "accounts/fireworks/models/glm-5p3-flash",
@@ -191,6 +192,33 @@ def test_the_curated_ids_are_the_projects_list():
     assert entry["history_chars"]["value"] == history_chars_for(400000, 16000)
     assert known_history_chars("gpt-next", 8000) == history_chars_for(400000, 8000)
     assert known_history_chars("claude-opus-5-5", 8000) is None
+
+
+
+def test_a_new_task_starts_on_the_first_openai_text_model_listed():
+    entry = ("  - provider: {provider}\n    model: {model}\n    context_window: 400000\n"
+             "    max_output_tokens: 64000\n    default_output_tokens: 16000\n")
+    _write_known("models:\n" + "".join(entry.format(provider=provider, model=model) for provider, model in [
+        ("Anthropic", "claude-next"),
+        ("OpenAI", "gpt-live-1"),
+        ("OpenAI", "gpt-next"),
+        ("OpenAI", "gpt-later"),
+    ]))
+
+    assert known_models()["new_task_model"] == "gpt-next"
+
+
+def test_a_list_with_no_openai_text_model_names_no_new_task_model():
+    _write_known(
+        "models:\n"
+        "  - provider: Anthropic\n"
+        "    model: claude-next\n"
+        "    context_window: 1000000\n"
+        "    max_output_tokens: 128000\n"
+        "    default_output_tokens: 32768\n"
+    )
+
+    assert known_models()["new_task_model"] is None
 
 
 def test_a_project_without_the_list_is_given_this_builds():

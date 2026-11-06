@@ -104,7 +104,7 @@ def test_a_save_reports_what_would_stop_the_graph_it_wrote_from_running():
     interactive = {"kind": "agent", "can_interact": True, "config": {}}
 
     assert save_graph(_graph(_node(spec=interactive)))["problems"] == []
-    # The same check Start workflow makes: an agent with no prompt is one problem.
+    # The same check Serve workflow makes: an agent with no prompt is one problem.
     saved = save_graph(_graph(_node(spec=interactive, prompt="")))
     assert len(saved["problems"]) == 1
     assert [detail["code"] for detail in saved["problem_details"]] == ["prompt_missing"]

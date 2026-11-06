@@ -44,7 +44,7 @@ import yaml
 from ..home import project_root
 from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import EigenError
-from ..runtime.live_providers import live_prefixes
+from ..runtime.live_providers import live_prefixes, live_provider_class
 from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model
 from ..runtime.providers.openai import max_context_from_models
 from ..system_settings import SYSTEM_DIR
@@ -184,6 +184,23 @@ def cost_band(entry: KnownModel) -> Optional[int]:
     return 2 if price < MODERATE_BELOW else 3
 
 
+# The provider whose first listed model a new task starts on. The list is sorted
+# cheapest first within each provider, so this is that provider's cheapest model.
+NEW_TASK_PROVIDER = ProviderKind.OPENAI
+
+
+def new_task_model(entries: List[KnownModel]) -> Optional[str]:
+    """The model a new task starts on: the first entry served by ``NEW_TASK_PROVIDER``.
+
+    A voice model is skipped, because a task on one works only on calls. None
+    when the list has no such entry, which leaves the editor on its own default.
+    """
+    for entry in entries:
+        if entry.provider.lower() == NEW_TASK_PROVIDER.value and live_provider_class(entry.model) is None:
+            return entry.model
+    return None
+
+
 def known_models() -> dict:
     """The project's curated ids, and the engine names a local one is built from.
 
@@ -195,8 +212,10 @@ def known_models() -> dict:
     no provider: it is what the list says a provider serves, not what any
     account can reach.
     """
+    entries = read_known_models()
     return {
         "voice_model_prefixes": live_prefixes(),
+        "new_task_model": new_task_model(entries),
         "models": [
             {
                 "provider": entry.provider,
@@ -219,7 +238,7 @@ def known_models() -> dict:
                     "editable": True,
                 },
             }
-            for entry in read_known_models()
+            for entry in entries
         ],
         "engines": list(LOCAL_ENGINES),
     }

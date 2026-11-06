@@ -336,9 +336,9 @@ or restarting either credential-reading process, requires another unlock.
 The browser and root do not retain the passphrase.
 
 **Unattended startup is not supported.** Start the server, unlock through the
-browser, and press **Start workflow**. Starting a workflow while the store is
-locked is refused; starting the server alone does not activate the workflow
-or its schedules.
+browser, and press **Serve workflow**. Serving a workflow while the store is
+locked is refused; starting the server alone does not serve the workflow
+or arm its schedules.
 
 ## Running
 
@@ -442,7 +442,7 @@ mcp_servers:
 
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
-`secret`, `header`, or `query`. Local input exports no channel. Omitted channel
+`secret`, `header`, or `query`. The Client channel exports no channel settings. Omitted channel
 rendering defaults to `static`.
 
 It does **not** include secret values, allowed senders or invites, system
@@ -700,7 +700,9 @@ the returned text (default 100 KiB, cap 2 MiB). It is not an image-download tool
 ## The workflow editor
 
 Open the server's URL, unlock if asked, and author tasks. **Add task** creates
-a named agent; the first task is interactive when none already is.
+a named agent; the first task is interactive when none already is. A new task
+starts on the first OpenAI model in the known models list, which is the
+cheapest one.
 
 | Tab | Purpose |
 | --- | --- |
@@ -747,7 +749,7 @@ The UI has no numeric thinking-budget or temperature editor.
 Changes autosave to the complete `workflow.yaml`, at the interval under
 **System > Settings** (default five seconds). There is no separate graph JSON
 or prompt-file layout to maintain. The status line reports saves and failures.
-**Start workflow** and task tests save before starting.
+**Serve workflow** and task tests save first.
 
 Opening a new page loads the saved workflow. Reconnecting the same page keeps
 its edits rather than replacing them. If loading failed, autosave is disabled
@@ -763,14 +765,14 @@ deletes its definition immediately, without confirmation or undo; prepared
 and generated files remain. See [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
 
 The sidebar's **Errors** row lists workflow validation failures and follows
-your edits. **Start workflow** reports all problems that prevent activation.
+your edits. **Serve workflow** reports all problems that prevent serving it.
 A save may retain a draft that cannot run.
 
 ### Conversations
 
 In **Workflow > Settings**, choose the channel, timeouts, saved-conversation
-limit, tool permission mode, and egress allowlist. **Start workflow** activates
-input and schedules and opens **Conversations**. For Local input, press
+limit, tool permission mode, and egress allowlist. **Serve workflow** activates
+input and schedules and opens **Conversations**. On the Client channel, press
 **Begin chat** and type a prompt. Enter sends; Shift+Enter adds a newline.
 
 All browser, channel, and scheduled conversations appear here. Running chats
@@ -782,9 +784,9 @@ prompt. Channel transcripts are read-only in the browser.
 | State/action | Effect |
 | --- | --- |
 | Quiet for **Idle** timeout | Suspends the chat after its last pass, stopping containers but retaining memory and files. A running pass or queued message prevents idle suspension. |
-| Next message to a suspended chat | Resumes it with retained memory under the currently saved workflow; removed tasks lose their state. Browser chats resume from their prompt box while the workflow runs. |
+| Next message to a suspended chat | Resumes it with retained memory under the currently saved workflow; removed tasks lose their state. Browser chats resume from their prompt box while the workflow is being served. |
 | **End this chat**, or **Suspended** timeout expires | Ends the chat. Its transcript remains read-only; a new browser chat or the next channel message starts without its memory. Channel users receive no end notification. |
-| **Stop workflow**, or server shutdown | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. |
+| **Stop serving**, or server shutdown | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. |
 | Past **Saved conversations** limit | Removes the least recently active suspended/ended chat and its folder, unless audit retention is enabled. |
 
 Every task in a conversation retains model history, not only its interactive
@@ -794,7 +796,7 @@ history, workspaces, and runtimes.
 A prompt sent while a chat is working queues for the next pass, not the
 middle of the current one. A pass ends when no task has work left. A feedback
 loop has no workflow-wide pass limit; stop it with **End this chat** or
-**Stop workflow** if it does not converge.
+**Stop serving** if it does not converge.
 
 The **conversation** toggle shows only messages when on, or the full tool and
 thinking trace when off. The copy button follows that choice: a filtered copy
@@ -826,7 +828,7 @@ can be opened while the test session is retained.
 ## Voice calls
 
 A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud, from a Local chat. It keeps its prompt, its memory and its connections to
+loud, from a chat on the Client channel. It keeps its prompt, its memory and its connections to
 other tasks. The other tasks in the workflow work as they always do and do not know
 a call is happening.
 
@@ -836,7 +838,7 @@ To set one up:
 2. On the task's **Agent** tab, choose the voice model under **Model**. Voice models
    have a microphone beside their name. **Interactive** turns to **Yes** and stays
    grayed out until you choose another model.
-3. Press **Start workflow**, then **Call**, which takes the place of **Begin chat**.
+3. Press **Serve workflow**, then **Call**, which takes the place of **Begin chat**.
    Allow the browser to use your microphone. The chat page opens and shows what each
    of you says.
 
@@ -915,7 +917,7 @@ turn. So:
 - If a call ended without you hanging up, a message that reaches the task before you call
   again waits and goes into that call. Calls in one chat share one memory. What the model
   remembers of a call is the transcript, not the audio.
-- The workflow's channel has to be Local, and the task cannot have a schedule.
+- The workflow's channel has to be Client, and the task cannot have a schedule.
 
 ### Voice models
 
@@ -962,9 +964,9 @@ Audio is not written to the logs or to the conversation's record.
 
 Configure the service under **System > Channels**, store its credentials
 with **Manage secrets**, select it under **Workflow > Settings > Channel**,
-and press **Start workflow**. A channel option is unavailable until its
+and press **Serve workflow**. A channel option is unavailable until its
 required tokens are stored. Channels connect only while the workflow uses
-them; a Local workflow needs no relay connection.
+them; a workflow on the Client channel needs no relay connection.
 
 The relay makes outbound connections, so no public inbound port, webhook URL,
 or TLS certificate is required.
@@ -999,7 +1001,7 @@ On Discord, redeem by direct message. On Slack, put a space before
 ### Telegram
 
 Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and start the workflow.
+username to share with participants. Select Telegram and serve the workflow.
 
 Each Telegram chat, including a group, has one conversation. The bot
 acknowledges admitted work and queued messages, and reports a pass that
@@ -1007,7 +1009,7 @@ finishes without an outward reply. Interactive tasks must send substantive
 answers through `Emit` on `output`.
 
 Replies use Telegram formatting for Markdown and split at 4096 characters.
-Telegram can deliver messages retained while the workflow was stopped
+Telegram can deliver messages retained while the workflow was not being served
 (normally up to about a day). **Plugin running** means transport started,
 not that Telegram has verified the token; credential and connection failures
 are reported when it runs.
@@ -1090,9 +1092,9 @@ the two parts with an edge.
    for a task deletes its schedule.
 4. Set **Publishes files** on tasks producing shared results. Configure
    readers/listeners as described under [Publishing files](#publishing-files).
-5. Press **Start workflow**. **Start now** runs the job immediately, including
+5. Press **Serve workflow**. **Start now** runs the job immediately, including
    publishing; it is not a dry run and does not move the next automatic time.
-   It also works for a paused schedule while the workflow is active.
+   It also works for a paused schedule while the workflow is being served.
 
 **Enabled / Paused** controls automatic runs without deleting the schedule.
 Each card shows its next run, last outcome, and any error. Runs appear in
@@ -1142,9 +1144,9 @@ across a clock change.
 - A run exceeding 60 minutes stops and publishes nothing.
 - After three consecutive failed/timed-out runs, automatic runs stop.
   Its card offers **Resume**.
-- On reactivation, a previously armed schedule catches up once if a run
-  was due in the last hour. Older runs are **missed**. A newly created or
-  re-enabled schedule starts counting from activation, not its past.
+- When the workflow is served again, a previously armed schedule catches
+  up once if a run was due in the last hour. Older runs are **missed**. A newly
+  created or re-enabled schedule starts counting from when serving began, not its past.
 
 Schedules run only while the server and workflow are running. Each run
 starts with fresh workspaces and model history; only `/publish` carries
@@ -1158,7 +1160,7 @@ chat-driven. Reading files and receiving an event are separate choices:
 | Task | Publishes files | Uses files from | Listens to |
 | --- | --- | --- | --- |
 | Gatherer, scheduled | Yes | none | none |
-| Announcer, interactive | No | Gatherer | `gatherer:publish` |
+| Announcer, interactive | No | Gatherer | **Gatherer: publish files** |
 | Question-answering worker | No | Gatherer | none |
 
 Set **Publishes files** to Yes, then write the shared results in `/publish`.
@@ -1169,8 +1171,9 @@ read-only at `/published/<task>/current/`; each turn identifies when they last
 changed. Selecting a publisher adds `Read` and `Ls`. Reading alone wakes no
 task.
 
-Under **Listens to**, select `<task>:publish` to give the listener a turn after
-successful publishing work. The editor also adds that task under **Uses files
+Under **Listens to**, select **<task>: publish files** to give the listener a turn
+after successful publishing work. The workflow file stores it as
+`listens_to: [<task>:publish]`, where `<task>` is the task's node name. The editor also adds that task under **Uses files
 from**. File and event selections cannot name the task itself or another task
 in its own background run. Invalid/stale references are marked and prevent
 running; click tags to remove them. Graph draws event subscriptions as dashed
@@ -1199,13 +1202,13 @@ link, including in already running sandboxes.
 
 ### Where events are delivered
 
-Only conversation tasks are woken, and only while the workflow is active:
+Only conversation tasks are woken, and only while the workflow is being served:
 
 - **Telegram, Discord, Slack:** every chat from which the bot admitted a
   message. An ended/deleted conversation gets a new one. Merely joining a
   group/channel does not register it; someone must write first. The channel
   must be running.
-- **Local:** the most recently active browser conversation that has not
+- **Client:** the most recently active browser conversation that has not
   ended, or a new one if there is none.
 
 The event names its publisher and time. Its reply is part of the chat's
@@ -1216,7 +1219,7 @@ passes can publish but raise no further events, preventing event-only loops.
 ## Images and interactive maps
 
 **Rendering mode** under each external channel chooses **Static images**
-(default) or **HTML**. Local browser input uses HTML and has no setting.
+(default) or **HTML**. The Client channel uses HTML and has no setting.
 The choice is added to task instructions when a runtime starts; restart
 existing chats/tests to apply a change.
 
@@ -1625,7 +1628,7 @@ Use node `base_url` for a custom supported model endpoint.
 ### Project reset
 
 **System > Settings > Danger Zone > Project reset** requires typing `yes`.
-Stop the workflow and end task tests first; otherwise the server refuses it.
+Stop serving the workflow and end task tests first; otherwise the server refuses it.
 There is no undo or backup.
 
 Reset deletes `workflow.yaml`, `sources/`, `system/`, and runtime state under
@@ -1707,11 +1710,11 @@ logging. Entries identify the node/channel; a denied destination appears as
 | No startup passphrase prompt | Normal for an absent/cleared store or one already unlocked. The prompt belongs to the browser, not server stdin. |
 | `voice calls on this model need ...` | Add the named key under **Manage secrets**, then call again. |
 | `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
-| `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and start the workflow again. |
+| `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and serve the workflow again. |
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
 | `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
-| Call button does not appear | Calls work in Local chats only, on a workflow with a voice task. |
+| Call button does not appear | Calls work only in chats on the Client channel, on a workflow with a voice task. |
 | `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
@@ -1728,7 +1731,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
 | WebSearch has no configured key | Store at least one Parallel, Brave, or Tavily key; a specifically chosen engine needs its own key. |
-| Schedule did not run | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
+| Schedule did not run | Unlock and **Serve workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `Write` grant, and whether the schedule says **Last run published nothing new**. |
 | Publish event reached no chat | Enable publishing, select the event and its files on a conversation task, and run the workflow/channel. External chats must first send an admitted message. Unchanged successful runs still raise events. |
 | Host is refused | Add it to **Workflow > Settings > Egress allowlist** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |

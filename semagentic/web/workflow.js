@@ -56,7 +56,7 @@ const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
 const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
-// The workflow input that is this page's own chat, shown as "Local". Every
+// The workflow input that is this page's own chat, shown as "Client". Every
 // other input is a chat channel, a key of CHANNELS.
 const LOCAL_INPUT = "local";
 
@@ -83,8 +83,9 @@ const SCHEDULE_MAX_EVERY = 10;
 const SCHEDULE_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const SCHEDULE_LAST_MONTH_DAY = 28;
 
-// What a new task runs with. The same id `AgentConfig` compiles in, so a task
-// left alone behaves as an unconfigured node does.
+// What a node saved without a model runs with. The same id `AgentConfig`
+// compiles in, so such a node shows the model it runs. A new task starts on
+// `workflow.newTaskModel` instead, and on this one before that has loaded.
 const DEFAULT_MODEL = "gpt-5.6-luna";
 
 // What one response may be, in tokens. `AgentConfig.max_tokens`'s own default,
@@ -327,6 +328,9 @@ const workflow = {
   // gave them. Empty until a connection answers, and empty is a picker with
   // fewer rows rather than one that fails.
   knownModels: [],
+  // The model a new task starts on, as the supervisor picked it from the
+  // curated list. Empty until a connection answers. See `addTask`.
+  newTaskModel: "",
   // What a voice model's name starts with. See `isVoiceModel`.
   voiceModelPrefixes: [],
   // What the server of each model served on this machine says about it, by
@@ -423,7 +427,7 @@ function addTask() {
     ...lookOf(node),
     status: "ready",
     agent: {
-      model: DEFAULT_MODEL,
+      model: workflow.newTaskModel || DEFAULT_MODEL,
       // Empty until the model is one served here. See `syncBaseUrl`.
       baseUrl: "",
       maxTokens: DEFAULT_MAX_TOKENS,
@@ -606,9 +610,12 @@ function publishes(task) {
   return task.agent.publishes === true;
 }
 
-/** The events there are, each with whether a task has the action on that raises it. `graph.events.EVENT_KINDS`. */
+/**
+ * The events there are, each with whether a task has the action on that raises it,
+ * and what Listens to calls it. `graph.events.EVENT_KINDS`.
+ */
 const EVENT_KINDS = {
-  publish: { performs: publishes, aboutFiles: true },
+  publish: { performs: publishes, aboutFiles: true, label: "publish files" },
 };
 
 /** One task's event as a task that listens names it, `<task>:<event>`. */
@@ -665,10 +672,10 @@ function eventChoices(task) {
     .flatMap((other) => raisedEvents(other).map((event) => ({ task: other, event, ref: eventRef(other.node, event) })));
 }
 
-/** A `<task>:<event>` as Listens to shows it: the task's name, and the event. */
+/** A `<task>:<event>` as Listens to shows it: the task's name, and the event's label. */
 function eventLabel(ref) {
   const [node, event] = splitEventRef(ref);
-  return (taskByNode(node) || { name: node }).name + ":" + event;
+  return (taskByNode(node) || { name: node }).name + ": " + (EVENT_KINDS[event]?.label || event);
 }
 
 /** The Listens to field: a tag per event `task` listens to, and `+` to add one.
@@ -989,12 +996,12 @@ function dropVoiceSchedules(task) {
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== task.node);
 }
 
-/** Whether a Local chat in this workflow can start a voice call. */
+/** Whether a chat on the Client channel in this workflow can start a voice call. */
 function voiceTaskExists() {
   return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
 }
 
-/** Whether what is typed in a Local chat would reach a task that works only during a call. */
+/** Whether what is typed in a chat on the Client channel would reach a task that works only during a call. */
 function promptReachesVoiceTask() {
   const open = workflowOpenInputs()[0];
   const task = open && taskByNode(open.endpoint.split(":")[0]);
@@ -1384,8 +1391,8 @@ function renderSidebar() {
     // and each carries on when its user next writes.
     runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
-      ? icon("player-stop") + " Stop workflow"
-      : icon("player-play") + " Start workflow";
+      ? icon("player-stop") + " Stop serving"
+      : icon("player-play") + " Serve workflow";
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
       if (session.workflowActive) {
@@ -2928,7 +2935,7 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +
     '<summary class="settings-input">' + esc(inputLabel(workflow.input)) +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
-    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">Local</button>' +
+    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">Client</button>' +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     "</div></details></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
@@ -3031,7 +3038,7 @@ document.addEventListener("click", (event) => {
 
 /** What a workflow's input is called on screen. */
 function inputLabel(input) {
-  return CHANNELS[input] ? CHANNELS[input].label : "Local";
+  return CHANNELS[input] ? CHANNELS[input].label : "Client";
 }
 
 /* -- schedules ----------------------------------------------------------- */
@@ -3271,7 +3278,7 @@ function scheduleCard(schedule, index) {
     "</span></span></button>" +
     '<button class="btn" type="button" id="schRun' + index + '"' +
     (session.workflowActive ? ' title="Run this schedule\'s task now without changing scheduled times"' :
-      ' disabled title="First activate the workflow using Start workflow in the sidebar; activation makes it ready without starting a run"') + ">" +
+      ' disabled title="First serve the workflow using Serve workflow in the sidebar; serving makes it ready without starting a run"') + ">" +
     icon("player-play") + " Start now</button></div></div>" +
     '<button class="icon-btn" type="button" id="schDelete' + index + '" ' +
     'aria-label="Delete schedule ' + esc(schedule.name) + '" title="Delete this schedule">' +

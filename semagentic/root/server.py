@@ -685,7 +685,7 @@ class Root:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         if locked:
-            self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow",
+            self.dispatcher.send_error(rid, "unlock the keychain before serving the workflow",
                                        code="root.server.keychain_locked")
             return
         try:
@@ -1061,7 +1061,7 @@ def serve_clients(address: str) -> int:
     # of the server thaws it rather than starting a conversation beside it.
     conversations.restore()
     root_services.route_gateway_log()
-    # Whether the operator has clicked Start workflow. Everything a message could
+    # Whether the operator has clicked Serve workflow. Everything a message could
     # arrive through -- the relay, admission through a configured channel, and
     # the schedules -- exists only while this is true, so nothing reaches the
     # graph while the workflow is still being authored.
@@ -1175,7 +1175,7 @@ def serve_clients(address: str) -> int:
                 session.dispatcher.send_result(rid, {"problem": problem, "next": upcoming})
             elif method == "run_schedule_now":
                 if not workflow_active:
-                    raise EigenError("start the workflow before running a schedule", code="root.server.start_workflow_before_running")
+                    raise EigenError("serve the workflow before running a schedule", code="root.server.start_workflow_before_running")
                 name = str(params.get("name") or "")
                 schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
@@ -1194,7 +1194,7 @@ def serve_clients(address: str) -> int:
         if session is None:
             return
         if not workflow_active:
-            session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat",
+            session.dispatcher.send_error(request.get("rid"), "serve the workflow before beginning a chat",
                                           code="root.server.workflow_not_running")
             return
         params = request.get("params") or {}
@@ -1273,7 +1273,7 @@ def serve_clients(address: str) -> int:
             call_info(rid, read_graph(), node)
             return
         if not workflow_active:
-            session.dispatcher.send_error(rid, "start the workflow before starting a call", code="root.server.workflow_not_running")
+            session.dispatcher.send_error(rid, "serve the workflow before starting a call", code="root.server.workflow_not_running")
             return
         graph = read_graph()
         voice = sorted(graph.voice_tasks() & graph.conversation_tasks())
@@ -1391,9 +1391,9 @@ def serve_clients(address: str) -> int:
         # A running workflow has its channels armed against the workflow the
         # reset is about to delete.
         if workflow_active:
-            return "stop the workflow before resetting the project"
+            return "stop serving the workflow before resetting the project"
         if conversations.active_count() > 0:
-            return "there are still running conversations; stop the workflow before resetting the project"
+            return "there are still running conversations; stop serving the workflow before resetting the project"
         # A saved conversation's child may still be stopping in the folder the
         # reset is about to delete.
         conversations.wait_for_ended()
@@ -1420,7 +1420,7 @@ def serve_clients(address: str) -> int:
                 proxy.require_gateway_reachable()
             # Server-lifetime like the gateway, so the passphrase a client gives at
             # attach opens both stores once, and a relay that cannot start is a
-            # startup failure here rather than a failed Start workflow later.
+            # startup failure here rather than a failed Serve workflow later.
             relay.start()
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
