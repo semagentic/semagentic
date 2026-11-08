@@ -132,6 +132,13 @@ models:
     cost_band: 2
     cost_note: "$0.005 per minute of audio in and $0.018 per minute out, no cached token rate"
   - provider: Fireworks
+    model: accounts/fireworks/models/deepseek-v4p1-flash
+    label: deepseek-v4p1-flash
+    context_window: 1040000
+    max_output_tokens: 131072
+    default_output_tokens: 32768
+    cached_input_price: 0.006
+  - provider: Fireworks
     model: accounts/fireworks/models/deepseek-v4p1-flash-1017
     label: deepseek-v4p1-flash-1017
     context_window: 1000000

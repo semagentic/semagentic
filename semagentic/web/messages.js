@@ -88,8 +88,8 @@ const PROBLEM_MESSAGES = {
       : "nobody can approve them during a call. ") +
     "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
-    `${problemTaskName(p.task)} is on a voice model, which works only on calls from a Local chat. ` +
-    "Choose another model, or set the workflow's channel to Local.",
+    `${problemTaskName(p.task)} is on a voice model, which works only on calls from a chat on the Client channel. ` +
+    "Choose another model, or set the workflow's channel to Client.",
   scheduled_interactive: (p) =>
     `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Turn off Interactive.`,
   interactive_in_scheduled_run: (p) =>
@@ -125,8 +125,8 @@ const PROBLEM_MESSAGES = {
 
 // What each server error the page has a message for says, by its code.
 const ERROR_MESSAGES = {
-  "root.server.keychain_locked": () => "Unlock the keychain before running the workflow.",
-  "root.server.workflow_not_running": () => "Run the workflow before starting a chat.",
+  "root.server.keychain_locked": () => "Unlock the keychain before serving the workflow.",
+  "root.server.workflow_not_running": () => "Serve the workflow before starting a chat.",
 };
 
 /** An error sentence with a capital first letter and a full stop, which is all that can be done for one with no code. */

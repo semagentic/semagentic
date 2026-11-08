@@ -135,7 +135,7 @@ class GraphError(EigenError):
 
 
 class WorkflowRefused(GraphError):
-    """Start workflow refused because of what is wrong with the workflow.
+    """Serve workflow refused because of what is wrong with the workflow.
 
     ``problems`` names each thing wrong, so a client can list them one by one
     rather than show the message as one block of text."""

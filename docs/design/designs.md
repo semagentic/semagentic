@@ -364,8 +364,8 @@ token, but an existing binding remains visible. The browser receives
 only a boolean, never the token value; this does not verify that the service accepts the token.
 The relay process is server-lifetime, like the gateway: root starts it right
 after the gateway and the proxy, and on every accept, where `start` is
-idempotent. Its channels are workflow-lifetime. Start workflow configures the
-channel the workflow is bound to; Stop workflow, and any workflow whose input
+idempotent. Its channels are workflow-lifetime. Serve workflow configures the
+channel the workflow is bound to; Stop serving, and any workflow whose input
 is not a channel, sends `configure` with no channels and ends the per-channel
 proxy grants. The process and its unlocked store stay up across runs, which is
 what keeps one passphrase prompt per server run. The relay's first frame is
@@ -374,9 +374,9 @@ returning, so root knows the lock state of a relay it just started without
 opening the store itself. The relay refuses to read a locked encrypted keyring
 instead of invoking an interactive prompt on its protocol stdin, and
 `start_workflow` refuses while either store is locked.
-Stopping the workflow freezes every running conversation, browser and channel
+Stopping serving the workflow freezes every running conversation, browser and channel
 alike, before stopping the relay, even if a pass is still in flight; so does
-stopping the server, so Stop workflow is never refused for a conversation in
+stopping the server, so Stop serving is never refused for a conversation in
 progress. `ConversationSupervisors` also freezes any conversation, browser or
 channel, that has waited the workflow's `idle_timeout_minutes` for its user. The
 timeout is read from the
@@ -493,7 +493,7 @@ authored under the task it starts, in `NodeSpec.schedules`, as named fields:
 Their shape is checked in `Schedule.from_data`, and each field is refused for a
 repeat that does not use it, so a file says only what applies.
 `GraphSpec.schedules()` lists them all, each naming its task. Root checks the
-time zone when it arms a schedule, at **Start workflow**, and when the editor asks
+time zone when it arms a schedule, at **Serve workflow**, and when the editor asks
 for a preview, which sends the schedule as the editor holds it.
 
 **Counting needs a start.** "Every 2 weeks" is not a set of matching dates the
@@ -542,8 +542,8 @@ conversation's mode.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its due times have been dealt with, its
-last outcome, and its failures in a row. **Start workflow** arms the schedules,
-**Stop workflow** and shutdown disarm them, and a save while the workflow runs
+last outcome, and its failures in a row. **Serve workflow** arms the schedules,
+**Stop serving** and shutdown disarm them, and a save while the workflow is being served
 arms them again. Arming starts from the remembered time, so a run that came
 due while nothing was armed is found by the next tick. If one came due within
 `CATCH_UP_SECONDS` (an hour), the schedule runs once; otherwise it is recorded
@@ -566,7 +566,7 @@ conversation. The scheduled task's first turn is the schedule's text, passed as
 node results: `failed` when any task did not finish. When every task finished,
 `_close_scheduled` publishes, and records `published` if a new version went
 out and `unchanged` if no publishing folder differed from its current version.
-A run still going after an hour is stopped as timed out. **Stop workflow** ends
+A run still going after an hour is stopped as timed out. **Stop serving** ends
 a running scheduled run rather than freezing it, because the next run starts
 afresh anyway.
 
@@ -750,7 +750,7 @@ session id, the last sequence number and the resume URL Discord named. A
 dropped connection resumes with them, and Discord replays what was missed. The
 resume URL comes out of a payload and is then dialled, so `_resume_url` holds
 it to `*.discord.gg`, as the channel's allowlist does. Nothing is checkpointed.
-A message sent while the workflow is stopped is lost, where Telegram would hold
+A message sent while the workflow is not being served is lost, where Telegram would hold
 it for the next poll.
 
 **A plugin can report its own connection state.** `ChannelContext.report`
@@ -891,7 +891,7 @@ file, which is the graph file making a claim nobody asked it to make.
 
 **The editor's check is the server's.** `save_graph` returns `problems`, the
 `GraphSpec.problems` of the graph it wrote, and the editor saves every few
-seconds after an edit, so what **Start workflow** would refuse shows up while the
+seconds after an edit, so what **Serve workflow** would refuse shows up while the
 author makes it. The editor asks `check_graph` once when it loads a workflow,
 which no save has checked yet. None of the rules is copied into `workflow.js`:
 a second copy could disagree with the one that decides whether the workflow
@@ -1047,7 +1047,7 @@ It is **refused while a session is running**: that node's workspace is
 bind-mounted into a live sandbox, and taking the files out from under it leaves
 a container writing into a folder nothing will read. Ending the session is the
 user's to do, so the refusal says so rather than doing it for them. It is
-**refused while the workflow is running** for the same kind of reason: the
+**refused while the workflow is being served** for the same kind of reason: the
 relay's channels are armed against the workflow the reset would delete.
 
 The page reloads what it holds once the reset answers: the graph, the system
@@ -1231,6 +1231,15 @@ next client and the next session without a restart. An unreadable file is an
 empty list, and an entry missing a field or with a non-positive limit is
 skipped. Neither is fatal, because every id can still be typed. The runtime
 image does not contain the file. Only the supervisor reads it.
+
+A new task starts on the first OpenAI entry in the list that is not a voice model,
+so the starting model follows the list's order. The supervisor picks it
+(`models.new_task_model`) and sends it as `new_task_model` in `list_known_models`.
+The editor does not pick it, because the browser's voice code must name no vendor
+(`test_voice_neutral.py`). The editor writes a task's model into the node, so the runtime never has to know
+this choice. A node saved without a model is different: it runs `AgentConfig.model`,
+and the editor shows it with `DEFAULT_MODEL`, which must be the same id. That is
+also what a new task falls back to before the list has loaded.
 
 The browser refreshes its cached recent ids after every `pass_complete`,
 including channel-driven passes, on job end or removal, and after
@@ -1829,7 +1838,7 @@ does, and only over their stdin pipes. So the ask happens at the only end that
 has a user:
 
 1. The client asks the supervisor `needs_unlock` when it connects, and again
-   before Start workflow.
+   before Serve workflow.
 2. The supervisor answers yes if the gateway's `secret_store_needs_passphrase()`
    says so, or if the relay last reported its store locked
    (`Dispatcher.keychain_locked`). The relay's half covers a relay restarted
@@ -3155,7 +3164,7 @@ same list as `tool_names`.
 
 **A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool
 the model does not have. `NodeSpec.tools_a_call_cannot_run` finds these from `allowed_tools` and the workflow's
-`permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow starting
+`permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow being served
 like any other problem. It is decided without the gateway: a built-in tool says whether it asks, and only `plan`
 refuses an MCP tool, because its server's page already approved it. A test in `test_voice_runtime.py` holds this
 to what `Agent.can_run_unattended` does. A task with no `allowed_tools` is given every tool and has named none,
