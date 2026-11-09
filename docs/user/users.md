@@ -335,10 +335,11 @@ for the server run, across chats and browser reconnects. Restarting the server,
 or restarting either credential-reading process, requires another unlock.
 The browser and root do not retain the passphrase.
 
-**Unattended startup is not supported.** Start the server, unlock through the
-browser, and press **Serve workflow**. Serving a workflow while the store is
-locked is refused; starting the server alone does not serve the workflow
-or arm its schedules.
+By default, start the server, unlock through the browser, and press **Serve
+workflow**. Serving a workflow while the store is locked is refused; starting
+the server alone does not serve the workflow or arm its schedules. To start
+with nobody at the browser, see
+[Running with nobody at the editor](#running-with-nobody-at-the-editor).
 
 ## Running
 
@@ -359,6 +360,11 @@ same commands.
 | `semagentic export [DIR] --to FILE` | Export saved configuration from `DIR`, or the current directory. Replaces `FILE` if it exists; works while the project is served. |
 | `semagentic serve [DIR]` | Serve `DIR`, or the current directory. |
 | `semagentic serve [DIR] --listen ADDRESS` | Override the listen address, such as `127.0.0.1:8081`. Only loopback addresses are accepted. |
+| `semagentic serve [DIR] --allow-origin ORIGIN` | Also accept the editor from a page at `ORIGIN`, such as `https://app.example.com`. Repeatable. See [Running with nobody at the editor](#running-with-nobody-at-the-editor). |
+| `semagentic serve [DIR] --token-file FILE` | Use the token in `FILE` instead of a new one each run. |
+| `semagentic serve [DIR] --passphrase-file FILE` | Unlock the secret store with the passphrase in `FILE` instead of asking in the browser. Linux only. |
+| `semagentic serve [DIR] --start` | Serve the workflow at startup if it was being served when the server last stopped. |
+| `semagentic serve [DIR] --status-file FILE` | Keep `FILE` up to date with what the server is doing. |
 
 `init` on an existing project deletes its workflow, sources, system settings,
 and runtime state, but keeps its identity, remembered port, keychain, and
@@ -388,7 +394,8 @@ as theme are per address.
 
 The server serves the page and checks its WebSocket token and origin. Opening
 the address without the token loads the page but cannot connect. Every server
-restart mints a new token; use its new URL.
+restart mints a new token; use its new URL. A server started with
+`--token-file` keeps the token in that file instead.
 
 Closing the page detaches the view, not the running work. Reopening it restores
 the transcript. A second browser attachment displaces the first rather than
@@ -408,6 +415,64 @@ ssh -N -L 8080:127.0.0.1:8080 you@server
 Open `http://127.0.0.1:8080/?token=<server-token>` locally. If VS Code Remote
 forwards to a different local port, use that forwarded URL with the same
 token. WSL2 on the same Windows machine needs no SSH tunnel.
+
+### Running with nobody at the editor
+
+A server started by a service manager, or by a hosting platform, has nobody at
+the browser to unlock the store or press **Serve workflow**. These `serve`
+options cover that. Each does nothing unless given, and a server started
+without them behaves as described above.
+
+```bash
+semagentic serve ~/bots/gameday --start \
+  --passphrase-file /run/semagentic/passphrase \
+  --token-file /run/semagentic/token \
+  --status-file /run/semagentic/status.json
+```
+
+**Credential files.** `--token-file` and `--passphrase-file` each name a file
+holding one line. Only its owner may read it (`chmod 600`). The server refuses
+to start when either file is missing, empty, or readable by others.
+
+- **The token** is at least 32 characters, each a letter, a digit, or one of
+  `. _ ~ -`. Make one with `python3 -c "import secrets; print(secrets.token_hex(32))"`.
+  It stays the same across restarts, so the editor's address does too.
+- **The passphrase** is the one the project's store was created with. It is
+  read at startup, and again when a browser connects after the gateway or the
+  relay restarted with its store locked. It is not kept in memory. A
+  passphrase that does not open the store stops the server before it listens.
+  Keeping it in a file makes the store only as safe as that file. On macOS the
+  store is your login Keychain, which takes no passphrase, so the option is
+  refused there.
+
+**Serving at startup.** **Serve workflow** and **Stop serving** record which
+was pressed last, in the project's `.semagentic/` folder. Shutting the server
+down does not change the record. With `--start`, a workflow that was being served when the
+server stopped is served again at startup, under the same checks as **Serve
+workflow**. When the store is still locked, or the workflow cannot run, the
+server prints why and keeps the workflow stopped. Without `--start`, starting
+the server never serves the workflow.
+
+**Reaching the editor through a front end.** The server listens on loopback
+only. A front end on the same machine, such as a reverse proxy that adds HTTPS
+and signs users in, can forward the editor to it. The page it serves has that
+front end's origin, so name it with `--allow-origin https://app.example.com`.
+The origin is matched on scheme, host and port. The token is still required.
+The front end must forward requests at the root path `/`, and pass WebSocket
+upgrades through.
+
+**The status file.** `--status-file` writes a JSON file at startup and rewrites
+it every 5 seconds. It is removed when the server stops. It holds no secret,
+and other users may read it.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | The semagentic version serving. |
+| `updated` | When the file was last written, in seconds since 1970. A time that stops moving means the server stopped without removing the file. |
+| `workflow_served` | Whether the workflow is being served. |
+| `input` | The served workflow's channel, such as `local` or `telegram`. Empty when not served. |
+| `conversations_running` | Conversations with containers running. A conversation stops counting when it is suspended or ended. |
+| `next_schedule` | When the soonest schedule next comes due, in seconds since 1970, or `null`. |
 
 ### The project file
 
@@ -786,7 +851,7 @@ prompt. Channel transcripts are read-only in the browser.
 | Quiet for **Idle** timeout | Suspends the chat after its last pass, stopping containers but retaining memory and files. A running pass or queued message prevents idle suspension. |
 | Next message to a suspended chat | Resumes it with retained memory under the currently saved workflow; removed tasks lose their state. Browser chats resume from their prompt box while the workflow is being served. |
 | **End this chat**, or **Suspended** timeout expires | Ends the chat. Its transcript remains read-only; a new browser chat or the next channel message starts without its memory. Channel users receive no end notification. |
-| **Stop serving**, or server shutdown | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. |
+| **Stop serving**, or server shutdown | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. After a shutdown, `serve --start` serves the workflow again. |
 | Past **Saved conversations** limit | Removes the least recently active suspended/ended chat and its folder, unless audit retention is enabled. |
 
 Every task in a conversation retains model history, not only its interactive
@@ -1718,6 +1783,10 @@ logging. Entries identify the node/channel; a denied destination appears as
 | `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
+| `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |
+| `--passphrase-file ...: the keychain did not open with that passphrase` | The file does not hold the passphrase the project's store was created with. The server did not start. |
+| `not serving the workflow: ...` at startup | `--start` found the store locked or the workflow unable to run. Open the editor, fix what it names, and press **Serve workflow**. |
+| Editor refuses to connect through a front end | Name the page's origin with `--allow-origin`, and check that the URL carries the token. |
 | `semagentic: command not found` | Open a new terminal after installing uv and Semagentic. In a source checkout, activate the environment with `source .venv/bin/activate`. |
 | `Cannot connect to the Docker daemon` | Docker is not running. On macOS, open **Docker** from Applications and wait until it says it is running. On Linux, run `sudo systemctl start docker`. |
 | `permission denied` on the Docker socket (Linux) | Run `sudo usermod -aG docker "$USER"`, then log out and back in. |

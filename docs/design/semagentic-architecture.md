@@ -736,8 +736,11 @@ user's laptop                   user's own host
 ```
 
 Root still binds loopback only. The SSH tunnel supplies the authentication and the
-encryption, and root's token and origin checks still apply at the far end. A TLS
-listener with a configured token would replace the tunnel (§5.1). It is not built.
+encryption, and root's token and origin checks still apply at the far end. A front end
+on the same host can take the tunnel's place: it adds TLS and signs the user in, then
+forwards to loopback. Root admits the front end's origin when `serve --allow-origin`
+names it, and the token can be fixed in advance with `serve --token-file`. A TLS
+listener in root itself, with a configured token, is not built (§5.1).
 
 Windows is local mode, not remote mode. The agent runtime needs a Linux container
 runtime, so a Windows install runs inside a WSL2 distribution, and the browser on
@@ -1013,8 +1016,8 @@ The whole point of the seam is that this list is short.
 | Concern | Local | Remote | How |
 |---|---|---|---|
 | Where the browser runs | the same machine | the user's laptop | nothing changes on the host |
-| Transport | loopback WebSocket, token + origin | SSH tunnel to loopback; TLS plus a configured token is *not built* | a transport class |
-| Secret store | OS keychain, or the encrypted file on Linux | the encrypted file, unlocked from the browser | the `Secret` contract |
+| Transport | loopback WebSocket, token + origin | SSH tunnel to loopback, or a front end forwarding to loopback; a TLS listener in root is *not built* | a transport class |
+| Secret store | OS keychain, or the encrypted file on Linux | the encrypted file, unlocked from the browser or from a passphrase file | the `Secret` contract |
 | Sandbox backend | containers through the Docker CLI | the same, on their host | the `SandboxBackend` contract |
 | Isolation runtime | `runc` | `runc`, or `runsc` if wanted | one string — *not configurable yet* |
 
@@ -1077,14 +1080,15 @@ depending on the client at all.
   and held only in the gateway's and relay's memory. Starting a workflow is refused while
   either store is locked. Running without secrets would be worse, because a gateway with
   no LLM key silently breaks every agent.
-- **Unattended start** is *not built*: today someone unlocks the store once per server
-  run, from the browser. The design is `semagentic serve --start`, taking the passphrase
-  from a terminal prompt, from a file only the service can read (such as a systemd
-  encrypted credential), or from stdin. Never from the command line: `ps`, shell history
-  and service unit files would all show it, and the passphrase is the one secret that
-  crosses a process boundary (§4.2). A passphrase kept in a plain file reduces the
-  store's protection to that file's permissions, which is the price of starting with
-  nobody there.
+- **Unattended start.** `semagentic serve --passphrase-file` unlocks the store from a
+  file only the service can read, such as a systemd encrypted credential, and refuses a
+  file anyone else may read. Root reads the file each time a store needs it and keeps no
+  copy. `semagentic serve --start` then serves the workflow again if it was being served
+  when the server last stopped. The passphrase is never taken from the command line:
+  `ps`, shell history and service unit files would all show it, and the passphrase is
+  the one secret that crosses a process boundary (§4.2). A passphrase kept in a file
+  reduces the store's protection to that file's permissions, which is the price of
+  starting with nobody there.
 - **No nested virtualization requirement.** This is the payoff of dropping
   multi-tenancy: `runc` on an ordinary VM is sufficient, so any small cloud box or home
   server works. Firecracker and Kata would demand bare-metal instances. Keep them as an
@@ -1386,9 +1390,11 @@ baseline. An entry is a glob on the host name, and a plain domain also covers it
 host. Each served project has its own proxy, so a workflow's policy never applies to
 another project's nodes.
 
-**An empty allowlist allows everything, and that is the default.** Exfiltration control
-is therefore opt-in per workflow today. The access log still records every destination,
-attributed to the node that reached it. Default-deny is the design's intent (§9.1).
+**A host the policy does not name is refused.** A workflow with an empty
+`egress_allowlist` reaches the baseline and the hosts of the models its nodes use, and
+nothing else. A node that should fetch from a site needs that site in the list. `*`
+allows every host, so an author has to write it on purpose. The access log records every
+destination a node asked for, attributed to that node.
 
 **An organisation's proxy replaces this one.** When a project is pointed at a proxy it
 did not start, no Semagentic proxy runs and no Semagentic allowlist applies. The
@@ -1522,7 +1528,6 @@ refactor. It widens a secret's blast radius by one process.
 | Piece | Where | Why it matters |
 |---|---|---|
 | Reversible workspace | §1.1 | turns a destructive write into an annoyance |
-| Default-deny egress | §7.6 | today an empty allowlist allows everything, so exfiltration control is opt-in |
 | Per-node tool grants at the gateway | §1.5, §7.4 | the runtime's list is advisory against a subverted sandbox |
 | Approval at the gateway | §7.5 | a subverted runtime can skip asking |
 | Per-node credential grants and minting | §4.2, §4.5 | needed before any SaaS tool |
@@ -1531,10 +1536,9 @@ refactor. It widens a secret's blast radius by one process.
 | Images in a conversation | §1.6, §7.7 | a node can show the user a map or a chart, stored once and carried by reference |
 | Container limits | §1.5 | bounds CPU, memory and wall-clock per node |
 | Docker socket proxy | §3.4 | narrows the most privileged access in the design |
-| TLS transport with a configured token | §3.3, §5.1 | remote access without an SSH tunnel |
+| TLS listener with a configured token | §3.3, §5.1 | remote access with neither an SSH tunnel nor a front end |
 | Configurable isolation runtime | §1.4, §5.1 | gVisor for users who want a kernel boundary |
 | Approvals delivered into the chat | §5.2 | a channel-driven workflow can ask its user |
-| Unattended start | §5.3 | a channel bot comes up after a reboot with nobody at a browser |
 | Listing served projects | §1.8 | one command shows every project running on the machine |
 | Installers and multi-arch images | §6.1, §6.2 | other people can install it without Docker Desktop |
 | Version handshake | §6.4 | a mismatch refuses clearly instead of failing subtly |

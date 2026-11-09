@@ -54,7 +54,7 @@ def test_matching_ignores_case_and_surrounding_space():
 
 
 def test_an_empty_allowlist_allows_everything():
-    """The install default. Naming nothing narrows nothing."""
+    """The matcher alone. A workflow's policy always carries semagentic's own hosts."""
     assert host_allowed("anywhere.example", [])
     assert host_allowed("anywhere.example", None)
 
@@ -106,9 +106,12 @@ def test_wildcards_bare_names_and_addresses_are_host_patterns(typed):
     assert WorkflowSettings.from_data({"egress_allowlist": [typed]}, "workflow.yaml").egress_allowlist == (typed,)
 
 
-def test_a_workflow_with_no_allowlist_narrows_nothing():
+def test_a_workflow_with_no_allowlist_reaches_only_semagentics_own_hosts():
     assert normalized_allowlist(None) == []
-    assert effective_allowlist(normalized_allowlist([])) == list(KNOWN_EGRESS_HOSTS)
+    policy = effective_allowlist(normalized_allowlist([]))
+    assert policy == list(KNOWN_EGRESS_HOSTS)
+    assert host_allowed("api.anthropic.com", policy)
+    assert not host_allowed("example.com", policy)
 
 
 def test_effective_allowlist_keeps_known_hosts_and_adds_user_entries():
@@ -383,7 +386,7 @@ def test_revocation_takes_effect_without_restarting_squid(sessions):
 
 
 def test_an_empty_registered_allowlist_may_reach_anything(sessions):
-    """An empty list is the install default reaching the file unchanged."""
+    """A session registered with an empty list of its own is not confined by it."""
     reader, write = sessions
     write({"allow": [], "sessions": {"sid": {"token": "tok"}}})
     assert session_acl.answer("sid anywhere.example", reader) == "OK"

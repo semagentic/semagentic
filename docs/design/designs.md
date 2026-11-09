@@ -101,6 +101,18 @@ its URL, which a page that was not opened from there cannot know, and the
 token, arriving earlier than planned because a browser client is what makes it
 load-bearing.
 
+**A front end can carry the page, and the listener stays on loopback.** A
+hosting platform or a reverse proxy that adds HTTPS forwards the editor from
+its own origin to the loopback address. `serve --allow-origin` names that
+origin, and `SupervisorListener` admits it beside the local pages it always
+admits. `parse_origin` compares scheme, host and port, with each scheme's
+default port filled in, because a browser omits it. The token check is
+unchanged, and `serve --token-file` lets whoever starts the server know the
+token in advance instead of reading it from the printed URL. A token kept in a
+file outlives the run, which the minted one is designed not to, so it is an
+option and `read_token_file` holds it to the minted token's length and to the
+characters a URL carries unescaped.
+
 **A malformed frame ends the connection**, where a malformed JSON line does not.
 A line is delimited from outside itself, so a reader can skip one and carry on —
 `TransportError` is recoverable for exactly that reason. A frame is delimited by
@@ -1879,8 +1891,52 @@ with `getpass` from inside its own read path, so a gateway that reaches a locked
 store without having been unlocked first will ask a question no one can answer —
 `getpass` finds no controlling terminal there and falls back to reading `stdin`,
 which is the supervisor's protocol pipe. The client's prompt covers every
-interactive run; a piped one-shot or a service-manager run that needs a key does
-not have one.
+interactive run, and `serve --passphrase-file` covers a service-manager run.
+
+### Unlocking from a file
+
+`serve --passphrase-file` is architecture §5.3's unattended start. Root reads
+the passphrase from the file and runs the client's sequence itself, in
+`unattended.unlock_with_file`: the gateway first, which checks it, then the
+relay. It does this at startup, after both processes are up, and again on each
+client connection, after the `start` calls that restart a gateway or relay
+that died with its store locked. Nothing is read when neither store is locked.
+
+Root reads the file each time rather than keeping the passphrase. The rule
+that neither the client nor the supervisor keeps a copy is what keeps the key
+to every secret out of the processes that read none, and a passphrase held in
+root's memory for the life of the server would break it. The file is refused
+when anyone but its owner may read it, because a store unlocked from a file is
+only as safe as that file.
+
+A passphrase that does not open the store stops the server at startup, before
+it listens: a server that came up locked would silently break every node and
+channel. Later, the same failure is printed and the store is left locked, so
+the next client is asked as it always was. On a store that takes no
+passphrase, such as the macOS Keychain, the option is refused, since the file
+would be read and never used.
+
+### Serving again after a restart
+
+Server shutdown disarms the schedules and stops admitting messages, and that
+does not change. What `serve --start` adds is the editor's last choice:
+`start_workflow` and `stop_workflow` write it to `.semagentic/served.json`
+through `unattended.remember_served`, and shutdown does not touch it. At
+startup, after the unlock, `resume_serving` serves the workflow when the
+record says it was served. It is held to what Serve workflow is held to. A
+locked store, or a workflow that cannot be armed, is printed and the workflow
+stays stopped, for the editor to put right; the server itself keeps running.
+Without `--start` the record is written and never read, so a laptop starts as
+it always has.
+
+`--status-file` is for whatever decides whether the machine may be stopped.
+`unattended.StatusWriter` rewrites it on a thread every five seconds, with
+the version, whether the workflow is served and on which channel, how many
+conversations have containers running, and when the next schedule is due.
+It is polled rather than written on each change, because those changes
+happen in several places and a reader that needs to know within seconds is
+served as well by the `updated` time. It is removed at shutdown, first, so a
+file that is present describes a server that is running.
 
 ### Writing secrets from the client
 
@@ -2622,10 +2678,13 @@ opener, which keeps their traffic on the configured proxy.
 
 ### What a workflow is allowed
 
-With the managed proxy, the running workflow's `egress_allowlist` is the
-allowlist. An empty list allows everything, which is the default. Provider API
-calls are outbound requests too, but the curated baseline already covers them,
-so a list only has to name the sites a workflow's tools should fetch.
+With the managed proxy, the running workflow's `egress_allowlist` is added to
+the curated baseline, and a host that neither names is refused.
+`apply_workflow_allowlist` always installs the result of `effective_allowlist`,
+which is never empty, so an empty workflow list reaches the baseline and the
+workflow's model hosts and nothing else. Provider API calls are outbound
+requests too, but the curated baseline already covers them, so a list only has
+to name the sites a workflow's tools should fetch.
 An entry is an fnmatch glob on the host (`egress.host_matches`). A plain domain
 also covers its `www.` host and no other subdomain, so an author who writes
 `espn.com` reaches `www.espn.com` too.
@@ -3763,16 +3822,17 @@ asserted in prose:
 | `tests/test_node_kinds.py` | That a function node runs its own code, cannot load any from outside its workspace, and is handed its inputs as plain data; and that `Emit` refuses a port the node does not have. |
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
-| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that an empty allowlist allows everything, and that a workflow's authored entries are lowercased, cut back to their host, with blanks dropped, and refused with the reason when what remains is not a host name. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
+| `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that the matcher allows everything on an empty list while a workflow that lists nothing reaches only semagentic's own hosts, and that a workflow's authored entries are lowercased, cut back to their host, with blanks dropped, and refused with the reason when what remains is not a host name. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
 | `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, that a second caller cannot interleave on one link, and that a stream whose gateway session ends stops reading upstream. |
-| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
+| `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. That an origin named with `--allow-origin` is admitted, matched on scheme, host and port, and that it admits no other origin and still needs the token. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |
 | `tests/test_recent_models.py` | That the curated ids carry the provider that serves them, arrive grouped by it, and route to that provider, and that the engine names offered are prefixes the runtime routes; that the model ids an install has run are remembered, most recent first, deduplicated and capped; that a file which will not parse offers nothing rather than failing, because a client that cannot be told what ran before offers less rather than not connecting; that the id recorded is the one the config chain ended on and not the one a client asked for; and that the list is answered before any session exists. |
 | `tests/test_supervisor_transport.py` | That one session contract holds over both transports — the same `Supervisor.serve` a browser is served by, driven by the line client in `tests/supervisor_client.py` — and that a listening supervisor refuses to bind anything but loopback. For stopping: that `request_stop` ends a session through its own teardown and not around it, that a stop arriving mid-turn waits for the whole turn and loses no event, that a client dying mid-turn leaves its session running for the next client to attach to, and that a failure which is *not* the client's stops the server. |
 | `tests/test_mcp_client.py` | The MCP client against a server on loopback: the handshake, both reply forms, paging, a session the server ended, and each refusal — a redirect, an oversized or malformed reply, a protocol version it does not speak, a request the server makes of it. |
 | `tests/test_gateway_mcp.py` | That a session may call only what its grant names, built-in tools included; that an MCP tool is described only to a node granted it; that the live tools are compared with the approved fingerprint before the first call and a changed server is refused; that a built-in secret is never sent to a server; and that `mcp_review` serves only a session registered to review. |
 | `tests/test_mcp_store.py` | That editing a server's URL or secret withdraws its approval, that a hand-edited hash vouches for nothing, what a node's session is granted, the two-request approval, the review's proxy identity and allowlist rule, and the whole path through a real gateway process. |
+| `tests/test_unattended.py` | That a credential file gives its one line and is refused when missing, empty, longer than a line, or readable by others; that a token file refuses a guessable token or one a URL would have to escape; that unlocking from a file gives the gateway the passphrase before the relay, gives a wrong one to the relay never, and reads nothing when no store is locked; that the served record follows Serve and Stop; and that the status file is written at start, kept current, readable by others, and removed at close. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -3786,6 +3846,8 @@ semagentic/
     project.py      semagentic init and serve: the project folder, its instance id,
                     the one-server lock, and the remembered port
     project_file.py the project file: what init --from reads and export writes
+    unattended.py   serve's options for running with nobody at the editor:
+                    credential files, unlocking from a file, --start, the status file
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb

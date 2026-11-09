@@ -58,9 +58,11 @@ def host_matches(host: str, pattern: str) -> bool:
 def host_allowed(host: str, allowlist: Iterable[str] | None) -> bool:
     """Whether ``host`` is reachable under ``allowlist``.
 
-    An empty allowlist allows everything. That is the install's default and the
-    reason an install with no proxy policy is not thereby confined: an allowlist
-    is how a user narrows egress, and naming nothing narrows nothing.
+    An empty allowlist allows everything. A workflow's policy is never empty:
+    :func:`effective_allowlist` always includes semagentic's own hosts, so a
+    workflow that lists nothing reaches only those. A session registered with
+    an empty list of its own, such as a channel that names no hosts, may reach
+    any host.
     """
     entries = [entry for entry in (allowlist or ()) if entry and entry.strip()]
     if not entries:
