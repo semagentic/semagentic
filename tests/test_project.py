@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
@@ -173,14 +174,56 @@ def test_serve_opens_the_project_it_is_given(monkeypatch, tmp_path):
     served = []
     monkeypatch.setattr(project, "lock_project", lambda: None)
     monkeypatch.setattr(server, "lock_project", lambda: None)
-    monkeypatch.setattr(server, "serve_clients", lambda address: served.append(address) or 0)
+    monkeypatch.setattr(server, "serve_clients", lambda address, **options: served.append((address, options)) or 0)
 
     assert server.main(["serve", str(root), "--listen", "127.0.0.1:0"]) == 0
 
-    assert served == ["127.0.0.1:0"]
+    assert served == [("127.0.0.1:0", {
+        "token": None, "allowed_origins": [], "passphrase_file": None, "start": False, "status_file": None,
+    })]
     assert home_mod.project_root() == root
     assert authored_graph_file() == root / "workflow.yaml"
     assert node_source_dir("operator") == root / "sources" / "operator"
+
+
+def test_serve_passes_the_unattended_options_on(monkeypatch, tmp_path):
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
+    token, passphrase = tmp_path / "token", tmp_path / "passphrase"
+    for path, text in ((token, "ab" * 32 + "\n"), (passphrase, "secret\n")):
+        path.write_bytes(text.encode("utf-8"))
+        os.chmod(path, 0o600)
+    served = []
+    monkeypatch.setattr(server, "lock_project", lambda: None)
+    monkeypatch.setattr(server, "serve_clients", lambda address, **options: served.append(options) or 0)
+
+    assert server.main([
+        "serve", str(root), "--listen", "127.0.0.1:0",
+        "--allow-origin", "https://a.example.com", "--allow-origin", "https://b.example.com",
+        "--token-file", str(token), "--passphrase-file", str(passphrase),
+        "--start", "--status-file", str(tmp_path / "status.json"),
+    ]) == 0
+
+    assert served == [{
+        "token": "ab" * 32,
+        "allowed_origins": ["https://a.example.com", "https://b.example.com"],
+        "passphrase_file": str(passphrase),
+        "start": True,
+        "status_file": str(tmp_path / "status.json"),
+    }]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_serve_refuses_a_passphrase_file_others_may_read_before_starting(monkeypatch, tmp_path):
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
+    passphrase = tmp_path / "passphrase"
+    passphrase.write_bytes(b"secret\n")
+    os.chmod(passphrase, 0o644)
+    served = []
+    monkeypatch.setattr(server, "lock_project", lambda: None)
+    monkeypatch.setattr(server, "serve_clients", lambda address, **options: served.append(options) or 0)
+
+    assert server.main(["serve", str(root), "--passphrase-file", str(passphrase)]) != 0
+    assert served == []
 
 
 def test_one_server_per_project(tmp_path):

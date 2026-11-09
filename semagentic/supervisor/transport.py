@@ -262,6 +262,42 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def parse_origin(value: str) -> Tuple[str, str, int]:
+    """The scheme, host and port of an origin, with the scheme's port filled in.
+
+    An origin is what a browser sends in ``Origin``: a scheme, a host and an
+    optional port, and nothing else. Raises :class:`EigenError` for anything
+    more or less than that, such as a path, a user name or a scheme other than
+    ``http`` and ``https``. ``https://app.example.com`` and
+    ``https://app.example.com:443`` are the same origin, so both come back with
+    port 443.
+    """
+    parts = urlsplit(str(value or "").strip())
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+        scheme = ""
+    if (
+        scheme not in _DEFAULT_PORTS
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise EigenError(
+            f"'{value}' is not an origin: write a scheme and a host, and a port if it is not the "
+            f"scheme's own, such as https://app.example.com", code="supervisor.transport.not_an_origin"
+        )
+    return scheme, parts.hostname.lower(), port if port is not None else _DEFAULT_PORTS[scheme]
+
+
 class Transport(ABC):
     @abstractmethod
     def open(self) -> None:
@@ -638,9 +674,20 @@ class SupervisorListener:
     user has open, any of which can open a socket to a loopback port. So a
     connection must also present the token this listener minted, and come from
     an origin it recognises.
+
+    ``token`` replaces the minted one, for a server whose URL has to be known
+    before it starts. ``allowed_origins`` adds origins to the loopback pages
+    this listener always recognises, for a page served to the browser by a
+    front end that forwards its requests here.
     """
 
-    def __init__(self, address: str, backlog: int = 8, token: Optional[str] = None):
+    def __init__(
+        self,
+        address: str,
+        backlog: int = 8,
+        token: Optional[str] = None,
+        allowed_origins=(),
+    ):
         self.host, self.port = parse_address(address)
         if not is_loopback(self.host):
             raise EigenError(
@@ -653,6 +700,7 @@ class SupervisorListener:
         # listener's for this run, and a token that outlived a run would be one
         # more thing to leak.
         self.token = token or mint_token()
+        self.allowed_origins = frozenset(parse_origin(origin) for origin in allowed_origins)
         try:
             self._sock = socket.create_server(
                 (self.host, self.port), family=_family_for(self.host), backlog=backlog
@@ -948,22 +996,32 @@ class SupervisorListener:
             return f"connections from {origin} are not served"
         return None
 
-    @staticmethod
-    def _origin_is_allowed(origin: str) -> bool:
-        """Whether an origin is a local HTTP page that can hold this token.
+    def _origin_is_allowed(self, origin: str) -> bool:
+        """Whether an origin is a page that can hold this token.
 
-        VS Code forwards a remote listener to an available port on the local
-        machine, so that port need not be the listener's port. The token still
-        decides who can attach; restricting this check to loopback prevents a
-        page served from another host from using a token it somehow learned.
+        A local HTTP page always is. VS Code forwards a remote listener to an
+        available port on the local machine, so that port need not be the
+        listener's port. The token still decides who can attach; restricting
+        this check to loopback prevents a page served from another host from
+        using a token it somehow learned.
+
+        Any other origin is allowed only when it was named in
+        ``allowed_origins``, compared by scheme, host and port.
         """
         parsed = urlsplit(origin)
-        return (
+        if (
             parsed.scheme == "http"
             and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
             and parsed.username is None
             and parsed.password is None
-        )
+        ):
+            return True
+        if not self.allowed_origins:
+            return False
+        try:
+            return parse_origin(origin) in self.allowed_origins
+        except EigenError:
+            return False
 
     @staticmethod
     def _respond(writer, data: bytes) -> None:

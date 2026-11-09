@@ -42,6 +42,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
@@ -53,6 +54,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     # these anyway. Absent means the quit key is simply not offered.
     termios = tty = None
 
+from .. import __version__
 from ..constants import AGENT_RUNTIME_IMAGE
 from ..logger import clear_log, set_output_type, write_entry
 from ..runtime.errors import (
@@ -99,6 +101,16 @@ from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
 from .project_file import ProjectFile, load_project_file, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
+from .unattended import (
+    PASSPHRASE_OPTION,
+    StatusWriter,
+    read_option_file,
+    read_token_file,
+    remember_served,
+    require_passphrase_store,
+    unlock_with_file,
+    was_served,
+)
 from ..relay.message import InboundMessage
 from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, channel_secret_keys, default_channel_spec
 from ..supervisor.transport import (
@@ -969,7 +981,15 @@ class _QuitKey:
             pass
 
 
-def serve_clients(address: str) -> int:
+def serve_clients(
+    address: str,
+    *,
+    token: Optional[str] = None,
+    allowed_origins=(),
+    passphrase_file: Optional[str] = None,
+    start: bool = False,
+    status_file: Optional[str] = None,
+) -> int:
     """Serve one session, to the clients that come and go against it.
 
     This is the supervisor as a server: it is started by whoever runs the host
@@ -1026,8 +1046,16 @@ def serve_clients(address: str) -> int:
     This loop ends when its listener says there are no more clients, which is
     the same ending whether the listener was closed by a signal, a keystroke,
     or the caller.
+
+    **Running with nobody at the editor** takes the options in
+    :mod:`semagentic.root.unattended`. ``token`` and ``allowed_origins`` go to
+    the listener. ``passphrase_file`` unlocks both stores at startup, and again
+    when a client connects after the gateway or the relay restarted with its
+    store locked. ``start`` serves the workflow at startup when it was being
+    served when the server last stopped. ``status_file`` is kept current while
+    the server runs. Without them the server behaves as it always has.
     """
-    listener = SupervisorListener(address)
+    listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins)
     # Root does not retain a process-wide log. Conversation transport entries
     # are routed to their owning instance audit log by ``conversations`` below.
     set_output_type("none")
@@ -1371,12 +1399,14 @@ def serve_clients(address: str) -> int:
         # and leaves the workflow stopped.
         arm_schedules()
         workflow_active = True
+        remember_served(True)
         configure_channels()
         return None
 
     def stop_workflow(rid: Optional[int]) -> Optional[str]:
         nonlocal workflow_active
         workflow_active = False
+        remember_served(False)
         # First, so nothing starts in a workflow being stopped.
         scheduler.disarm()
         if channel_driver is not None:
@@ -1398,6 +1428,49 @@ def serve_clients(address: str) -> int:
         # reset is about to delete.
         conversations.wait_for_ended()
         return None
+
+    def resume_serving() -> None:
+        """Serve the workflow at startup, as ``--start`` asks when it was served at the last stop.
+
+        Held to what Serve workflow is held to: the stores must be open and the
+        workflow must be one that can run. When either is not so, the server
+        says why and carries on with the workflow stopped, for the editor to
+        put right. The caller configures the channels next.
+        """
+        nonlocal workflow_active
+        rid = request_ids.next()
+        if gateway.needs_unlock(rid) or relay.locked():
+            print(
+                "not serving the workflow: the keychain is locked. Unlock it in the editor, "
+                f"or start with {PASSPHRASE_OPTION}", file=sys.stderr,
+            )
+            return
+        try:
+            arm_schedules()
+        except EigenError as e:
+            print(f"not serving the workflow: {e}", file=sys.stderr)
+            return
+        workflow_active = True
+        print("serving the workflow, as it was when the server last stopped", file=sys.stderr)
+
+    def status_snapshot() -> dict:
+        """What ``--status-file`` holds: enough to tell whether stopping the machine would cost anything."""
+        channel = ""
+        if workflow_active:
+            try:
+                channel = read_graph().settings.input
+            except (EigenError, OSError):
+                channel = ""
+        return {
+            "version": __version__,
+            "updated": time.time(),
+            "workflow_served": workflow_active,
+            "input": channel,
+            "conversations_running": conversations.active_count(),
+            "next_schedule": scheduler.next_due(),
+        }
+
+    status_writer: Optional[StatusWriter] = None
 
     # Armed until shutdown is done, not only while serving. With Python's
     # default handler back in place, one Ctrl-C during shutdown would raise
@@ -1422,10 +1495,21 @@ def serve_clients(address: str) -> int:
             # attach opens both stores once, and a relay that cannot start is a
             # startup failure here rather than a failed Serve workflow later.
             relay.start()
+            # After both are up, because each opens its own copy of the store.
+            # A passphrase that does not open it stops the server here, before
+            # it says it is listening.
+            if passphrase_file is not None:
+                require_passphrase_store(gateway, request_ids.next(), passphrase_file)
+                unlock_with_file(passphrase_file, gateway, relay, request_ids.next())
+            if start and was_served():
+                resume_serving()
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
                 if session is not None:
                     signals.serving(session)
+                if status_file is not None:
+                    status_writer = StatusWriter(status_file, status_snapshot)
+                    status_writer.start()
                 # Printed from inside the contexts, so what it says about stopping
                 # is what is actually armed rather than what was hoped for.
                 print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
@@ -1453,6 +1537,15 @@ def serve_clients(address: str) -> int:
                     # died comes back with its store locked, and this client is
                     # asked for the passphrase.
                     relay.start()
+                    # Unless the passphrase is in a file, and then the store
+                    # a restart locked is opened from it before the client
+                    # asks. A file that no longer opens it leaves the store
+                    # locked, and the client is asked as it would have been.
+                    if passphrase_file is not None:
+                        try:
+                            unlock_with_file(passphrase_file, gateway, relay, request_ids.next())
+                        except EigenError as e:
+                            print(f"keychain: {e}", file=sys.stderr)
                     if session is not None and session.ended:
                         # Collected here rather than on the thread that ended it:
                         # that thread is one attachment among several, and the
@@ -1496,6 +1589,9 @@ def serve_clients(address: str) -> int:
             # and owns the containers and networks most likely to outlive this
             # process, so a failure earlier must not skip it.
             _shut_down([
+                # First, so a reader stops being told the server is running
+                # while everything after this is being stopped.
+                ("status file", lambda: status_writer.close() if status_writer is not None else None),
                 # The session outlives its clients but not its server: nothing
                 # else is going to end one that is still running, and leaving it
                 # would leave a runtime and its grant behind.
@@ -1625,6 +1721,46 @@ def main(argv=None) -> int:
             "Loopback only: clients elsewhere reach it through an SSH tunnel."
         ),
     )
+    # The options below are for a server nobody watches start, such as one a
+    # service manager or a hosting platform starts. Each does nothing unless given.
+    serve.add_argument(
+        "--allow-origin",
+        dest="allowed_origins",
+        metavar="ORIGIN",
+        action="append",
+        default=[],
+        help=(
+            "also accept the editor's connection from a page served at ORIGIN, such as "
+            "https://app.example.com, by a front end that forwards to this address. Repeatable."
+        ),
+    )
+    serve.add_argument(
+        "--token-file",
+        metavar="FILE",
+        default=None,
+        help="use the client token in FILE instead of a new one each run. FILE must be readable by its owner only.",
+    )
+    serve.add_argument(
+        PASSPHRASE_OPTION,
+        dest="passphrase_file",
+        metavar="FILE",
+        default=None,
+        help=(
+            "unlock the secret store with the passphrase in FILE instead of asking in the editor. "
+            "FILE must be readable by its owner only."
+        ),
+    )
+    serve.add_argument(
+        "--start",
+        action="store_true",
+        help="serve the workflow at startup if it was being served when the server last stopped",
+    )
+    serve.add_argument(
+        "--status-file",
+        metavar="FILE",
+        default=None,
+        help="keep FILE up to date with what the server is doing, and remove it when the server stops",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -1661,9 +1797,22 @@ def main(argv=None) -> int:
         # The project says where the settings file is; the settings say where
         # the log goes and what every node is told.
         open_project(args.directory)
+        # Read before anything starts, so a file that is missing or that others
+        # may read is reported before an image is pulled or a container started.
+        # The passphrase is read again when it is spent, and not kept.
+        token = read_token_file(args.token_file) if args.token_file else None
+        if args.passphrase_file:
+            read_option_file(args.passphrase_file, PASSPHRASE_OPTION)
         lock_project()
         load_system_settings()
-        return serve_clients(listen_address(args.listen))
+        return serve_clients(
+            listen_address(args.listen),
+            token=token,
+            allowed_origins=args.allowed_origins,
+            passphrase_file=args.passphrase_file,
+            start=args.start,
+            status_file=args.status_file,
+        )
     except EigenError as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR

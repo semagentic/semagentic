@@ -4395,9 +4395,9 @@ function renderAllowlistCard() {
   return (
     '<div class="panel-hdr">' + icon("world-search") + " Allowed hosts</div>" +
     '<p class="panel-note">Websites and services this workflow\'s tasks are allowed to connect to, ' +
-    'in addition to what the system already relies on. Leave this list empty to allow everything. ' +
+    'in addition to what the system already relies on. Tasks cannot reach a host that is not listed. ' +
     'Use <code>*</code> and <code>?</code> as wildcards — e.g. <code>*.example.com</code> matches ' +
-    'all its subdomains. </p>' +
+    'all its subdomains, and <code>*</code> alone allows every host. </p>' +
     '<div class="panel-card">' + rows +
     '<div style="padding:8px 0"><button class="btn success" id="allowAddBtn" type="button">' +
     icon("plus") + " Add host</button></div></div>"

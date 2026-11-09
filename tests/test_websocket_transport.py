@@ -32,13 +32,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 SILENCE_WAIT = 0.4
 
 from semagentic.logger import set_sink  # noqa: E402
-from semagentic.runtime.errors import EXIT_OK, WebSocketError  # noqa: E402
+from semagentic.runtime.errors import EXIT_OK, EigenError, WebSocketError, error_code  # noqa: E402
 from semagentic.root import Root  # noqa: E402
 from semagentic.web import dashboard  # noqa: E402
 from semagentic.supervisor.transport import (  # noqa: E402
     PENDING_SESSIONS,
     ServerSideWebSocketTransport,
     SupervisorListener,
+    parse_origin,
 )
 from semagentic.supervisor.httprequest import read_http_request  # noqa: E402
 from semagentic.websocket import (  # noqa: E402
@@ -330,6 +331,53 @@ def test_a_handshake_from_a_forwarded_loopback_port_is_upgraded():
         thread.join(timeout=30)
     finally:
         listener.close()
+
+
+def test_a_handshake_from_an_allowed_origin_is_upgraded():
+    """A page served by a front end that forwards here, named with --allow-origin."""
+    listener, thread, _backend, _gateway, _served = _serving_listener(
+        allowed_origins=["https://app.example.com:443"]
+    )
+    try:
+        client = BrowserLikeClient(listener.port, listener.token, origin="https://app.example.com")
+        assert client.upgraded, client.status
+        client.send_json({"rid": 1, "method": "shutdown", "params": {}})
+        assert client.read_json()["result"] == {"bye": True}
+        client.close()
+        thread.join(timeout=30)
+    finally:
+        listener.close()
+
+
+def test_an_allowed_origin_admits_no_other_origin_and_still_needs_the_token():
+    listener, thread, _backend, _gateway, _served = _serving_listener(
+        allowed_origins=["https://app.example.com"]
+    )
+    try:
+        for origin in ("http://app.example.com", "https://app.example.com:8443", "https://evil.example.com"):
+            client = BrowserLikeClient(listener.port, listener.token, origin=origin)
+            assert not client.upgraded, origin
+            assert "403" in client.status
+            client.close()
+        stale = BrowserLikeClient(listener.port, "not-the-token", origin="https://app.example.com")
+        assert not stale.upgraded
+        stale.close()
+        listener.close()
+        thread.join(timeout=30)
+    finally:
+        listener.close()
+
+
+def test_an_origin_is_a_scheme_a_host_and_a_port():
+    assert parse_origin("https://App.Example.com") == ("https", "app.example.com", 443)
+    assert parse_origin("http://app.example.com:8080/") == ("http", "app.example.com", 8080)
+    for value in ("app.example.com", "ftp://app.example.com", "https://app.example.com/editor",
+                  "https://user@app.example.com", "https://app.example.com?x=1", "https://app.example.com:99999"):
+        with pytest.raises(EigenError) as raised:
+            parse_origin(value)
+        assert error_code(raised.value) == "supervisor.transport.not_an_origin", value
+    with pytest.raises(EigenError):
+        SupervisorListener("127.0.0.1:0", allowed_origins=["app.example.com"])
 
 
 def _http_get(port: int, target: str, method: str = "GET") -> str:

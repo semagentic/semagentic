@@ -242,6 +242,11 @@ class Scheduler:
             self._save()
         self._changed()
 
+    def next_due(self) -> Optional[float]:
+        """When the soonest armed schedule next comes due, or ``None`` when none is armed."""
+        with self._lock:
+            return min(self._next.values(), default=None)
+
     def status(self, schedules: Iterable[Schedule]) -> List[dict]:
         """What a page shows of each of ``schedules``, in their order. Times are seconds since the epoch."""
         with self._lock:
