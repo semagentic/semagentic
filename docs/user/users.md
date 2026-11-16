@@ -335,9 +335,9 @@ for the server run, across chats and browser reconnects. Restarting the server,
 or restarting either credential-reading process, requires another unlock.
 The browser and root do not retain the passphrase.
 
-By default, start the server, unlock through the browser, and press **Serve
-workflow**. Serving a workflow while the store is locked is refused; starting
-the server alone does not serve the workflow or arm its schedules. To start
+By default, start the server, unlock through the browser, and press **Start
+workflow**. Starting a workflow while the store is locked is refused; starting
+the server alone does not start the workflow or arm its schedules. To start
 with nobody at the browser, see
 [Running with nobody at the editor](#running-with-nobody-at-the-editor).
 
@@ -363,7 +363,7 @@ same commands.
 | `semagentic serve [DIR] --allow-origin ORIGIN` | Also accept the editor from a page at `ORIGIN`, such as `https://app.example.com`. Repeatable. See [Running with nobody at the editor](#running-with-nobody-at-the-editor). |
 | `semagentic serve [DIR] --token-file FILE` | Use the token in `FILE` instead of a new one each run. |
 | `semagentic serve [DIR] --passphrase-file FILE` | Unlock the secret store with the passphrase in `FILE` instead of asking in the browser. Linux only. |
-| `semagentic serve [DIR] --start` | Serve the workflow at startup if it was being served when the server last stopped. |
+| `semagentic serve [DIR] --start` | Start the workflow at startup if it was running when the server last stopped. |
 | `semagentic serve [DIR] --status-file FILE` | Keep `FILE` up to date with what the server is doing. |
 
 `init` on an existing project deletes its workflow, sources, system settings,
@@ -419,7 +419,7 @@ token. WSL2 on the same Windows machine needs no SSH tunnel.
 ### Running with nobody at the editor
 
 A server started by a service manager, or by a hosting platform, has nobody at
-the browser to unlock the store or press **Serve workflow**. These `serve`
+the browser to unlock the store or press **Start workflow**. These `serve`
 options cover that. Each does nothing unless given, and a server started
 without them behaves as described above.
 
@@ -445,13 +445,13 @@ to start when either file is missing, empty, or readable by others.
   store is your login Keychain, which takes no passphrase, so the option is
   refused there.
 
-**Serving at startup.** **Serve workflow** and **Stop serving** record which
+**Starting the workflow at startup.** **Start workflow** and **Stop workflow** record which
 was pressed last, in the project's `.semagentic/` folder. Shutting the server
-down does not change the record. With `--start`, a workflow that was being served when the
-server stopped is served again at startup, under the same checks as **Serve
+down does not change the record. With `--start`, a workflow that was running when the
+server stopped is started again at startup, under the same checks as **Start
 workflow**. When the store is still locked, or the workflow cannot run, the
 server prints why and keeps the workflow stopped. Without `--start`, starting
-the server never serves the workflow.
+the server never starts the workflow.
 
 **Reaching the editor through a front end.** The server listens on loopback
 only. A front end on the same machine, such as a reverse proxy that adds HTTPS
@@ -469,8 +469,8 @@ and other users may read it.
 | --- | --- |
 | `version` | The semagentic version serving. |
 | `updated` | When the file was last written, in seconds since 1970. A time that stops moving means the server stopped without removing the file. |
-| `workflow_served` | Whether the workflow is being served. |
-| `input` | The served workflow's channel, such as `local` or `telegram`. Empty when not served. |
+| `workflow_running` | Whether the workflow is running. |
+| `input` | The running workflow's channel, such as `local` or `telegram`. Empty when the workflow is stopped. |
 | `conversations_running` | Conversations with containers running. A conversation stops counting when it is suspended or ended. |
 | `next_schedule` | When the soonest schedule next comes due, in seconds since 1970, or `null`. |
 
@@ -814,7 +814,7 @@ The UI has no numeric thinking-budget or temperature editor.
 Changes autosave to the complete `workflow.yaml`, at the interval under
 **System > Settings** (default five seconds). There is no separate graph JSON
 or prompt-file layout to maintain. The status line reports saves and failures.
-**Serve workflow** and task tests save first.
+**Start workflow** and task tests save first.
 
 Opening a new page loads the saved workflow. Reconnecting the same page keeps
 its edits rather than replacing them. If loading failed, autosave is disabled
@@ -830,13 +830,14 @@ deletes its definition immediately, without confirmation or undo; prepared
 and generated files remain. See [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
 
 The sidebar's **Errors** row lists workflow validation failures and follows
-your edits. **Serve workflow** reports all problems that prevent serving it.
+your edits. **Start workflow** reports all problems that prevent starting it.
 A save may retain a draft that cannot run.
 
 ### Conversations
 
 In **Workflow > Settings**, choose the channel, timeouts, saved-conversation
-limit, tool permission mode, and egress allowlist. **Serve workflow** activates
+limit, and tool permission mode. **Workflow > Allowed hosts** holds the egress
+allowlist. **Start workflow** activates
 input and schedules and opens **Conversations**. On the Client channel, press
 **Begin chat** and type a prompt. Enter sends; Shift+Enter adds a newline.
 
@@ -849,9 +850,9 @@ prompt. Channel transcripts are read-only in the browser.
 | State/action | Effect |
 | --- | --- |
 | Quiet for **Idle** timeout | Suspends the chat after its last pass, stopping containers but retaining memory and files. A running pass or queued message prevents idle suspension. |
-| Next message to a suspended chat | Resumes it with retained memory under the currently saved workflow; removed tasks lose their state. Browser chats resume from their prompt box while the workflow is being served. |
+| Next message to a suspended chat | Resumes it with retained memory under the currently saved workflow; removed tasks lose their state. Browser chats resume from their prompt box while the workflow is running. |
 | **End this chat**, or **Suspended** timeout expires | Ends the chat. Its transcript remains read-only; a new browser chat or the next channel message starts without its memory. Channel users receive no end notification. |
-| **Stop serving**, or server shutdown | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. After a shutdown, `serve --start` serves the workflow again. |
+| **Stop workflow**, or server shutdown | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. After a shutdown, `serve --start` starts the workflow again. |
 | Past **Saved conversations** limit | Removes the least recently active suspended/ended chat and its folder, unless audit retention is enabled. |
 
 Every task in a conversation retains model history, not only its interactive
@@ -861,7 +862,7 @@ history, workspaces, and runtimes.
 A prompt sent while a chat is working queues for the next pass, not the
 middle of the current one. A pass ends when no task has work left. A feedback
 loop has no workflow-wide pass limit; stop it with **End this chat** or
-**Stop serving** if it does not converge.
+**Stop workflow** if it does not converge.
 
 The **conversation** toggle shows only messages when on, or the full tool and
 thinking trace when off. The copy button follows that choice: a filtered copy
@@ -903,7 +904,7 @@ To set one up:
 2. On the task's **Agent** tab, choose the voice model under **Model**. Voice models
    have a microphone beside their name. **Interactive** turns to **Yes** and stays
    grayed out until you choose another model.
-3. Press **Serve workflow**, then **Call**, which takes the place of **Begin chat**.
+3. Press **Start workflow**, then **Call**, which takes the place of **Begin chat**.
    Allow the browser to use your microphone. The chat page opens and shows what each
    of you says.
 
@@ -1029,7 +1030,7 @@ Audio is not written to the logs or to the conversation's record.
 
 Configure the service under **System > Channels**, store its credentials
 with **Manage secrets**, select it under **Workflow > Settings > Channel**,
-and press **Serve workflow**. A channel option is unavailable until its
+and press **Start workflow**. A channel option is unavailable until its
 required tokens are stored. Channels connect only while the workflow uses
 them; a workflow on the Client channel needs no relay connection.
 
@@ -1066,7 +1067,7 @@ On Discord, redeem by direct message. On Slack, put a space before
 ### Telegram
 
 Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and serve the workflow.
+username to share with participants. Select Telegram and start the workflow.
 
 Each Telegram chat, including a group, has one conversation. The bot
 acknowledges admitted work and queued messages, and reports a pass that
@@ -1074,7 +1075,7 @@ finishes without an outward reply. Interactive tasks must send substantive
 answers through `Emit` on `output`.
 
 Replies use Telegram formatting for Markdown and split at 4096 characters.
-Telegram can deliver messages retained while the workflow was not being served
+Telegram can deliver messages retained while the workflow was stopped
 (normally up to about a day). **Plugin running** means transport started,
 not that Telegram has verified the token; credential and connection failures
 are reported when it runs.
@@ -1157,9 +1158,9 @@ the two parts with an edge.
    for a task deletes its schedule.
 4. Set **Publishes files** on tasks producing shared results. Configure
    readers/listeners as described under [Publishing files](#publishing-files).
-5. Press **Serve workflow**. **Start now** runs the job immediately, including
+5. Press **Start workflow**. **Start now** runs the job immediately, including
    publishing; it is not a dry run and does not move the next automatic time.
-   It also works for a paused schedule while the workflow is being served.
+   It also works for a paused schedule while the workflow is running.
 
 **Enabled / Paused** controls automatic runs without deleting the schedule.
 Each card shows its next run, last outcome, and any error. Runs appear in
@@ -1209,9 +1210,9 @@ across a clock change.
 - A run exceeding 60 minutes stops and publishes nothing.
 - After three consecutive failed/timed-out runs, automatic runs stop.
   Its card offers **Resume**.
-- When the workflow is served again, a previously armed schedule catches
+- When the workflow is started again, a previously armed schedule catches
   up once if a run was due in the last hour. Older runs are **missed**. A newly
-  created or re-enabled schedule starts counting from when serving began, not its past.
+  created or re-enabled schedule starts counting from when the workflow started, not its past.
 
 Schedules run only while the server and workflow are running. Each run
 starts with fresh workspaces and model history; only `/publish` carries
@@ -1267,7 +1268,7 @@ link, including in already running sandboxes.
 
 ### Where events are delivered
 
-Only conversation tasks are woken, and only while the workflow is being served:
+Only conversation tasks are woken, and only while the workflow is running:
 
 - **Telegram, Discord, Slack:** every chat from which the bot admitted a
   message. An ended/deleted conversation gets a new one. Merely joining a
@@ -1356,8 +1357,8 @@ HTTP transport, and OAuth sign-in are unsupported.
    Keep the credential value out of the saved URL; a URL already carrying
    the selected secret parameter is refused. Built-in model/channel secrets
    cannot be assigned to an MCP server.
-3. Allow the host under **Workflow > Settings > Egress allowlist**. **Allowed
-   hosts** on the server page opens those settings. Hosts are not added
+3. Allow the host under **Workflow > Allowed hosts**. **Allowed
+   hosts** on the server page opens that page. Hosts are not added
    automatically; loopback servers need no entry.
 4. Press **Review tools**, read the names, schemas, and descriptions, then
    **Approve**. Review saves pending settings first. Tool descriptions are
@@ -1693,7 +1694,7 @@ Use node `base_url` for a custom supported model endpoint.
 ### Project reset
 
 **System > Settings > Danger Zone > Project reset** requires typing `yes`.
-Stop serving the workflow and end task tests first; otherwise the server refuses it.
+Stop the workflow and end task tests first; otherwise the server refuses it.
 There is no undo or backup.
 
 Reset deletes `workflow.yaml`, `sources/`, `system/`, and runtime state under
@@ -1775,7 +1776,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | No startup passphrase prompt | Normal for an absent/cleared store or one already unlocked. The prompt belongs to the browser, not server stdin. |
 | `voice calls on this model need ...` | Add the named key under **Manage secrets**, then call again. |
 | `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
-| `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and serve the workflow again. |
+| `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and start the workflow again. |
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
 | `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
@@ -1785,7 +1786,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |
 | `--passphrase-file ...: the keychain did not open with that passphrase` | The file does not hold the passphrase the project's store was created with. The server did not start. |
-| `not serving the workflow: ...` at startup | `--start` found the store locked or the workflow unable to run. Open the editor, fix what it names, and press **Serve workflow**. |
+| `not starting the workflow: ...` at startup | `--start` found the store locked or the workflow unable to run. Open the editor, fix what it names, and press **Start workflow**. |
 | Editor refuses to connect through a front end | Name the page's origin with `--allow-origin`, and check that the URL carries the token. |
 | `semagentic: command not found` | Open a new terminal after installing uv and Semagentic. In a source checkout, activate the environment with `source .venv/bin/activate`. |
 | `Cannot connect to the Docker daemon` | Docker is not running. On macOS, open **Docker** from Applications and wait until it says it is running. On Linux, run `sudo systemctl start docker`. |
@@ -1800,10 +1801,10 @@ logging. Entries identify the node/channel; a denied destination appears as
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
 | WebSearch has no configured key | Store at least one Parallel, Brave, or Tavily key; a specifically chosen engine needs its own key. |
-| Schedule did not run | Unlock and **Serve workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
+| Schedule did not run | Unlock and **Start workflow** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `Write` grant, and whether the schedule says **Last run published nothing new**. |
 | Publish event reached no chat | Enable publishing, select the event and its files on a conversation task, and run the workflow/channel. External chats must first send an admitted message. Unchanged successful runs still raise events. |
-| Host is refused | Add it to **Workflow > Settings > Egress allowlist** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |
+| Host is refused | Add it to **Workflow > Allowed hosts** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |
 | All gateway traffic fails with a proxy error | Gateway restarts normally re-point the managed proxy. If stale, stop this project's server, remove only `semagentic-proxy-<instance-id>` with `docker rm -f`, and restart the server. |
 
 For MCP-specific messages, see [When a call fails](#when-a-call-fails).

@@ -186,6 +186,34 @@ test("the Workflow section has an Errors row while the workflow has problems, wh
   assert.ok(!drawn.some((row) => /Errors/.test(row.innerHTML)));
 });
 
+test("the Workflow section's Allowed hosts row opens a page of the hosts, and Settings does not list them", () => {
+  const { run, element } = editor();
+  // paintState is app.js's, which this harness does not load.
+  run(`globalThis.paintState = () => {};
+       workflow.egressAllowlist = ["docs.example.com", "*.example.org"]; renderSidebar();`);
+  const row = element("sbWorkflow").children.find((entry) => /Allowed hosts/.test(entry.innerHTML));
+
+  row.onclick();
+  assert.equal(run("view.panel"), "allowlist");
+  const hosts = [...element("detailPanel").innerHTML.matchAll(/data-allow="\d+"[^>]*value="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(hosts, ["docs.example.com", "*.example.org"]);
+
+  run(`view.panel = "settings"; drawDetail();`);
+  assert.doesNotMatch(element("detailPanel").innerHTML, /data-allow=/);
+});
+
+test("Allowed hosts on an MCP server's page opens the Allowed hosts page", () => {
+  const { run, element } = editor();
+  run(`globalThis.paintState = () => {};
+       mcp.servers = [{name: "docs", host: "mcp.example.com", url: "https://mcp.example.com/mcp", secret: "",
+                       header: "", query: "", tools: [], approved: false}];
+       view.panel = "mcpServer"; view.mcpServer = "docs"; drawDetail();`);
+
+  element("mcpAllowedHosts").onclick();
+  assert.equal(run("view.panel"), "allowlist");
+  assert.match(element("detailPanel").innerHTML, /id="allowAddBtn"/);
+});
+
 test("adding a schedule to an interactive task makes it non-interactive", () => {
   const { run, element } = editor();
   run(`taskByNode("research").agent.canInteract = true;
@@ -1338,9 +1366,9 @@ test("a stopped workflow does not add an activation message to the schedule", ()
        renderSchedulesTab(taskByNode("research"));`);
 
   const html = element("tabContent").innerHTML;
-  assert.match(html, /id="schRun0" disabled title="First serve the workflow using Serve workflow in the sidebar/);
+  assert.match(html, /id="schRun0" disabled title="First start the workflow using Start workflow in the sidebar/);
   assert.doesNotMatch(html, /Waiting for workflow activation/);
-  assert.doesNotMatch(html, /Off until you click Serve workflow/);
+  assert.doesNotMatch(html, /Off until you click Start workflow/);
   assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "");
 });
 

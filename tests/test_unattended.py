@@ -14,10 +14,10 @@ from semagentic.root.unattended import (
     StatusWriter,
     read_option_file,
     read_token_file,
-    remember_served,
+    remember_running,
     require_passphrase_store,
     unlock_with_file,
-    was_served,
+    was_running,
 )
 from semagentic.runtime.errors import EigenError, error_code
 
@@ -141,22 +141,22 @@ def test_a_passphrase_file_is_refused_where_the_store_takes_none():
     require_passphrase_store(FakeGateway(), 1, "f")
 
 
-# -- whether the workflow was served ------------------------------------------
+# -- whether the workflow was running -----------------------------------------
 
 
-def test_the_served_record_follows_serve_and_stop():
-    assert was_served() is False
-    remember_served(True)
-    assert was_served() is True
-    remember_served(False)
-    assert was_served() is False
+def test_the_running_record_follows_start_and_stop():
+    assert was_running() is False
+    remember_running(True)
+    assert was_running() is True
+    remember_running(False)
+    assert was_running() is False
 
 
-def test_an_unreadable_served_record_is_not_served():
+def test_an_unreadable_running_record_is_not_running():
     from semagentic.home import semagentic_home
 
-    (semagentic_home() / unattended.SERVED_FILE).write_bytes(b"not json")
-    assert was_served() is False
+    (semagentic_home() / unattended.RUNNING_FILE).write_bytes(b"not json")
+    assert was_running() is False
 
 
 # -- the status file ----------------------------------------------------------

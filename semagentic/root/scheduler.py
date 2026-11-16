@@ -2,7 +2,7 @@
 
 Each schedule belongs to a task, and each one that comes due runs that task's chain. A
 schedule comes due only while root serves the project and the workflow is running.
-**Serve workflow** arms the schedules and **Stop serving** disarms them. When
+**Start workflow** arms the schedules and **Stop workflow** disarms them. When
 each comes due is worked out in :mod:`semagentic.root.recurrence`; nothing here
 involves the system's cron daemon.
 
