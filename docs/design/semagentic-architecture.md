@@ -431,6 +431,16 @@ A chat and a browser are **one path, reached two ways.** Both become a message
 submitted to root's conversation registry. From there the supervisor, the graph runner,
 the sandbox and the gateway are the same code. The relay adds a door, not a path.
 
+**A web chat is a channel too.** Some people a workflow serves use no chat app. For them,
+a web chat service shows the chat in a browser page, and the relay dials out to the
+service like any other channel. The service serves the page, not the install. So the
+install still has no inbound listener and never serves a page to strangers. The relay
+only sends text, which the service shows as text. People on the web chat are channel
+senders: admission and invites apply to them, and they cannot approve tools or change
+the workflow. Semagentic defines the small protocol the service speaks and names no
+particular service. The channel takes the service's address from the project's
+settings, so anyone can run one.
+
 ### 1.8 The project is the unit of deployment
 
 A workflow lives in a **project**: a folder the user chose. It holds the workflow, the
@@ -1539,6 +1549,7 @@ refactor. It widens a secret's blast radius by one process.
 | TLS listener with a configured token | §3.3, §5.1 | remote access with neither an SSH tunnel nor a front end |
 | Configurable isolation runtime | §1.4, §5.1 | gVisor for users who want a kernel boundary |
 | Approvals delivered into the chat | §5.2 | a channel-driven workflow can ask its user |
+| Web chat channel | §1.7 | people without a chat app can talk to a served workflow, on a page the install does not serve |
 | Listing served projects | §1.8 | one command shows every project running on the machine |
 | Installers and multi-arch images | §6.1, §6.2 | other people can install it without Docker Desktop |
 | Version handshake | §6.4 | a mismatch refuses clearly instead of failing subtly |

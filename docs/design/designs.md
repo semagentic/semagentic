@@ -376,8 +376,8 @@ token, but an existing binding remains visible. The browser receives
 only a boolean, never the token value; this does not verify that the service accepts the token.
 The relay process is server-lifetime, like the gateway: root starts it right
 after the gateway and the proxy, and on every accept, where `start` is
-idempotent. Its channels are workflow-lifetime. Serve workflow configures the
-channel the workflow is bound to; Stop serving, and any workflow whose input
+idempotent. Its channels are workflow-lifetime. Start workflow configures the
+channel the workflow is bound to; Stop workflow, and any workflow whose input
 is not a channel, sends `configure` with no channels and ends the per-channel
 proxy grants. The process and its unlocked store stay up across runs, which is
 what keeps one passphrase prompt per server run. The relay's first frame is
@@ -386,9 +386,9 @@ returning, so root knows the lock state of a relay it just started without
 opening the store itself. The relay refuses to read a locked encrypted keyring
 instead of invoking an interactive prompt on its protocol stdin, and
 `start_workflow` refuses while either store is locked.
-Stopping serving the workflow freezes every running conversation, browser and channel
+Stopping the workflow freezes every running conversation, browser and channel
 alike, before stopping the relay, even if a pass is still in flight; so does
-stopping the server, so Stop serving is never refused for a conversation in
+stopping the server, so Stop workflow is never refused for a conversation in
 progress. `ConversationSupervisors` also freezes any conversation, browser or
 channel, that has waited the workflow's `idle_timeout_minutes` for its user. The
 timeout is read from the
@@ -505,7 +505,7 @@ authored under the task it starts, in `NodeSpec.schedules`, as named fields:
 Their shape is checked in `Schedule.from_data`, and each field is refused for a
 repeat that does not use it, so a file says only what applies.
 `GraphSpec.schedules()` lists them all, each naming its task. Root checks the
-time zone when it arms a schedule, at **Serve workflow**, and when the editor asks
+time zone when it arms a schedule, at **Start workflow**, and when the editor asks
 for a preview, which sends the schedule as the editor holds it.
 
 **Counting needs a start.** "Every 2 weeks" is not a set of matching dates the
@@ -554,8 +554,8 @@ conversation's mode.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its due times have been dealt with, its
-last outcome, and its failures in a row. **Serve workflow** arms the schedules,
-**Stop serving** and shutdown disarm them, and a save while the workflow is being served
+last outcome, and its failures in a row. **Start workflow** arms the schedules,
+**Stop workflow** and shutdown disarm them, and a save while the workflow is running
 arms them again. Arming starts from the remembered time, so a run that came
 due while nothing was armed is found by the next tick. If one came due within
 `CATCH_UP_SECONDS` (an hour), the schedule runs once; otherwise it is recorded
@@ -578,7 +578,7 @@ conversation. The scheduled task's first turn is the schedule's text, passed as
 node results: `failed` when any task did not finish. When every task finished,
 `_close_scheduled` publishes, and records `published` if a new version went
 out and `unchanged` if no publishing folder differed from its current version.
-A run still going after an hour is stopped as timed out. **Stop serving** ends
+A run still going after an hour is stopped as timed out. **Stop workflow** ends
 a running scheduled run rather than freezing it, because the next run starts
 afresh anyway.
 
@@ -762,7 +762,7 @@ session id, the last sequence number and the resume URL Discord named. A
 dropped connection resumes with them, and Discord replays what was missed. The
 resume URL comes out of a payload and is then dialled, so `_resume_url` holds
 it to `*.discord.gg`, as the channel's allowlist does. Nothing is checkpointed.
-A message sent while the workflow is not being served is lost, where Telegram would hold
+A message sent while the workflow is stopped is lost, where Telegram would hold
 it for the next poll.
 
 **A plugin can report its own connection state.** `ChannelContext.report`
@@ -903,7 +903,7 @@ file, which is the graph file making a claim nobody asked it to make.
 
 **The editor's check is the server's.** `save_graph` returns `problems`, the
 `GraphSpec.problems` of the graph it wrote, and the editor saves every few
-seconds after an edit, so what **Serve workflow** would refuse shows up while the
+seconds after an edit, so what **Start workflow** would refuse shows up while the
 author makes it. The editor asks `check_graph` once when it loads a workflow,
 which no save has checked yet. None of the rules is copied into `workflow.js`:
 a second copy could disagree with the one that decides whether the workflow
@@ -1059,7 +1059,7 @@ It is **refused while a session is running**: that node's workspace is
 bind-mounted into a live sandbox, and taking the files out from under it leaves
 a container writing into a folder nothing will read. Ending the session is the
 user's to do, so the refusal says so rather than doing it for them. It is
-**refused while the workflow is being served** for the same kind of reason: the
+**refused while the workflow is running** for the same kind of reason: the
 relay's channels are armed against the workflow the reset would delete.
 
 The page reloads what it holds once the reset answers: the graph, the system
@@ -1850,7 +1850,7 @@ does, and only over their stdin pipes. So the ask happens at the only end that
 has a user:
 
 1. The client asks the supervisor `needs_unlock` when it connects, and again
-   before Serve workflow.
+   before Start workflow.
 2. The supervisor answers yes if the gateway's `secret_store_needs_passphrase()`
    says so, or if the relay last reported its store locked
    (`Dispatcher.keychain_locked`). The relay's half covers a relay restarted
@@ -1916,14 +1916,14 @@ the next client is asked as it always was. On a store that takes no
 passphrase, such as the macOS Keychain, the option is refused, since the file
 would be read and never used.
 
-### Serving again after a restart
+### Starting the workflow again after a restart
 
 Server shutdown disarms the schedules and stops admitting messages, and that
 does not change. What `serve --start` adds is the editor's last choice:
-`start_workflow` and `stop_workflow` write it to `.semagentic/served.json`
-through `unattended.remember_served`, and shutdown does not touch it. At
-startup, after the unlock, `resume_serving` serves the workflow when the
-record says it was served. It is held to what Serve workflow is held to. A
+`start_workflow` and `stop_workflow` write it to `.semagentic/running.json`
+through `unattended.remember_running`, and shutdown does not touch it. At
+startup, after the unlock, `resume_workflow` starts the workflow when the
+record says it was running. It is held to what Start workflow is held to. A
 locked store, or a workflow that cannot be armed, is printed and the workflow
 stays stopped, for the editor to put right; the server itself keeps running.
 Without `--start` the record is written and never read, so a laptop starts as
@@ -1931,7 +1931,7 @@ it always has.
 
 `--status-file` is for whatever decides whether the machine may be stopped.
 `unattended.StatusWriter` rewrites it on a thread every five seconds, with
-the version, whether the workflow is served and on which channel, how many
+the version, whether the workflow is running and on which channel, how many
 conversations have containers running, and when the next schedule is due.
 It is polled rather than written on each change, because those changes
 happen in several places and a reader that needs to know within seconds is
@@ -3223,7 +3223,7 @@ same list as `tool_names`.
 
 **A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool
 the model does not have. `NodeSpec.tools_a_call_cannot_run` finds these from `allowed_tools` and the workflow's
-`permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow being served
+`permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow being started
 like any other problem. It is decided without the gateway: a built-in tool says whether it asks, and only `plan`
 refuses an MCP tool, because its server's page already approved it. A test in `test_voice_runtime.py` holds this
 to what `Agent.can_run_unattended` does. A task with no `allowed_tools` is given every tool and has named none,
@@ -3832,7 +3832,7 @@ asserted in prose:
 | `tests/test_mcp_client.py` | The MCP client against a server on loopback: the handshake, both reply forms, paging, a session the server ended, and each refusal — a redirect, an oversized or malformed reply, a protocol version it does not speak, a request the server makes of it. |
 | `tests/test_gateway_mcp.py` | That a session may call only what its grant names, built-in tools included; that an MCP tool is described only to a node granted it; that the live tools are compared with the approved fingerprint before the first call and a changed server is refused; that a built-in secret is never sent to a server; and that `mcp_review` serves only a session registered to review. |
 | `tests/test_mcp_store.py` | That editing a server's URL or secret withdraws its approval, that a hand-edited hash vouches for nothing, what a node's session is granted, the two-request approval, the review's proxy identity and allowlist rule, and the whole path through a real gateway process. |
-| `tests/test_unattended.py` | That a credential file gives its one line and is refused when missing, empty, longer than a line, or readable by others; that a token file refuses a guessable token or one a URL would have to escape; that unlocking from a file gives the gateway the passphrase before the relay, gives a wrong one to the relay never, and reads nothing when no store is locked; that the served record follows Serve and Stop; and that the status file is written at start, kept current, readable by others, and removed at close. |
+| `tests/test_unattended.py` | That a credential file gives its one line and is refused when missing, empty, longer than a line, or readable by others; that a token file refuses a guessable token or one a URL would have to escape; that unlocking from a file gives the gateway the passphrase before the relay, gives a wrong one to the relay never, and reads nothing when no store is locked; that the running record follows start and stop; and that the status file is written at start, kept current, readable by others, and removed at close. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:

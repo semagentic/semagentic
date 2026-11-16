@@ -346,7 +346,7 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "jobs" | "run" | "settings" | "system" | "channels" | "channel" | "mcp" | "mcpServer"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "allowlist" | "system" | "channels" | "channel" | "mcp" | "mcpServer"
   channel: null,     // which channel's settings, when panel is "channel"
   mcpServer: null,   // which MCP server's page, when panel is "mcpServer"
   taskId: null,      // which task, when panel is "task"
@@ -1299,8 +1299,14 @@ function openDropdown(anchor, choices, chosen, remove, wide) {
 
 /* -- the sidebar --------------------------------------------------------- */
 
+// The icon of the workflow's allowed hosts: on its sidebar row, its page and each host.
+const ALLOWLIST_ICON = "world-search";
+
+// What is written into the workflow document. Allowed hosts has a page of its
+// own, apart from Settings, because the list may be long.
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
+  { panel: "allowlist", label: "Allowed hosts", icon: ALLOWLIST_ICON },
 ];
 
 // What belongs to the install rather than to the workflow open in this tab.
@@ -1342,14 +1348,13 @@ function renderSidebar() {
   const panels = document.getElementById("sbWorkflow");
   panels.innerHTML = "";
 
-  const settingsEntry = WORKFLOW_PANELS.find((entry) => entry.panel === "settings");
-
-  const settingsRow = document.createElement("div");
-  settingsRow.className = "sb-settings" + (view.panel === "settings" ? " active" : "");
-  settingsRow.innerHTML = icon(settingsEntry.icon) + esc(settingsEntry.label);
-  settingsRow.onclick = () => selectPanel("settings");
-  panels.append(settingsRow);
-
+  for (const entry of WORKFLOW_PANELS) {
+    const row = document.createElement("div");
+    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
+    row.innerHTML = icon(entry.icon) + esc(entry.label);
+    row.onclick = () => selectPanel(entry.panel);
+    panels.append(row);
+  }
 
   // Shown whether or not the workflow is active: ended jobs are there to be
   // read either way. What the workflow being inactive takes away is Begin
@@ -1391,8 +1396,8 @@ function renderSidebar() {
     // and each carries on when its user next writes.
     runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
     runBtn.innerHTML = stopping
-      ? icon("player-stop") + " Stop serving"
-      : icon("player-play") + " Serve workflow";
+      ? icon("player-stop") + " Stop workflow"
+      : icon("player-play") + " Start workflow";
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
       if (session.workflowActive) {
@@ -1467,6 +1472,7 @@ function drawDetail() {
   if (view.panel === "jobs") return renderJobQueue(panel);
   if (view.panel === "run") return renderWorkflowRun(panel, view.jobId);
   if (view.panel === "settings") return renderSettingsPanel(panel);
+  if (view.panel === "allowlist") return renderAllowlistPanel(panel);
   if (view.panel === "problems") return renderProblemsPanel(panel);   // in app.js
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
@@ -2966,9 +2972,7 @@ function renderSettingsPanel(panel) {
         " Tasks that a schedule starts always approve automatically: nobody is there to " +
         "approve a tool call.</div>"
       : "") +
-    "</div>" +
-    renderAllowlistCard() +
-    "</div>";
+    "</div></div>";
 
   document.getElementById("wfPermissions").value = workflow.permissions;
   document.getElementById("wfName").oninput = (e) => {
@@ -3024,7 +3028,6 @@ function renderSettingsPanel(panel) {
     workflow.permissions = e.target.value;
     applyPermissions();      // in app.js: a live session takes it now
   };
-  wireAllowlistCard();
   loadMissingChannelSettings();
 }
 
@@ -3278,7 +3281,7 @@ function scheduleCard(schedule, index) {
     "</span></span></button>" +
     '<button class="btn" type="button" id="schRun' + index + '"' +
     (session.workflowActive ? ' title="Run this schedule\'s task now without changing scheduled times"' :
-      ' disabled title="First serve the workflow using Serve workflow in the sidebar; serving makes it ready without starting a run"') + ">" +
+      ' disabled title="First start the workflow using Start workflow in the sidebar; that makes it ready without starting a run"') + ">" +
     icon("player-play") + " Start now</button></div></div>" +
     '<button class="icon-btn" type="button" id="schDelete' + index + '" ' +
     'aria-label="Delete schedule ' + esc(schedule.name) + '" title="Delete this schedule">' +
@@ -4260,7 +4263,7 @@ function renderMcpServerPanel(panel, name) {
     "<li>If the server needs an API key, store it under <strong>Custom</strong> in <strong>Manage secrets</strong> " +
     "and enter its name below.</li>" +
     (local ? "" :
-      "<li>Add <code>" + esc(server.host) + "</code> to the allowed hosts in Workflow &gt; Settings. " +
+      "<li>Add <code>" + esc(server.host) + "</code> under Workflow &gt; Allowed hosts. " +
       "It is not added for you.</li>") +
     "<li><strong>Review tools</strong>, read what the server offers, and approve it.</li>" +
     "<li>Under a task's <strong>Tools</strong>, pick this server and tick the tools the task needs.</li></ol>" +
@@ -4273,7 +4276,7 @@ function renderMcpServerPanel(panel, name) {
     '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
     '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(shown.url) + '">' +
     '<button class="btn" id="mcpAllowedHosts" type="button" style="flex:none;white-space:nowrap" ' +
-    'title="Open the workflow\'s settings, where its allowed hosts are listed">Allowed hosts</button></span></div>' +
+    'title="Open the workflow\'s allowed hosts">Allowed hosts</button></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("lock") + ' Secret</span><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpSecret" spellcheck="false" maxlength="48" ' +
     'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(shown.secret) + '"> ' +
@@ -4305,7 +4308,7 @@ function renderMcpServerPanel(panel, name) {
 
   fillMcpToolTexts(panel, mcpShownTools(server));
   document.getElementById("backToMcp").onclick = () => selectPanel("mcp");
-  document.getElementById("mcpAllowedHosts").onclick = () => selectPanel("settings");
+  document.getElementById("mcpAllowedHosts").onclick = () => selectPanel("allowlist");
   document.getElementById("mcpSecrets").onclick = async () => {
     await manageSecrets();   // in app.js
     loadMcpServers();
@@ -4376,11 +4379,18 @@ function allowlistNote(entry) {
   return problem ? "Not a host name: it " + problem + ". Enter a host such as mcp.example.com." : "";
 }
 
+/** The Allowed hosts page, opened from the sidebar and from an MCP server's page. */
+function renderAllowlistPanel(panel) {
+  panel.innerHTML = panelHeader(ALLOWLIST_ICON, "Allowed hosts") +
+    '<div class="dt-body">' + renderAllowlistCard() + "</div>";
+  wireAllowlistCard();
+}
+
 function renderAllowlistCard() {
   const rows = workflow.egressAllowlist.map((host, i) => {
     const note = allowlistNote(host);
     return (
-      '<div class="settings-row"><span class="settings-key">' + icon("world-search") +
+      '<div class="settings-row"><span class="settings-key">' + icon(ALLOWLIST_ICON) +
       " Host</span>" +
       '<span class="settings-val"><span style="display:flex;gap:6px;align-items:center">' +
       '<input class="settings-input mono" data-allow="' + i + '" spellcheck="false" ' +
@@ -4393,7 +4403,6 @@ function renderAllowlistCard() {
   }).join("");
 
   return (
-    '<div class="panel-hdr">' + icon("world-search") + " Allowed hosts</div>" +
     '<p class="panel-note">Websites and services this workflow\'s tasks are allowed to connect to, ' +
     'in addition to what the system already relies on. Tasks cannot reach a host that is not listed. ' +
     'Use <code>*</code> and <code>?</code> as wildcards — e.g. <code>*.example.com</code> matches ' +

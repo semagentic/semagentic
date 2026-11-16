@@ -8,9 +8,9 @@ option is given:
   may read.
 * ``--passphrase-file`` unlocks the gateway's and the relay's stores without
   the editor's prompt (:func:`unlock_with_file`).
-* ``--start`` serves the workflow at startup when it was being served when the
-  server last stopped. The editor's Serve workflow and Stop serving record
-  that in the project's state folder (:func:`remember_served`).
+* ``--start`` starts the workflow at startup when it was running when the
+  server last stopped. The editor's Start workflow and Stop workflow record
+  that in the project's state folder (:func:`remember_running`).
 * ``--status-file`` keeps a small JSON file describing the server up to date,
   for a program that decides whether the machine may be stopped
   (:class:`StatusWriter`).
@@ -38,8 +38,8 @@ from ..runtime.errors import EigenError, error_code
 TOKEN_OPTION = "--token-file"
 PASSPHRASE_OPTION = "--passphrase-file"
 
-# Whether the workflow was being served, in the project's state folder.
-SERVED_FILE = "served.json"
+# Whether the workflow was running, in the project's state folder.
+RUNNING_FILE = "running.json"
 # How often the status file is rewritten, in seconds.
 STATUS_INTERVAL_SECONDS = 5.0
 
@@ -119,26 +119,26 @@ def unlock_with_file(path: str, gateway, relay, rid: int) -> bool:
     return True
 
 
-def remember_served(served: bool) -> None:
-    """Record whether the workflow is being served, for the next ``serve --start``.
+def remember_running(running: bool) -> None:
+    """Record whether the workflow is running, for the next ``serve --start``.
 
     A record that cannot be written is reported and does not stop the workflow
     starting or stopping: what it costs is that the next ``serve --start``
     acts on the record before it.
     """
     try:
-        _write_json(semagentic_home() / SERVED_FILE, {"served": bool(served)})
+        _write_json(semagentic_home() / RUNNING_FILE, {"running": bool(running)})
     except OSError as e:
-        print(f"could not record whether the workflow is served: {e}", file=sys.stderr)
+        print(f"could not record whether the workflow is running: {e}", file=sys.stderr)
 
 
-def was_served() -> bool:
-    """Whether the workflow was being served when the server last stopped."""
+def was_running() -> bool:
+    """Whether the workflow was running when the server last stopped."""
     try:
-        data = json.loads((semagentic_home() / SERVED_FILE).read_text(encoding="utf-8"))
+        data = json.loads((semagentic_home() / RUNNING_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(data, dict) and data.get("served") is True
+    return isinstance(data, dict) and data.get("running") is True
 
 
 class StatusWriter:

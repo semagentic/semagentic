@@ -679,7 +679,7 @@ const session = {
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
-  // Whether Serve workflow has been clicked. Gates Begin chat: no job can be
+  // Whether Start workflow has been clicked. Gates Begin chat: no job can be
   // begun while this is false, though the ended ones can still be read.
   workflowActive: false,
   // What root last said about each schedule: when it next comes due, and what
@@ -2539,10 +2539,10 @@ async function checkGraphProblems(conn) {
     console.warn("could not check the workflow:", e.message || e);
   }
 }
-// Whether the line beside the run button holds the last Serve workflow or Stop serving failure.
+// Whether the line beside the run button holds the last Start workflow or Stop workflow failure.
 let runFailureShown = false;
 
-/** Record why Serve workflow or Stop serving failed, point the line beside the run button at it, and show it.
+/** Record why Start workflow or Stop workflow failed, point the line beside the run button at it, and show it.
  *
  * `setState` writes only into a chat, and these buttons are pressed from the
  * sidebar, usually with no chat on screen. What root refused with can be many
@@ -2565,7 +2565,7 @@ function showRunFailure(action, error) {
   view.panel = "problems";
 }
 
-/** Forget the last Serve workflow or Stop serving failure, once one succeeds. Any other status on the line is left alone. */
+/** Forget the last Start workflow or Stop workflow failure, once one succeeds. Any other status on the line is left alone. */
 function clearRunFailure() {
   if (!runFailureShown) return;
   shownError = null;
@@ -2956,7 +2956,7 @@ function workflowPromptInputs() {
 
 /** Conversations: every conversation root knows of, and Begin chat.
  *
- * This is what Serve workflow opens instead of a chat directly — the workflow is
+ * This is what Start workflow opens instead of a chat directly — the workflow is
  * now armed for input, and a chat is one conversation of possibly several,
  * same as a real channel conversation would be. Running ones come first.
  * Frozen and ended ones follow, most recently active first. A frozen one is
@@ -3272,7 +3272,7 @@ function renderWorkflowRun(panel, jobId) {
   };
 }
 
-/** Arm the workflow for input, from Serve workflow.
+/** Arm the workflow for input, from Start workflow.
  *
  * What "input" means depends on `workflow.input`: for a channel it is the
  * channel root configures on the relay behind this; for local it is just Conversations opening
@@ -3289,11 +3289,11 @@ async function startWorkflow() {
     // Already unlocked at attach in the ordinary case. Asked again because a
     // relay that restarted since then has its own copy of the store locked.
     if ((await session.conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
-      setState("idle", "workflow not served");
+      setState("idle", "workflow not started");
       render();
       return;
     }
-    setState("working", "starting to serve workflow");
+    setState("working", "starting workflow");
     await session.conn.request("start_workflow", {});
     started = true;
     session.workflowActive = true;
@@ -3306,31 +3306,31 @@ async function startWorkflow() {
     if (started) {
       try { await session.conn.request("stop_workflow", {}); } catch (_error) { /* Preserve the startup error. */ }
     }
-    setState("error", "could not serve workflow: " + errorText(e));
+    setState("error", "could not start workflow: " + errorText(e));
     showRunFailure("start", e);
   }
   render();
 }
 
-/** Disarm the workflow, from Stop serving.
+/** Disarm the workflow, from Stop workflow.
  *
  * Root suspends every running conversation, so each carries on when its user
- * next writes after the workflow is served again.
+ * next writes after the workflow is started again.
  */
 async function stopWorkflow() {
   if (!session.conn) return;
   try {
-    setState("working", "stopping serving workflow");
+    setState("working", "stopping workflow");
     await session.conn.request("stop_workflow", {});
     await refreshRecentModels(session.conn);
     session.workflowActive = false;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "task";
-    setState("idle", "workflow no longer served");
+    setState("idle", "workflow stopped");
     clearRunFailure();
   } catch (e) {
-    setState("error", "could not stop serving workflow: " + errorText(e));
+    setState("error", "could not stop workflow: " + errorText(e));
     showRunFailure("stop", e);
   }
   render();

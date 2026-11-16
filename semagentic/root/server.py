@@ -106,10 +106,10 @@ from .unattended import (
     StatusWriter,
     read_option_file,
     read_token_file,
-    remember_served,
+    remember_running,
     require_passphrase_store,
     unlock_with_file,
-    was_served,
+    was_running,
 )
 from ..relay.message import InboundMessage
 from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, channel_secret_keys, default_channel_spec
@@ -697,7 +697,7 @@ class Root:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         if locked:
-            self.dispatcher.send_error(rid, "unlock the keychain before serving the workflow",
+            self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow",
                                        code="root.server.keychain_locked")
             return
         try:
@@ -1051,8 +1051,8 @@ def serve_clients(
     :mod:`semagentic.root.unattended`. ``token`` and ``allowed_origins`` go to
     the listener. ``passphrase_file`` unlocks both stores at startup, and again
     when a client connects after the gateway or the relay restarted with its
-    store locked. ``start`` serves the workflow at startup when it was being
-    served when the server last stopped. ``status_file`` is kept current while
+    store locked. ``start`` starts the workflow at startup when it was
+    running when the server last stopped. ``status_file`` is kept current while
     the server runs. Without them the server behaves as it always has.
     """
     listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins)
@@ -1089,7 +1089,7 @@ def serve_clients(
     # of the server thaws it rather than starting a conversation beside it.
     conversations.restore()
     root_services.route_gateway_log()
-    # Whether the operator has clicked Serve workflow. Everything a message could
+    # Whether the operator has clicked Start workflow. Everything a message could
     # arrive through -- the relay, admission through a configured channel, and
     # the schedules -- exists only while this is true, so nothing reaches the
     # graph while the workflow is still being authored.
@@ -1203,7 +1203,7 @@ def serve_clients(
                 session.dispatcher.send_result(rid, {"problem": problem, "next": upcoming})
             elif method == "run_schedule_now":
                 if not workflow_active:
-                    raise EigenError("serve the workflow before running a schedule", code="root.server.start_workflow_before_running")
+                    raise EigenError("start the workflow before running a schedule", code="root.server.start_workflow_before_running")
                 name = str(params.get("name") or "")
                 schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
@@ -1222,7 +1222,7 @@ def serve_clients(
         if session is None:
             return
         if not workflow_active:
-            session.dispatcher.send_error(request.get("rid"), "serve the workflow before beginning a chat",
+            session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat",
                                           code="root.server.workflow_not_running")
             return
         params = request.get("params") or {}
@@ -1301,7 +1301,7 @@ def serve_clients(
             call_info(rid, read_graph(), node)
             return
         if not workflow_active:
-            session.dispatcher.send_error(rid, "serve the workflow before starting a call", code="root.server.workflow_not_running")
+            session.dispatcher.send_error(rid, "start the workflow before starting a call", code="root.server.workflow_not_running")
             return
         graph = read_graph()
         voice = sorted(graph.voice_tasks() & graph.conversation_tasks())
@@ -1399,14 +1399,14 @@ def serve_clients(
         # and leaves the workflow stopped.
         arm_schedules()
         workflow_active = True
-        remember_served(True)
+        remember_running(True)
         configure_channels()
         return None
 
     def stop_workflow(rid: Optional[int]) -> Optional[str]:
         nonlocal workflow_active
         workflow_active = False
-        remember_served(False)
+        remember_running(False)
         # First, so nothing starts in a workflow being stopped.
         scheduler.disarm()
         if channel_driver is not None:
@@ -1421,18 +1421,18 @@ def serve_clients(
         # A running workflow has its channels armed against the workflow the
         # reset is about to delete.
         if workflow_active:
-            return "stop serving the workflow before resetting the project"
+            return "stop the workflow before resetting the project"
         if conversations.active_count() > 0:
-            return "there are still running conversations; stop serving the workflow before resetting the project"
+            return "there are still running conversations; stop the workflow before resetting the project"
         # A saved conversation's child may still be stopping in the folder the
         # reset is about to delete.
         conversations.wait_for_ended()
         return None
 
-    def resume_serving() -> None:
-        """Serve the workflow at startup, as ``--start`` asks when it was served at the last stop.
+    def resume_workflow() -> None:
+        """Start the workflow at startup, as ``--start`` asks when it was running at the last stop.
 
-        Held to what Serve workflow is held to: the stores must be open and the
+        Held to what Start workflow is held to: the stores must be open and the
         workflow must be one that can run. When either is not so, the server
         says why and carries on with the workflow stopped, for the editor to
         put right. The caller configures the channels next.
@@ -1441,17 +1441,17 @@ def serve_clients(
         rid = request_ids.next()
         if gateway.needs_unlock(rid) or relay.locked():
             print(
-                "not serving the workflow: the keychain is locked. Unlock it in the editor, "
+                "not starting the workflow: the keychain is locked. Unlock it in the editor, "
                 f"or start with {PASSPHRASE_OPTION}", file=sys.stderr,
             )
             return
         try:
             arm_schedules()
         except EigenError as e:
-            print(f"not serving the workflow: {e}", file=sys.stderr)
+            print(f"not starting the workflow: {e}", file=sys.stderr)
             return
         workflow_active = True
-        print("serving the workflow, as it was when the server last stopped", file=sys.stderr)
+        print("started the workflow, as it was when the server last stopped", file=sys.stderr)
 
     def status_snapshot() -> dict:
         """What ``--status-file`` holds: enough to tell whether stopping the machine would cost anything."""
@@ -1464,7 +1464,7 @@ def serve_clients(
         return {
             "version": __version__,
             "updated": time.time(),
-            "workflow_served": workflow_active,
+            "workflow_running": workflow_active,
             "input": channel,
             "conversations_running": conversations.active_count(),
             "next_schedule": scheduler.next_due(),
@@ -1493,7 +1493,7 @@ def serve_clients(
                 proxy.require_gateway_reachable()
             # Server-lifetime like the gateway, so the passphrase a client gives at
             # attach opens both stores once, and a relay that cannot start is a
-            # startup failure here rather than a failed Serve workflow later.
+            # startup failure here rather than a failed Start workflow later.
             relay.start()
             # After both are up, because each opens its own copy of the store.
             # A passphrase that does not open it stops the server here, before
@@ -1501,8 +1501,8 @@ def serve_clients(
             if passphrase_file is not None:
                 require_passphrase_store(gateway, request_ids.next(), passphrase_file)
                 unlock_with_file(passphrase_file, gateway, relay, request_ids.next())
-            if start and was_served():
-                resume_serving()
+            if start and was_running():
+                resume_workflow()
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
                 if session is not None:
@@ -1753,7 +1753,7 @@ def main(argv=None) -> int:
     serve.add_argument(
         "--start",
         action="store_true",
-        help="serve the workflow at startup if it was being served when the server last stopped",
+        help="start the workflow at startup if it was running when the server last stopped",
     )
     serve.add_argument(
         "--status-file",
