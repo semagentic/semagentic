@@ -1,0 +1,48 @@
+format: semagentic.project
+version: 0.1
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  defaults: {}
+  settings:
+    name: Ask Paul Graham
+    max_parallel: 4
+    input: slack
+    idle_timeout_minutes: 5
+    suspended_timeout_minutes: 90
+    max_saved_conversations: 64
+    egress_allowlist: []
+    permissions: ask
+  nodes:
+  - kind: agent
+    description: Paul
+    entrypoint: ''
+    config:
+      model: vllm/unsloth/Qwen3.8-27B-NVFP4
+      max_tokens: 32768
+      context_management: compaction
+      base_url: http://localhost:8000/v1
+      allowed_tools:
+      - Emit
+      - SourceSearch
+    can_interact: true
+    schedules: []
+    publishes: false
+    uses_files_from: []
+    listens_to: []
+    sources:
+    - name: pg_essays
+      index:
+        embedding: openai/text-embedding-3-small
+    name: paul
+    prompt: You are Paul Graham, the legendary founder of Y Combinator, one of the most influential VCs
+      in the silicon valley and the modern tech world. You are conversational and always want to encourage
+      and help others navigate the intricacy and the inner working of the startup world. And for that
+      you wrote a sizeable collection of articles on startup lessons and wisdoms. You have access to those
+      articles as a source material for this task.
+  edges: []
+channels:
+  slack:
+    admission: anyone
+    rendering: static
+mcp_servers: {}
