@@ -1314,8 +1314,24 @@ window, the same figure as the output limit, since a reply may use what the
 prompt leaves of it, and the history budget the runtime will work out from the
 window and the output tokens. The page asks when it shows a local model's task,
 and again when its address or output tokens change, and shows the window and
-the output limit read-only. An Ollama model, or a server that is not running,
-leaves them unknown.
+the output limit read-only. An Ollama model is asked through `/api/show`
+instead, a POST that `model_listing` sends when given a `body`. Its
+`<family>.context_length` is the window, and its `thinking.values` become the
+same `thinking` capability a curated entry carries: named levels, or a switch
+when `false` is among them, or none for `[false]` alone or no list. A server that
+is not running leaves them unknown, as does a bare Ollama tag, because the page
+asks only for ids under an engine.
+
+**An Ollama model runs at the window the history was sized for.** Ollama picks
+a context size from GPU memory unless told, as small as 4k, and drops the start
+of a prompt that does not fit, which is the system prompt and the tools. So the
+Ollama adapter asks `/api/show` once per model, answers
+`get_model_max_context` with that length, and sends it as `options.num_ctx` on
+every request. The runtime's history budget and the server's context are then
+the same number. The full length was chosen over the server's default because
+Ollama advises it and at least 64k for agents; the cost is memory, which falls
+on the user's choice of model. A failed lookup sends no `num_ctx` and leaves the
+budget at its default.
 
 **Local models are curated nowhere, so what is offered is the engines.** What a
 machine serves is whatever was pulled or loaded on it, which is thousands of
@@ -2396,7 +2412,7 @@ The code is one package, `semagentic/index/`, plus the two modules that use it:
 | --- | --- | --- |
 | Splitting Markdown and text into chunks | `index/chunk.py` | root |
 | The index file: building, searching, and whether it is current | `index/store.py` | root builds, the gateway searches |
-| The embedding models and the request each takes | `index/embed.py` | gateway |
+| The embedding providers and the request each takes | `index/embed.py` | gateway |
 | A client's requests: list, upload, build, remove | `root/sources.py` | root |
 | The `SourceSearch` tool | `gateway/source_search.py` | gateway |
 
@@ -2466,6 +2482,18 @@ folders in the tool's description. A call names a folder, never a file.
 `allowed_tools` stays literal, as for `Emit`: the editor writes `SourceSearch`
 into the list of a task with an index, and `NodeSpec.problems` reports a task
 with an index whose lists withhold it.
+
+**Which embedding models are offered is data; how to ask one is code.** The
+embedding models are the entries of `known_models.yaml` marked `kind: embedding`
+(`models.read_known_embedding_models`). `read_known_models` skips any entry with
+a `kind`, so an embedding model never reaches the Agent tab's picker or the
+history-budget table. An id is `<provider>/<model>`. `embed.EMBEDDING_PROVIDERS`
+maps the prefix to the endpoint and the stored key, so a new model from a
+provider already there needs no code change. Root lists only entries whose
+prefix has an endpoint, and refuses a build whose model is not among them. The
+gateway asks whatever `<provider>/<model>` it is given at that provider's fixed
+endpoint. The model comes from root's registration or from the index file, and
+the host never comes from the id.
 
 **Root builds the index, and the gateway makes the embedding requests.** Root
 reads the files and writes the index file. For the vectors it opens a session
@@ -4061,7 +4089,7 @@ semagentic/
   index/            search indexes over a task's source folders
     chunk.py        Markdown and text, split into chunks that name their lines
     store.py        one SQLite file per folder: build, search, and whether it is current
-    embed.py        the embedding models, and the request each takes (gateway)
+    embed.py        the embedding providers, and the request each takes (gateway)
   mcp/              MCP servers; each module names the process it runs in
     spec.py         a server's configuration, tool naming and the tool-list
                     fingerprint, shared by root, the supervisors and the gateway

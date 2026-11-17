@@ -27,12 +27,14 @@ from semagentic.runtime.providers import kind_from_model  # noqa: E402
 from semagentic.runtime.live_providers import live_provider_class  # noqa: E402
 from semagentic.supervisor.models import (  # noqa: E402
     LIMIT,
+    cost_band,
     forget_model,
     known_history_chars,
     known_model_id,
     known_models,
     known_models_path,
     models_path,
+    read_known_embedding_models,
     read_known_models,
     recent_models,
     remember_model,
@@ -124,6 +126,27 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         "mistral/mistral-large-4",
         "mistral/mistral-small-2603",
     ]
+
+
+def test_the_shipped_embedding_models_are_apart_from_the_models_a_task_runs_on():
+    embedding = [entry.model for entry in read_known_embedding_models()]
+
+    assert embedding == ["openai/text-embedding-3-small", "openai/text-embedding-3-large"]
+    assert not set(embedding) & {entry["model"] for entry in known_models()["models"]}
+
+
+def test_an_embedding_entry_is_banded_by_its_input_price_and_a_task_entry_with_a_kind_is_not_read():
+    known_models_path().write_text(
+        "models:\n" + _priced("One", "a", 0.01) +
+        "  - provider: One\n    model: one/e\n    kind: embedding\n    input_price: 0.13\n"
+        "  - provider: One\n    model: b\n    kind: other\n    context_window: 10\n"
+        "    max_output_tokens: 10\n    default_output_tokens: 10\n",
+        encoding="utf-8",
+    )
+
+    assert [entry.model for entry in read_known_models()] == ["a"]
+    [embedding] = read_known_embedding_models()
+    assert (embedding.model, embedding.label, cost_band(embedding)) == ("one/e", "one/e", 2)
 
 
 def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
@@ -588,8 +611,8 @@ class _ListingGateway:
         self.listing = listing
         self.asked = []
 
-    def model_listing(self, url, rid, proxy=""):
-        self.asked.append((url, proxy))
+    def model_listing(self, url, rid, proxy="", body=None):
+        self.asked.append((url, proxy) if body is None else (url, proxy, body))
         return self.listing
 
 
@@ -626,6 +649,28 @@ def test_a_local_models_limits_are_what_its_server_reports():
         "history_chars": history_chars_for(262_144, 8192),
     }
     assert gateway.asked == [("http://localhost:8000/v1/models", "")]
+
+
+def test_an_ollama_models_limits_and_thinking_are_what_api_show_reports():
+    from semagentic.runtime.context_manager import history_chars_for
+    from semagentic.supervisor.models import local_model_info
+
+    gateway = _ListingGateway({
+        "model_info": {"general.architecture": "qwen3", "qwen3.context_length": 262_144},
+        "thinking": {"values": ["low", "medium", "high"], "default": "medium"},
+    })
+
+    info = local_model_info(gateway, None, "ollama/qwen3.5", "http://localhost:11434", 8192, 1)
+
+    assert info == {
+        "model": "ollama/qwen3.5",
+        "context_window": 262_144,
+        "max_output_tokens": 262_144,
+        "history_chars": history_chars_for(262_144, 8192),
+        "thinking": {"mode": "adaptive", "can_disable": False, "supports_budget": False,
+                     "levels": ["low", "medium", "high"], "default_level": "medium"},
+    }
+    assert gateway.asked == [("http://localhost:11434/api/show", "", {"model": "qwen3.5"})]
 
 
 def test_a_server_that_does_not_report_a_window_leaves_every_limit_unknown():

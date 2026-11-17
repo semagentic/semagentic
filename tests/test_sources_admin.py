@@ -27,11 +27,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.graph.spec import SOURCE_SEARCH_TOOL, NodeSpec  # noqa: E402
-from semagentic.index.embed import EMBEDDING_MODELS  # noqa: E402
 from semagentic.index.store import MAX_FILE_BYTES, index_embedding, index_path, search_index  # noqa: E402
 from semagentic.root.sources import SourcesAdmin  # noqa: E402
 from semagentic.runtime.errors import EigenError, GatewayClientError, GraphError  # noqa: E402
 from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
+from semagentic.supervisor.models import known_models_path  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     check_graph,
     node_source_dir,
@@ -42,7 +42,7 @@ from semagentic.supervisor.workspace import (  # noqa: E402
 )
 
 NODE = "analyst"
-MODEL = next(iter(EMBEDDING_MODELS))
+MODEL = "openai/text-embedding-3-small"
 
 
 class _Gateway:
@@ -250,7 +250,55 @@ def test_an_embedding_model_this_build_does_not_know_is_refused(admin):
 def test_the_models_an_index_may_use_are_listed_with_whether_their_key_is_stored(admin):
     models = admin.handle("list_sources", {"node": NODE}, 1)["embedding_models"]
 
-    assert [(model["id"], model["secret_present"]) for model in models] == [(MODEL, True)]
+    assert [(model["id"], model["secret_present"]) for model in models] == [
+        (MODEL, True), ("openai/text-embedding-3-large", True),
+    ]
+
+
+_EMBEDDINGS = """models:
+  - provider: OpenAI
+    model: gpt-x
+    context_window: 1000
+    max_output_tokens: 100
+    default_output_tokens: 100
+    cached_input_price: 0.01
+  - provider: OpenAI
+    model: openai/embed-cheap
+    kind: embedding
+    label: embed-cheap
+    input_price: 0.02
+  - provider: OpenAI
+    model: openai/embed-dear
+    kind: embedding
+    cost_band: 3
+  - provider: Nobody
+    model: nobody/embed
+    kind: embedding
+    input_price: 0.01
+"""
+
+
+def test_the_models_offered_are_the_project_lists_embedding_entries_a_provider_here_serves(admin):
+    known_models_path().write_text(_EMBEDDINGS, encoding="utf-8")
+
+    models = admin.handle("list_sources", {"node": NODE}, 1)["embedding_models"]
+
+    assert [(m["id"], m["label"], m["provider"], m["secret"], m.get("cost_band"), m.get("input_price"))
+            for m in models] == [
+        ("openai/embed-cheap", "embed-cheap", "OpenAI", "OPENAI_API_KEY", 1, 0.02),
+        ("openai/embed-dear", "openai/embed-dear", "OpenAI", "OPENAI_API_KEY", 3, None),
+    ]
+
+
+@pytest.mark.parametrize("model", [MODEL, "nobody/embed", "gpt-x"])
+def test_a_model_the_project_list_does_not_offer_is_refused_before_a_build(admin, model):
+    known_models_path().write_text(_EMBEDDINGS, encoding="utf-8")
+    _upload(admin)
+
+    with pytest.raises(EigenError) as raised:
+        admin.handle("build_source_index", {"node": NODE, "source": "docs", "embedding": model}, 1)
+    assert raised.value.code == "root.sources.unknown_embedding_model"
+    assert admin.gateway.builds == []
 
 
 def test_removing_an_index_keeps_the_files_and_deleting_a_source_takes_both(admin):

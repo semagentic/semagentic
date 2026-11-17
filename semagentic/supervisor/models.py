@@ -45,7 +45,8 @@ from ..home import project_root
 from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import EigenError
 from ..runtime.live_providers import live_prefixes, live_provider_class
-from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model
+from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model, strip_prefix
+from ..runtime.providers.ollama import context_length_from_show, thinking_from_show
 from ..runtime.providers.openai import max_context_from_models
 from ..system_settings import SYSTEM_DIR
 from .memory import system_dir
@@ -74,6 +75,22 @@ class KnownModel:
     # The cost band set by hand, for a model with no cached input price.
     cost_band: Optional[int] = None
     # The price in words, for a model with no cached input price.
+    cost_note: str = ""
+
+
+@dataclass(frozen=True)
+class KnownEmbeddingModel:
+    """One entry of ``known_models.yaml`` marked ``kind: embedding``: a model an index can be built with."""
+
+    provider: str
+    model: str
+    # The name the Sources tab shows. The id itself for an entry that names none.
+    label: str
+    # US dollars per million input tokens, or None for a model priced by hand.
+    input_price: Optional[float] = None
+    # The cost band set by hand, for a model with no input price.
+    cost_band: Optional[int] = None
+    # The price in words, for a model with no input price.
     cost_note: str = ""
 
 
@@ -125,13 +142,24 @@ def seed_known_models(root: Path) -> None:
 
 
 def read_known_models() -> List[KnownModel]:
-    """The project's curated models, in the order the file lists them.
+    """The project's curated models a task can run on, in the order the file lists them.
 
     Read on every call, so an edit to the file reaches the next client that
     asks and the next session that starts, without a restart. A project that has no file yet is given this build's list first.
     An unreadable or malformed file is an empty list, and an entry missing a
     field is skipped: the picker offers less, and every id can still be typed.
+    An entry with a ``kind`` is not one of these.
     """
+    return [entry for entry in map(_known_model, _known_entries()) if entry is not None]
+
+
+def read_known_embedding_models() -> List[KnownEmbeddingModel]:
+    """The project's curated embedding models, the entries marked ``kind: embedding``, in file order."""
+    return [entry for entry in map(_known_embedding_model, _known_entries()) if entry is not None]
+
+
+def _known_entries() -> list:
+    """The entries of the project's file as written, or ``[]`` when it cannot be read."""
     path = known_models_path()
     if not path.exists():
         try:
@@ -143,23 +171,22 @@ def read_known_models() -> List[KnownModel]:
     except (OSError, yaml.YAMLError):
         return []
     entries = data.get("models") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        return []
-    return [entry for entry in map(_known_model, entries) if entry is not None]
+    return entries if isinstance(entries, list) else []
 
 
-def _known_model(data) -> Optional[KnownModel]:
+def _named(data):
+    """An entry's provider and model id, stripped, or None when it lacks either."""
     if not isinstance(data, dict):
         return None
     provider, model = data.get("provider"), data.get("model")
     if not (isinstance(provider, str) and provider.strip() and isinstance(model, str) and model.strip()):
         return None
-    limits = [data.get(name) for name in ("context_window", "max_output_tokens", "default_output_tokens")]
-    if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in limits):
-        return None
-    label = data.get("label")
-    label = label.strip() if isinstance(label, str) else ""
-    price = data.get("cached_input_price")
+    return provider.strip(), model.strip()
+
+
+def _pricing(data, price_field: str):
+    """An entry's price under ``price_field``, its hand-set band and its note, each None or "" when absent."""
+    price = data.get(price_field)
     if not (isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0):
         price = None
     band = data.get("cost_band")
@@ -167,16 +194,40 @@ def _known_model(data) -> Optional[KnownModel]:
         band = None
     note = data.get("cost_note")
     note = note.strip() if isinstance(note, str) else ""
-    return KnownModel(provider.strip(), model.strip(), *limits, label or model.strip(), price, band, note)
+    return price, band, note
 
 
-def cost_band(entry: KnownModel) -> Optional[int]:
+def _label(data, model: str) -> str:
+    label = data.get("label")
+    return (label.strip() if isinstance(label, str) else "") or model
+
+
+def _known_model(data) -> Optional[KnownModel]:
+    named = _named(data)
+    if named is None or "kind" in data:
+        return None
+    limits = [data.get(name) for name in ("context_window", "max_output_tokens", "default_output_tokens")]
+    if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in limits):
+        return None
+    return KnownModel(*named, *limits, _label(data, named[1]), *_pricing(data, "cached_input_price"))
+
+
+def _known_embedding_model(data) -> Optional[KnownEmbeddingModel]:
+    named = _named(data)
+    if named is None or data.get("kind") != "embedding":
+        return None
+    return KnownEmbeddingModel(*named, _label(data, named[1]), *_pricing(data, "input_price"))
+
+
+def cost_band(entry) -> Optional[int]:
     """An entry's cost band: 1 cheap, 2 moderate, 3 expensive, or None for no mark.
 
-    The price ranges are the same for every provider, so a mark can be compared
-    across them. An entry with no cached input price has the band its file sets.
+    A model a task runs on is banded by its cached input price, and an embedding
+    model by its input price, over the same ranges. The ranges are the same for
+    every provider, so a mark can be compared across them. An entry with no
+    price has the band its file sets.
     """
-    price = entry.cached_input_price
+    price = entry.input_price if isinstance(entry, KnownEmbeddingModel) else entry.cached_input_price
     if price is None:
         return entry.cost_band
     if price < CHEAP_BELOW:
@@ -249,40 +300,52 @@ def local_model_info(gateway, proxy, model: str, base_url: str, max_tokens: int,
 
     The editor's table holds only the hosted models the project's list names, so a
     local model's limits come from its server instead: the context window its
-    ``/models`` reports. A reply may use whatever of that window the prompt
-    leaves, so that is its output limit too. The history budget is the one the
-    runtime works out from the same window when the task runs. ``None`` for
-    each one the server does not report.
+    ``/models`` reports, or for Ollama the context length ``/api/show`` gives,
+    which is the size the runtime asks Ollama to run the model at. A reply may use
+    whatever of that window the prompt leaves, so that is its output limit too.
+    The history budget is the one the runtime works out from the same window when
+    the task runs. ``None`` for each one the server does not report. Ollama also
+    says which thinking control the model takes, given as ``thinking`` in the
+    shape the curated entries use.
     """
     model = str(model or "").strip()
     engine = model.split("/", 1)[0] if "/" in model else ""
     if engine not in LOCAL_ENGINES:
         raise EigenError(f"{model!r} is not a model served on this machine", code="supervisor.models.not_model_served_machine")
     provider = build_provider(model, SimpleNamespace(base_url=str(base_url or "")))
-    window = None
+    window, thinking = None, None
     if kind_from_model(model) is ProviderKind.OPENAI:
         window = max_context_from_models(_listing(gateway, proxy, provider.base_url + "/models", rid), model)
+    elif kind_from_model(model) is ProviderKind.OLLAMA:
+        details = _listing(gateway, proxy, provider.base_url + "/api/show", rid, body={"model": strip_prefix(model)})
+        window = context_length_from_show(details)
+        thinking = thinking_from_show(details)
     reply_tokens = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 0
     return {
         "model": model,
         "context_window": window,
         "max_output_tokens": window,
         "history_chars": history_chars_for(window, reply_tokens) if window else None,
+        **({"thinking": thinking.to_wire()} if thinking else {}),
     }
 
 
-def _listing(gateway, proxy, url: str, rid) -> dict:
-    """``url``'s answer, fetched by the gateway. Through the proxy unless the server is on this machine."""
+def _listing(gateway, proxy, url: str, rid, body: Optional[dict] = None) -> dict:
+    """``url``'s answer, fetched by the gateway. Through the proxy unless the server is on this machine.
+
+    A POST of ``body`` when one is given, else a GET.
+    """
     host = urlsplit(url).hostname or ""
+    asked = {} if body is None else {"body": body}
     if proxy is None or _is_loopback(host):
-        return gateway.model_listing(url, rid)
+        return gateway.model_listing(url, rid, **asked)
     # This fetch belongs to no node, so it has a proxy identity of its own,
     # allowed the one host being asked.
     session_id = "model-listing/" + secrets.token_hex(8)
     token = secrets.token_urlsafe(32)
     proxy.register_session(session_id, token, allowlist=[host])
     try:
-        return gateway.model_listing(url, rid, proxy=proxy.gateway_proxy_url(session_id, token))
+        return gateway.model_listing(url, rid, proxy=proxy.gateway_proxy_url(session_id, token), **asked)
     finally:
         proxy.end_session(session_id)
 

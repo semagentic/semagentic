@@ -508,7 +508,7 @@ mcp_servers:
 
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
-`secret`, `header`, or `query`. The Client channel exports no channel settings. Omitted channel
+`secret`, `header`, or `query`. The Direct chat channel exports no channel settings. Omitted channel
 rendering defaults to `static`.
 
 It does **not** include secret values, allowed senders or invites, system
@@ -736,19 +736,27 @@ A task's **Sources** tab lists its sources:
   files with the same path.
 - **Build index** indexes the source. Choose **Keyword search** or **Keyword
   and vector search** in the list beside it. Vector search also finds a
-  passage that means what the query means without sharing its words. Choosing
-  it shows a second list, where you pick the embedding model, and a **Manage
-  secrets** button.
+  passage that means what the query means without sharing its words. A source
+  that has never been indexed starts on it, with the first embedding model in
+  the list. Choosing it shows a second row under the buttons: the embedding model, and a **Manage
+  secrets** button. The model menu is grouped by provider, with the same cost
+  marks as the **Agent** tab's model menu.
   The build runs in the background, and you can keep working in the editor.
   The source shows **Building…** until it is done, then **Index complete**.
+  Meanwhile the folder mark on the task's sidebar row, and the **Sources** tab's
+  own icon, blink slowly in green. Opening another task's **Sources** tab stops
+  the editor following the build, and they stop blinking; the build itself goes
+  on.
 - **Remove index** deletes the index and keeps the files. The trash button
   deletes the source and its index.
 
 A folder you copy into `sources/<node-name>/` yourself is listed too, when its
 name is a valid source name.
 
-**Vector search needs the embedding model's API key.** The one model offered is
-OpenAI `text-embedding-3-small`, which uses `OPENAI_API_KEY`. While the key is
+**Vector search needs the embedding model's API key.** The models offered are
+the embedding entries in the project's [known models list](#the-known-models-list).
+The shipped list has OpenAI `text-embedding-3-small` and `text-embedding-3-large`,
+which use `OPENAI_API_KEY`. While the key is
 not stored, the source says so and **Build index** is off. Store the key with
 **Manage secrets** beside the model. Building sends the source's text to that
 provider, and each search sends its query. If a search cannot reach the
@@ -791,8 +799,8 @@ sources:
 
 **A workflow does not start until its sources are here.** A listed source with
 no files, or one the task searches whose index is not built, is one of the
-workflow's errors. **Start workflow** is refused, and the task is marked in the
-sidebar and on its **Sources** tab. Clicking the mark opens that tab, where the
+workflow's errors. **Start workflow** is refused, the task is marked in the
+sidebar, and its **Sources** tab's icon turns green. Clicking the mark opens that tab, where the
 source has an **Upload files** button, and then **Build index**. An index that
 is only out of date does not stop a start.
 
@@ -886,17 +894,21 @@ The **Model** menu offers:
 - **Local model...:** select `vllm`, `ollama`, or no engine prefix, and enter
   the model name and optional server address. Enter closes the helper.
 
-For a local server, set the address explicitly: `http://localhost:8000/v1`
-for a typical vLLM server, `http://localhost:11434` for Ollama. The browser
-remembers the last local address as a convenience; it may not be right for
-the next engine. Each task saves its own `base_url`, so changing one does not
-move another. Picking a hosted model clears a local address.
+For a local server, the address box starts at the engine's usual address:
+`http://localhost:8000/v1` for vLLM, `http://localhost:11434` for Ollama and for
+an id with no engine prefix. The browser remembers the last address you typed
+for each engine and offers it next time for that engine only. Each task saves
+its own `base_url`, so changing one does not move another. Picking a model under
+a different engine replaces the task's address with that engine's, and picking a
+hosted model clears it.
 
 **More options** contains **Default output tokens** (`max_tokens`),
 **Max output tokens**, **Context window**, **History budget (characters)**,
 and **Response timeout (seconds)**. Hosted limits come from the known models
-file; vLLM limits are discovered from the server's `/models` response.
-Unavailable limits, including Ollama's in this panel, show **Unknown**.
+file; vLLM limits are discovered from the server's `/models` response, and
+Ollama limits from its `/api/show`. Unavailable limits show **Unknown**, as do
+those of a bare Ollama tag typed with no engine prefix; choose `ollama` to see
+them.
 
 **Thinking** follows known model capabilities. Incompatible saved off settings
 or numeric budgets show a warning and **Use model defaults**; a model change
@@ -932,7 +944,7 @@ A save may retain a draft that cannot run.
 In **Workflow > Settings**, choose the channel, timeouts, saved-conversation
 limit, and tool permission mode. **Workflow > Allowed hosts** holds the egress
 allowlist. **Start workflow** activates
-input and schedules and opens **Conversations**. On the Client channel, press
+input and schedules and opens **Conversations**. On the Direct chat channel, press
 **Begin chat** and type a prompt. Enter sends; Shift+Enter adds a newline.
 
 All browser, channel, and scheduled conversations appear here. Running chats
@@ -988,7 +1000,7 @@ can be opened while the test session is retained.
 ## Voice calls
 
 A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud, from a chat on the Client channel. It keeps its prompt, its memory and its connections to
+loud, from a chat on the Direct chat channel. It keeps its prompt, its memory and its connections to
 other tasks. The other tasks in the workflow work as they always do and do not know
 a call is happening.
 
@@ -1077,7 +1089,7 @@ turn. So:
 - If a call ended without you hanging up, a message that reaches the task before you call
   again waits and goes into that call. Calls in one chat share one memory. What the model
   remembers of a call is the transcript, not the audio.
-- The workflow's channel has to be Client, and the task cannot have a schedule.
+- The workflow's channel has to be Direct chat, and the task cannot have a schedule.
 
 ### Voice models
 
@@ -1126,7 +1138,7 @@ Configure the service under **System > Channels**, store its credentials
 with **Manage secrets**, select it under **Workflow > Settings > Channel**,
 and press **Start workflow**. A channel option is unavailable until its
 required tokens are stored. Channels connect only while the workflow uses
-them; a workflow on the Client channel needs no relay connection.
+them; a workflow on the Direct chat channel needs no relay connection.
 
 The relay makes outbound connections, so no public inbound port, webhook URL,
 or TLS certificate is required.
@@ -1368,7 +1380,7 @@ Only conversation tasks are woken, and only while the workflow is running:
   message. An ended/deleted conversation gets a new one. Merely joining a
   group/channel does not register it; someone must write first. The channel
   must be running.
-- **Client:** the most recently active browser conversation that has not
+- **Direct chat:** the most recently active browser conversation that has not
   ended, or a new one if there is none.
 
 The event names its publisher and time. Its reply is part of the chat's
@@ -1379,7 +1391,7 @@ passes can publish but raise no further events, preventing event-only loops.
 ## Images and interactive maps
 
 **Rendering mode** under each external channel chooses **Static images**
-(default) or **HTML**. The Client channel uses HTML and has no setting.
+(default) or **HTML**. The Direct chat channel uses HTML and has no setting.
 The choice is added to task instructions when a runtime starts; restart
 existing chats/tests to apply a change.
 
@@ -1560,6 +1572,17 @@ host (including its `www.` match), not arbitrary OpenAI-compatible endpoints.
 An unauthenticated local vLLM/Ollama server needs no hosted API key; configuring
 an `OPENAI_API_KEY` does not authenticate a custom model server.
 
+An Ollama model runs at its full context length, which the runtime reads from
+the server's `/api/show` and sends as `num_ctx` on every request. Left to
+itself, Ollama sizes the context from GPU memory, as small as 4k tokens, and
+cuts the start of a longer prompt: the system prompt and the tool list. The cost
+is memory. A model with a long context, such as 256k tokens, needs much more
+than at 4k, and on a small GPU it may spill to the CPU and run slowly, or fail
+to load. Pick a model whose full context fits your machine. `ollama ps` shows
+the context a loaded model runs at and how much of it is on the GPU. Earlier
+reasoning goes back with each request, and images in a message or read by a
+tool are sent to the model.
+
 ### Thinking
 
 Use **one setting**, `thinking_budget`: unset leaves the model's default,
@@ -1578,7 +1601,10 @@ editor shows a **Level** menu for these models while thinking is on:
 
 A level the model does not list is rejected, and so is any level on a Claude
 model. Another `gemini-*` id sends the level as written, and Google refuses one
-the model lacks. OpenAI, Fireworks and Ollama models do not use it.
+the model lacks. OpenAI and Fireworks models do not use it. An Ollama model
+with an `ollama` prefix shows the thinking control its server lists: on and off,
+or named levels such as `low`, `medium` and `high`. A model whose server lists
+no thinking keeps the plain on and off switch.
 
 Mistral's levels are its `reasoning_effort` values:
 
@@ -1603,7 +1629,7 @@ model lacks.
 | Mistral Large 4 | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
 | Mistral Small 4 | Zero requests effort `none`; positive budgets are rejected. Unset leaves Mistral's default, which Mistral does not document; choose level `high` to be sure it reasons. |
 | Other `mistral/` ids | Zero requests effort `none`, a positive budget maps to effort `low`. A model without reasoning, such as Ministral, may refuse either, so leave thinking on for it. |
-| Ollama | The adapter does not send `thinking_budget`; its UI switch does not control server reasoning. |
+| Ollama | Sent as Ollama's `think`. Unset leaves the model's default, zero is `false`, a positive budget is `true`, and a level is sent by name. A model that cannot think refuses `true` and any level, so leave thinking on or turn it off. |
 
 Incompatible settings on a known Claude, Gemini or Mistral model fail explicitly. Leave
 `temperature` unset for Claude Opus 5.5 and Fable 5.2; non-default custom temperatures are
@@ -1612,7 +1638,8 @@ rejected. Gemini models have no temperature setting, so the value is not sent.
 ### The known models list
 
 Hosted picker entries come from `<project>/system/known_models.yaml`, seeded
-by `init` and editable without a server restart. Reload the page after editing:
+by `init` and editable without a server restart. The same file lists the
+embedding models the **Sources** tab offers. Reload the page after editing:
 
 ```yaml
 models:
@@ -1653,6 +1680,33 @@ updated from time to time, so a provider's current price may differ. A model wit
 
 The shipped list orders each provider cheapest first, by `cached_input_price`. A
 voice model has no such price, so it goes last.
+
+An entry with `kind: embedding` is an embedding model, offered only on the
+**Sources** tab. It has no token limits, and it is priced per million input
+tokens, because an embedding model writes no text and has no cached rate:
+
+```yaml
+  - provider: OpenAI
+    model: openai/text-embedding-3-small
+    kind: embedding
+    label: text-embedding-3-small
+    input_price: 0.02
+```
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | Menu section. Only providers whose embedding endpoint semagentic knows are offered: OpenAI. |
+| `model` | The provider in lower case, a slash, and the id sent to the provider. Saved in the task's `sources`. |
+| `kind` | `embedding`. |
+| `label` | Optional. The name the **Sources** tab shows. Defaults to `model`. |
+| `input_price` | Optional. The provider's standard US dollars per million input tokens. Sets the cost mark, over the same ranges as above. |
+| `cost_band`, `cost_note` | Optional. As above, for a model with no input price. |
+
+A build with a model the list does not offer is refused. An index already built
+with one still answers searches. With no embedding entry in the list, **Keyword
+and vector search** is off. A project made before embedding entries existed has
+none: copy the two from the shipped list, or delete the project's copy to get it. The embedding entries go after the others,
+grouped and sorted the same way.
 Existing projects keep their own copy, so delete `system/known_models.yaml` to get
 a newer shipped list. Any edits you made to it are lost.
 
@@ -1661,8 +1715,11 @@ To check the list against current prices and releases, run
 each provider's models with the provider's own prices and limits. With no
 options it only prints a report. The report shows price changes, limits that
 differ, listed models the catalog lacks, and new models released after the
-newest one listed for each provider. `--write` puts the catalog's prices into
-the file and sorts it again. `--add ID` adds a catalog model. The catalog's
+newest one listed for each provider. Embedding entries are checked by their
+input price, and new embedding models are listed apart, for each provider the
+file has one for. `--write` puts the catalog's prices into the file and sorts it
+again. `--add ID` adds a catalog model. Give an embedding model's id as the file
+writes it, such as `openai/text-embedding-3-large`. The catalog's
 limits are often wrong, so the script never writes them over yours, and you
 should check a new model's limits on the provider's model page. It checks the
 shipped list unless `--file` names another, such as a project's copy:
@@ -1930,7 +1987,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
 | `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
-| Call button does not appear | Calls work only in chats on the Client channel, on a workflow with a voice task. |
+| Call button does not appear | Calls work only in chats on the Direct chat channel, on a workflow with a voice task. |
 | `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |

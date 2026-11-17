@@ -30,15 +30,16 @@ from __future__ import annotations
 import secrets
 import threading
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 from urllib.parse import urlsplit
 
 from ..graph import confined
 from ..graph.spec import valid_node_name
 from ..index.chunk import INDEXED_SUFFIXES, is_indexed
-from ..index.embed import EMBEDDING_MODELS
+from ..index.embed import EmbeddingModel, embedding_model
 from ..index.store import MAX_FILE_BYTES, build_index, index_path, index_status
 from ..runtime.errors import EigenError, SourceIndexError, error_code
+from ..supervisor.models import KnownEmbeddingModel, cost_band, read_known_embedding_models
 from ..supervisor.runner import mint_session_token
 from ..supervisor.workspace import node_source_dir, read_graph
 
@@ -58,6 +59,19 @@ METHODS = frozenset({
 # a build must outlast that.
 _builds: Dict[Path, dict] = {}
 _lock = threading.Lock()
+
+
+def _embedding_models() -> List[Tuple[EmbeddingModel, KnownEmbeddingModel]]:
+    """The embedding models the project's list offers that this build can ask, with each one's entry.
+
+    An entry whose provider this build has no embedding endpoint for is left out.
+    """
+    found = []
+    for entry in read_known_embedding_models():
+        model = embedding_model(entry.model, entry.label)
+        if model is not None:
+            found.append((model, entry))
+    return found
 
 
 def _building(index: Path) -> bool:
@@ -170,9 +184,12 @@ class SourcesAdmin:
         return {
             "sources": sources,
             "embedding_models": [
-                {"id": model.id, "label": model.label, "secret": model.secret,
-                 "secret_present": self.gateway.secret_present(rid, model.secret)}
-                for model in EMBEDDING_MODELS.values()
+                {"id": model.id, "label": model.label, "provider": entry.provider, "secret": model.secret,
+                 "secret_present": self.gateway.secret_present(rid, model.secret),
+                 **({"cost_band": cost_band(entry)} if cost_band(entry) else {}),
+                 **({"input_price": entry.input_price} if entry.input_price is not None else {}),
+                 **({"cost_note": entry.cost_note} if entry.cost_note else {})}
+                for model, entry in _embedding_models()
             ],
             "file_suffixes": list(INDEXED_SUFFIXES),
             "max_file_bytes": MAX_FILE_BYTES,
@@ -204,14 +221,17 @@ class SourcesAdmin:
         """Start building the index of ``source`` and return. ``list_sources`` says how it went.
 
         What can be refused without building is refused here, so the client is
-        told in the reply: a model this build does not know, or a key that is
-        not stored.
+        told in the reply: a model the project's list does not offer, or a key
+        that is not stored.
         """
         model = None
         if embedding:
-            model = EMBEDDING_MODELS.get(embedding) if isinstance(embedding, str) else None
+            model = next((offered for offered, _ in _embedding_models() if offered.id == embedding), None)
             if model is None:
-                raise SourceIndexError(f"{embedding!r} is not an embedding model this build knows", code="root.sources.unknown_embedding_model")
+                raise SourceIndexError(
+                    f"{embedding!r} is not an embedding model the project's known_models.yaml offers",
+                    code="root.sources.unknown_embedding_model",
+                )
             if not self.gateway.secret_present(rid, model.secret):
                 raise SourceIndexError(
                     f"{model.label} needs {model.secret}, which is not stored. Add it in Manage secrets, "

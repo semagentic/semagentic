@@ -65,6 +65,7 @@ function editor() {
     mcpApps: { clear() {} },
     // Defined by app.js, which this harness does not load.
     graphProblems: [],
+    buildingIndex: () => false,
     shownError: null,
   });
   vm.runInContext(fs.readFileSync(

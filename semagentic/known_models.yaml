@@ -1,4 +1,6 @@
-# The hosted models the model picker offers, in the order it shows them.
+# The hosted models the model pickers offer, in the order they show them. An entry
+# with no kind is a model a task runs on, offered on the Agent tab. An entry with
+# kind: embedding is a model an index is built with, offered on the Sources tab.
 #
 # Group the entries by provider. The picker shows one section per provider. Within
 # a provider, list the cheapest first, by cached_input_price. Where two prices match,
@@ -23,6 +25,19 @@
 #                          minute or by audio token, so its band is a judgment
 #   cost_note              optional: the price in words, for the tooltip of a model with no
 #                          cached input price
+#
+# An embedding entry has these fields instead:
+#   provider               as above. The Sources tab offers only providers whose embedding
+#                          endpoint the runtime knows: OpenAI
+#   model                  the provider in lower case, a slash, and the id sent to the provider,
+#                          such as openai/text-embedding-3-small
+#   kind                   embedding
+#   label                  optional: the name the Sources tab shows. Defaults to model
+#   input_price            optional: the provider's standard US dollars per million input
+#                          tokens. Marked $, $$ or $$$ over the same ranges as above
+#   cost_band, cost_note   optional: as above, for a model with no input price
+#
+# The embedding entries come after the others, grouped and sorted the same way.
 #
 # The history budget is worked out from context_window. Whether a model is a voice
 # model is not set here: it follows from the name, which a voice adapter claims.
@@ -254,3 +269,13 @@ models:
     default_output_tokens: 32768
     cost_band: 2
     cost_note: "$0.15 per million input tokens and $0.60 out. Mistral lists no cached input rate"
+  - provider: OpenAI
+    model: openai/text-embedding-3-small
+    kind: embedding
+    label: text-embedding-3-small
+    input_price: 0.02
+  - provider: OpenAI
+    model: openai/text-embedding-3-large
+    kind: embedding
+    label: text-embedding-3-large
+    input_price: 0.13
