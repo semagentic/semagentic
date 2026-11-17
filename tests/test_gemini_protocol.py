@@ -193,13 +193,41 @@ def test_tool_arguments_arrive_once_however_they_are_sent(monkeypatch, start, de
     assert json.loads("".join(ev.partial_json for ev in events if isinstance(ev, ToolUseDelta))) == {"path": "a"}
 
 
-@pytest.mark.parametrize("model", ["gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"])
+@pytest.mark.parametrize("model", [
+    "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite",
+])
 @pytest.mark.parametrize("budget", [0, 2048])
 def test_curated_models_reject_settings_they_cannot_honour(monkeypatch, model, budget):
     requests = _script(monkeypatch, [COMPLETED])
     with pytest.raises(ProviderError):
         _stream(StreamRequest(model=model, messages=[Message.user("hi")], thinking_budget=budget))
     assert requests == []
+
+
+def test_a_level_the_model_lists_is_sent_as_chosen(monkeypatch):
+    requests = _script(monkeypatch, [COMPLETED])
+    _stream(StreamRequest(model="gemini-4-hydrogen", messages=[Message.user("hi")], thinking_level="xhigh"))
+
+    assert requests[0]["body"]["generation_config"]["thinking_level"] == "xhigh"
+
+
+@pytest.mark.parametrize("model,level,budget", [
+    ("gemini-4-argon", "xhigh", None),
+    ("gemini-4-hydrogen", "minimal", None),
+    ("gemini-4-hydrogen", "high", 2048),
+])
+def test_a_level_the_model_lacks_or_a_level_with_a_budget_is_refused(monkeypatch, model, level, budget):
+    requests = _script(monkeypatch, [COMPLETED])
+    with pytest.raises(ProviderError):
+        _stream(StreamRequest(model=model, messages=[Message.user("hi")], thinking_level=level, thinking_budget=budget))
+    assert requests == []
+
+
+def test_a_level_on_an_id_typed_by_hand_is_left_to_the_api(monkeypatch):
+    requests = _script(monkeypatch, [COMPLETED])
+    _stream(StreamRequest(model="gemini-next", messages=[Message.user("hi")], thinking_level="xhigh"))
+
+    assert requests[0]["body"]["generation_config"]["thinking_level"] == "xhigh"
 
 
 @pytest.mark.parametrize("budget,level", [(None, None), (0, "minimal"), (2048, "low")])

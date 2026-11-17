@@ -324,7 +324,7 @@ test("a model carries the same cost mark under its provider and under Recent", (
   for (const row of rows) assert.equal(row.after.split("<currency-dollar>").length - 1, 2);
 });
 
-test("a label typed under Another id saves the id, and any other name saves as typed", () => {
+test("a label typed under Local model saves the id, and any other name saves as typed", () => {
   const { run, element } = editor();
   agentTabWithLabels(run, "summary");
   run(`renderDetail();`);
@@ -342,7 +342,7 @@ test("a label typed under Another id saves the id, and any other name saves as t
   assert.equal(run(`taskByNode("summary").agent.model`), "my-local-tag");
 });
 
-test("Another id opens on the label of a listed model", () => {
+test("Local model opens on the label of a listed model", () => {
   const { run, element } = editor();
   agentTabWithLabels(run, "summary");
   run(`taskByNode("summary").agent.model = "${LONG_MODEL}"; renderDetail();`);

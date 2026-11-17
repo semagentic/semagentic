@@ -124,6 +124,7 @@ class Agent:
     model: str
     max_tokens: int = 32768
     thinking_budget: Optional[int] = None
+    thinking_level: Optional[str] = None
     temperature: Optional[float] = None
     max_iterations: int = 200
     stream_chunk_timeout_secs: int = 120
@@ -184,6 +185,7 @@ class Agent:
             model=cfg.model,
             max_tokens=cfg.max_tokens,
             thinking_budget=cfg.thinking_budget,
+            thinking_level=getattr(cfg, "thinking_level", None),
             temperature=cfg.temperature,
             max_iterations=cfg.max_iterations,
             stream_chunk_timeout_secs=getattr(cfg, "stream_chunk_timeout_secs", 120),
@@ -236,6 +238,7 @@ class Agent:
                 system=self.system,
                 max_tokens=self.max_tokens,
                 thinking_budget=self.thinking_budget,
+                thinking_level=self.thinking_level,
                 temperature=self.temperature,
                 chunk_timeout=self.stream_chunk_timeout_secs or None,
                 tool_required=bool(self._emit_ports()),

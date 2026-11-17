@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 from ..errors import ProviderError
 from ..types import Message, ToolDef
@@ -44,6 +44,11 @@ class ThinkingCapabilities:
     can_disable: bool
     supports_budget: bool
     off_mode: str = "disabled"
+    # The named depths the model accepts as ``thinking_level``, shallowest
+    # first, and the one it uses when none is set. Empty for a model that takes
+    # no level.
+    levels: Tuple[str, ...] = ()
+    default_level: Optional[str] = None
 
     def to_wire(self) -> dict:
         return {
@@ -51,20 +56,30 @@ class ThinkingCapabilities:
             "can_disable": self.can_disable,
             "supports_budget": self.supports_budget,
             **({"off_mode": self.off_mode} if self.off_mode != "disabled" else {}),
+            **({"levels": list(self.levels), "default_level": self.default_level} if self.levels else {}),
         }
+
+
+# Google's levels for the Gemini models offered in the picker.
+_GEMINI_LEVELS = ("low", "medium", "high")
 
 
 THINKING_CAPABILITIES = {
     "claude-opus-5-5": ThinkingCapabilities("adaptive", False, False),
     "claude-fable-5": ThinkingCapabilities("adaptive", False, False),
     "claude-fable-5-1": ThinkingCapabilities("adaptive", False, False),
+    "claude-fable-5-2": ThinkingCapabilities("adaptive", False, False),
     "claude-sonnet-5": ThinkingCapabilities("adaptive", True, False),
     "claude-sonnet-5-5": ThinkingCapabilities("adaptive", True, False, "between_tools"),
     "claude-haiku-5-5": ThinkingCapabilities("adaptive", True, False),
     "claude-haiku-4-5-20251001": ThinkingCapabilities("manual", True, True),
-    "gemini-4-argon": ThinkingCapabilities("adaptive", False, False),
-    "gemini-3.8-flash": ThinkingCapabilities("adaptive", False, False),
-    "gemini-3.5-flash-lite": ThinkingCapabilities("adaptive", False, False),
+    "gemini-4-hydrogen": ThinkingCapabilities("adaptive", False, False,
+                                              levels=_GEMINI_LEVELS + ("xhigh",), default_level="high"),
+    "gemini-4-carbon": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
+    "gemini-4-argon": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
+    "gemini-3.8-flash": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
+    "gemini-3.5-flash-lite": ThinkingCapabilities("adaptive", False, False,
+                                                  levels=("minimal",) + _GEMINI_LEVELS, default_level="minimal"),
 }
 
 
@@ -185,6 +200,9 @@ class StreamRequest:
     # positive number is a budget. One field, because a request that both
     # allowed thinking and set it to none would be two answers to one question.
     thinking_budget: Optional[int] = None
+    # A named depth of thinking, for a model that takes levels rather than a
+    # budget. Unset leaves the model's default level.
+    thinking_level: Optional[str] = None
     temperature: Optional[float] = None
     # How long to wait for the *next* chunk of a streamed response, not for the
     # whole of one. A turn that runs for ten minutes while tokens keep arriving

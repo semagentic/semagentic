@@ -882,7 +882,7 @@ The **Model** menu offers:
   removes an id from history.
 - **Provider sections:** hosted ids from the project's
   [known models list](#the-known-models-list).
-- **Another id...:** select `vllm`, `ollama`, or no engine prefix, and enter
+- **Local model...:** select `vllm`, `ollama`, or no engine prefix, and enter
   the model name and optional server address. Enter closes the helper.
 
 For a local server, set the address explicitly: `http://localhost:8000/v1`
@@ -1104,7 +1104,7 @@ A workflow with a task on one of these models allows that model's host, whatever
 
 The model picker offers the ones in the project's `system/known_models.yaml`. A project
 created before a voice model was added to the shipped list does not have its entry. Add
-the entry to that file, or type the name under **Another id…**.
+the entry to that file, or type the name under **Local model…**.
 
 ### What is sent to the voice model's provider
 
@@ -1528,7 +1528,7 @@ Fireworks builders use their fixed hosted endpoints.
 
 Fireworks model ids are full resource names, such as
 `accounts/fireworks/models/kimi-k3`, which the editor shows as `kimi-k3`. Type any
-other one under **Another id…**. An
+other one under **Local model…**. An
 account needs a Fireworks key of its own: an OpenAI key does not work there, and
 a Fireworks key stored as `OPENAI_API_KEY` is sent to OpenAI, not Fireworks.
 
@@ -1555,20 +1555,34 @@ Use **one setting**, `thinking_budget`: unset leaves the model's default,
 `0` requests no thinking where supported, and a positive value requests a
 budget. There is no separate `thinking` config field.
 
+A model that takes named levels instead of a budget also has `thinking_level`.
+Unset uses the model's default level. Set a level or a budget, not both. The
+editor shows a **Level** menu for these models while thinking is on:
+
+| Model | Levels | Default |
+| --- | --- | --- |
+| Gemini 4 Hydrogen | `low`, `medium`, `high`, `xhigh` | `high` |
+| Gemini 4 Carbon, 4 Argon, 3.8 Flash | `low`, `medium`, `high` | `medium` |
+| Gemini 3.5 Flash-Lite | `minimal`, `low`, `medium`, `high` | `minimal` |
+
+A level the model does not list is rejected, and so is any level on a Claude
+model. Another `gemini-*` id sends the level as written, and Google refuses one
+the model lacks. OpenAI, Fireworks and Ollama models do not use it.
+
 | Provider/model | Behavior |
 | --- | --- |
-| Claude Opus 5.5, Fable 5 and 5.1 | Always-on adaptive thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
+| Claude Opus 5.5, Fable 5, 5.1 and 5.2 | Always-on adaptive thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
 | Claude Sonnet 5.5 | Zero requests **Between tools only**; positive budgets are rejected. |
 | Claude Sonnet 5, Haiku 5.5 | Zero can disable thinking; positive budgets are rejected. |
 | Manual-thinking Claude models, including Haiku 4.5 | Zero disables; positive budgets request manual extended thinking. |
 | OpenAI-compatible | Unset omits reasoning guidance; zero requests effort `none`, a positive budget maps to effort `low`, not an exact token budget. The server must support that request. |
-| Gemini 4 Argon, 3.8 Flash, 3.5 Flash-Lite | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
+| Gemini 4 Hydrogen, 4 Carbon, 4 Argon, 3.8 Flash, 3.5 Flash-Lite | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
 | Other `gemini-*` ids | Zero requests thinking level `minimal`, a positive budget maps to level `low`, not an exact token budget. The model must support that level. |
 | Fireworks | Unset leaves the model's default, which for Kimi K3 is its highest effort, `Max`. Zero requests effort `none`; a positive budget maps to effort `low`, not an exact token budget. A model that cannot turn reasoning off refuses effort `none`. |
 | Ollama | The adapter does not send `thinking_budget`; its UI switch does not control server reasoning. |
 
 Incompatible settings on a known Claude or Gemini model fail explicitly. Leave
-`temperature` unset for Claude Opus 5.5; non-default custom temperatures are
+`temperature` unset for Claude Opus 5.5 and Fable 5.2; non-default custom temperatures are
 rejected. Gemini models have no temperature setting, so the value is not sent.
 
 ### The known models list
@@ -1617,6 +1631,23 @@ The shipped list orders each provider cheapest first, by `cached_input_price`. A
 voice model has no such price, so it goes last.
 Existing projects keep their own copy, so delete `system/known_models.yaml` to get
 a newer shipped list. Any edits you made to it are lost.
+
+To check the list against current prices and releases, run
+`tools/update_known_models.py`. It reads the models.dev catalog, which lists
+each provider's models with the provider's own prices and limits. With no
+options it only prints a report. The report shows price changes, limits that
+differ, listed models the catalog lacks, and new models released after the
+newest one listed for each provider. `--write` puts the catalog's prices into
+the file and sorts it again. `--add ID` adds a catalog model. The catalog's
+limits are often wrong, so the script never writes them over yours, and you
+should check a new model's limits on the provider's model page. It checks the
+shipped list unless `--file` names another, such as a project's copy:
+
+```bash
+python tools/update_known_models.py
+python tools/update_known_models.py --write --add claude-fable-5-2
+python tools/update_known_models.py --file ~/bots/gameday/system/known_models.yaml --write
+```
 
 Entries remain in file order. Missing fields or non-positive/non-integer
 numbers skip an entry; unreadable/malformed YAML leaves the hosted picker
@@ -1740,6 +1771,7 @@ Credentials are never read from this configuration.
 | `max_tokens` | `32768` | Per-response output budget, including reasoning where the provider counts it. |
 | `permissions` | `ask` | `ask`, `auto`, or `plan`; a run override can supersede it. |
 | `thinking_budget` | unset | Provider default when unset, zero for off where supported, positive for a budget; see [Thinking](#thinking). |
+| `thinking_level` | unset | Named thinking depth, such as `high` or `xhigh`, for a model that takes levels; unset uses the model's default. See [Thinking](#thinking). UI: **Level**. |
 | `temperature` | unset | Sampling temperature, subject to provider support. |
 | `max_iterations` | `200` | Model/tool rounds in one turn; not a whole-workflow loop limit. |
 | `context_management` | `compaction` | Summarize old history and retry overflow; `default` sends history unchanged. Aliases `auto` and `off` map to these respectively. |

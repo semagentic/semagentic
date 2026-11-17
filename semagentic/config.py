@@ -87,6 +87,11 @@ class AgentConfig:
     # positive number is a budget to think within. A second boolean beside this
     # could disagree with it, and one of the two would have to lose.
     thinking_budget: Optional[int] = None
+    # How deeply to think, by name, for a model that takes named levels instead
+    # of a budget (see ``ThinkingCapabilities.levels``). Unset leaves the
+    # model's default level. A budget and a level both say how much, so a model
+    # is given one or the other, never both.
+    thinking_level: Optional[str] = None
     temperature: Optional[float] = None
     max_iterations: int = 200
     context_management: str = CONTEXT_COMPACTION  # compaction|default

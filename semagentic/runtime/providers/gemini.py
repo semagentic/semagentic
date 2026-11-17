@@ -244,14 +244,27 @@ def _content_part(block) -> dict:
 def _thinking_level(req: StreamRequest) -> str | None:
     """The ``thinking_level`` for ``req``, or ``None`` for the model's default.
 
-    The API has levels and no token budget, so a positive budget on a model
-    outside the table is the nearest low level, and zero is its lowest. Not every
-    model has ``minimal``, and the API refuses a level the model does not have.
+    A level set on the request is sent as it is. A model in the table must list
+    it; any other model is left to the API, which refuses a level the model does
+    not have. Without a level, the budget is mapped: the API has levels and no
+    token budget, so a positive budget on a model outside the table is the
+    nearest low level, and zero is its lowest. Not every model has ``minimal``.
     """
     budget = req.thinking_budget
+    capabilities = THINKING_CAPABILITIES.get(req.model)
+    if req.thinking_level:
+        if budget is not None:
+            raise ProviderError(
+                f"{req.model} was given both thinking_level and thinking_budget; set one", code="providers.gemini.level_and_budget"
+            )
+        if capabilities is not None and req.thinking_level not in capabilities.levels:
+            raise ProviderError(
+                f"{req.model} has no thinking level {req.thinking_level!r}; use one of "
+                f"{', '.join(capabilities.levels) or 'none'}", code="providers.gemini.unknown_thinking_level"
+            )
+        return req.thinking_level
     if budget is None:
         return None
-    capabilities = THINKING_CAPABILITIES.get(req.model)
     if capabilities is not None:
         if budget <= 0 and not capabilities.can_disable:
             raise ProviderError(

@@ -52,6 +52,12 @@ models:
     default_output_tokens: 32768
     cached_input_price: 0.1
   - provider: OpenAI
+    model: gpt-6.2-sol
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.1
+  - provider: OpenAI
     model: gpt-5.6-terra
     context_window: 1050000
     max_output_tokens: 128000
@@ -59,6 +65,12 @@ models:
     cached_input_price: 0.2
   - provider: OpenAI
     model: gpt-5.6-sol
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.4
+  - provider: OpenAI
+    model: gpt-6.2-astra
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
@@ -101,6 +113,12 @@ models:
     default_output_tokens: 32768
     cached_input_price: 0.2
   - provider: Anthropic
+    model: claude-fable-5-2
+    context_window: 1000000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.2
+  - provider: Anthropic
     model: claude-fable-5-1
     context_window: 1000000
     max_output_tokens: 128000
@@ -119,11 +137,23 @@ models:
     default_output_tokens: 32768
     cached_input_price: 0.075
   - provider: Google
+    model: gemini-4-hydrogen
+    context_window: 1048576
+    max_output_tokens: 65536
+    default_output_tokens: 32768
+    cached_input_price: 0.075
+  - provider: Google
     model: gemini-4-argon
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
     cached_input_price: 0.1
+  - provider: Google
+    model: gemini-4-carbon
+    context_window: 1048576
+    max_output_tokens: 65536
+    default_output_tokens: 32768
+    cached_input_price: 0.2
   - provider: Google
     model: gemini-3.8-live
     context_window: 131072
@@ -134,63 +164,77 @@ models:
   - provider: Fireworks
     model: accounts/fireworks/models/deepseek-v4p1-flash
     label: deepseek-v4p1-flash
-    context_window: 1040000
-    max_output_tokens: 131072
+    context_window: 1048576
+    max_output_tokens: 1048576
     default_output_tokens: 32768
     cached_input_price: 0.006
   - provider: Fireworks
     model: accounts/fireworks/models/deepseek-v4p1-flash-1017
     label: deepseek-v4p1-flash-1017
-    context_window: 1000000
-    max_output_tokens: 131072
+    context_window: 1048576
+    max_output_tokens: 1048576
     default_output_tokens: 32768
     cached_input_price: 0.006
   - provider: Fireworks
     model: accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b
     label: nemotron-lightning-3p5-30b-a3b
     context_window: 262144
-    max_output_tokens: 131072
+    max_output_tokens: 262144
     default_output_tokens: 32768
     cached_input_price: 0.01
+  - provider: Fireworks
+    model: accounts/fireworks/models/minimax-m3p1-flash
+    label: minimax-m3p1-flash
+    context_window: 1040000
+    max_output_tokens: 1040000
+    default_output_tokens: 32768
+    cached_input_price: 0.015
   - provider: Fireworks
     model: accounts/fireworks/models/glm-5p3-flash
     label: glm-5p3-flash
     context_window: 1040000
-    max_output_tokens: 131072
+    max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.03
   - provider: Fireworks
     model: accounts/fireworks/models/minimax-m3
     label: minimax-m3
     context_window: 512000
-    max_output_tokens: 131072
+    max_output_tokens: 512000
     default_output_tokens: 32768
     cached_input_price: 0.06
+  - provider: Fireworks
+    model: accounts/fireworks/models/kimi-k3p1-pro
+    label: kimi-k3p1-pro
+    context_window: 1040000
+    max_output_tokens: 1040000
+    default_output_tokens: 32768
+    cached_input_price: 0.2
   - provider: Fireworks
     model: accounts/fireworks/models/qwen3p8-max
     label: qwen3p8-max
     context_window: 262144
-    max_output_tokens: 131072
+    max_output_tokens: 262144
     default_output_tokens: 32768
     cached_input_price: 0.25
   - provider: Fireworks
     model: accounts/fireworks/models/glm-5p3
     label: glm-5p3
     context_window: 1040000
-    max_output_tokens: 131072
+    max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.26
   - provider: Fireworks
     model: accounts/fireworks/models/kimi-k3
     label: kimi-k3
     context_window: 1040000
-    max_output_tokens: 131072
+    max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.3
   - provider: Fireworks
     model: accounts/fireworks/routers/kimi-k3-fast
     label: kimi-k3-fast
     context_window: 1040000
-    max_output_tokens: 131072
+    max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.45

@@ -1279,6 +1279,17 @@ but reasoning between tool calls remains enabled. Fable 5.1 is always-on
 adaptive; the earlier Fable 5 and Sonnet 5 capabilities remain available for
 manually entered ids.
 
+A capability may also list `levels`, the named depths the model accepts as
+`thinking_level`, with the `default_level` it uses when none is set. The curated
+Gemini models carry Google's levels. The editor shows a level menu only for a
+model that lists levels, and only while thinking is on, and saves the level only
+then. A level and a budget both say how much to think, so the Gemini adapter
+refuses a request with both, and refuses a level the model's entry does not
+list. An id outside the table sends the level unchecked. The Anthropic adapter
+refuses any level on a Claude model in the table, since none lists levels. A
+saved level the newly selected model lacks is kept and shown as a warning, like
+a saved budget, until **Use model defaults** clears it.
+
 **The history budget follows the model unless someone sets it.**
 `max_history_chars` is unset by default, and unset means "size it from the
 model's context window" with `history_chars_for()` in `context_manager.py`.
@@ -1310,7 +1321,7 @@ leaves them unknown.
 machine serves is whatever was pulled or loaded on it, which is thousands of
 names; the part that can be listed is the prefix. So `LOCAL_ENGINES` in
 `runtime/providers` is the same list twice over — the prefixes `kind_from_model`
-routes, and what the editor's **Another id…** helper offers — and the client
+routes, and what the editor's **Local model…** helper offers — and the client
 composes `<engine>/<model>` from one of them and a typed name. `<none>` is that
 helper's fourth choice and adds no prefix, which is how a bare `ollama pull` tag
 and anything else the runtime routes by name are typed.
@@ -2530,7 +2541,8 @@ unchanged, including signature-only blocks with no visible thinking text.
 Content-block boundaries preserve the order of text, thinking and tool calls,
 so tool-result follow-ups replay the signed blocks that preceded each call.
 Opus 5.5 leaves thinking to the model's always-on adaptive default, rejects
-numeric budgets and off settings, and rejects non-default temperatures.
+numeric budgets and off settings, and rejects non-default temperatures. Fable
+5.2 rejects non-default temperatures too.
 Anthropic usage updates replace cumulative counts rather than adding them.
 An Anthropic stream without `message_stop` raises `ProviderError`.
 

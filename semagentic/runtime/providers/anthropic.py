@@ -104,6 +104,11 @@ class AnthropicProvider(Provider):
 
     def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
         thinking = THINKING_CAPABILITIES.get(req.model)
+        if req.thinking_level and thinking is not None and req.thinking_level not in thinking.levels:
+            raise ProviderError(
+                f"{req.model} takes no thinking level {req.thinking_level!r}; leave thinking_level unset",
+                code="providers.anthropic.unknown_thinking_level",
+            )
         if thinking is not None:
             if req.thinking_budget == 0 and not thinking.can_disable:
                 raise ProviderError(
@@ -115,7 +120,7 @@ class AnthropicProvider(Provider):
                     f"{req.model} requires adaptive thinking without a numeric budget; "
                     "leave thinking_budget unset", code="providers.anthropic.requires_adaptive_thinking_without"
                 )
-        if req.model == "claude-opus-5-5":
+        if req.model in ("claude-opus-5-5", "claude-fable-5-2"):
             if req.temperature is not None and req.temperature != 1:
                 raise ProviderError(
                     f"{req.model} does not support custom temperature; leave temperature unset", code="providers.anthropic.does_not_support_custom"
