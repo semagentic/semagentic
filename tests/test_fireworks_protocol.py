@@ -83,7 +83,7 @@ def test_other_ids_do_not_route_here(model):
 
 
 def test_a_local_address_left_in_the_box_does_not_move_the_request():
-    """An id typed under "Another id…" starts with a local address filled in."""
+    """An id typed under "Local model…" starts with a local address filled in."""
     provider = build_provider(MODEL, SimpleNamespace(base_url="http://localhost:8000/v1"))
 
     assert provider.base_url == "https://api.fireworks.ai/inference/v1"

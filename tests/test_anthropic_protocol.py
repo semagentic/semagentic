@@ -104,11 +104,19 @@ def test_opus_55_rejects_unsupported_thinking_settings(monkeypatch, budget):
             StreamRequest(model=MODEL, messages=[], thinking_budget=budget), rid=1))
 
 
-def test_opus_55_rejects_custom_temperature(monkeypatch):
+def test_a_thinking_level_is_refused_by_a_claude_model_that_takes_none(monkeypatch):
+    _stream(monkeypatch, [{"type": "message_stop"}])
+    with pytest.raises(ProviderError):
+        list(anthropic_mod.AnthropicProvider().stream(
+            StreamRequest(model=MODEL, messages=[], thinking_level="high"), rid=1))
+
+
+@pytest.mark.parametrize("model", [MODEL, "claude-fable-5-2"])
+def test_models_without_sampling_settings_reject_custom_temperature(monkeypatch, model):
     _stream(monkeypatch, [{"type": "message_stop"}])
     with pytest.raises(ProviderError, match="custom temperature"):
         list(anthropic_mod.AnthropicProvider().stream(
-            StreamRequest(model=MODEL, messages=[], temperature=0.3), rid=1))
+            StreamRequest(model=model, messages=[], temperature=0.3), rid=1))
 
 
 @pytest.mark.parametrize("model,budget", [
@@ -116,6 +124,8 @@ def test_opus_55_rejects_custom_temperature(monkeypatch):
     ("claude-fable-5", 1024),
     ("claude-fable-5-1", 0),
     ("claude-fable-5-1", 1024),
+    ("claude-fable-5-2", 0),
+    ("claude-fable-5-2", 1024),
     ("claude-sonnet-5", 1024),
     ("claude-sonnet-5-5", 1024),
     ("claude-haiku-5-5", 1024),

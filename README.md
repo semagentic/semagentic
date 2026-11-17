@@ -16,7 +16,7 @@ The adversary is not another customer — it is the agent itself, behaving badly
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
 - **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux.
 - **macOS on Apple silicon, Linux, or Windows through WSL2.** Windows needs extra setup; see [Windows](docs/user/users.md#windows).
-- **A model to talk to** — an Anthropic, OpenAI, Gemini or Fireworks API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
+- **A model to talk to** — an Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
 The agent runtime itself imports only the standard library, which is why its container image has no `pip install` step. The dependencies above belong to the processes that stay on your machine.
 
@@ -112,8 +112,9 @@ Models route to a provider by name prefix:
 - `claude-*` → Anthropic
 - `gemini-*` → Google's Gemini API
 - `accounts/…` → Fireworks
+- `mistral/…` → Mistral's hosted API
 - `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API
-- `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*`, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
+- `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*` without the slash, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
 
 The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. Several projects can be served on one machine at once, each with its own proxy, port and keychain store. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
 

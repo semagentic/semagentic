@@ -70,7 +70,7 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
     known = known_models()
 
     providers = [entry["provider"] for entry in known["models"]]
-    assert set(providers) == {"OpenAI", "Anthropic", "Google", "Fireworks"}
+    assert set(providers) == {"OpenAI", "Anthropic", "Google", "Fireworks", "Mistral"}
     # Contiguous: a run starts wherever the provider changes, and there are as
     # many runs as providers only if none of them is split in two.
     runs = sum(1 for i, name in enumerate(providers) if i == 0 or providers[i - 1] != name)
@@ -84,8 +84,10 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         "gpt-5.6-luna",
         "gpt-6.1-terra",
         "gpt-6.1-sol",
+        "gpt-6.2-sol",
         "gpt-5.6-terra",
         "gpt-5.6-sol",
+        "gpt-6.2-astra",
         "gpt-6-astra",
         "gpt-live-1",
     ]
@@ -94,24 +96,33 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         "claude-haiku-4-5-20251001",
         "claude-sonnet-5-5",
         "claude-opus-5-5",
+        "claude-fable-5-2",
         "claude-fable-5-1",
     ]
     assert by_provider["Google"] == [
         "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
+        "gemini-4-hydrogen",
         "gemini-4-argon",
+        "gemini-4-carbon",
         "gemini-3.8-live",
     ]
     assert by_provider["Fireworks"] == [
         "accounts/fireworks/models/deepseek-v4p1-flash",
         "accounts/fireworks/models/deepseek-v4p1-flash-1017",
         "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
+        "accounts/fireworks/models/minimax-m3p1-flash",
         "accounts/fireworks/models/glm-5p3-flash",
         "accounts/fireworks/models/minimax-m3",
+        "accounts/fireworks/models/kimi-k3p1-pro",
         "accounts/fireworks/models/qwen3p8-max",
         "accounts/fireworks/models/glm-5p3",
         "accounts/fireworks/models/kimi-k3",
         "accounts/fireworks/routers/kimi-k3-fast",
+    ]
+    assert by_provider["Mistral"] == [
+        "mistral/mistral-large-4",
+        "mistral/mistral-small-2603",
     ]
 
 
@@ -129,6 +140,7 @@ def test_thinking_capabilities_are_offered_with_curated_models():
         "mode": "adaptive", "can_disable": False, "supports_budget": False,
     }
     assert models["claude-fable-5-1"]["thinking"] == models["claude-opus-5-5"]["thinking"]
+    assert models["claude-fable-5-2"]["thinking"] == models["claude-opus-5-5"]["thinking"]
     assert models["claude-sonnet-5-5"]["thinking"] == {
         "mode": "adaptive", "can_disable": True, "supports_budget": False,
         "off_mode": "between_tools",
@@ -139,10 +151,26 @@ def test_thinking_capabilities_are_offered_with_curated_models():
     assert models["claude-haiku-4-5-20251001"]["thinking"] == {
         "mode": "manual", "can_disable": True, "supports_budget": True,
     }
-    for model in ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+    gemini = {
+        "gemini-4-hydrogen": (["low", "medium", "high", "xhigh"], "high"),
+        "gemini-4-carbon": (["low", "medium", "high"], "medium"),
+        "gemini-4-argon": (["low", "medium", "high"], "medium"),
+        "gemini-3.8-flash": (["low", "medium", "high"], "medium"),
+        "gemini-3.5-flash-lite": (["minimal", "low", "medium", "high"], "minimal"),
+    }
+    for model, (levels, default_level) in gemini.items():
         assert models[model]["thinking"] == {
             "mode": "adaptive", "can_disable": False, "supports_budget": False,
+            "levels": levels, "default_level": default_level,
         }
+    assert models["mistral/mistral-large-4"]["thinking"] == {
+        "mode": "adaptive", "can_disable": False, "supports_budget": False,
+        "levels": ["low", "medium", "high"], "default_level": "high",
+    }
+    assert models["mistral/mistral-small-2603"]["thinking"] == {
+        "mode": "adaptive", "can_disable": True, "supports_budget": False,
+        "levels": ["high"], "default_level": None,
+    }
     assert "thinking" not in models["gpt-5.6-luna"]
 
 

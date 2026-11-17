@@ -721,7 +721,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 /* The glyph is narrow in its square, so the squares overlap to set the signs close. */
 .model-cost .ic + .ic { margin-left: -4px; }
 
-/* The "Another id…" helper: the engine that serves a local model, and the name
+/* The "Local model…" helper: the engine that serves a local model, and the name
    it is served under. Side by side because they compose one id — the engine is
    the prefix on what is typed beside it — and the name is the long half. */
 .model-custom { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
@@ -809,6 +809,9 @@ option { background: var(--surface-2); color: var(--text-primary); }
   font-size: 13px;
   margin: 8px 0;
 }
+
+/* The level menu sits under the on/off menu in the Thinking card. */
+#thinkingLevelSelect { margin-top: 6px; }
 
 /* -- section headers and I/O rows ---------------------------------------- */
 

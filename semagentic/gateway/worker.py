@@ -141,6 +141,10 @@ def _build_gateway_request() -> GatewayRequest:
     if fireworks_key:
         provider_headers["api.fireworks.ai"] = {"Authorization": f"Bearer {fireworks_key}"}
 
+    mistral_key = get_secret(secret_name_from_env("MISTRAL_API_KEY")) or ""
+    if mistral_key:
+        provider_headers["api.mistral.ai"] = {"Authorization": f"Bearer {mistral_key}"}
+
     return GatewayRequest(provider_headers=provider_headers)
 
 

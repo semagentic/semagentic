@@ -446,6 +446,8 @@ function addTask() {
       responseTimeout: null,
       thinking: true,
       thinkingBudget: undefined,
+      // A named depth, for a model that lists levels. Unset is its default.
+      thinkingLevel: undefined,
       context: DEFAULT_CONTEXT,
       prompt: "",
       tools: [],
@@ -938,6 +940,8 @@ function nodeSpec(task) {
   // here; saving with the switch off replaces it with zero, as it should.
   if (!task.agent.thinking) config.thinking_budget = 0;
   else if (task.agent.thinkingBudget > 0) config.thinking_budget = task.agent.thinkingBudget;
+  // A level is how deeply to think, so it is saved only while thinking is on.
+  if (task.agent.thinking && task.agent.thinkingLevel) config.thinking_level = task.agent.thinkingLevel;
   // `Emit` is written in rather than left to the runtime to add, so the saved
   // list is the whole truth about what this task may call. It is not in the
   // picker, so an empty picker means this task can answer and do nothing else —
@@ -1106,6 +1110,7 @@ function taskFromNode(node) {
       // Held so it can be written back. A budget is not authored here, and a
       // node that has one must not lose it to a switch being flipped twice.
       thinkingBudget: config.thinking_budget,
+      thinkingLevel: config.thinking_level || undefined,
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
       // `Emit` drops out here because it is not in TOOLS: the picker shows what
@@ -1273,7 +1278,7 @@ function openDropdown(anchor, choices, chosen, remove, wide) {
   // As tall as the room under the anchor, and no taller. The menu opens
   // downward and does not flip, so anything past the bottom of the window is a
   // row that cannot be reached — and the model menu is long enough to get
-  // there: three sections and the "Another id…" that ends it.
+  // there: three sections and the "Local model…" that ends it.
   menu.style.maxHeight = Math.max(MENU_MIN_HEIGHT, window.innerHeight - box.bottom - 16) + "px";
   // The heading the rows being added belong to, and how many are still under
   // it. Removable rows are what makes this worth tracking: a heading whose
@@ -1748,12 +1753,35 @@ function thinkingSettingsIssue(task) {
   if (task.agent.thinking && task.agent.thinkingBudget > 0 && !capability.supports_budget) {
     return "This model uses adaptive thinking. The saved numeric thinking budget is incompatible.";
   }
+  if (task.agent.thinking && task.agent.thinkingLevel && !(capability.levels || []).includes(task.agent.thinkingLevel)) {
+    return "This model has no thinking level \"" + task.agent.thinkingLevel + "\". The saved level is incompatible.";
+  }
   return "";
 }
 
 function useThinkingDefaults(task) {
   task.agent.thinking = true;
   task.agent.thinkingBudget = undefined;
+  task.agent.thinkingLevel = undefined;
+}
+
+const THINKING_LEVEL_NAMES = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" };
+
+function thinkingLevelName(level) {
+  return THINKING_LEVEL_NAMES[level] || level;
+}
+
+/** The level menu, for a model that lists levels while thinking is on. */
+function thinkingLevelControl(task, capability) {
+  const levels = capability?.levels || [];
+  if (!levels.length || !task.agent.thinking) return "";
+  const chosen = task.agent.thinkingLevel || "";
+  return '<select class="prop-input" id="thinkingLevelSelect" title="How deeply the model thinks">' +
+    '<option value=""' + (chosen ? "" : " selected") + ">Level: default" +
+    (capability.default_level ? " (" + esc(thinkingLevelName(capability.default_level)) + ")" : "") + "</option>" +
+    levels.map((level) => '<option value="' + esc(level) + '"' + (chosen === level ? " selected" : "") + ">Level: " +
+      esc(thinkingLevelName(level)) + "</option>").join("") +
+    "</select>";
 }
 
 function thinkingControls(task) {
@@ -1768,6 +1796,7 @@ function thinkingControls(task) {
         '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">" +
         (capability?.off_mode === "between_tools" ? "Between tools only" : "off") + "</option>") +
     "</select>" +
+    thinkingLevelControl(task, capability) +
     (issue
       ? '<p class="thinking-warning" role="alert">' + esc(issue) +
         ' Choose model defaults before running.</p>' +
@@ -1779,6 +1808,11 @@ function refreshThinkingControls(task) {
   document.getElementById("thinkingControls").innerHTML = thinkingControls(task);
   document.getElementById("thinkingSelect").onchange = (e) => {
     task.agent.thinking = e.target.value === "on";
+    refreshThinkingControls(task);
+  };
+  const level = document.getElementById("thinkingLevelSelect");
+  if (level) level.onchange = (e) => {
+    task.agent.thinkingLevel = e.target.value || undefined;
     refreshThinkingControls(task);
   };
   const defaults = document.getElementById("thinkingDefaultsBtn");
@@ -1817,7 +1851,7 @@ function formatTokenLimit(value) {
 
 /** Split a model id into the local engine that serves it and the bare name.
  *
- * The inverse of what the "Another id…" helper composes, so opening it on an id
+ * The inverse of what the "Local model…" helper composes, so opening it on an id
  * that already has a prefix puts the two halves back in the two controls rather
  * than making the user retype one. Only a prefix the supervisor routes counts:
  * a `/` in a name the runtime resolves on its own — `nvidia/Qwen3.6` under an
@@ -1843,7 +1877,7 @@ function splitModelId(id) {
  *
  * Which is what stops the two failures either way round: a `claude-…` node
  * dialling localhost, and a `vllm/…` node sent to the hosted API because nobody
- * typed a port. The "Another id…" helper does not come through here — it has a
+ * typed a port. The "Local model…" helper does not come through here — it has a
  * box for the address and takes what is in it, which is how a bare local tag on
  * a port of its own gets one.
  */
@@ -2168,7 +2202,7 @@ function renderAgentTab(task) {
     // Last, and under no heading of its own: it is not a model but the way to
     // name one no list here has. Ruled off for that reason — sitting flush
     // under the last provider's ids reads as one of them.
-    choices.push({ value: OTHER_MODEL, label: "Another id…", divider: true });
+    choices.push({ value: OTHER_MODEL, label: "Local model…", divider: true });
     openDropdown(
       this,
       choices,

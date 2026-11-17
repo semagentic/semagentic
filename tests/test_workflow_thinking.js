@@ -29,7 +29,9 @@ function editor() {
       {model: "adaptive", thinking: {mode: "adaptive", can_disable: true, supports_budget: false}},
       {model: "between-tools", thinking: {mode: "adaptive", can_disable: true, supports_budget: false,
         off_mode: "between_tools"}},
-      {model: "manual", thinking: {mode: "manual", can_disable: true, supports_budget: true}}
+      {model: "manual", thinking: {mode: "manual", can_disable: true, supports_budget: true}},
+      {model: "leveled", thinking: {mode: "adaptive", can_disable: false, supports_budget: false,
+        levels: ["low", "medium", "high", "xhigh"], default_level: "high"}}
     ];
   `, context);
   return (code) => vm.runInContext(code, context);
@@ -81,6 +83,50 @@ test("between-tools mode is labeled without promising no reasoning", () => {
   run('var task = {agent: {model: "between-tools", thinking: false, thinkingBudget: 0}};');
   assert.match(run("thinkingControls(task)"), /Between tools only/);
   assert.equal(run("thinkingSettingsIssue(task)"), "");
+});
+
+test("a model with levels offers each one beside its default", () => {
+  const run = editor();
+  run('var task = {agent: {model: "leveled", thinking: true}};');
+  const values = [...run("thinkingControls(task)").matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(values.slice(-5), ["", "low", "medium", "high", "xhigh"]);
+  run("refreshThinkingControls(task); document.getElementById('thinkingLevelSelect').onchange({target: {value: 'xhigh'}});");
+  assert.equal(run("task.agent.thinkingLevel"), "xhigh");
+  assert.match(run("thinkingControls(task)"), /<option value="xhigh" selected>/);
+  run("document.getElementById('thinkingLevelSelect').onchange({target: {value: ''}});");
+  assert.equal(run("task.agent.thinkingLevel"), undefined);
+});
+
+test("models without levels show no level menu", () => {
+  const run = editor();
+  for (const model of ["always-on", "manual", "local/unknown"]) {
+    run(`var task = {agent: {model: "${model}", thinking: true}};`);
+    assert.doesNotMatch(run("thinkingControls(task)"), /thinkingLevelSelect/);
+  }
+});
+
+test("a saved level the model lacks is kept and flagged until defaults are chosen", () => {
+  const run = editor();
+  run('var task = {agent: {model: "leveled", thinking: true, thinkingLevel: "xhigh"}};');
+  assert.equal(run("thinkingSettingsIssue(task)"), "");
+  run('task.agent.model = "always-on";');
+  assert.notEqual(run("thinkingSettingsIssue(task)"), "");
+  assert.equal(run("task.agent.thinkingLevel"), "xhigh");
+  run("useThinkingDefaults(task);");
+  assert.equal(run("task.agent.thinkingLevel"), undefined);
+  assert.equal(run("thinkingSettingsIssue(task)"), "");
+});
+
+test("a level is saved while thinking is on and read back", () => {
+  const run = editor();
+  run(`var task = {name: "Task", agent: {
+    model: "leveled", thinking: true, thinkingLevel: "xhigh", tools: [], maxTokens: 8192, usesFilesFrom: [], listensTo: [], sources: []
+  }};`);
+  assert.equal(run("nodeSpec(task).config.thinking_level"), "xhigh");
+  assert.equal(run("taskFromNode({name: 'task', spec: nodeSpec(task)}).agent.thinkingLevel"), "xhigh");
+  assert.equal(run("taskFromNode({name: 'task', spec: {config: {}}}).agent.thinkingLevel"), undefined);
+  run("task.agent.thinking = false;");
+  assert.equal(run("'thinking_level' in nodeSpec(task).config"), false);
 });
 
 test("using model defaults omits the incompatible budget from the saved spec", () => {

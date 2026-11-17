@@ -233,7 +233,8 @@ def test_gateway_worker_uses_secrets_without_env_reads(monkeypatch):
     assert gateway_request.provider_headers["api.openai.com"]["Authorization"] == "Bearer secret-from-keyring"
     assert gateway_request.provider_headers["generativelanguage.googleapis.com"]["x-goog-api-key"] == "secret-from-keyring"
     assert gateway_request.provider_headers["api.fireworks.ai"]["Authorization"] == "Bearer secret-from-keyring"
-    assert calls == ["anthropic_api_key", "openai_api_key", "gemini_api_key", "fireworks_api_key"]
+    assert gateway_request.provider_headers["api.mistral.ai"]["Authorization"] == "Bearer secret-from-keyring"
+    assert calls == ["anthropic_api_key", "openai_api_key", "gemini_api_key", "fireworks_api_key", "mistral_api_key"]
 
 
 def test_gateway_worker_secret_store_failure_is_fatal(monkeypatch):

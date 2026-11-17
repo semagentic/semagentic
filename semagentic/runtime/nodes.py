@@ -203,6 +203,7 @@ class AgentNode(Node):
         self.agent.permissions = cfg.permissions
         self.agent.max_tokens = cfg.max_tokens
         self.agent.thinking_budget = cfg.thinking_budget
+        self.agent.thinking_level = cfg.thinking_level
         self.agent.temperature = cfg.temperature
         self.agent.max_iterations = cfg.max_iterations
         self.agent.allowed_tools = cfg.allowed_tools

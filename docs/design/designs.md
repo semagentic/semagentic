@@ -1279,6 +1279,17 @@ but reasoning between tool calls remains enabled. Fable 5.1 is always-on
 adaptive; the earlier Fable 5 and Sonnet 5 capabilities remain available for
 manually entered ids.
 
+A capability may also list `levels`, the named depths the model accepts as
+`thinking_level`, with the `default_level` it uses when none is set. The curated
+Gemini models carry Google's levels. The editor shows a level menu only for a
+model that lists levels, and only while thinking is on, and saves the level only
+then. A level and a budget both say how much to think, so the Gemini adapter
+refuses a request with both, and refuses a level the model's entry does not
+list. An id outside the table sends the level unchecked. The Anthropic adapter
+refuses any level on a Claude model in the table, since none lists levels. A
+saved level the newly selected model lacks is kept and shown as a warning, like
+a saved budget, until **Use model defaults** clears it.
+
 **The history budget follows the model unless someone sets it.**
 `max_history_chars` is unset by default, and unset means "size it from the
 model's context window" with `history_chars_for()` in `context_manager.py`.
@@ -1310,7 +1321,7 @@ leaves them unknown.
 machine serves is whatever was pulled or loaded on it, which is thousands of
 names; the part that can be listed is the prefix. So `LOCAL_ENGINES` in
 `runtime/providers` is the same list twice over — the prefixes `kind_from_model`
-routes, and what the editor's **Another id…** helper offers — and the client
+routes, and what the editor's **Local model…** helper offers — and the client
 composes `<engine>/<model>` from one of them and a typed name. `<none>` is that
 helper's fourth choice and adds no prefix, which is how a bare `ollama pull` tag
 and anything else the runtime routes by name are typed.
@@ -2530,7 +2541,8 @@ unchanged, including signature-only blocks with no visible thinking text.
 Content-block boundaries preserve the order of text, thinking and tool calls,
 so tool-result follow-ups replay the signed blocks that preceded each call.
 Opus 5.5 leaves thinking to the model's always-on adaptive default, rejects
-numeric budgets and off settings, and rejects non-default temperatures.
+numeric budgets and off settings, and rejects non-default temperatures. Fable
+5.2 rejects non-default temperatures too.
 Anthropic usage updates replace cumulative counts rather than adding them.
 An Anthropic stream without `message_stop` raises `ProviderError`.
 
@@ -2568,6 +2580,24 @@ editor can leave a local address beside a typed id. It has its own
 would send one account's key to the other provider. Its host is allowed the way
 Gemini's is. It reports no context window, because the agent's lookup is uncaught
 and Fireworks documents no `/models` route on its inference API.
+
+The Mistral adapter speaks chat completions too, at a fixed address with its own
+`MISTRAL_API_KEY`, for the same reasons as Fireworks. Its ids carry a `mistral/`
+prefix that the adapter strips, because Mistral's names are bare and so are the
+Ollama tags of its open-weight models (`mistral`, `mistral-nemo`, `devstral`).
+Routing every `mistral*` name to the hosted API would have moved those tags off
+Ollama. Reasoning streams as `thinking` chunks inside `delta.content`, which is a
+list while the model reasons and a string once it answers. A chunk may carry a
+signature, so the adapter labels it `mistral` like Gemini's. Mistral says to
+replay reasoning and that dropping it degrades quality, so an assistant message
+goes back as a list of `thinking` and `text` chunks. Unsigned blocks and its own
+signed blocks are replayed; blocks another provider signed are skipped. Depth is
+`reasoning_effort`: a `thinking_level` is sent as chosen and checked against the
+table for curated ids, and a budget maps as on Fireworks. `tool_choice` is not
+forced, because the Kimi K3 behaviour that needed it has not been seen on Mistral.
+Unlike Fireworks it answers `get_model_max_context`, from
+`GET /v1/models/{id}`'s `max_context_length`, and returns `None` on any failure
+because the agent's lookup is uncaught.
 
 **A signature is only good at the provider that issued it.** A task can change
 model with its history kept, and that history is saved between sessions. So the
