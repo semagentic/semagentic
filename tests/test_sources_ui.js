@@ -9,6 +9,7 @@ const { test } = require("node:test");
 
 const web = (name) => fs.readFileSync(path.join(__dirname, "../semagentic/web", name), "utf8");
 const MODEL = "openai/text-embedding-3-small";
+const LARGE = "openai/text-embedding-3-large";
 // An object made inside the page's context, as one of this file's own to compare.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
@@ -33,7 +34,7 @@ function workflowEditor() {
     window: {},
     console,
     esc: (text) => String(text),
-    icon: () => "",
+    icon: (name, cls) => (cls ? '<svg class="ic ' + cls + '"></svg>' : ""),
     systemSettings: () => ({}),
     session: {},
     setTimeout: () => 0,
@@ -43,6 +44,7 @@ function workflowEditor() {
     shownError: null,
     // Defined by app.js, which this harness does not load.
     renderSourcesTab(task) { context.drawnSources = task.node; },
+    buildingIndex: (task) => task.node === context.buildingNode,
   });
   vm.runInContext(web("messages.js"), context);
   vm.runInContext(web("workflow.js"), context);
@@ -101,9 +103,14 @@ function sourcesPage(answers = {}) {
     session.conn = {request};
     // Defined by workflow.js, which this harness does not load.
     currentTask = () => null;
-    renderSidebar = () => {};
+    var sidebarDraws = 0;
+    renderSidebar = () => { sidebarDraws += 1; };
     autoSave = async () => { saves.push(JSON.stringify(task.agent.sources)); };
     confirmByTyping = async () => true;
+    // The menu as it was last opened, and the cost mark: both in workflow.js.
+    var menu = null;
+    openDropdown = (anchor, choices, chosen) => { menu = {anchor, choices, chosen}; };
+    costMark = (model) => (model.cost_band ? "$".repeat(model.cost_band) : "");
     var secretsOpened = 0;
     manageSecrets = async () => { secretsOpened += 1; };
     var task = {node: "analyst", saved: true, agent: {sources: []}};
@@ -191,13 +198,37 @@ test("a task whose sources wait for files or an index is marked on its sidebar r
   const rows = element("sbList").children.map((row) => row.innerHTML);
   assert.match(rows[0], /class="sb-flag"/);
   assert.doesNotMatch(rows[1], /class="sb-flag"/);
-  const tabs = element("tabBar").children.map((tab) => tab.innerHTML);
-  assert.match(tabs.find((tab) => tab.startsWith("Sources")), /class="sb-flag"/);
+  // The Sources tab colours its own icon rather than adding a second one.
+  const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Sources"));
+  assert.match(tab.innerHTML, /class="ic tab-mark"/);
+  assert.doesNotMatch(tab.innerHTML, /sb-flag/);
 
   // Once nothing is waiting, the mark goes.
   context.graphProblems.length = 0;
   run("renderSidebar(); drawDetail();");
   assert.doesNotMatch(element("sbList").children.slice(-2)[0].innerHTML, /class="sb-flag"/);
+});
+
+test("the mark blinks on the task whose index is being built, with nothing waiting too", () => {
+  const { run, element, context } = workflowEditor();
+  run(`workflow.tasks = [taskFromNode({name: "analyst", spec: {description: "Analyst"}, prompt: "p"}),
+                         taskFromNode({name: "reviewer", spec: {description: "Reviewer"}, prompt: "p"})];
+       view.panel = "task"; view.taskId = "analyst"; view.tab = "sources";`);
+  context.buildingNode = "analyst";
+  run("renderSidebar(); drawDetail();");
+
+  const rows = element("sbList").children.map((row) => row.innerHTML);
+  assert.match(rows[0], /class="sb-flag building"/);
+  assert.doesNotMatch(rows[1], /class="sb-flag/);
+  const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Sources"));
+  assert.match(tab.innerHTML, /class="ic tab-mark building"/);
+  assert.doesNotMatch(tab.innerHTML, /sb-flag/);
+
+  // When the build ends, the mark is the plain one while a source still waits, and gone otherwise.
+  context.buildingNode = "";
+  context.graphProblems.push(...NEEDS);
+  run("renderSidebar();");
+  assert.match(element("sbList").children.slice(-2)[0].innerHTML, /class="sb-flag"/);
 });
 
 test("clicking the mark on a task's row opens that task on its Sources tab", () => {
@@ -374,7 +405,12 @@ const LISTING = {
     { name: "docs", files: 3, bytes: 2048, index: { chunks: 9, embedding: MODEL, stale: false }, build: null },
     { name: "faq", files: 1, bytes: 10, index: null, build: null },
   ],
-  embedding_models: [{ id: MODEL, label: "OpenAI text-embedding-3-small", secret: "OPENAI_API_KEY", secret_present: true }],
+  embedding_models: [
+    { id: MODEL, label: "text-embedding-3-small", provider: "OpenAI", secret: "OPENAI_API_KEY", secret_present: true,
+      cost_band: 1, input_price: 0.02 },
+    { id: LARGE, label: "text-embedding-3-large", provider: "OpenAI", secret: "OPENAI_API_KEY", secret_present: true,
+      cost_band: 2, input_price: 0.13 },
+  ],
   file_suffixes: [".md", ".markdown", ".txt"],
   max_file_bytes: 100,
 };
@@ -392,7 +428,8 @@ test("the tab asks for the task's sources when it is first opened, and draws one
   assert.ok(page.element("srcBuild1"));
   assert.equal(page.element("srcUnindex1"), null);
   // The model the task asks for is the one a rebuild starts on.
-  assert.match(page.element("tabContent").innerHTML, new RegExp('value="' + MODEL + '" selected'));
+  assert.equal(page.run("sourceModel(task, sourcesView.listing.sources[0], sourcesView.listing.embedding_models)"), MODEL);
+  assert.match(page.element("tabContent").innerHTML, new RegExp('id="srcEmbedding0"[^>]*title="' + MODEL + '"'));
 });
 
 test("Build index sends the search chosen beside it", async () => {
@@ -401,7 +438,6 @@ test("Build index sends the search chosen beside it", async () => {
   await page.settle();
 
   page.element("srcSearch1").value = "vector";
-  page.element("srcEmbedding1").value = MODEL;
   page.element("srcBuild1").onclick();
   await page.settle();
 
@@ -417,7 +453,6 @@ test("a model picked beside keyword search is not sent", async () => {
   await page.settle();
 
   page.element("srcSearch1").value = "";
-  page.element("srcEmbedding1").value = MODEL;
   page.element("srcBuild1").onclick();
   await page.settle();
 
@@ -430,36 +465,74 @@ test("the model is asked for only with vector search, and a choice not built yet
   await page.settle();
   const model = () => new RegExp('id="srcModel1"( hidden)?>').exec(page.element("tabContent").innerHTML)[1];
 
-  // faq has no index, so it starts on keyword search with no model shown.
-  assert.equal(model(), " hidden");
-
-  page.element("srcSearch1").value = "vector";
-  page.element("srcEmbedding1").value = MODEL;
-  page.element("srcSearch1").onchange();
-  assert.equal(page.element("srcModel1").hidden, false);
-
-  page.run("renderSourcesTab(task)");
+  // faq has no index and nothing chosen, so it starts on vector search with the list's first model.
   assert.equal(model(), undefined);
-  // The other source's choice is its own.
-  assert.equal(page.run("sourceChoice(task, sourcesView.listing.sources[0])"), MODEL);
   assert.equal(page.run("sourceChoice(task, sourcesView.listing.sources[1])"), MODEL);
+
   page.element("srcSearch1").value = "";
   page.element("srcSearch1").onchange();
+  assert.equal(page.element("srcModel1").hidden, true);
+
+  page.run("renderSourcesTab(task)");
+  assert.equal(model(), " hidden");
+  // The other source's choice is its own.
   assert.equal(page.run("sourceChoice(task, sourcesView.listing.sources[0])"), MODEL);
   assert.equal(page.run("sourceChoice(task, sourcesView.listing.sources[1])"), "");
 });
 
-const NO_KEY = { ...LISTING, embedding_models: [{ ...LISTING.embedding_models[0], secret_present: false }] };
+test("a source with nothing chosen starts on keyword search when the list offers no embedding model", async () => {
+  const page = sourcesPage({ list_sources: { ...LISTING, embedding_models: [] } });
+  page.run(OPEN);
+  await page.settle();
+
+  assert.equal(page.run("sourceChoice(task, sourcesView.listing.sources[1])"), "");
+});
+
+const NO_KEY = { ...LISTING, embedding_models: LISTING.embedding_models.map((model) => ({ ...model, secret_present: false })) };
+
+test("the model menu has a section for each provider and each model's cost, and the model picked is the one built with", async () => {
+  const page = sourcesPage({ list_sources: LISTING, build_source_index: LISTING });
+  page.run(OPEN);
+  await page.settle();
+
+  page.element("srcSearch1").value = "vector";
+  page.element("srcSearch1").onchange();
+  page.element("srcEmbedding1").onclick({ stopPropagation() {} });
+  const menu = page.run("menu");
+  assert.deepEqual(plain(menu.choices), [
+    { heading: "OpenAI" },
+    { value: MODEL, label: "text-embedding-3-small", after: "$" },
+    { value: LARGE, label: "text-embedding-3-large", after: "$$" },
+  ]);
+
+  menu.chosen(LARGE);
+  assert.equal(page.element("srcEmbedding1").title, LARGE);
+  page.element("srcBuild1").onclick();
+  await page.settle();
+
+  assert.equal(page.requests[1].params.embedding, LARGE);
+});
+
+test("vector search cannot be chosen when the project's list offers no embedding model", async () => {
+  const page = sourcesPage({ list_sources: { ...LISTING, embedding_models: [] } });
+  page.run(OPEN);
+  await page.settle();
+
+  assert.match(page.element("tabContent").innerHTML, /<option value="vector" disabled/);
+});
 
 test("a model whose key is not stored cannot be built with until Manage secrets has stored it", async () => {
   const page = sourcesPage({ list_sources: [NO_KEY, LISTING] });
   page.run(OPEN);
   await page.settle();
 
+  // It starts on vector search, which needs the key.
+  assert.match(page.element("tabContent").innerHTML, /id="srcBuild1" disabled/);
   // Keyword search needs no key.
-  assert.doesNotMatch(page.element("tabContent").innerHTML, /id="srcBuild1" disabled/);
+  page.element("srcSearch1").value = "";
+  page.element("srcSearch1").onchange();
+  assert.equal(page.element("srcBuild1").disabled, false);
   page.element("srcSearch1").value = "vector";
-  page.element("srcEmbedding1").value = MODEL;
   page.element("srcSearch1").onchange();
   assert.equal(page.element("srcBuild1").disabled, true);
   assert.equal(page.element("srcKey1").hidden, false);
@@ -594,6 +667,7 @@ test("a build is recorded on the task as soon as root has started it, and the ta
   // Started, not finished: the task has the index and the source is left alone.
   assert.deepEqual(plain(page.run("task.agent.sources")), [entry("faq", true)]);
   assert.equal(page.run("sourceBuilding(sourcesView.listing.sources[1])"), true);
+  assert.equal(page.run("buildingIndex(task)"), true);
   assert.match(page.element("tabContent").innerHTML, /class="source-status building"/);
   assert.match(page.element("tabContent").innerHTML, /id="srcBuild1" disabled/);
   // The other source can still be worked on.
@@ -607,6 +681,7 @@ test("a build is recorded on the task as soon as root has started it, and the ta
 
   await page.tick();
   assert.equal(page.run("sourceBuilding(sourcesView.listing.sources[1])"), false);
+  assert.equal(page.run("buildingIndex(task)"), false);
   assert.doesNotMatch(page.element("tabContent").innerHTML, /class="source-status building"/);
   assert.equal(page.waiting(), 0);
   // The workflow is checked again when the build ends, since it may have been waiting for it.
@@ -627,6 +702,28 @@ test("the tab is not drawn again while a build goes on unchanged, so what is bei
 
   assert.equal(page.run("draws"), drawn);
   assert.equal(page.waiting(), 1);
+});
+
+test("a build that ends while another tab is open draws the sidebar and the task's tabs again, to stop the mark blinking", async () => {
+  const page = sourcesPage({ list_sources: [BUILDING, BUILT] });
+  page.run(OPEN);
+  await page.settle();
+  page.run(`view.tab = "agent";`);
+  const [drawn, sidebar] = [page.run("draws"), page.run("sidebarDraws")];
+
+  await page.tick();
+
+  assert.equal(page.run("buildingIndex(task)"), false);
+  assert.equal(page.run("draws"), drawn + 1);
+  assert.ok(page.run("sidebarDraws") > sidebar);
+});
+
+test("another task's sources are not taken to be building", async () => {
+  const page = sourcesPage({ list_sources: [BUILDING] });
+  page.run(OPEN);
+  await page.settle();
+
+  assert.equal(page.run(`buildingIndex({node: "reviewer"})`), false);
 });
 
 test("a build that failed is said as a server error with its code, beside the index that is still there", async () => {

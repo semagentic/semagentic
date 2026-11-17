@@ -94,8 +94,8 @@ const PROBLEM_MESSAGES = {
       : "nobody can approve them during a call. ") +
     "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
-    `${problemTaskName(p.task)} is on a voice model, which works only on calls from a chat on the Client channel. ` +
-    "Choose another model, or set the workflow's channel to Client.",
+    `${problemTaskName(p.task)} is on a voice model, which works only on calls from a chat on the Direct chat channel. ` +
+    "Choose another model, or set the workflow's channel to Direct chat.",
   scheduled_interactive: (p) =>
     `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Turn off Interactive.`,
   interactive_in_scheduled_run: (p) =>

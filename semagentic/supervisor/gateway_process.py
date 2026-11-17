@@ -385,8 +385,11 @@ class GatewayProcess:
             raise GatewayClientError("the tool gateway returned an invalid MCP response", code="supervisor.gateway_process.tool_gateway_returned_invalid_2")
         return result
 
-    def model_listing(self, url: str, rid: Optional[int], proxy: str = "") -> dict:
-        """What a model server's ``/models`` at ``url`` answers, fetched by the gateway.
+    def model_listing(self, url: str, rid: Optional[int], proxy: str = "", body: Optional[dict] = None) -> dict:
+        """What a model server answers at ``url`` about its models, fetched by the gateway.
+
+        A GET, such as a ``/models`` listing, or a POST of ``body`` for a server
+        that is asked about one model, such as Ollama's ``/api/show``.
 
         The gateway is what holds a key the server may ask for, so the request
         is made there, as a session of its own with no tools. Like a review it
@@ -408,7 +411,10 @@ class GatewayProcess:
             host, port = self.get_endpoint(rid)
             frame = {
                 "rid": rid, "method": "proxy_http", "session_id": session_id, "token": token,
-                "payload": {"method": "GET", "url": url, "headers": {}, "timeout": _MODEL_LISTING_TIMEOUT_SECONDS},
+                "payload": {
+                    "method": "GET" if body is None else "POST", "url": url, "headers": {},
+                    **({} if body is None else {"body": body}), "timeout": _MODEL_LISTING_TIMEOUT_SECONDS,
+                },
             }
             try:
                 with socket.create_connection((host, port), timeout=_MODEL_LISTING_TIMEOUT_SECONDS + 5) as conn:

@@ -575,6 +575,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .tab .ic { font-size: 15px; }
+.tab .ic.tab-mark { color: var(--text-success); }
 .tab:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
 
 .tab.active {
@@ -1136,6 +1137,9 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .input-channel-unavailable { display: flex; align-items: center; padding-left: 8px; color: var(--text-muted); cursor: not-allowed; }
 .input-channel-unavailable span { flex: 1; padding: 5px 0; }
 .input-channel-unavailable button { width: auto; color: var(--text-secondary); cursor: pointer; }
+.input-channel-ready { display: flex; align-items: center; }
+.input-channel-ready button:first-child { flex: 1; min-width: 0; }
+.input-channel-ready button + button { width: auto; color: var(--text-secondary); }
 
 .channel-invite {
   display: flex;
@@ -2089,13 +2093,15 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .source-status.stale { color: var(--text-warning, var(--text-secondary)); }
 .source-status.failed { color: var(--text-danger); }
 /* Slow enough to read as "still working", not as an alarm. */
-.source-status.building { animation: pulse 2.4s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .source-status.building { animation: none; } }
+.source-status.building, .sb-flag.building, .tab-mark.building { animation: pulse 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .source-status.building, .sb-flag.building, .tab-mark.building { animation: none; } }
 .source-index { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .source-index .settings-input { width: auto; max-width: 100%; }
-.source-index .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.source-model { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.source-index + .source-status { margin: 8px 0 0; }
+.source-index .btn, .source-model .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.source-model { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.source-model .prop-picker { width: auto; min-width: 16em; max-width: 100%; }
+.source-model-label { color: var(--text-muted); font-size: 13px; }
+.source-index + .source-status, .source-model + .source-status { margin: 8px 0 0; }
 .schedule-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; margin-bottom: 12px; }
 .schedule-header-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .schedule-name { width: 180px; max-width: 100%; font-weight: 500; }

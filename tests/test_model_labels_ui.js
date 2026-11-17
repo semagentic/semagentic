@@ -93,3 +93,41 @@ test("a cost mark with neither a price nor a note still has a tooltip, without a
   assert.ok(title);
   assert.doesNotMatch(title, /\$/);
 });
+
+// -- where a model served here is reached -------------------------------------
+
+function withStorage() {
+  const ui = editor();
+  ui.run(`var stored = {}; window.localStorage = {
+    getItem: (key) => (key in stored ? stored[key] : null), setItem: (key, value) => { stored[key] = value; } };
+    workflow.engines = ["vllm", "ollama"];`);
+  return ui;
+}
+
+test("each engine starts at its own address, and one typed for an engine is kept for that engine only", () => {
+  const { run } = withStorage();
+  assert.equal(run('localBaseUrl("vllm")'), "http://localhost:8000/v1");
+  assert.equal(run('localBaseUrl("ollama")'), "http://localhost:11434");
+  // A bare id is routed to Ollama, so it starts where Ollama does.
+  assert.equal(run('localBaseUrl("")'), "http://localhost:11434");
+
+  run('setLocalBaseUrl("vllm", "http://gpu-box:9000/v1")');
+  assert.equal(run('localBaseUrl("vllm")'), "http://gpu-box:9000/v1");
+  assert.equal(run('localBaseUrl("ollama")'), "http://localhost:11434");
+});
+
+test("a model picked under another engine does not keep the address of the one it replaces", () => {
+  const { run } = withStorage();
+  run('var task = {agent: {model: "ollama/phi3:mini", baseUrl: "http://localhost:8000/v1"}};');
+  run('syncBaseUrl(task, "vllm/qwen")');
+  assert.equal(run("task.agent.baseUrl"), "http://localhost:11434");
+
+  // Under the same engine the task's own address stays.
+  run('task.agent.baseUrl = "http://localhost:11500"; task.agent.model = "ollama/llama3"');
+  run('syncBaseUrl(task, "ollama/phi3:mini")');
+  assert.equal(run("task.agent.baseUrl"), "http://localhost:11500");
+
+  // A hosted model carries none.
+  run('task.agent.model = "gpt-6-luna"; syncBaseUrl(task, "ollama/llama3")');
+  assert.equal(run("task.agent.baseUrl"), "");
+});

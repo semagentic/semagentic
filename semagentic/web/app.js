@@ -3514,6 +3514,16 @@ function sourceBuilding(source) {
   return Boolean(source.build && source.build.state === "building");
 }
 
+/** Whether root is building one of `task`'s indexes, as the Sources tab last heard.
+ *
+ * A build is started from its task's Sources tab, which keeps asking about
+ * that task until another task's Sources tab is opened.
+ */
+function buildingIndex(task) {
+  return sourcesView.node === task.node && Boolean(sourcesView.listing) &&
+    (sourcesView.listing.sources || []).some(sourceBuilding);
+}
+
 /** Take root's report of the task's sources, and ask again shortly if an index is being built.
  *
  * A build runs on root after its request is answered, so its end is something
@@ -3547,9 +3557,15 @@ async function pollSources(task) {
   // Drawn again only when something changed, so a name being typed or a
   // choice being made is not thrown away while a build runs.
   if (JSON.stringify(sourcesView.listing) !== before || sourcesView.error) {
-    // A build that ended may have been what the workflow was waiting for.
-    if (!sourcesView.poll) await checkGraphProblems(session.conn);
-    redrawSources(task);
+    if (sourcesView.poll) {
+      redrawSources(task);
+    } else {
+      // A build that ended may have been what the workflow was waiting for.
+      await checkGraphProblems(session.conn);
+      // The sidebar row and the Sources tab mark the build, whichever tab is open.
+      renderSidebar();
+      if (currentTask() === task) renderDetail();
+    }
   }
 }
 
@@ -3670,13 +3686,42 @@ async function deleteSource(task, source) {
 /** The embedding model the source's next build would use, or "" for keyword search.
  *
  * What was picked on this tab comes first, then what the task asks for, then
- * what the index on disk was built with.
+ * what the index on disk was built with. A source with none of these starts on
+ * vector search with the first model the list offers, or on keyword search
+ * when it offers none.
  */
 function sourceChoice(task, source) {
   if (source.name in sourcesView.choices) return sourcesView.choices[source.name];
   const entry = sourceEntry(task, source.name);
   if (entry && entry.indexed) return entry.embedding;
-  return source.index ? source.index.embedding : "";
+  if (source.index) return source.index.embedding;
+  const models = (sourcesView.listing && sourcesView.listing.embedding_models) || [];
+  return models.length ? models[0].id : "";
+}
+
+/** The embedding model the source's card shows: the one chosen, or else the first the list offers. */
+function sourceModel(task, source, models) {
+  return sourceChoice(task, source) || (models[0] ? models[0].id : "");
+}
+
+/** The name the card shows for the embedding model `id`: its label in the list, or the id when the list has none. */
+function embeddingLabel(models, id) {
+  const model = models.find((known) => known.id === id);
+  return model ? model.label : id;
+}
+
+/** The embedding model menu: one section per provider, in the list's order, each model with its cost mark. */
+function embeddingChoices(models) {
+  const choices = [];
+  let provider = null;
+  for (const model of models) {
+    if (model.provider !== provider) {
+      provider = model.provider;
+      choices.push({ heading: provider });
+    }
+    choices.push({ value: model.id, label: model.label, after: costMark(model) });
+  }
+  return choices;
 }
 
 /** What to say when `model`'s API key is not stored, or "" when it is. */
@@ -3691,6 +3736,7 @@ function sourceCard(task, source, number, models) {
   const indexed = Boolean(entry && entry.indexed);
   const summary = sourceIndexSummary(entry, source.index, models);
   const chosen = sourceChoice(task, source);
+  const shown = sourceModel(task, source, models);
   const keyNote = sourceKeyNote(models.find((model) => model.id === chosen));
   const building = sourceBuilding(source);
   const failed = source.build && source.build.state === "failed";
@@ -3709,25 +3755,26 @@ function sourceCard(task, source, number, models) {
       ? '<div class="source-status failed">The last build failed. ' +
         esc(errorText(ProtocolError.fromReply(source.build, "the build failed"))) + "</div>"
       : "") +
+    // The search and what is done with it, which keyword search needs as much as vector search.
     '<div class="source-index">' +
     '<select class="settings-input" id="srcSearch' + number + '" aria-label="Search for ' + esc(source.name) + '"' + busy + ">" +
-    '<option value="vector"' + (chosen ? " selected" : "") + ">Keyword and vector search</option>" +
+    // With no embedding model in the project's list there is nothing to build vector search with.
+    '<option value="vector"' + (chosen ? " selected" : "") + (models.length || chosen ? "" : " disabled") +
+    ">Keyword and vector search" + (models.length ? "" : " (no embedding model in known_models.yaml)") + "</option>" +
     '<option value=""' + (chosen ? "" : " selected") + ">Keyword search</option>" +
     "</select>" +
-    // The model and its key are asked for only when vector search is chosen.
-    '<span class="source-model" id="srcModel' + number + '"' + (chosen ? "" : " hidden") + ">" +
-    '<select class="settings-input" id="srcEmbedding' + number + '" aria-label="Embedding model for ' +
-    esc(source.name) + '"' + busy + ">" +
-    models.map((model) =>
-      '<option value="' + esc(model.id) + '"' + (model.id === chosen ? " selected" : "") + ">" +
-      esc(model.label) + "</option>").join("") +
-    "</select>" +
-    '<button class="btn" type="button" id="srcSecrets' + number + '"' + busy + ">Manage secrets</button></span>" +
-    '<button class="btn" type="button" id="srcBuild' + number + '"' + (busy || keyNote ? " disabled" : "") + ">" + icon("search") +
+    '<button class="btn" type="button" id="srcBuild' + number + '"' + (busy || keyNote ? " disabled" : "") + ">" + icon("hammer") +
     (indexed && source.index ? " Rebuild index" : " Build index") + "</button>" +
     (indexed
       ? '<button class="btn" type="button" id="srcUnindex' + number + '"' + busy + ">Remove index</button>"
       : "") +
+    "</div>" +
+    // The model and its key, a group of their own, asked for only when vector search is chosen.
+    '<div class="source-model" id="srcModel' + number + '"' + (chosen ? "" : " hidden") + ">" +
+    '<span class="source-model-label">Embedding model</span>' +
+    '<button class="prop-input prop-picker" type="button" id="srcEmbedding' + number + '" aria-label="Embedding model for ' +
+    esc(source.name) + '" title="' + esc(shown) + '"' + busy + ">" + esc(embeddingLabel(models, shown)) + "</button>" +
+    '<button class="btn" type="button" id="srcSecrets' + number + '"' + busy + ">Manage secrets</button>" +
     "</div>" +
     '<div class="source-status stale" id="srcKey' + number + '"' + (keyNote ? "" : " hidden") + ">" + esc(keyNote) + "</div>" +
     "</div>";
@@ -3738,7 +3785,8 @@ function wireSourceCard(task, source, number, models) {
   const search = el("srcSearch" + number);
   const model = el("srcEmbedding" + number);
   const build = el("srcBuild" + number);
-  const embedding = () => (search.value ? model.value : "");
+  let picked = sourceModel(task, source, models);
+  const embedding = () => (search.value ? picked : "");
   // A choice changes the card in place, so the list that was changed keeps the focus.
   const choose = () => {
     sourcesView.choices[source.name] = embedding();
@@ -3749,7 +3797,15 @@ function wireSourceCard(task, source, number, models) {
     build.disabled = Boolean(keyNote);
   };
   search.onchange = choose;
-  model.onchange = choose;
+  model.onclick = (event) => {
+    event.stopPropagation();
+    openDropdown(model, embeddingChoices(models), (id) => {
+      picked = id;
+      model.textContent = embeddingLabel(models, id);
+      model.title = id;
+      choose();
+    });
+  };
   el("srcSecrets" + number).onclick = async () => {
     await manageSecrets();
     // Root says again which keys are stored.

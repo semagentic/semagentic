@@ -29,13 +29,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.gateway import worker as worker_mod  # noqa: E402
 from semagentic.graph.spec import SOURCE_SEARCH_TOOL  # noqa: E402
-from semagentic.index.embed import EMBEDDING_MODELS  # noqa: E402
+from semagentic.index.embed import embedding_model  # noqa: E402
 from semagentic.index.store import build_index  # noqa: E402
 from semagentic.mcp.tools import SessionGrant  # noqa: E402
 from semagentic.runtime.errors import GatewaySessionError, ProviderError  # noqa: E402
 from semagentic.runtime.tools import Tool, ToolRegistry  # noqa: E402
 
-MODEL = next(iter(EMBEDDING_MODELS))
+MODEL = "openai/text-embedding-3-small"
 
 
 class _Search(Tool):
@@ -166,7 +166,7 @@ def test_a_query_is_embedded_with_the_model_its_index_was_built_with(indexes, em
 
     # No word of the query is in the folder, so only the vector could find it.
     assert "The refund window is 30 days." in reply["content"]
-    model = EMBEDDING_MODELS[MODEL]
+    model = embedding_model(MODEL)
     assert [(url, body["model"], body["input"]) for url, body in embeddings] == [(model.url, model.model, ["money back"])]
 
 

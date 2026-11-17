@@ -27,7 +27,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.index.chunk import CHUNK_CHARS, OVERLAP_CHARS, chunk_text  # noqa: E402
-from semagentic.index.embed import EMBEDDING_MODELS, embed_texts  # noqa: E402
+from semagentic.index.embed import embed_texts, embedding_model  # noqa: E402
 from semagentic.index.store import (  # noqa: E402
     MAX_FILE_BYTES,
     build_index,
@@ -268,7 +268,7 @@ def test_adding_or_removing_a_file_makes_the_index_out_of_date(folder, tmp_path,
 # -- the embedding request ----------------------------------------------------
 
 def test_an_embedding_request_asks_the_model_for_every_text_at_once():
-    model = next(iter(EMBEDDING_MODELS.values()))
+    model = embedding_model("openai/text-embedding-3-small")
     asked = []
 
     def post(url, body):
@@ -292,7 +292,7 @@ def test_an_embedding_request_asks_the_model_for_every_text_at_once():
     {"data": [{"index": 5, "embedding": "AAAA"}]}, {"data": ["x"]},
 ])
 def test_a_reply_without_a_vector_for_each_text_is_refused(reply):
-    model = next(iter(EMBEDDING_MODELS))
+    model = "openai/text-embedding-3-small"
 
     with pytest.raises(ProviderError):
         embed_texts(model, ["one"], lambda url, body: reply)

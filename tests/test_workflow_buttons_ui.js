@@ -50,7 +50,7 @@ test("Add server stays disabled while an MCP request is busy", () => {
     /<button class="btn success" id="mcpAdd" type="button" disabled><svg data-icon="plus"><\/svg> Add server<\/button>/);
 });
 
-test("the channel choices are Client and the chat services, and nothing else", () => {
+test("the channel choices are the direct chat and the chat services, and nothing else", () => {
   const run = editor();
   run(`renderSettingsPanel(document.getElementById("panel"));`);
   const html = run('document.getElementById("panel").innerHTML');
@@ -61,9 +61,22 @@ test("the channel choices are Client and the chat services, and nothing else", (
   assert.deepEqual(inputs, ["local", "telegram", "discord", "slack"]);
 });
 
+test("a configured channel can be chosen and still leads to its settings", () => {
+  const run = editor();
+  run(`channelInfo("slack").settings = {token_present: true};`);
+  run(`renderSettingsPanel(document.getElementById("panel"));`);
+  const html = run('document.getElementById("panel").innerHTML');
+
+  assert.match(html, /data-workflow-input="slack"/);
+  assert.match(html, /data-channel-setup="slack"/);
+  // A channel without its token can only be set up.
+  assert.doesNotMatch(html, /data-workflow-input="telegram"/);
+  assert.match(html, /data-channel-setup="telegram"/);
+});
+
 test("each channel is shown by its label", () => {
   const run = editor();
-  assert.equal(run("inputLabel(LOCAL_INPUT)"), "Client");
+  assert.equal(run("inputLabel(LOCAL_INPUT)"), "Direct chat");
   assert.equal(run('inputLabel("telegram")'), "Telegram");
   assert.equal(run('inputLabel("discord")'), "Discord");
   assert.equal(run('inputLabel("slack")'), "Slack");

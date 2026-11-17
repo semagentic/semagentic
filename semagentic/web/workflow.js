@@ -56,9 +56,10 @@ const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
 const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
-// The workflow input that is this page's own chat, shown as "Client". Every
-// other input is a chat channel, a key of CHANNELS.
+// The workflow input that is this page's own chat. Every other input is a
+// chat channel, a key of CHANNELS.
 const LOCAL_INPUT = "local";
+const LOCAL_INPUT_LABEL = "Direct chat";
 
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
@@ -122,16 +123,19 @@ const OTHER_MODEL = "__other";
  * into the graph, and it is what the runtime dials.
  *
  * What is kept here is only the value the boxes are *seeded* with, so the
- * common case is a URL nobody has to type. It is the last address typed into a
- * task's address box, or `DEFAULT_LOCAL_BASE_URL` before any has been. It is
- * in `localStorage` for the
- * reason the theme is: it is what this person usually runs, and two tabs on
- * two machines may honestly disagree without the supervisor arbitrating. It
- * decides nothing on its own — a task that has not been given an address has
- * none, whatever is stored here.
+ * common case is a URL nobody has to type. It is kept for each engine apart,
+ * because two engines on one machine are two servers on two ports: the last
+ * address typed for that engine, or the engine's own default before any has
+ * been. A bare id is kept with Ollama, which is where the runtime routes one.
+ * It is in `localStorage` for the reason the theme is: it is what this person
+ * usually runs, and two tabs on two machines may honestly disagree without the
+ * supervisor arbitrating. It decides nothing on its own — a task that has not
+ * been given an address has none, whatever is stored here.
  */
-const LOCAL_URL_KEY = "semagentic.localBaseUrl";
-const DEFAULT_LOCAL_BASE_URL = "http://localhost:8000/v1";
+const LOCAL_URL_KEY = "semagentic.localBaseUrl.";
+// Where each engine listens when it is started without options.
+const DEFAULT_LOCAL_BASE_URLS = { vllm: "http://localhost:8000/v1", ollama: "http://localhost:11434" };
+const BARE_ID_ENGINE = "ollama";
 
 /** What is done with a conversation that outgrows the model's context window.
  *
@@ -144,19 +148,21 @@ function historyPolicy() {
   return (systemSettings().history_policy || "").trim() || "compaction";
 }
 
-function localBaseUrl() {
+/** The address the boxes start at for a model served by `engine`. */
+function localBaseUrl(engine) {
+  const key = engine || BARE_ID_ENGINE;
   let stored = null;
   try {
-    stored = window.localStorage.getItem(LOCAL_URL_KEY);
+    stored = window.localStorage.getItem(LOCAL_URL_KEY + key);
   } catch (e) {
     stored = null;
   }
-  return (stored || "").trim() || DEFAULT_LOCAL_BASE_URL;
+  return (stored || "").trim() || DEFAULT_LOCAL_BASE_URLS[key] || "";
 }
 
-function setLocalBaseUrl(url) {
+function setLocalBaseUrl(engine, url) {
   try {
-    window.localStorage.setItem(LOCAL_URL_KEY, String(url || "").trim());
+    window.localStorage.setItem(LOCAL_URL_KEY + (engine || BARE_ID_ENGINE), String(url || "").trim());
   } catch (e) {
     // An address that cannot be remembered still seeds the boxes on this page.
   }
@@ -983,12 +989,26 @@ function sourceProblems(task) {
     problem.params && problem.params.task === task.node);
 }
 
-/** The mark on a task's sidebar row and on its Sources tab while a source it needs waits for files or an index, or "". */
-function sourcesFlag(task) {
+/** What a task's sources are marked with, or null for nothing to mark.
+ *
+ * A mark shows while a source the task needs waits for files or an index, and
+ * blinks while one of its indexes is being built. `buildingIndex` is in
+ * `app.js`, which polls root during a build.
+ */
+function sourcesMark(task) {
+  const building = buildingIndex(task);
   const waiting = sourceProblems(task).length;
-  if (!waiting) return "";
-  const title = waiting === 1 ? "1 source needs files or an index" : waiting + " sources need files or an index";
-  return '<span class="sb-flag" title="' + title + '">' + icon("folder") + "</span>";
+  if (!waiting && !building) return null;
+  const title = building ? "Building an index"
+    : waiting === 1 ? "1 source needs files or an index" : waiting + " sources need files or an index";
+  return { building, title };
+}
+
+/** The mark on a task's sidebar row, or "". The Sources tab colours its own icon instead. */
+function sourcesFlag(task) {
+  const mark = sourcesMark(task);
+  if (!mark) return "";
+  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" title="' + mark.title + '">' + icon("folder") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1009,17 +1029,24 @@ function priceText(price) {
   return Number(cents) === price ? cents : String(price);
 }
 
-/** $, $$ or $$$ for a listed model. A mark means the same for every provider.
- *
- * Its tooltip gives the price. A model billed some other way says how in its note.
- */
+/** $, $$ or $$$ for a listed model. A mark means the same for every provider. */
 function modelCostMark(model) {
-  const known = knownModel(model);
+  return costMark(knownModel(model));
+}
+
+/** $, $$ or $$$ for a model's entry in the project's list, a task's model or an embedding model.
+ *
+ * Its tooltip gives the price: cached input for a model a task runs on, input
+ * for an embedding model. A model billed some other way says how in its note.
+ */
+function costMark(known) {
   const band = known?.cost_band;
   if (!band) return "";
   const title = known.cached_input_price
     ? "$" + priceText(known.cached_input_price) + " per million cached input tokens"
-    : known.cost_note || "Cost: " + COST_BAND_NAMES[band - 1];
+    : known.input_price
+      ? "$" + priceText(known.input_price) + " per million input tokens"
+      : known.cost_note || "Cost: " + COST_BAND_NAMES[band - 1];
   return '<span class="model-cost" title="' + esc(title) + '">' + icon("currency-dollar").repeat(band) + "</span>";
 }
 
@@ -1035,12 +1062,12 @@ function dropVoiceSchedules(task) {
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== task.node);
 }
 
-/** Whether a chat on the Client channel in this workflow can start a voice call. */
+/** Whether a chat on the Direct chat channel in this workflow can start a voice call. */
 function voiceTaskExists() {
   return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
 }
 
-/** Whether what is typed in a chat on the Client channel would reach a task that works only during a call. */
+/** Whether what is typed in a chat on the Direct chat channel would reach a task that works only during a call. */
 function promptReachesVoiceTask() {
   const open = workflowOpenInputs()[0];
   const task = open && taskByNode(open.endpoint.split(":")[0]);
@@ -1623,7 +1650,9 @@ function drawDetail() {
   for (const tab of tabs) {
     const button = document.createElement("button");
     button.className = "tab" + (view.tab === tab.key ? " active" : "");
-    button.innerHTML = icon(tab.icon) + esc(tab.label) + (tab.key === "sources" ? sourcesFlag(task) : "");
+    const mark = tab.key === "sources" ? sourcesMark(task) : null;
+    button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.building ? " building" : "") : "") + esc(tab.label);
+    if (mark) button.title = mark.title;
     button.onclick = () => {
       view.tab = tab.key;
       renderDetail();
@@ -1726,6 +1755,8 @@ function ensureLocalModelInfo(task) {
       context_window: { value: info.context_window, editable: false },
       max_output_tokens: { value: info.max_output_tokens, editable: false },
       history_chars: { value: info.history_chars, editable: true },
+      // Ollama says which thinking control the model takes; other servers do not.
+      ...(info.thinking ? { thinking: info.thinking } : {}),
     };
     if (view.panel === "task" && view.tab === "agent" && taskByNode(view.taskId) === task) renderAgentTab(task);
   }, () => {
@@ -1871,7 +1902,8 @@ function splitModelId(id) {
  * nowhere on one to say which port it is served on — so the address has to be
  * derived from the id, and the two derivable cases are the two the menu holds:
  * an id under an engine is served here and needs a port, so it keeps the one
- * the task already had or takes the one this page offers; an id under none came
+ * the task already had when `previous` was under the same engine, and otherwise
+ * takes the one this page offers for that engine; an id under none came
  * from a provider section and is reached at that provider's own address, so it
  * carries none.
  *
@@ -1881,9 +1913,14 @@ function splitModelId(id) {
  * box for the address and takes what is in it, which is how a bare local tag on
  * a port of its own gets one.
  */
-function syncBaseUrl(task) {
-  const local = splitModelId(task.agent.model).engine !== NO_ENGINE;
-  task.agent.baseUrl = local ? task.agent.baseUrl || localBaseUrl() : "";
+function syncBaseUrl(task, previous) {
+  const engine = splitModelId(task.agent.model).engine;
+  if (engine === NO_ENGINE) {
+    task.agent.baseUrl = "";
+    return;
+  }
+  const sameEngine = splitModelId(previous || "").engine === engine;
+  task.agent.baseUrl = (sameEngine && task.agent.baseUrl) || localBaseUrl(engine);
 }
 
 function resizeFieldTextarea(input) {
@@ -1977,7 +2014,7 @@ function renderAgentTab(task) {
   document.getElementById("tabContent").innerHTML =
     '<div class="prop-grid">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
-    '<button class="prop-input mono prop-picker" id="modelBtn" type="button" title="' +
+    '<button class="prop-input prop-picker" id="modelBtn" type="button" title="' +
     esc(task.agent.model) + '">' +
     esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model) + "</button>" +
     (showsUrl
@@ -2104,7 +2141,7 @@ function renderAgentTab(task) {
   // enough that starting it empty makes the common case the one that is typed
   // out. Clearing the box is how a hosted id says it is reached at its
   // provider's own address.
-  const seedUrl = () => localBaseUrl();
+  const seedUrl = () => localBaseUrl(engine);
 
   /** Write the id the two controls compose, and show it, without redrawing.
    *
@@ -2154,8 +2191,8 @@ function renderAgentTab(task) {
       engineModel.value = "";
       showEngine();
       // The address goes with the name, and for the same reason: it is where
-      // the engine being left was listening. What replaces it is this page's
-      // usual address rather than that one — two engines on one machine are two
+      // the engine being left was listening. What replaces it is the address
+      // this page keeps for the new engine — two engines on one machine are two
       // servers on two ports, so carrying the old port over would leave exactly
       // the stale value the cleared name would have been.
       engineUrl.value = seedUrl();
@@ -2164,16 +2201,17 @@ function renderAgentTab(task) {
   };
   engineModel.oninput = compose;
   engineUrl.oninput = compose;
-  // An address typed for one task is what the next local model is offered.
-  // Only a non-empty one: clearing the box answers for this task alone.
-  const rememberUrl = (url) => {
-    if (url) setLocalBaseUrl(url);
+  // An address typed for one task is what the next local model on the same
+  // engine is offered. Only a non-empty one: clearing the box answers for this
+  // task alone.
+  const rememberUrl = (on, url) => {
+    if (url) setLocalBaseUrl(on, url);
   };
-  engineUrl.onchange = () => rememberUrl(engineUrl.value.trim());
+  engineUrl.onchange = () => rememberUrl(engine, engineUrl.value.trim());
   if (modelUrl) {
     modelUrl.onchange = () => {
       task.agent.baseUrl = modelUrl.value.trim();
-      rememberUrl(task.agent.baseUrl);
+      rememberUrl(splitModelId(task.agent.model).engine, task.agent.baseUrl);
     };
   }
   engineModel.onkeydown = (e) => {
@@ -2232,9 +2270,10 @@ function renderAgentTab(task) {
           // A budget chosen for one model's window is not an answer for
           // another's, so a new model starts from its own.
           task.agent.historyChars = null;
+          const previous = task.agent.model;
           task.agent.model = id;
           dropVoiceSchedules(task);
-          syncBaseUrl(task);
+          syncBaseUrl(task, previous);
           const capabilities = modelCapabilities(id);
           if (capabilities && task.agent.maxTokens === previousDefault) {
             task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
@@ -3025,7 +3064,7 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +
     '<summary class="settings-input">' + esc(inputLabel(workflow.input)) +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
-    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">Client</button>' +
+    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">' + LOCAL_INPUT_LABEL + "</button>" +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     "</div></details></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
@@ -3125,7 +3164,7 @@ document.addEventListener("click", (event) => {
 
 /** What a workflow's input is called on screen. */
 function inputLabel(input) {
-  return CHANNELS[input] ? CHANNELS[input].label : "Client";
+  return CHANNELS[input] ? CHANNELS[input].label : LOCAL_INPUT_LABEL;
 }
 
 /* -- schedules ----------------------------------------------------------- */
@@ -3795,12 +3834,19 @@ function forgetChannelSettings() {
   for (const channel of Object.keys(channelSettings)) delete channelSettings[channel];
 }
 
-/** One channel in the workflow's input picker: selectable once its bot token is stored. */
+/** One channel in the workflow's input picker: selectable once its bot token is stored.
+ *
+ * Its icon is there either way, as the way to its settings in System > Channels.
+ */
 function inputChannelOption(channel) {
   const about = CHANNELS[channel];
   const settings = channelInfo(channel).settings;
   if (settings && settings.token_present) {
-    return '<button type="button" data-workflow-input="' + channel + '">' + about.label + "</button>";
+    const hint = "Configure " + about.label + " in System > Channels > " + about.label;
+    return '<div class="input-channel-ready">' +
+      '<button type="button" data-workflow-input="' + channel + '">' + about.label + "</button>" +
+      '<button type="button" data-channel-setup="' + channel + '" title="' + hint + '" ' +
+      'aria-label="Configure ' + about.label + ' in System Channels">' + icon(about.icon) + "</button></div>";
   }
   const hint = "Set the " + about.label + (about.secrets.length > 1 ? " tokens" : " bot token") +
     " in System > Channels > " + about.label;

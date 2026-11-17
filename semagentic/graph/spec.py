@@ -1071,7 +1071,7 @@ class GraphSpec:
     def _voice_problems(self) -> List[str]:
         """Whether each voice task can be reached, sends to one worker at most, and can run its tools.
 
-        Calls are made from a chat on the Client channel, and a voice task takes no typed turn, so
+        Calls are made from a chat on the Direct chat channel, and a voice task takes no typed turn, so
         a chat service would have nothing to talk to.
 
         A tool the author ticked and a call cannot run would otherwise be missing with
@@ -1087,7 +1087,7 @@ class GraphSpec:
                 found.append(Problem(
                     "voice_not_local",
                     f"task '{name}' is on a voice model, which works only on calls from a chat "
-                    "on the Client channel, and this workflow takes its input from a chat service",
+                    "on the Direct chat channel, and this workflow takes its input from a chat service",
                     task=name,
                 ))
             edges = self.edges_from(name)
