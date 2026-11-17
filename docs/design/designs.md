@@ -2581,6 +2581,24 @@ would send one account's key to the other provider. Its host is allowed the way
 Gemini's is. It reports no context window, because the agent's lookup is uncaught
 and Fireworks documents no `/models` route on its inference API.
 
+The Mistral adapter speaks chat completions too, at a fixed address with its own
+`MISTRAL_API_KEY`, for the same reasons as Fireworks. Its ids carry a `mistral/`
+prefix that the adapter strips, because Mistral's names are bare and so are the
+Ollama tags of its open-weight models (`mistral`, `mistral-nemo`, `devstral`).
+Routing every `mistral*` name to the hosted API would have moved those tags off
+Ollama. Reasoning streams as `thinking` chunks inside `delta.content`, which is a
+list while the model reasons and a string once it answers. A chunk may carry a
+signature, so the adapter labels it `mistral` like Gemini's. Mistral says to
+replay reasoning and that dropping it degrades quality, so an assistant message
+goes back as a list of `thinking` and `text` chunks. Unsigned blocks and its own
+signed blocks are replayed; blocks another provider signed are skipped. Depth is
+`reasoning_effort`: a `thinking_level` is sent as chosen and checked against the
+table for curated ids, and a budget maps as on Fireworks. `tool_choice` is not
+forced, because the Kimi K3 behaviour that needed it has not been seen on Mistral.
+Unlike Fireworks it answers `get_model_max_context`, from
+`GET /v1/models/{id}`'s `max_context_length`, and returns `None` on any failure
+because the agent's lookup is uncaught.
+
 **A signature is only good at the provider that issued it.** A task can change
 model with its history kept, and that history is saved between sessions. So the
 Gemini adapter labels its `ThinkingSignatureDelta` with its `ProviderKind`, and

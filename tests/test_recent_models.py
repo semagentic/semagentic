@@ -70,7 +70,7 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
     known = known_models()
 
     providers = [entry["provider"] for entry in known["models"]]
-    assert set(providers) == {"OpenAI", "Anthropic", "Google", "Fireworks"}
+    assert set(providers) == {"OpenAI", "Anthropic", "Google", "Fireworks", "Mistral"}
     # Contiguous: a run starts wherever the provider changes, and there are as
     # many runs as providers only if none of them is split in two.
     runs = sum(1 for i, name in enumerate(providers) if i == 0 or providers[i - 1] != name)
@@ -120,6 +120,10 @@ def test_the_curated_ids_carry_the_provider_that_serves_them():
         "accounts/fireworks/models/kimi-k3",
         "accounts/fireworks/routers/kimi-k3-fast",
     ]
+    assert by_provider["Mistral"] == [
+        "mistral/mistral-large-4",
+        "mistral/mistral-small-2603",
+    ]
 
 
 def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
@@ -159,6 +163,14 @@ def test_thinking_capabilities_are_offered_with_curated_models():
             "mode": "adaptive", "can_disable": False, "supports_budget": False,
             "levels": levels, "default_level": default_level,
         }
+    assert models["mistral/mistral-large-4"]["thinking"] == {
+        "mode": "adaptive", "can_disable": False, "supports_budget": False,
+        "levels": ["low", "medium", "high"], "default_level": "high",
+    }
+    assert models["mistral/mistral-small-2603"]["thinking"] == {
+        "mode": "adaptive", "can_disable": True, "supports_budget": False,
+        "levels": ["high"], "default_level": None,
+    }
     assert "thinking" not in models["gpt-5.6-luna"]
 
 

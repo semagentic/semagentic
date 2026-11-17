@@ -7,7 +7,8 @@
 # decides what the picker offers.
 #
 # Each entry has these fields:
-#   provider               the account that serves the model: OpenAI, Anthropic, Google or Fireworks
+#   provider               the account that serves the model: OpenAI, Anthropic, Google, Fireworks
+#                          or Mistral
 #   model                  the id sent to the provider
 #   label                  optional: the name people see and may type. Defaults to model
 #   context_window         tokens the model accepts in one request
@@ -238,3 +239,18 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.45
+  - provider: Mistral
+    model: mistral/mistral-large-4
+    label: mistral-large-4
+    context_window: 1000000
+    max_output_tokens: 1000000
+    default_output_tokens: 32768
+    cached_input_price: 0.07
+  - provider: Mistral
+    model: mistral/mistral-small-2603
+    label: mistral-small-2603
+    context_window: 256000
+    max_output_tokens: 256000
+    default_output_tokens: 32768
+    cost_band: 2
+    cost_note: "$0.15 per million input tokens and $0.60 out. Mistral lists no cached input rate"

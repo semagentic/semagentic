@@ -31,7 +31,7 @@ design and planned features, see
 | Python | 3.10 or newer. The install steps below get one for you. |
 | Container runtime | Docker, for both the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux. |
 | Operating system | macOS on Apple silicon, or Linux on arm64 or x86-64. On Windows, run inside WSL2 with Docker Desktop integration; see [Windows](#windows). Native Windows Python is not a supported server setup. |
-| Model | An Anthropic, OpenAI, Gemini or Fireworks API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
+| Model | An Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
 
 The install supplies the host dependencies, including `keyring`, `PyYAML`,
 `telegramify-markdown`, and `keyrings.cryptfile` on Linux.
@@ -277,6 +277,7 @@ available.
 | `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
 | `GEMINI_API_KEY` | `gemini_api_key` | Gemini models, and [voice calls](#voice-calls) on them |
 | `FIREWORKS_API_KEY` | `fireworks_api_key` | Open-weight models hosted by Fireworks |
+| `MISTRAL_API_KEY` | `mistral_api_key` | Models hosted by Mistral |
 | `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
 | `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
 | `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
@@ -1518,13 +1519,14 @@ Routing is case-sensitive by model-id prefix:
 | `claude-*` | Anthropic | `https://api.anthropic.com` |
 | `gemini-*` | Google's Gemini API | `https://generativelanguage.googleapis.com/v1` |
 | `accounts/...` | Fireworks, through its chat completions API | `https://api.fireworks.ai/inference/v1` |
+| `mistral/...` | Mistral, through its chat completions API | `https://api.mistral.ai/v1` |
 | `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/...`, `vllm/...` | OpenAI-compatible Responses API | `https://api.openai.com/v1` |
 | `ollama/...` and every other id | Ollama | `http://localhost:11434` |
 
 Bare local tags such as `qwen3.5` or `codellama:13b` route to Ollama.
-`ollama/`, `oai/`, and `vllm/` are stripped before sending the model id.
-OpenAI-compatible and Ollama nodes may set `base_url`; the Anthropic, Gemini and
-Fireworks builders use their fixed hosted endpoints.
+`ollama/`, `oai/`, `vllm/` and `mistral/` are stripped before sending the model id.
+OpenAI-compatible and Ollama nodes may set `base_url`; the Anthropic, Gemini,
+Fireworks and Mistral builders use their fixed hosted endpoints.
 
 Fireworks model ids are full resource names, such as
 `accounts/fireworks/models/kimi-k3`, which the editor shows as `kimi-k3`. Type any
@@ -1537,6 +1539,15 @@ price 50% above `kimi-k3`.
 
 A Fireworks model's earlier reasoning is sent back with each request, so it counts
 toward the input tokens you pay for.
+
+Mistral model ids start with `mistral/`, such as `mistral/mistral-large-4`, which
+the editor shows as `mistral-large-4`. The prefix is needed because a bare name
+like `mistral` or `mistral-nemo` is an Ollama tag, and those still run on Ollama.
+Type any other Mistral model under **Local model…** with the prefix, such as
+`mistral/ministral-14b-2512`. Mistral needs its own `MISTRAL_API_KEY`. A Mistral
+model's earlier reasoning is sent back with each request, as Mistral asks, so it
+counts toward the input tokens you pay for. Images in a message or read by a tool
+are sent to Mistral models.
 
 Gemini requests are sent with `store: false`, so Google does not keep them as
 stored requests, which it otherwise does by default. Fireworks keeps no prompts or
@@ -1569,6 +1580,16 @@ A level the model does not list is rejected, and so is any level on a Claude
 model. Another `gemini-*` id sends the level as written, and Google refuses one
 the model lacks. OpenAI, Fireworks and Ollama models do not use it.
 
+Mistral's levels are its `reasoning_effort` values:
+
+| Model | Levels | Default |
+| --- | --- | --- |
+| Mistral Large 4 | `low`, `medium`, `high` | `high` |
+| Mistral Small 4 | `high` | Not documented by Mistral |
+
+Another `mistral/` id sends the level as written, and Mistral refuses one the
+model lacks.
+
 | Provider/model | Behavior |
 | --- | --- |
 | Claude Opus 5.5, Fable 5, 5.1 and 5.2 | Always-on adaptive thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
@@ -1579,9 +1600,12 @@ the model lacks. OpenAI, Fireworks and Ollama models do not use it.
 | Gemini 4 Hydrogen, 4 Carbon, 4 Argon, 3.8 Flash, 3.5 Flash-Lite | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
 | Other `gemini-*` ids | Zero requests thinking level `minimal`, a positive budget maps to level `low`, not an exact token budget. The model must support that level. |
 | Fireworks | Unset leaves the model's default, which for Kimi K3 is its highest effort, `Max`. Zero requests effort `none`; a positive budget maps to effort `low`, not an exact token budget. A model that cannot turn reasoning off refuses effort `none`. |
+| Mistral Large 4 | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
+| Mistral Small 4 | Zero requests effort `none`; positive budgets are rejected. Unset leaves Mistral's default, which Mistral does not document; choose level `high` to be sure it reasons. |
+| Other `mistral/` ids | Zero requests effort `none`, a positive budget maps to effort `low`. A model without reasoning, such as Ministral, may refuse either, so leave thinking on for it. |
 | Ollama | The adapter does not send `thinking_budget`; its UI switch does not control server reasoning. |
 
-Incompatible settings on a known Claude or Gemini model fail explicitly. Leave
+Incompatible settings on a known Claude, Gemini or Mistral model fail explicitly. Leave
 `temperature` unset for Claude Opus 5.5 and Fable 5.2; non-default custom temperatures are
 rejected. Gemini models have no temperature setting, so the value is not sent.
 
@@ -1601,7 +1625,7 @@ models:
 
 | Field | Meaning |
 | --- | --- |
-| `provider` | Picker section, such as OpenAI, Anthropic, Google or Fireworks; routing still uses the id prefix. |
+| `provider` | Picker section, such as OpenAI, Anthropic, Google, Fireworks or Mistral; routing still uses the id prefix. |
 | `model` | Model id, as sent to the provider and saved in the task. |
 | `label` | Optional. The name the editor and chat show, and that may be typed or written in a task's `model` in place of the id. Defaults to `model`. |
 | `context_window` | Request token capacity, used to size automatic history. |
@@ -1723,7 +1747,8 @@ api.tavily.com
 `egress_allowlist` adds hosts to this baseline. **An empty workflow list still
 allows that baseline, not the whole internet.** Configured non-loopback model
 endpoints, `generativelanguage.googleapis.com` for a task on a Gemini model and
-`api.fireworks.ai` for a task on a Fireworks model are also added on every pass,
+`api.fireworks.ai` for a task on a Fireworks model and `api.mistral.ai` for a task
+on a Mistral model are also added on every pass,
 and a workflow with a
 [voice task](#voice-calls) adds the host of its [voice model](#voice-models). Use `*` only if
 you deliberately want unrestricted host matching.

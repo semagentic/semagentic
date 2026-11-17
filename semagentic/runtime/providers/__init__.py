@@ -73,6 +73,11 @@ THINKING_CAPABILITIES = {
     "claude-sonnet-5-5": ThinkingCapabilities("adaptive", True, False, "between_tools"),
     "claude-haiku-5-5": ThinkingCapabilities("adaptive", True, False),
     "claude-haiku-4-5-20251001": ThinkingCapabilities("manual", True, True),
+    # Mistral documents the levels Large 4 accepts and says it always reasons.
+    # Small 4 takes ``high`` or ``none``, and its default is not documented.
+    "mistral/mistral-large-4": ThinkingCapabilities("adaptive", False, False,
+                                                    levels=("low", "medium", "high"), default_level="high"),
+    "mistral/mistral-small-2603": ThinkingCapabilities("adaptive", True, False, levels=("high",)),
     "gemini-4-hydrogen": ThinkingCapabilities("adaptive", False, False,
                                               levels=_GEMINI_LEVELS + ("xhigh",), default_level="high"),
     "gemini-4-carbon": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
@@ -246,6 +251,7 @@ class ProviderKind(enum.Enum):
     OPENAI = "openai"
     GOOGLE = "google"
     FIREWORKS = "fireworks"
+    MISTRAL = "mistral"
     OLLAMA = "ollama"
 
     def default_model(self) -> str:
@@ -254,6 +260,7 @@ class ProviderKind(enum.Enum):
             ProviderKind.OPENAI: "gpt-5.6-luna",
             ProviderKind.GOOGLE: "gemini-3.8-flash",
             ProviderKind.FIREWORKS: "accounts/fireworks/models/kimi-k3",
+            ProviderKind.MISTRAL: "mistral/mistral-large-4",
             ProviderKind.OLLAMA: "qwen3.5",
         }[self]
 
@@ -263,18 +270,25 @@ class ProviderKind(enum.Enum):
             ProviderKind.OPENAI: True,
             ProviderKind.GOOGLE: True,
             ProviderKind.FIREWORKS: True,
+            ProviderKind.MISTRAL: True,
             ProviderKind.OLLAMA: False  # local, no auth
         }[self]
 
 def kind_from_model(model: str) -> ProviderKind:
     """Route a model id to a provider by name prefix.
 
-    Only the five in-scope backends are recognised. ``vllm/`` opts into the
+    Only the six in-scope backends are recognised. ``vllm/`` opts into the
     OpenAI-compatible provider path for locally hosted models such as Qwen
     served by vLLM; bare ``qwen`` family names still route to the local Ollama
     provider.
+
+    ``mistral/`` selects Mistral's hosted API. Its ids are bare names, and so
+    are many Ollama tags of Mistral's open-weight models, such as ``mistral``
+    and ``mistral-nemo``. Those keep routing to Ollama.
     """
     m = model.strip()
+    if m.startswith("mistral/"):
+        return ProviderKind.MISTRAL
     if m.startswith("claude-"):
         return ProviderKind.ANTHROPIC
     if m.startswith("gemini-"):
@@ -329,6 +343,7 @@ def build_provider(model: str, cfg=None) -> Provider:
     from .anthropic import AnthropicProvider
     from .fireworks import FireworksProvider
     from .gemini import GeminiProvider
+    from .mistral import MistralProvider
     from .openai import OpenAIProvider
     from .ollama import OllamaProvider
 
@@ -345,6 +360,8 @@ def build_provider(model: str, cfg=None) -> Provider:
         return GeminiProvider()
     if kind is ProviderKind.FIREWORKS:
         return FireworksProvider()
+    if kind is ProviderKind.MISTRAL:
+        return MistralProvider()
     if kind is ProviderKind.OPENAI:
         return OpenAIProvider(base_url=base_url)
     return OllamaProvider(base_url=base_url)

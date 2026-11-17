@@ -37,10 +37,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import http.client
 import json
 import re
 import sys
-import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +57,11 @@ CATALOG_PROVIDER = {
     "Anthropic": "anthropic",
     "Google": "google",
     "Fireworks": "fireworks-ai",
+    "Mistral": "mistral",
 }
+
+# The routing prefix a provider's ids carry in the file and not in the catalog.
+ID_PREFIX = {"Mistral": "mistral/"}
 
 # The reply budget a new entry starts with, matching the entries already listed.
 DEFAULT_OUTPUT_TOKENS = 32768
@@ -81,14 +85,16 @@ def fetch_catalog(source: Optional[str]) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+    except (OSError, http.client.HTTPException, ValueError) as error:
         raise SystemExit(f"could not read the catalog at {CATALOG_URL}: {error}")
 
 
 def catalog_models(catalog: dict, provider: str) -> Dict[str, dict]:
-    """The catalog's models for a provider named in the file, by id."""
+    """The catalog's models for a provider named in the file, by the id the file uses."""
     key = CATALOG_PROVIDER.get(provider)
-    return catalog.get(key, {}).get("models", {}) if key else {}
+    models = catalog.get(key, {}).get("models", {}) if key else {}
+    prefix = ID_PREFIX.get(provider, "")
+    return {prefix + model: listed for model, listed in models.items()}
 
 
 def split_file(text: str):
@@ -157,8 +163,8 @@ def sort_blocks(blocks: List[Block], catalog: dict) -> List[Block]:
 
 def new_block(catalog: dict, model: str) -> Block:
     """A file entry for a catalog model, from the catalog's limits and price."""
-    for provider, key in CATALOG_PROVIDER.items():
-        listed = catalog.get(key, {}).get("models", {}).get(model)
+    for provider in CATALOG_PROVIDER:
+        listed = catalog_models(catalog, provider).get(model)
         if listed:
             break
     else:
