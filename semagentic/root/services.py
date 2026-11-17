@@ -42,6 +42,8 @@ class RootServices:
                 params.get("rid"), proxy=str(params.get("proxy") or ""),
                 allowed_tools=_tool_list(params.get("allowed_tools")),
                 disallowed_tools=_tool_list(params.get("disallowed_tools")),
+                node=str(params.get("node") or ""),
+                indexes=_tool_list(params.get("indexes")) or [],
             )
             return {}
         if method == "end_gateway_session":

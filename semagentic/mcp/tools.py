@@ -96,6 +96,8 @@ class SessionGrant:
         tools: Optional[Dict[str, McpTool]] = None,
         hashes: Optional[Dict[str, str]] = None,
         review: Optional[McpServerSpec] = None,
+        indexes: Optional[Dict[str, str]] = None,
+        embedding: str = "",
     ):
         # ``None`` is no list at all, which is every tool. An empty set is none.
         self.allowed = allowed
@@ -105,6 +107,12 @@ class SessionGrant:
         self._hashes: Dict[str, str] = dict(hashes or {})
         # The one server this session exists to review, when it is that kind.
         self.review = review
+        # The index file of each source folder this session's task may search, by
+        # the folder's name. Root names the files, so a session searches only
+        # its own task's indexes.
+        self.indexes: Dict[str, str] = dict(indexes or {})
+        # The embedding model this session exists to ask for a build, when it is that kind.
+        self.embedding = embedding
         self._clients: Dict[str, McpClient] = {}
         self._refused: Dict[str, str] = {}
         # One call at a time for the whole grant: a client matches a reply to
@@ -130,6 +138,18 @@ class SessionGrant:
                 grant.review = McpServerSpec.from_dict(data["review"])
         except EigenError as e:
             raise GatewaySessionError(f"register_session: {e}", code="mcp.tools.register_session")
+        indexes = data.get("indexes")
+        indexes = [] if indexes is None else indexes
+        if not isinstance(indexes, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("name"), str) and isinstance(entry.get("path"), str)
+            for entry in indexes
+        ):
+            raise GatewaySessionError("register_session: 'indexes' must be a list of names and paths", code="mcp.tools.register_session_indexes")
+        grant.indexes = {entry["name"]: entry["path"] for entry in indexes}
+        embedding = data.get("embedding", "")
+        if not isinstance(embedding, str):
+            raise GatewaySessionError("register_session: 'embedding' must be a model name", code="mcp.tools.register_session_embedding")
+        grant.embedding = embedding
         return grant
 
     def _add_server(self, entry: Any) -> None:

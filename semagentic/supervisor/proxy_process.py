@@ -33,6 +33,7 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -148,6 +149,10 @@ class EgressProxy:
         # tool call failing at once, with nothing about a port in the message.
         self._endpoint: Optional[tuple] = None
         self._networks: Dict[str, str] = {}
+        # Held across each read and rewrite of the state file. Sessions are
+        # registered and ended from several threads, and two rewrites
+        # interleaved would drop one of their changes.
+        self._state_lock = threading.Lock()
 
     @property
     def managed(self) -> bool:
@@ -553,9 +558,10 @@ class EgressProxy:
         os.replace(tmp, target)
 
     def _rewrite(self, change) -> None:
-        state = self._read_state()
-        change(state)
-        self._write_state(state)
+        with self._state_lock:
+            state = self._read_state()
+            change(state)
+            self._write_state(state)
 
     # -- talking to docker -------------------------------------------------
 

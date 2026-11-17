@@ -513,11 +513,14 @@ rendering defaults to `static`.
 It does **not** include secret values, allowed senders or invites, system
 settings, the known/recent models lists, MCP approvals, source files, or
 conversation state. Copy source files separately, store credentials in the
-new project, and review its MCP servers.
+new project, and review its MCP servers. The workflow names each
+[source a task needs](#searching-a-source-folder), and the editor marks the
+tasks whose sources are missing until you upload them.
 
 An imported channel may declare `admission: anyone`. Check the admission and
 MCP destination summaries `init` prints before running a file from someone
-else. Unknown top-level keys and unsupported versions are refused.
+else. `init` also prints each source a task needs and the folder its files go
+in. Unknown top-level keys and unsupported versions are refused.
 
 Export reads disk, not unsaved browser edits. Wait for the editor's **saved**
 status before exporting.
@@ -550,6 +553,7 @@ its own workflow snapshot and each node has its own sandbox.
       transcript.jsonl        conversation events
       publishing/<task>/      this execution's publish staging folders
     published/<task>/         published versions and current link
+    index/<name>/<source>.sqlite  search indexes of source folders
     schedules.json            schedule outcomes and timing state
     logs/                     audit logs and proxy logs
     proxy/                    managed proxy configuration and session state
@@ -620,6 +624,7 @@ each node's `config`; workflow settings apply across the execution.
 | `publishes` | `false` by default; gives the task `/publish` and raises `publish` after successful work. |
 | `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
 | `uses_files_from` | Publishing tasks whose files this task may read; defaults to none. |
+| `sources` | The [source folders this task needs](#searching-a-source-folder), each by `name`, with an `index` if the task searches it; defaults to none. |
 | `listens_to` | Event references such as `researcher:publish`; defaults to none. Listening to `publish` also requires its task in `uses_files_from`. |
 
 Node, edge, and schedule names use lowercase letters, digits, `-` and `_`,
@@ -713,6 +718,91 @@ destination folders can prevent a rename. Removing a node removes its
 definition and references but leaves its source, workspace, and published
 files, reporting their locations.
 
+### Searching a source folder
+
+Each folder directly under `sources/<node-name>/` is a **source**: the node's
+own copy of some files. A source can be **indexed**. The node then searches it
+with the `SourceSearch` tool instead of reading every file.
+
+A task's **Sources** tab lists its sources:
+
+- **Add source** uploads a folder from your computer and lists the source on
+  the task, in `workflow.yaml`. It takes Markdown and
+  text files (`.md`, `.markdown`, `.txt`) of up to 4 MiB each, and leaves
+  out hidden files and folders. The source is named for the folder, and you
+  can change the name before uploading. A name follows the rule for node
+  names. Uploading under an existing name adds to that source and replaces
+  files with the same path.
+- **Build index** indexes the source. Choose **Keyword search** or **Keyword
+  and vector search** in the list beside it. Vector search also finds a
+  passage that means what the query means without sharing its words. Choosing
+  it shows a second list, where you pick the embedding model, and a **Manage
+  secrets** button.
+  The build runs in the background, and you can keep working in the editor.
+  The source shows **Building…** until it is done, then **Index complete**.
+- **Remove index** deletes the index and keeps the files. The trash button
+  deletes the source and its index.
+
+A folder you copy into `sources/<node-name>/` yourself is listed too, when its
+name is a valid source name.
+
+**Vector search needs the embedding model's API key.** The one model offered is
+OpenAI `text-embedding-3-small`, which uses `OPENAI_API_KEY`. While the key is
+not stored, the source says so and **Build index** is off. Store the key with
+**Manage secrets** beside the model. Building sends the source's text to that
+provider, and each search sends its query. If a search cannot reach the
+provider, it answers by keyword and says so.
+
+**Nothing rebuilds on its own.** An index is shown as **Index out of date**
+when a Markdown or text file in its source was added, changed or removed after
+the build, or when you chose a different search for it. Searches keep using the
+old index until you press **Rebuild index**. A rebuild indexes every file
+again.
+
+**A build that fails leaves the last index in use.** The source shows what went
+wrong, and **Rebuild index** tries again. While an index is being built, its
+source cannot be deleted and its index cannot be removed. A build still running
+when the server stops is lost, so build it again.
+
+**A task with an index has `SourceSearch` without being given it.** The tool is
+not in the picker. A result is a passage with its file and lines, such as
+`docs/guide.md lines 12-40`. The path is relative to `/src`, so the agent can
+`Read` the file for the text around it. A task with several indexes can search
+one by name or all of them at once. Say in its prompt which to search for what.
+A chat or test that was already running when an index was first built gets the
+tool the next time it starts.
+
+**The workflow lists each source a task needs, by name.** The name is the
+folder's, under that task's sources. It is never a path, so the list means the
+same in any project. In a hand-authored workflow, list them on the node. A task
+that searches a source and has `allowed_tools` must name `SourceSearch` in it,
+and validation reports its omission.
+
+```yaml
+sources:
+  - name: docs
+    index:
+      embedding: openai/text-embedding-3-small   # vector search
+  - name: faq
+    index: {}                                    # keyword search
+  - name: templates                              # read, not searched
+```
+
+**A workflow does not start until its sources are here.** A listed source with
+no files, or one the task searches whose index is not built, is one of the
+workflow's errors. **Start workflow** is refused, and the task is marked in the
+sidebar and on its **Sources** tab. Clicking the mark opens that tab, where the
+source has an **Upload files** button, and then **Build index**. An index that
+is only out of date does not stop a start.
+
+This is what you see after `init --from` a [project file](#the-project-file):
+the file carries each task's list of sources, and none of their files. A
+folder that is on disk and not listed is still readable at `/src`, and stops
+nothing.
+
+Indexes are kept in `.semagentic/index/`. They are not versioned with the
+project, and a reset deletes them. Build them again in a project you cloned.
+
 ### Tools the model can call
 
 | Editor action | Tool | Runs in |
@@ -728,6 +818,7 @@ files, reporting their locations.
 | Search web | `WebSearch` | Gateway |
 | Fetch web page content | `WebFetch` | Gateway |
 | Send an output (not in the picker) | `Emit` | Sandbox |
+| Search indexed sources (not in the picker) | `SourceSearch` | Gateway |
 | MCP tools | `mcp__<server>__<tool>` | Gateway to remote server |
 
 `allowed_tools` is literal: unset offers all available tools; `[]` offers
@@ -735,7 +826,8 @@ none. `disallowed_tools` withholds named tools. The runtime refuses a tool
 outside the resulting list without ending the turn. An agent with output
 ports must be allowed `Emit`; validation reports its omission.
 
-The editor always writes an explicit list, adding `Emit` itself. Leaving
+The editor always writes an explicit list, adding `Emit` itself, and
+`SourceSearch` for a task with an [index](#searching-a-source-folder). Leaving
 **Actions allowed** and **MCP tools** empty therefore gives a task with outputs
 only `Emit`, not every tool.
 
@@ -773,6 +865,7 @@ cheapest one.
 | --- | --- |
 | **Agent** | Model, thinking, limits, prompt, tools, dependencies, file publishing and event subscriptions. |
 | **Graph** | Read-only drawing; click a node to select it. Dependencies are edited under **Depends on**, not by drawing. |
+| **Sources** | The task's [source folders](#searching-a-source-folder): upload one, and build its search index. |
 | **Schedule** | A task's background schedule and status. |
 | **Test** | Run this task alone. |
 

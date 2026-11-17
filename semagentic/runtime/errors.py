@@ -145,6 +145,15 @@ class WorkflowRefused(GraphError):
         self.problems = list(problems)
 
 
+class SourceIndexError(EigenError):
+    """A source folder's files could not be stored, or its index built or read.
+
+    Recoverable: one request about one folder failed. The author is told, and
+    the server and every other index carry on."""
+
+    recoverable = True
+
+
 class SecretStoreError(EigenError):
     """Raised when the OS keychain cannot be accessed.
 

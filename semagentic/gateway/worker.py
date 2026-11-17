@@ -22,6 +22,7 @@ the way one a sender declares about itself can.
 
 from __future__ import annotations
 
+import base64
 import hmac
 import http.client
 import json
@@ -64,9 +65,12 @@ from ..secrets import (
     unlock_secret_store,
 )
 from . import default as gateway_default
+from . import source_search
 from .bind import resolve_bind_host
 from .egress_opener import egress_as, urlopen as egress_urlopen
 from .live import LIVE_OPEN, serve_live
+from ..graph.spec import SOURCE_SEARCH_TOOL
+from ..index.embed import embed_texts
 from ..mcp.tools import SessionGrant
 from .request_preparer import GatewayRequest
 
@@ -80,7 +84,10 @@ _AGENT = "agent"
 # What the socket will answer to. Everything else — registering a session,
 # ending one, stopping this process — is the supervisor's, and reaches this
 # process only over the pipe it owns.
-_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app", LIVE_OPEN}
+_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app", "embed", LIVE_OPEN}
+
+# How long one embedding request may take.
+_EMBED_TIMEOUT_SECONDS = 120.0
 
 # How many interactive-app results one session may have waiting for the
 # supervisor to take. Each is up to the snapshot limit in ``mcp/apps.py``.
@@ -200,6 +207,35 @@ def _handle_http_request(payload: dict) -> dict:
         raise ProviderError(_silent(url, timeout), code="gateway.worker.no_answer") from e
     except (OSError, http.client.HTTPException) as e:
         raise ProviderError(_dropped(url, e), code="gateway.worker.connection_dropped") from e
+
+
+def _post_json(url: str, body: dict) -> dict:
+    """Send ``body`` to ``url`` with the user's key for that host, and return the JSON it answers."""
+    reply = _handle_http_request(
+        {"method": "POST", "url": url, "headers": {}, "body": body, "timeout": _EMBED_TIMEOUT_SECONDS}
+    )
+    try:
+        data = json.loads(reply["body"])
+    except ValueError:
+        raise ProviderError(f"{url} did not answer with JSON", code="gateway.worker.embedding_not_json")
+    if not isinstance(data, dict):
+        raise ProviderError(f"{url} did not answer with a JSON object", code="gateway.worker.embedding_not_object")
+    return data
+
+
+def _embed(grant: SessionGrant, texts) -> dict:
+    """The vectors of ``texts``, for a session registered to build an index.
+
+    The model is the one the session was registered with over the pipe. A
+    sandbox's session names none, so this is not a way for a task to spend the
+    user's key on embeddings of its choosing.
+    """
+    if not grant.embedding:
+        raise ToolError("this session was not registered to build an index")
+    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+        raise ToolError("'texts' must be a list of strings")
+    vectors = embed_texts(grant.embedding, texts, _post_json)
+    return {"vectors": [base64.b64encode(vector).decode("ascii") for vector in vectors]}
 
 
 def _silent(url: str, timeout: float) -> str:
@@ -578,19 +614,27 @@ def _serve_tool_frame(
     if grant is None:
         grant = SessionGrant()
 
+    # Offered only to a session whose task has an index and may search it.
+    searches = bool(grant.indexes) and grant.permits(SOURCE_SEARCH_TOOL)
+
     if method == "describe":
-        _emit({"rid": rid, "ok": True, "tools": _describe(registry) + grant.describe()}, _AGENT, writer)
+        tools = _describe(registry) + grant.describe()
+        if searches:
+            tools.append(source_search.describe(grant.indexes))
+        _emit({"rid": rid, "ok": True, "tools": tools}, _AGENT, writer)
         return
 
-    if method in ("mcp_review", "mcp_app"):
+    if method in ("mcp_review", "mcp_app", "embed"):
         try:
-            result = (
-                grant.review_tools(_read_custom_secret) if method == "mcp_review"
-                else grant.read_app(req.get("tool"), req.get("hash"), _read_custom_secret)
-            )
+            if method == "embed":
+                result = _embed(grant, req.get("texts"))
+            elif method == "mcp_review":
+                result = grant.review_tools(_read_custom_secret)
+            else:
+                result = grant.read_app(req.get("tool"), req.get("hash"), _read_custom_secret)
             _emit({
                 "rid": rid, "ok": True, "result": result,
-                **({"unlogged": True} if method == "mcp_app" else {}),
+                **({"unlogged": True} if method != "mcp_review" else {}),
             }, _AGENT, writer)
         except EigenError as e:
             if e.recoverable:
@@ -640,12 +684,15 @@ def _serve_tool_frame(
         return
 
     tool = registry.get(tool_name)
-    if tool is None and tool_name not in grant.tools:
+    search = tool_name == SOURCE_SEARCH_TOOL and searches
+    if tool is None and tool_name not in grant.tools and not search:
         _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}", "code": "gateway.worker.unknown_tool"}, _AGENT, writer)
         return
 
     try:
-        if tool is not None:
+        if search:
+            content = source_search.search(grant.indexes, input_dict, _post_json)
+        elif tool is not None:
             content = tool.call_multimodal(input_dict)
         else:
             content = grant.call(tool_name, input_dict, _read_custom_secret)

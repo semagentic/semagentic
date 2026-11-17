@@ -138,6 +138,32 @@ COMM_OUT = "output"
 # granted no way to use them will never say anything.
 EMIT_TOOL = "Emit"
 
+# The tool a task searches its indexed source folders with. The gateway offers
+# it only to a task that has an index, so it is granted by an indexed entry in
+# ``sources`` and is not a tool an author picks.
+SOURCE_SEARCH_TOOL = "SourceSearch"
+
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    """One folder of files a task needs, by its name under the task's sources.
+
+    The name and never a path: the folder is ``sources/<task>/<name>/`` in
+    whichever project the workflow is in. ``indexed`` says the task searches
+    the folder, and ``embedding`` is the model its vectors come from, or ``""``
+    for keyword search only.
+    """
+
+    name: str
+    indexed: bool = False
+    embedding: str = ""
+
+    def to_dict(self) -> dict:
+        data: dict = {"name": self.name}
+        if self.indexed:
+            data["index"] = {"embedding": self.embedding} if self.embedding else {}
+        return data
 
 
 @dataclass(frozen=True)
@@ -235,10 +261,19 @@ class NodeSpec:
     # write in, and publishes what is there when the work it was part of
     # finishes. A task that publishes raises ``publish`` (``graph.events``).
     publishes: bool = False
+    # The folders of files this task needs, each by its name under the task's
+    # sources, and whether it is indexed for search. Left out of the file when
+    # empty. Whether each is on disk is the project's to say, not the graph's.
+    sources: Tuple[SourceSpec, ...] = ()
     # How this task talks if it is on a voice model. Left out of the file when empty.
     voice: VoiceSpec = VoiceSpec()
 
     # -- accessors ---------------------------------------------------------
+
+    @property
+    def indexed_sources(self) -> Tuple[SourceSpec, ...]:
+        """The sources this task searches."""
+        return tuple(source for source in self.sources if source.indexed)
 
     @property
     def voice_model(self) -> str:
@@ -339,6 +374,7 @@ class NodeSpec:
             uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
             listens_to=_listens_to(data.get("listens_to"), name),
             publishes=_publishes(data.get("publishes", False), name),
+            sources=_sources(data.get("sources"), name),
             voice=VoiceSpec.from_data(data.get("voice"), name),
         )
 
@@ -395,6 +431,8 @@ class NodeSpec:
             "uses_files_from": list(self.uses_files_from),
             "listens_to": [str(ref) for ref in self.listens_to],
         }
+        if self.sources:
+            data["sources"] = [source.to_dict() for source in self.sources]
         voice = self.voice.to_dict()
         if voice:
             data["voice"] = voice
@@ -451,6 +489,7 @@ class NodeSpec:
                 ))
 
         found.extend(self._tool_grant_problems())
+        found.extend(self._index_grant_problems())
         if self.voice_model and not self.can_interact:
             found.append(Problem(
                 "voice_not_interactive",
@@ -519,6 +558,31 @@ class NodeSpec:
         return []
 
 
+    def _index_grant_problems(self) -> List[str]:
+        """Whether this task's tool grants let it search the folders it has indexed.
+
+        ``allowed_tools`` is taken literally, as for ``Emit``: an index a task
+        may not search is one it never uses, and nothing at run time says so.
+        """
+        if not self.indexed_sources:
+            return []
+        allowed = self.config.get("allowed_tools")
+        disallowed = self.config.get("disallowed_tools")
+        withheld = (isinstance(allowed, list) and SOURCE_SEARCH_TOOL not in allowed) or (
+            isinstance(disallowed, list) and SOURCE_SEARCH_TOOL in disallowed
+        )
+        if not withheld:
+            return []
+        sources = ", ".join(source.name for source in self.indexed_sources)
+        return [Problem(
+            "source_search_not_allowed",
+            f"task '{self.name}': it has indexed sources ({sources}) but may not call "
+            f"'{SOURCE_SEARCH_TOOL}', so it cannot search them. Add '{SOURCE_SEARCH_TOOL}' to its "
+            "'allowed_tools', or remove 'allowed_tools' to give it every tool",
+            task=self.name, sources=sources,
+        )]
+
+
 @dataclass(frozen=True)
 class Edge:
     """One connection: what ``source`` produces under ``name`` reaches ``target``.
@@ -559,6 +623,33 @@ class Edge:
 
     def __str__(self) -> str:
         return f"{self.source} -{self.name}-> {self.target}"
+
+
+def _sources(raw, name: str) -> Tuple[SourceSpec, ...]:
+    """The source folders a task needs, each once. Absent means none.
+
+    Each is checked as a name here, because it is a folder's. Whether the
+    folder is there, and whether the embedding model is one this build knows,
+    are checked where the project's files are.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise GraphError(f"task '{name}': 'sources' must be a list", code="graph.spec.task_sources_must_list")
+    found: List[SourceSpec] = []
+    for entry in raw:
+        source = entry.get("name") if isinstance(entry, dict) else None
+        index = entry.get("index") if isinstance(entry, dict) else None
+        embedding = index.get("embedding", "") if isinstance(index, dict) else ""
+        if not valid_node_name(source) or not (index is None or isinstance(index, dict)) or not isinstance(embedding, str):
+            raise GraphError(
+                f"task '{name}': 'sources' entry {entry!r} is not a source. Give the folder's 'name', "
+                "and an 'index' object if the task searches it, with an 'embedding' model if it has one", code="graph.spec.task_sources_entry"
+            )
+        if any(known.name == source for known in found):
+            raise GraphError(f"task '{name}': 'sources' names '{source}' twice", code="graph.spec.task_sources_twice")
+        found.append(SourceSpec(source, indexed=index is not None, embedding=embedding))
+    return tuple(found)
 
 
 def _uses_files_from(raw, name: str) -> Tuple[str, ...]:

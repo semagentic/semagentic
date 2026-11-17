@@ -89,7 +89,7 @@ from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
-from ..supervisor.workspace import read_graph, reset_project as clear_project
+from ..supervisor.workspace import SOURCES_DIR, read_graph, reset_project as clear_project, source_problems
 from ..home import semagentic_home
 from ..config import PERMISSION_AUTO
 from ..graph.workflow_settings import INPUT_LOCAL, Schedule
@@ -98,6 +98,7 @@ from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser
 from .events import EventDelivery
 from .scheduler import Scheduler
 from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
+from .sources import METHODS as SOURCE_METHODS, SourcesAdmin
 from .project_file import ProjectFile, load_project_file, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
@@ -413,6 +414,7 @@ class Root:
         # :func:`egress_proxy_for`.
         self.proxy = proxy if proxy is not None else egress_proxy_for()
         self.mcp = McpAdmin(self.gateway, self.proxy)
+        self.sources = SourcesAdmin(self.gateway, self.proxy)
         # Whether starting and stopping the gateway is this process's to do.
         #
         # True for a supervisor that is the whole of its process's serving: the
@@ -512,6 +514,9 @@ class Root:
             return
         if request.get("method") in MCP_METHODS:
             self._handle_mcp(request)
+            return
+        if request.get("method") in SOURCE_METHODS:
+            self._handle_sources(request)
             return
         if request.get("method") == "local_model_info":
             self._handle_local_model_info(request)
@@ -658,6 +663,21 @@ class Root:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         self.dispatcher.send_result(rid, result)
+
+    def _handle_sources(self, request: dict) -> None:
+        rid = request.get("rid")
+        try:
+            result = self.sources.handle(request.get("method"), request.get("params") or {}, rid)
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
+            return
+        # Not recorded: a listing is what is on disk now, and a page asks for
+        # it again while an index is being built. Unlogged when the request
+        # was, which is an upload or one of those repeated questions.
+        self.dispatcher._send({
+            "rid": rid, "type": "result", "ok": True, "result": result,
+            **({"unlogged": True} if request.get("unlogged") is True else {}),
+        }, record=False)
 
     def _handle_reset_project(self, request: dict) -> None:
         rid = request.get("rid")
@@ -1397,6 +1417,11 @@ def serve_clients(
         nonlocal workflow_active
         # A workflow that cannot run, or a schedule that cannot be armed, raises
         # and leaves the workflow stopped.
+        missing = source_problems(read_graph())
+        if missing:
+            # A task whose files or index are not here would run without what
+            # its author gave it, and nothing in its answers would say so.
+            raise WorkflowRefused(missing)
         arm_schedules()
         workflow_active = True
         remember_running(True)
@@ -1784,6 +1809,15 @@ def main(argv=None) -> int:
                 sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"
                 print(f"  MCP server {server.name} at {server.url} {sends}", file=sys.stderr)
                 print("    review it under System → MCP servers before a task can use it", file=sys.stderr)
+            # Said for every source a task needs: the file lists them and
+            # carries none of their files, and the workflow does not start
+            # until they are in the project.
+            for name in sorted(imported.graph.nodes):
+                for needed in imported.graph.nodes[name].sources:
+                    folder = root / SOURCES_DIR / name / needed.name
+                    then = ", then build its index on that tab" if needed.indexed else ""
+                    print(f"  task {name} needs its source {needed.name}, whose files are not in the file", file=sys.stderr)
+                    print(f"    copy them to {folder}, or upload them on the task's Sources tab{then}", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
             return EXIT_OK
 

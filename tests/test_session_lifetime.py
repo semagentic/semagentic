@@ -358,6 +358,34 @@ def test_prompt_workflow_does_not_start_configured_telegram_channel(monkeypatch)
         srv.stop()
 
 
+def test_a_workflow_is_not_started_until_the_sources_its_tasks_need_are_here(monkeypatch):
+    from support import declare_graph
+
+    from semagentic.supervisor.workspace import node_source_dir
+
+    declare_graph({"solo": {"can_interact": True, "sources": [{"name": "docs"}]}})
+    FakeRelayProcess.instances = []
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        refused = tab.read_json()
+        assert refused["ok"] is False
+        assert [(detail["code"], detail["params"]) for detail in refused["problem_details"]] == [
+            ("source_missing", {"task": "solo", "source": "docs"}),
+        ]
+
+        folder = node_source_dir("solo") / "docs"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "guide.md").write_text("The guide.\n", encoding="utf-8")
+        tab.send_json({"id": 2, "method": "start_workflow", "params": {}})
+        assert tab.read_json()["ok"] is True
+        _close(tab)
+    finally:
+        srv.stop()
+
+
 class LockedRelayProcess(FakeRelayProcess):
     """A relay whose store is passphrase-locked when it starts."""
 

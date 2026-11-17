@@ -151,6 +151,49 @@ def test_the_command_line_says_who_each_channel_admits(tmp_path, capsys):
     assert "channel discord admits invited senders only" in said
 
 
+# -- sources ----------------------------------------------------------------
+
+def _file_with_sources(tmp_path: Path) -> Path:
+    from semagentic.graph.spec import SourceSpec
+
+    graph = GraphSpec(nodes={
+        "operator": NodeSpec(name="operator", prompt="You help.", can_interact=True),
+        "analyst": NodeSpec(name="analyst", prompt="You analyse.", sources=(
+            SourceSpec("handbook", indexed=True, embedding="openai/text-embedding-3-small"), SourceSpec("templates"),
+        )),
+    })
+    path = tmp_path / "with-sources.yaml"
+    path.write_text(dump_project_file(ProjectFile(graph=graph)), encoding="utf-8")
+    return path
+
+
+def test_a_project_file_carries_the_sources_a_task_needs_and_none_of_their_files(tmp_path):
+    from semagentic.supervisor.workspace import source_problems
+
+    root = project.init_project(tmp_path / "desk", _file_with_sources(tmp_path))
+    project.open_project(root)
+
+    needed = load_project_file(_file_with_sources(tmp_path)).graph.nodes["analyst"].sources
+    assert [(source.name, source.indexed) for source in needed] == [("handbook", True), ("templates", False)]
+    # The folders are made empty, so each listed source is one the workflow is still waiting for.
+    assert list((root / "sources" / "analyst").iterdir()) == []
+    assert [(problem.code, problem.params["source"]) for problem in source_problems(read_project().graph)] == [
+        ("source_missing", "handbook"), ("source_missing", "templates"),
+    ]
+
+
+def test_the_command_line_names_each_source_a_task_needs_and_where_its_files_go(tmp_path, capsys):
+    root = tmp_path / "desk"
+
+    assert server.main(["init", str(root), "--from", str(_file_with_sources(tmp_path))]) == 0
+
+    said = capsys.readouterr().err
+    for source in ("handbook", "templates"):
+        assert str(root.resolve() / "sources" / "analyst" / source) in said
+    # A task with no sources is not mentioned as needing any.
+    assert str(root.resolve() / "sources" / "operator") not in said
+
+
 # -- MCP servers ------------------------------------------------------------
 
 def _file_with_servers(tmp_path: Path, **servers) -> Path:

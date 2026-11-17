@@ -147,7 +147,7 @@ makes the rest of the design fall into place.
 | Class | Tools | Runs | Why |
 |---|---|---|---|
 | **Workspace** | `Read` `Write` `Edit` `Ls` `Glob` `Grep` `Bash` `TodoWrite` `Emit` | **inside** the sandbox | act only on the node's own mounted folders and need no credential. The sandbox boundary is what contains them |
-| **Credentialed** | `WebSearch` `WebFetch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
+| **Credentialed** | `WebSearch` `WebFetch` `SourceSearch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
 
 `Bash` staying inside is not a concession. It is the point. The agent needs a real
 shell in its workspace. Running it in the gateway would mean the *gateway* executes
@@ -158,6 +158,12 @@ The model call follows the same rule. The provider adapters run inside, because
 shaping a request is not privileged. The API key stays outside, because spending it
 is. So an adapter builds its request and hands it to the gateway, which attaches the
 key and sends it (§4.4).
+
+`SourceSearch` is outside for the same reason, although what it searches is the
+node's own sources. A source folder can be indexed, and an index built with an
+embedding model embeds each query before it searches. That request spends a key. So
+the gateway answers the search, and the index is never mounted in the sandbox. The
+node gets passages, each naming a file it can already read at `/src`.
 
 The rule is carried by imports, not by discipline. `semagentic.runtime` imports
 nothing that reads a secret. The runtime image is built from a list of files that
@@ -231,7 +237,8 @@ install.** Everything the boundaries in §1.4 enforce is set per node:
 | Capability | Declared in `workflow.yaml` | Enforced by |
 |---|---|---|
 | Which folders | the node's name: its own workspace, and its read-only sources; the node's `listens_to`: listening to a task's `publish` event grants that task's published folder (§1.9) | bind mounts on that node's sandbox, chosen by the supervisor (§7.3) |
-| Which tools | the node's `allowed_tools` | the runtime's registry and dispatch; at the gateway, *not built* (§7.4) |
+| Which sources it may search | the node's `sources`: each entry with an `index` | the gateway, from the session's grant. Root names each index file from the node's name (§7.5) |
+| Which tools | the node's `allowed_tools` | the runtime's registry and dispatch, and the gateway again for every tool it serves (§7.4) |
 | Which destinations | the workflow's `egress_allowlist`, on top of a curated provider baseline | the managed proxy, or the organisation's proxy when one is configured (§7.6) |
 | Which other nodes it talks to | `edges` | the supervisor, which carries every message (§1.6) |
 | Which of the user's accounts it may spend | *not built* | the gateway, keyed on node identity (§4.5) |
@@ -249,14 +256,23 @@ Three things make this real rather than aspirational:
    own session id and token, so two nodes are two callers the gateway can tell apart.
    The user may hold one Google account while granting the research agent read-only
    Drive and the assistant send-mail. The gateway must be able to tell them apart.
-   Today it checks *which* session is calling. Deciding *what* each session may call is
-   not built (§9.1).
+   Today it checks *which* session is calling, and refuses a tool that session's node
+   was not granted (§7.4). Deciding which of the user's accounts each session may spend
+   is not built (§9.1).
 
 **The supervisor chooses the folder.** A node's workspace is a folder the supervisor
 creates and names after the node. Neither a client payload nor the directory the user
 started in can move it. A client that could name the folder could name any folder,
 which would make the mount a suggestion. Because every node has a folder of its own,
 two nodes never share a mount by accident.
+
+**A workflow names a node's sources, and never their paths.** A node's sources are
+the folder `sources/<node>/` in the project. The workflow lists each folder under it
+that the node needs, by name. The path follows from the two names. So a workflow file
+cannot point a node at any other folder, and the list means the same in every project.
+A source reaches a node as a copy: the author uploads the files into that node's own
+folder, and two nodes that need the same files each hold their own. A node's data is
+scoped the way its workspace is.
 
 **A worked example.** The `gameday` workflow answers questions about NFL games over
 Telegram. It has two nodes:
@@ -485,6 +501,18 @@ semagentic did not create. The keychain store is outside the folder entirely, so
 reset does not reach it: a project is the user's to copy, zip and push, and its keys
 should not travel with it.
 
+**A search index is state.** It is built from a source folder and kept in
+`.semagentic/`, so it does not travel with the project. A copy of the project builds
+its indexes again.
+
+**A workflow can arrive without its sources.** `workflow.yaml` can be sent on its own,
+and it lists each node's sources without holding their files. A listed source with no
+files is a problem of the workflow, and so is one the node searches whose index has not
+been built. Root reports both and refuses to start the workflow. The editor marks the
+node until the operator has uploaded the files and built the index, as it marks an MCP
+server that is waiting for review. Starting anyway would run a node without what its
+author gave it, and nothing in its answers would say so.
+
 **The limit.** Projects belong to the same OS user. A keychain file is protected by its
 passphrase, not by file permissions, so one project's processes could open another's
 store if they knew that passphrase. Every project also uses the same Docker daemon,
@@ -616,7 +644,7 @@ Three rules keep this bounded:
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
 | Browser client | `semagentic.web` | one per open tab | the workflow being edited; approval and passphrase prompts | a long-lived credential; Docker access |
-| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders and the chats events are delivered in | a secret value |
+| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, and the chats events are delivered in | a secret value |
 | Supervisor | `semagentic.supervisor` | one per conversation, and one per scheduled run (§1.9) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
 | Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
 | Relay | `semagentic.relay` | one per served project | channel tokens; the channel plugins | model and tool keys; workflow state |
@@ -911,6 +939,10 @@ the gateway. Keys spent by channel transports live in the relay. Root and the
 supervisors, which decide and run Docker, hold none. Each credential lives with the
 process that must spend it, and nowhere else.
 
+An embedding request for a search index is paid with an LLM key. The gateway makes it,
+both for a node's search and for root's build of an index. So root builds an index
+without holding a key.
+
 **Use the OS keychain, not `.env`.** macOS Keychain and Windows Credential Manager give
 per-user encryption at rest, and neither is readable by a stray `cat`. On Linux the store
 is an encrypted file rather than Secret Service. Secret Service needs a D-Bus session and
@@ -934,8 +966,9 @@ the relay on their command line, and each opens that project's store.
 to the project. A grant on the node decides which nodes may cause it to be spent, and with
 what scope. One Drive account can back a read-only grant for the research node and a
 read-write grant for the assistant. The gateway resolves this from the calling session's
-node before it spends anything (§4.5). This is *not built*: today every registered
-session may use every key the gateway holds.
+node before it spends anything (§4.5). This is *not built*. Today a tool's key is spent
+only for a node granted that tool (§7.4), and every registered session may spend every
+model key.
 
 ### 4.3 The sandbox environment — complete list
 
@@ -1250,6 +1283,20 @@ Dockerfiles. A node that needs its own code or data gets it from its sources fol
 mounted read-only at `/src`, and runs it on the one curated runtime image. Arbitrary user
 Dockerfiles would mean running a build farm and auditing supply chains.
 
+A node lists the source folders it needs by name, and marks the ones it searches (§1.5):
+
+```yaml
+  - name: analyst
+    sources:                      # folders under sources/analyst/, by name
+      - name: handbook
+        index:                    # searched with SourceSearch
+          embedding: openai/text-embedding-3-small    # leave out for keyword search
+      - name: templates           # read at /src/templates, not searched
+```
+
+The files are not in the document. A workflow whose listed sources are not in the project
+does not start (§1.8).
+
 ### 7.2 Supervisor — starting a node run
 
 ```python
@@ -1335,9 +1382,11 @@ Two consequences worth being explicit about:
   policy bug.
 - **The tool list is policy, and a list kept inside the sandbox is advisory.** The runtime
   refuses a tool the node was not granted, and offers the model only the tools it may
-  call. But the runtime shares its sandbox with whatever the model makes `Bash` do. The
-  gateway must therefore enforce each node's list independently. It does not yet: today a
-  registered session may call every gateway tool (§9.1).
+  call. But the runtime shares its sandbox with whatever the model makes `Bash` do. So
+  the gateway enforces each node's list independently. The supervisor registers each
+  session with its node's tool lists, over the control pipe, and the gateway refuses a
+  call to a tool that is not on them. A sandbox presents its session's token and can
+  change nothing in that grant.
 
 ### 7.5 Tool gateway
 
@@ -1366,6 +1415,15 @@ Each session has its own entry, so nodes running at once never displace each oth
 grants, and a node that finishes ends only its own. A tool that raises fails that frame,
 not the gateway: part of what reaches a tool is what a model chose to send, so a
 malformed argument must not be able to end a conversation.
+
+**A grant can name data as well as tools.** A session registered for a node with indexed
+sources carries the index file of each. Root names those files from the node's name, so a
+session is granted its own node's indexes and no other's. The gateway offers `SourceSearch`
+only to such a session, and a call names a folder, never a file.
+
+Root builds an index, and asks the gateway for the embeddings through a session of its own.
+That session is registered with the embedding model and no tools. A node's session is
+registered with no model, so a sandbox cannot spend the key on embeddings of its choosing.
 
 **Approval belongs here too.** A credentialed tool that needs the user's approval should be
 gated at the gateway, which can ask the user through root, rather than in the runtime,
@@ -1523,6 +1581,8 @@ deployment shape, the abstraction leaked. Fix the abstraction, not the test.
 | no passphrase or session token reaches a log | `test_process_logging.py` |
 | uncontained, `Bash` escapes the path check — the reason §2.2 exists | `test_bash_escapes_workspace.py` |
 | the supervisor follows no link a node leaves in its mount, reading or writing | `test_workspace_links.py` |
+| a session searches only its own node's indexes, and only a build's session may ask for embeddings | `test_source_search_tool.py`, `test_sources_admin.py` |
+| an uploaded source file lands below the task's own sources or nowhere, and an index reads no link out of its folder | `test_sources_admin.py`, `test_source_index.py` |
 
 The container tests skip without a container runtime. That is not the same as passing.
 
@@ -1538,7 +1598,6 @@ refactor. It widens a secret's blast radius by one process.
 | Piece | Where | Why it matters |
 |---|---|---|
 | Reversible workspace | §1.1 | turns a destructive write into an annoyance |
-| Per-node tool grants at the gateway | §1.5, §7.4 | the runtime's list is advisory against a subverted sandbox |
 | Approval at the gateway | §7.5 | a subverted runtime can skip asking |
 | Per-node credential grants and minting | §4.2, §4.5 | needed before any SaaS tool |
 | Constrained edges, and approval on first use | §1.6 | narrows the confused-deputy channel |

@@ -43,7 +43,7 @@ from ..system_settings import SYSTEM_DIR, set_system_settings
 from ..graph.events import EventRef
 from ..graph.layout import prepare_workspace
 from ..graph.media import MEDIA_DIR
-from ..graph.problems import problem_details
+from ..graph.problems import Problem, problem_details
 from ..graph.spec import (
     Edge,
     GraphSpec,
@@ -52,6 +52,7 @@ from ..graph.spec import (
 )
 from ..graph.workflow_config import load_workflow, write_workflow
 from ..graph.workflow_settings import WorkflowSettings
+from ..index.store import index_path, index_root
 from ..runtime.errors import EigenError, GraphError
 from ..home import INSTANCE_FILE, project_root
 from .memory import semagentic_home
@@ -247,7 +248,48 @@ def check_graph(graph_path: Optional[str] = None) -> dict:
     Nothing about a session: this is the authored files, which are there before
     any session starts and stay after every one has ended.
     """
-    return read_graph(graph_path).describe()
+    graph = read_graph(graph_path)
+    described = graph.describe()
+    missing = source_problems(graph)
+    described["problems"] = list(described["problems"]) + missing
+    described["problem_details"] = problem_details(described["problems"])
+    return described
+
+
+def source_problems(graph: GraphSpec) -> List[Problem]:
+    """What is missing on disk of the source folders the workflow's tasks need.
+
+    A workflow lists each task's sources by name, and the files are the
+    project's: a workflow brought in from a project file has the list and none
+    of the files. A listed source with no file in it is a problem, and so is
+    one the task searches whose index has not been built. Reported apart from
+    :meth:`GraphSpec.problems`, which reads no disk.
+    """
+    found: List[Problem] = []
+    for name in sorted(graph.nodes):
+        for source in graph.nodes[name].sources:
+            folder = node_source_dir(name) / source.name
+            try:
+                has_files = not folder.is_symlink() and any(
+                    path.is_file() and not path.is_symlink() for path in folder.rglob("*")
+                )
+            except OSError:
+                has_files = False
+            if not has_files:
+                found.append(Problem(
+                    "source_missing",
+                    f"task '{name}': its source '{source.name}' has no files. Put them in {folder}, "
+                    "or upload them on the task's Sources tab",
+                    task=name, source=source.name,
+                ))
+            elif source.indexed and not index_path(name, source.name).is_file():
+                found.append(Problem(
+                    "source_index_not_built",
+                    f"task '{name}': the index of its source '{source.name}' has not been built. "
+                    "Build it on the task's Sources tab",
+                    task=name, source=source.name,
+                ))
+    return found
 
 
 def open_graph(graph_path: Optional[str] = None) -> dict:
@@ -281,8 +323,8 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     graph = GraphSpec.from_authored(params)
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
-    problems = graph.problems()
     sources = _make_source_dirs(names)
+    problems = graph.problems() + source_problems(graph)
     return {
         "path": str(write_workflow(graph, path)),
         "nodes": names,
@@ -442,6 +484,13 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
         _make_source_dirs([to_name])
     if old_published.exists():
         old_published.rename(new_published)
+    # The indexes of its source folders are filed under its name too. An index
+    # left behind is only one to build again, so a stale one at the new name
+    # is replaced.
+    old_indexes = index_root() / from_name
+    if old_indexes.exists():
+        shutil.rmtree(index_root() / to_name, ignore_errors=True)
+        old_indexes.rename(index_root() / to_name)
 
     return {
         "from": from_name,

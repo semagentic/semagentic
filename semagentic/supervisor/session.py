@@ -432,6 +432,7 @@ class Session:
         self.gateway.register_session(
             session_id, token, rid, proxy=gateway_proxy,
             allowed_tools=cfg.allowed_tools, disallowed_tools=cfg.disallowed_tools,
+            node=spec.name, indexes=[source.name for source in spec.indexed_sources],
         )
         self.session_id = session_id
         self._proxy_token = proxy_token
