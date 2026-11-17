@@ -124,7 +124,7 @@ class Gateway:
     def get_endpoint(self, rid):
         return "127.0.0.1", 1
 
-    def register_session(self, session_id, token, rid, proxy="", allowed_tools=None, disallowed_tools=None):
+    def register_session(self, session_id, token, rid, proxy="", allowed_tools=None, disallowed_tools=None, **grant):
         pass
 
     def end_session(self, session_id, rid):

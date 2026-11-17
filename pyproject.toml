@@ -33,6 +33,7 @@ packages = [
 	"semagentic",
 	"semagentic.gateway",
 	"semagentic.graph",
+	"semagentic.index",
 	"semagentic.mcp",
 	"semagentic.proxy",
 	"semagentic.relay",

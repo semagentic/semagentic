@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from ..runtime.errors import EigenError, GatewayClientError, reply_code
 from ..runtime.socket_gateway_link import GatewayEndpoint
@@ -28,10 +28,13 @@ class RootLink:
         proxy: str = "",
         allowed_tools: Optional[list] = None,
         disallowed_tools: Optional[list] = None,
+        node: str = "",
+        indexes: Sequence[str] = (),
     ) -> None:
         self._request("register_gateway_session", {
             "session_id": session_id, "token": token, "rid": rid, "proxy": proxy,
             "allowed_tools": allowed_tools, "disallowed_tools": disallowed_tools,
+            "node": node, "indexes": list(indexes),
         })
 
     def end_session(self, session_id: str, rid: int) -> None:

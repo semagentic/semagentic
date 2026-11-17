@@ -276,14 +276,18 @@ class Connection {
     }
   }
 
-  /** One request, resolved by the result frame carrying its id. */
-  request(method, params) {
+  /** One request, resolved by the result frame carrying its id.
+   *
+   * `unlogged` keeps the request out of the log, for one whose params are a
+   * file's contents.
+   */
+  request(method, params, unlogged = false) {
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       // When it went out, for the reply's reading of the supervisor's clock.
       this.pending.set(id, { resolve, reject, sentAt: nowMs() });
       try {
-        this._send({ id, method, params: params || {} });
+        this._send({ id, method, params: params || {}, ...(unlogged ? { unlogged: true } : {}) });
       } catch (e) {
         this.pending.delete(id);
         reject(e);
@@ -3414,6 +3418,454 @@ async function applyPermissions() {
     if (view.panel === "settings") renderDetail();
   } catch (e) {
     console.warn("could not apply permissions:", e.message || e);
+  }
+}
+
+/* -- the Sources tab ----------------------------------------------------- */
+
+/** What the Sources tab is showing: one task's source folders, as root last
+ * reported them, and the folder picked for upload, if one is waiting.
+ *
+ * Root reports what is on disk. Which sources the task needs, and which of
+ * them it searches, is the task's own `sources`, which this page saves with
+ * the workflow.
+ */
+const sourcesView = {
+  node: "", listing: null, loading: false, pending: null, busy: "", error: "", poll: null,
+  // The source the folder picker was opened for, when it was opened to bring back a source the task needs.
+  pickFor: "",
+  // The embedding model picked for a source and not built with yet, by source name. "" is keyword search.
+  choices: {},
+};
+
+// How often the tab asks root again while an index is being built.
+const SOURCES_POLL_MS = 1500;
+
+/** A source name made from a folder's name: `valid_node_name` in `graph/spec.py`. */
+function sourceNameFromFolder(folder) {
+  const name = String(folder || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "").slice(0, 64);
+  return name || "source";
+}
+
+function validSourceName(name) {
+  return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name);
+}
+
+/** The files of a picked folder that a source takes, and how many it leaves out.
+ *
+ * `files` are a folder input's, each with the path the browser gives it:
+ * the folder's own name first. A file is left out if it is not one of
+ * `suffixes`, is larger than `maxBytes`, or is in a folder or has a name that
+ * starts with a dot.
+ */
+function pickedSourceFiles(files, suffixes, maxBytes) {
+  const taken = [];
+  let skipped = 0;
+  let folder = "";
+  for (const file of files) {
+    const parts = String(file.webkitRelativePath || file.name).split("/");
+    if (parts.length > 1) folder = folder || parts[0];
+    const path = parts.slice(parts.length > 1 ? 1 : 0);
+    const name = path[path.length - 1].toLowerCase();
+    if (path.some((part) => part.startsWith(".")) || !suffixes.some((suffix) => name.endsWith(suffix)) ||
+        file.size > maxBytes) {
+      skipped += 1;
+      continue;
+    }
+    taken.push({ path: path.join("/"), file });
+  }
+  return { folder, files: taken, skipped };
+}
+
+/** What one source's index is, in words: from the task's own entry and what root found on disk. */
+function sourceIndexSummary(entry, index, models) {
+  if (!entry || !entry.indexed) return { text: "Not indexed", stale: false };
+  if (!index) return { text: "Index not built", stale: true };
+  const model = models.find((known) => known.id === index.embedding);
+  const how = index.embedding ? "keyword and vector search (" + (model ? model.label : index.embedding) + ")" : "keyword search";
+  const stale = index.stale || index.embedding !== entry.embedding;
+  return {
+    text: (stale ? "Index out of date · " : "Index complete · ") + index.chunks +
+      (index.chunks === 1 ? " passage" : " passages") + " · " + how,
+    stale,
+  };
+}
+
+/** The task's own entry for the source called `name`, if it has one. */
+function sourceEntry(task, name) {
+  return task.agent.sources.find((source) => source.name === name);
+}
+
+/** Put the source called `name` on the task, or change the entry it has, keeping its place in the list. */
+function setSourceEntry(task, name, changes) {
+  if (sourceEntry(task, name)) {
+    task.agent.sources = task.agent.sources.map((source) => (source.name === name ? { ...source, ...changes } : source));
+  } else {
+    task.agent.sources = task.agent.sources.concat([{ name, indexed: false, embedding: "", ...changes }]);
+  }
+}
+
+function dropSourceEntry(task, name) {
+  task.agent.sources = task.agent.sources.filter((source) => source.name !== name);
+}
+
+/** Whether root is building this source's index now. */
+function sourceBuilding(source) {
+  return Boolean(source.build && source.build.state === "building");
+}
+
+/** Take root's report of the task's sources, and ask again shortly if an index is being built.
+ *
+ * A build runs on root after its request is answered, so its end is something
+ * this page has to ask about.
+ */
+function setSourcesListing(task, listing) {
+  sourcesView.listing = listing;
+  clearTimeout(sourcesView.poll);
+  sourcesView.poll = (listing.sources || []).some(sourceBuilding)
+    ? setTimeout(() => pollSources(task), SOURCES_POLL_MS)
+    : null;
+}
+
+async function pollSources(task) {
+  sourcesView.poll = null;
+  if (!session.conn || sourcesView.node !== task.node) return;
+  if (sourcesView.busy) {
+    // A change in hand answers with a report of its own.
+    sourcesView.poll = setTimeout(() => pollSources(task), SOURCES_POLL_MS);
+    return;
+  }
+  const before = JSON.stringify(sourcesView.listing);
+  try {
+    // Unlogged: the same question every moment of a build.
+    const listing = await session.conn.request("list_sources", { node: task.node }, true);
+    if (sourcesView.node !== task.node) return;
+    setSourcesListing(task, listing);
+  } catch (e) {
+    sourcesView.error = errorText(e);
+  }
+  // Drawn again only when something changed, so a name being typed or a
+  // choice being made is not thrown away while a build runs.
+  if (JSON.stringify(sourcesView.listing) !== before || sourcesView.error) {
+    // A build that ended may have been what the workflow was waiting for.
+    if (!sourcesView.poll) await checkGraphProblems(session.conn);
+    redrawSources(task);
+  }
+}
+
+function bytesText(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function redrawSources(task) {
+  if (currentTask() === task && view.tab === "sources") renderDetail();
+}
+
+async function loadSources(task) {
+  if (!session.conn) return;
+  sourcesView.loading = true;
+  sourcesView.error = "";
+  try {
+    // A task's sources are a folder made when it is saved.
+    if (!task.saved) await autoSave();
+    setSourcesListing(task, await session.conn.request("list_sources", { node: task.node }));
+  } catch (e) {
+    sourcesView.error = errorText(e);
+  } finally {
+    sourcesView.loading = false;
+  }
+  redrawSources(task);
+}
+
+/** Run one change to the task's sources, showing `label` while it runs. `work` answers the new listing. */
+async function sourcesAction(task, label, work) {
+  if (sourcesView.busy || !session.conn) return;
+  sourcesView.busy = label;
+  sourcesView.error = "";
+  redrawSources(task);
+  try {
+    setSourcesListing(task, await work());
+    // What is on disk changed, and so may what the workflow still needs.
+    await checkGraphProblems(session.conn);
+  } catch (e) {
+    sourcesView.error = errorText(e);
+  } finally {
+    sourcesView.busy = "";
+  }
+  redrawSources(task);
+}
+
+async function uploadSource(task, pending) {
+  await sourcesAction(task, "Uploading…", async () => {
+    let sent = 0;
+    for (const { path, file } of pending.files) {
+      sourcesView.busy = "Uploading " + (sent + 1) + " of " + pending.files.length + "…";
+      redrawSources(task);
+      // Unlogged: the request is the file.
+      await session.conn.request(
+        "add_source_file", { node: task.node, source: pending.name, path, text: await file.text() }, true,
+      );
+      sent += 1;
+    }
+    sourcesView.pending = null;
+    // Listed on the task, so the workflow says which sources it needs.
+    setSourceEntry(task, pending.name, {});
+    await autoSave();
+    return session.conn.request("list_sources", { node: task.node });
+  });
+}
+
+/** Ask root to build one index. The reply says the build has started, and the tab then asks until it is over. */
+async function buildSourceIndex(task, source, embedding) {
+  await sourcesAction(task, "Starting to build the index of " + source + "…", async () => {
+    const listing = await session.conn.request("build_source_index", { node: task.node, source, embedding });
+    // Saved once root has taken the build, so the next session of this task is granted the index.
+    setSourceEntry(task, source, { indexed: true, embedding });
+    delete sourcesView.choices[source];
+    await autoSave();
+    return listing;
+  });
+}
+
+async function removeSourceIndex(task, source) {
+  await sourcesAction(task, "Removing the index of " + source + "…", async () => {
+    setSourceEntry(task, source, { indexed: false, embedding: "" });
+    delete sourcesView.choices[source];
+    await autoSave();
+    return session.conn.request("remove_source_index", { node: task.node, source });
+  });
+}
+
+/** Take a source the task needs off the task, when its files are not here. An empty folder left on disk goes too. */
+async function forgetSource(task, source) {
+  await sourcesAction(task, "Removing " + source + "…", async () => {
+    dropSourceEntry(task, source);
+    delete sourcesView.choices[source];
+    await autoSave();
+    const onDisk = sourcesView.listing.sources.some((listed) => listed.name === source);
+    return onDisk
+      ? session.conn.request("delete_source", { node: task.node, source })
+      : session.conn.request("list_sources", { node: task.node });
+  });
+}
+
+async function deleteSource(task, source) {
+  const sure = await confirmByTyping({
+    title: "Delete source",
+    body: "This deletes the task's copy of every file in <b>" + esc(source) + "</b>, and its index.",
+    word: source,
+    action: "Delete source",
+  });
+  if (!sure) return;
+  await sourcesAction(task, "Deleting " + source + "…", async () => {
+    dropSourceEntry(task, source);
+    delete sourcesView.choices[source];
+    await autoSave();
+    return session.conn.request("delete_source", { node: task.node, source });
+  });
+}
+
+/** The embedding model the source's next build would use, or "" for keyword search.
+ *
+ * What was picked on this tab comes first, then what the task asks for, then
+ * what the index on disk was built with.
+ */
+function sourceChoice(task, source) {
+  if (source.name in sourcesView.choices) return sourcesView.choices[source.name];
+  const entry = sourceEntry(task, source.name);
+  if (entry && entry.indexed) return entry.embedding;
+  return source.index ? source.index.embedding : "";
+}
+
+/** What to say when `model`'s API key is not stored, or "" when it is. */
+function sourceKeyNote(model) {
+  return model && !model.secret_present
+    ? model.secret + " is not stored. Add it in Manage secrets to build with this model."
+    : "";
+}
+
+function sourceCard(task, source, number, models) {
+  const entry = sourceEntry(task, source.name);
+  const indexed = Boolean(entry && entry.indexed);
+  const summary = sourceIndexSummary(entry, source.index, models);
+  const chosen = sourceChoice(task, source);
+  const keyNote = sourceKeyNote(models.find((model) => model.id === chosen));
+  const building = sourceBuilding(source);
+  const failed = source.build && source.build.state === "failed";
+  // A source whose index is being built is left alone until the build is over.
+  const busy = sourcesView.busy || building ? " disabled" : "";
+  return '<div class="panel-card source-card">' +
+    '<div class="source-header"><div class="source-title">' + icon("folder") + "<b>" + esc(source.name) + "</b>" +
+    '<span class="source-size">' + source.files + (source.files === 1 ? " file" : " files") + " · " +
+    esc(bytesText(source.bytes)) + "</span></div>" +
+    '<button class="icon-btn" type="button" id="srcDelete' + number + '" aria-label="Delete source ' +
+    esc(source.name) + '" title="Delete this source"' + busy + ">" + icon("trash") + "</button></div>" +
+    (building
+      ? '<div class="source-status building" role="status">Building…</div>'
+      : '<div class="source-status' + (summary.stale ? " stale" : "") + '">' + esc(summary.text) + "</div>") +
+    (failed
+      ? '<div class="source-status failed">The last build failed. ' +
+        esc(errorText(ProtocolError.fromReply(source.build, "the build failed"))) + "</div>"
+      : "") +
+    '<div class="source-index">' +
+    '<select class="settings-input" id="srcSearch' + number + '" aria-label="Search for ' + esc(source.name) + '"' + busy + ">" +
+    '<option value="vector"' + (chosen ? " selected" : "") + ">Keyword and vector search</option>" +
+    '<option value=""' + (chosen ? "" : " selected") + ">Keyword search</option>" +
+    "</select>" +
+    // The model and its key are asked for only when vector search is chosen.
+    '<span class="source-model" id="srcModel' + number + '"' + (chosen ? "" : " hidden") + ">" +
+    '<select class="settings-input" id="srcEmbedding' + number + '" aria-label="Embedding model for ' +
+    esc(source.name) + '"' + busy + ">" +
+    models.map((model) =>
+      '<option value="' + esc(model.id) + '"' + (model.id === chosen ? " selected" : "") + ">" +
+      esc(model.label) + "</option>").join("") +
+    "</select>" +
+    '<button class="btn" type="button" id="srcSecrets' + number + '"' + busy + ">Manage secrets</button></span>" +
+    '<button class="btn" type="button" id="srcBuild' + number + '"' + (busy || keyNote ? " disabled" : "") + ">" + icon("search") +
+    (indexed && source.index ? " Rebuild index" : " Build index") + "</button>" +
+    (indexed
+      ? '<button class="btn" type="button" id="srcUnindex' + number + '"' + busy + ">Remove index</button>"
+      : "") +
+    "</div>" +
+    '<div class="source-status stale" id="srcKey' + number + '"' + (keyNote ? "" : " hidden") + ">" + esc(keyNote) + "</div>" +
+    "</div>";
+}
+
+/** Wire one source card's search and model choices, and its buttons. */
+function wireSourceCard(task, source, number, models) {
+  const search = el("srcSearch" + number);
+  const model = el("srcEmbedding" + number);
+  const build = el("srcBuild" + number);
+  const embedding = () => (search.value ? model.value : "");
+  // A choice changes the card in place, so the list that was changed keeps the focus.
+  const choose = () => {
+    sourcesView.choices[source.name] = embedding();
+    const keyNote = sourceKeyNote(models.find((known) => known.id === embedding()));
+    el("srcModel" + number).hidden = !search.value;
+    el("srcKey" + number).hidden = !keyNote;
+    el("srcKey" + number).textContent = keyNote;
+    build.disabled = Boolean(keyNote);
+  };
+  search.onchange = choose;
+  model.onchange = choose;
+  el("srcSecrets" + number).onclick = async () => {
+    await manageSecrets();
+    // Root says again which keys are stored.
+    await loadSources(task);
+  };
+  el("srcDelete" + number).onclick = () => deleteSource(task, source.name);
+  build.onclick = () => buildSourceIndex(task, source.name, embedding());
+  const unindex = el("srcUnindex" + number);
+  if (unindex) unindex.onclick = () => removeSourceIndex(task, source.name);
+}
+
+/** The card for a source the task needs whose files are not here.
+ *
+ * A workflow brought in from a project file lists its sources and has none of
+ * their files. This is where they are put back: the upload goes into the
+ * source of this name, and the workflow cannot be started until it has.
+ */
+function neededSourceCard(entry, number) {
+  const busy = sourcesView.busy ? " disabled" : "";
+  return '<div class="panel-card source-card">' +
+    '<div class="source-header"><div class="source-title">' + icon("folder") + "<b>" + esc(entry.name) + "</b></div></div>" +
+    '<div class="source-status stale">This task needs this source, and its files are not here. Upload them' +
+    (entry.indexed ? ", then build its index." : ".") + "</div>" +
+    '<div class="source-index">' +
+    '<button class="btn success" type="button" id="srcNeed' + number + '"' + busy + ">" + icon("plus") + " Upload files</button>" +
+    '<button class="btn" type="button" id="srcForget' + number + '"' + busy + ">Remove from task</button></div></div>";
+}
+
+function renderSourcesTab(task) {
+  if (sourcesView.node !== task.node) {
+    clearTimeout(sourcesView.poll);
+    Object.assign(sourcesView, {
+      node: task.node, listing: null, loading: false, pending: null, busy: "", error: "", poll: null, pickFor: "",
+      choices: {},
+    });
+  }
+  const content = el("tabContent");
+  const note = '<div class="panel-note">Sources are folders of Markdown and text files this task can read. ' +
+    'Use "Add source" to upload one, and "Build index" to make it searchable.</div>';
+  if (!session.conn) {
+    content.innerHTML = note + '<div class="empty">Not connected to a server.</div>';
+    return;
+  }
+  const listing = sourcesView.listing;
+  if (!listing) {
+    content.innerHTML = note + (sourcesView.error
+      ? '<div class="panel-card run-problem">' + esc(sourcesView.error) + "</div>"
+      : '<div class="empty">Loading…</div>');
+    if (!sourcesView.loading && !sourcesView.error) loadSources(task);
+    return;
+  }
+  const models = listing.embedding_models || [];
+  const pending = sourcesView.pending;
+  const busy = sourcesView.busy ? " disabled" : "";
+  // The sources the task lists that have no file on disk, and the folders that are drawn as they are.
+  const filesOf = (name) => (listing.sources.find((source) => source.name === name) || { files: 0 }).files;
+  const needed = task.agent.sources.filter((entry) => !filesOf(entry.name));
+  const present = listing.sources.filter((source) => !needed.some((entry) => entry.name === source.name));
+  content.innerHTML = note +
+    (sourcesView.error ? '<div class="panel-card run-problem">' + esc(sourcesView.error) + "</div>" : "") +
+    (sourcesView.busy ? '<div class="panel-note source-busy">' + esc(sourcesView.busy) + "</div>" : "") +
+    needed.map(neededSourceCard).join("") +
+    present.map((source, number) => sourceCard(task, source, number, models)).join("") +
+    (present.length || needed.length || pending ? "" : '<div class="empty" style="padding:6px 0">No sources yet.</div>') +
+    (pending
+      ? '<div class="panel-card source-card">' +
+        '<label class="schedule-label" for="srcName">Name</label>' +
+        '<div class="source-index"><input class="settings-input" id="srcName" spellcheck="false" value="' +
+        // An upload for a source the task needs goes in under that source's name.
+        esc(pending.name) + '"' + (sourcesView.busy || pending.fixed ? " disabled" : "") + ">" +
+        '<button class="btn success" type="button" id="srcUpload"' + busy + ">" +
+        (listing.sources.some((source) => source.name === pending.name) ? "Add to source" : "Upload") + "</button>" +
+        '<button class="btn" type="button" id="srcCancel"' + busy + ">Cancel</button></div>" +
+        '<div class="source-status">' + pending.files.length + (pending.files.length === 1 ? " file" : " files") +
+        " from " + esc(pending.folder || "the selection") +
+        (pending.skipped ? " · " + pending.skipped + " left out (not Markdown or text, too large, or hidden)" : "") +
+        "</div></div>"
+      : '<button class="btn success" id="addSource" type="button"' + busy + ">" + icon("plus") + " Add source</button>") +
+    '<input type="file" id="srcPick" webkitdirectory multiple hidden>';
+
+  present.forEach((source, number) => wireSourceCard(task, source, number, models));
+  const pick = el("srcPick");
+  const add = el("addSource");
+  const openPicker = (source) => {
+    sourcesView.pickFor = source;
+    pick.click();
+  };
+  needed.forEach((entry, number) => {
+    el("srcNeed" + number).onclick = () => openPicker(entry.name);
+    el("srcForget" + number).onclick = () => forgetSource(task, entry.name);
+  });
+  if (add) add.onclick = () => openPicker("");
+  pick.onchange = () => {
+    const picked = pickedSourceFiles([...pick.files], listing.file_suffixes || [], listing.max_file_bytes || 0);
+    const wanted = sourcesView.pickFor;
+    sourcesView.pickFor = "";
+    sourcesView.error = picked.files.length ? "" : "That folder holds no Markdown or text files.";
+    sourcesView.pending = picked.files.length
+      ? { ...picked, name: wanted || sourceNameFromFolder(picked.folder), fixed: Boolean(wanted) }
+      : null;
+    redrawSources(task);
+  };
+  if (pending) {
+    const name = el("srcName");
+    const upload = el("srcUpload");
+    name.oninput = () => {
+      pending.name = name.value.trim();
+      upload.disabled = !validSourceName(pending.name);
+      upload.textContent = listing.sources.some((source) => source.name === pending.name) ? "Add to source" : "Upload";
+    };
+    upload.disabled = Boolean(sourcesView.busy) || !validSourceName(pending.name);
+    upload.onclick = () => uploadSource(task, pending);
+    el("srcCancel").onclick = () => {
+      sourcesView.pending = null;
+      redrawSources(task);
+    };
   }
 }
 

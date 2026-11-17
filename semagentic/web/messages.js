@@ -52,6 +52,12 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} cannot send anything, because its allowed_tools in workflow.yaml leave out Emit. Add Emit to the list.`,
   emit_withheld: (p) =>
     `${problemTaskName(p.task)} cannot send anything, because its disallowed_tools in workflow.yaml include Emit. Remove it.`,
+  source_search_not_allowed: (p) =>
+    `${problemTaskName(p.task)} cannot search its indexed sources (${p.sources}), because its tool lists in workflow.yaml withhold SourceSearch. Add SourceSearch to allowed_tools, or take it out of disallowed_tools.`,
+  source_missing: (p) =>
+    `${problemTaskName(p.task)} needs its source "${p.source}", which has no files here. Upload them on its Sources tab.`,
+  source_index_not_built: (p) =>
+    `${problemTaskName(p.task)} searches its source "${p.source}", which has no index yet. Build it on its Sources tab.`,
   connection_duplicate: (p) =>
     `The connection "${p.connection}" from ${problemTaskName(p.source)} to ${problemTaskName(p.target)} is there twice. Delete one.`,
   connection_name_invalid: (p) =>

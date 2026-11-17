@@ -309,6 +309,8 @@ body {
 /* Something on the row's page waits for the user, in the colour of the
    "Needs review" button it leads to. */
 .sb-settings .sb-flag { margin-left: auto; display: flex; color: var(--text-success); }
+/* The same mark on a task's row and on its Sources tab: a source it needs waits for files or an index. */
+.sb-item .sb-flag, .tab .sb-flag { display: inline-flex; margin-left: 6px; color: var(--text-success); }
 /* How many errors the row's page lists. */
 .sb-settings .sb-count {
   margin-left: auto;
@@ -2065,7 +2067,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
    white on the dark theme's green and stays legible on the light theme's. */
 #beginChat { color: var(--text-primary); }
 
-#addSchedule, #allowAddBtn, #mcpAdd {
+#addSchedule, #addSource, #allowAddBtn, #mcpAdd {
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
@@ -2076,6 +2078,21 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .schedule-card { padding: 12px 14px; margin-bottom: 12px; }
+.source-card { padding: 12px 14px; margin-bottom: 12px; }
+.source-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.source-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.source-size, .source-status { color: var(--text-secondary); font-size: 13px; }
+.source-status { margin: 6px 0 10px; }
+.source-status.stale { color: var(--text-warning, var(--text-secondary)); }
+.source-status.failed { color: var(--text-danger); }
+/* Slow enough to read as "still working", not as an alarm. */
+.source-status.building { animation: pulse 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .source-status.building { animation: none; } }
+.source-index { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.source-index .settings-input { width: auto; max-width: 100%; }
+.source-index .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.source-model { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.source-index + .source-status { margin: 8px 0 0; }
 .schedule-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; margin-bottom: 12px; }
 .schedule-header-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .schedule-name { width: 180px; max-width: 100%; font-weight: 500; }

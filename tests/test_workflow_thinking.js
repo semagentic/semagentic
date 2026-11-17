@@ -86,7 +86,7 @@ test("between-tools mode is labeled without promising no reasoning", () => {
 test("using model defaults omits the incompatible budget from the saved spec", () => {
   const run = editor();
   run(`var task = {name: "Task", agent: {
-    model: "always-on", thinking: false, thinkingBudget: 0, tools: [], maxTokens: 8192, usesFilesFrom: [], listensTo: []
+    model: "always-on", thinking: false, thinkingBudget: 0, tools: [], maxTokens: 8192, usesFilesFrom: [], listensTo: [], sources: []
   }};`);
   assert.equal(run("nodeSpec(task).config.thinking_budget"), 0);
   run("useThinkingDefaults(task);");
@@ -97,7 +97,7 @@ test("using model defaults omits the incompatible budget from the saved spec", (
 test("a response timeout is saved only when the author set one, and read back", () => {
   const run = editor();
   run(`var task = {name: "Task", agent: {
-    model: "manual", thinking: true, tools: [], maxTokens: 32768, responseTimeout: null, usesFilesFrom: [], listensTo: []
+    model: "manual", thinking: true, tools: [], maxTokens: 32768, responseTimeout: null, usesFilesFrom: [], listensTo: [], sources: []
   }};`);
   assert.equal(run("'stream_chunk_timeout_secs' in nodeSpec(task).config"), false);
   run("task.agent.responseTimeout = 600;");

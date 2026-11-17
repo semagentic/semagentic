@@ -2071,6 +2071,9 @@ Workspace tools (`Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`,
 `TodoWrite`) live in `semagentic.runtime.tools` and are registered by
 `ToolRegistry.default()`. Credentialed tools (`WebSearch`, `WebFetch`) live in
 `semagentic.gateway` and are registered by `semagentic.gateway.default()`.
+`SourceSearch` is a credentialed tool too, but it is not in that registry: the
+gateway offers it to a session from the session's grant ([Source
+indexes](#source-indexes)).
 
 `ToolRegistry` deliberately offers no way to build the credentialed registry.
 Constructing one of those tools inside the runtime would put the code that reads
@@ -2240,6 +2243,8 @@ call. The gateway holds it as a `SessionGrant`.
   root adds the rest.
 - **A grant is a snapshot.** A server approved or removed while a conversation
   runs changes nothing for the sessions already registered.
+- **The grant also names the node's indexes**, each as a source folder's name
+  and the path of its index file ([Source indexes](#source-indexes)).
 - **Removing a server takes its tools out of every task.** `McpAdmin` calls
   `withdraw_tools` before it deletes the server, and it rewrites the workflow
   only if a task named one of them. A task left naming them would be granted
@@ -2367,6 +2372,144 @@ Root first applies the same rule a node would meet, and refuses to review a
 host the workflow's allowlist does not cover.
 
 A server on this machine is reached directly, as a local model server is.
+
+## Source indexes
+
+A task's sources are `sources/<task>/`, mounted read-only at `/src`. Each
+folder directly under it is one data source, and an author may have one
+indexed. The task then searches it with `SourceSearch`.
+
+The code is one package, `semagentic/index/`, plus the two modules that use it:
+
+| Piece | Module | Process |
+| --- | --- | --- |
+| Splitting Markdown and text into chunks | `index/chunk.py` | root |
+| The index file: building, searching, and whether it is current | `index/store.py` | root builds, the gateway searches |
+| The embedding models and the request each takes | `index/embed.py` | gateway |
+| A client's requests: list, upload, build, remove | `root/sources.py` | root |
+| The `SourceSearch` tool | `gateway/source_search.py` | gateway |
+
+**The search runs in the gateway, and the index is never mounted.** An index
+built with an embedding model embeds each query before it searches, and that
+request spends the user's key. So the tool is a credentialed tool (§1.2), and a
+sandbox gets the passages and not the file. A result names a file under `/src`
+and its lines, which the task can `Read`, because it already has the folder.
+
+**An index is one SQLite file**, at `.semagentic/index/<task>/<source>.sqlite`.
+It is derived from the source folder, so it is state and not configuration. It
+holds the chunks, an FTS5 table over them for keyword search, and one vector
+for each chunk when the index has an embedding model. SQLite and FTS5 come with
+Python, so an index adds no dependency.
+
+- **A build writes a new file and renames it over the old one.** A search opens
+  the file for one query. It reads the old index whole or the new one whole.
+- **Vector search compares the query with every vector.** There is no vector
+  index. A source folder is thousands of chunks, and that takes milliseconds.
+- **The two result lists are merged by rank** (reciprocal rank fusion). A BM25
+  score and a cosine similarity are on different scales, so their values are
+  not compared.
+- **A query is quoted word by word**, so nothing in it is read as FTS5 syntax.
+- **Links in a source folder are not followed.** In the sandbox a link out of
+  the mount leads nowhere. Indexing its target would show a model text the
+  mount keeps from it.
+
+**The sources a task needs are its `sources`, in `workflow.yaml`.** Each entry
+is a folder's name under the task's sources, with an `index` if the task
+searches it and, for vector search, an embedding model. A name and never a
+path: a path would either repeat what the names already fix, or let a workflow
+file point a task at any folder on the machine (§1.5). The editor adds the
+entry when a source is uploaded.
+
+- **The list says what the workflow needs. It does not limit what is
+  mounted.** The whole of `sources/<task>/` is mounted as before, so a folder
+  or a script that is on disk and not listed is still readable.
+- **A listed source that is not here is a workflow problem.**
+  `source_problems`, in `supervisor/workspace.py`, reports a listed source with
+  no file in it (`source_missing`) and a searched one whose index file is not
+  there (`source_index_not_built`). It is apart from `GraphSpec.problems`,
+  which reads no disk and is also run by a child supervisor on its snapshot.
+  `check_graph` and `save_graph` report both kinds, so the editor shows them
+  with the workflow's other errors.
+- **`start_workflow` refuses while there is one.** A task without its files
+  would run without what its author gave it, and nothing in its answers would
+  say so. A project made from a project file is in this state, because the
+  file carries the list and none of the files. An index that is only out of
+  date stops nothing: searches use it as it is.
+- **The editor marks the task**, on its sidebar row and its Sources tab, from
+  the problems with those two codes. This is the mark an MCP server waiting
+  for review has, for the same reason: something the workflow names needs the
+  operator before it can be used.
+
+The index file records the model it was built with and a hash of each file it
+read. `index_status` compares those hashes with the folder, and the editor
+compares the model with the task's entry. Either difference is shown as out of
+date. Nothing rebuilds an index but the author: a build with an embedding model
+spends their key.
+
+**A task has the tool by having an index.** `GatewayProcess.register_session`
+takes the node's name and the folders it indexes, and names each index file
+from them. So a session is granted its own node's indexes, whatever a child
+supervisor says about paths. The gateway describes `SourceSearch` to a session
+whose grant holds an index and whose tool lists permit it, and lists the
+folders in the tool's description. A call names a folder, never a file.
+`allowed_tools` stays literal, as for `Emit`: the editor writes `SourceSearch`
+into the list of a task with an index, and `NodeSpec.problems` reports a task
+with an index whose lists withhold it.
+
+**Root builds the index, and the gateway makes the embedding requests.** Root
+reads the files and writes the index file. For the vectors it opens a session
+with `GatewayProcess.embedder`, in the way a review does ([The review runs on
+the tool socket](#the-review-runs-on-the-tool-socket)):
+
+- The session is registered over the pipe with the embedding model and no
+  tools. The `embed` frame on the socket names no model. A node's session has
+  none, so a sandbox cannot spend the key on embeddings of its choosing.
+- The session is registered unlogged. Its frames are the source text and the
+  vectors.
+- It has a proxy identity of its own, allowed the one host the model is at.
+
+**A build runs on a thread of its own, in root.** The dispatcher answers a
+client's requests one at a time, and a build with an embedding model lasts as
+long as its requests to the provider. So `build_source_index` checks what it
+can refuse at once (an unknown model, a key that is not stored), starts the
+thread, and answers.
+
+- **`list_sources` reports the build.** Each source carries `build`: `building`,
+  or `failed` with the error and its code, or nothing. The page asks again
+  every 1.5 seconds while one is `building`, and redraws only when the answer
+  changed, so a name being typed is not thrown away. There is no pushed event,
+  because root builds a new `Root` when its channels change and a thread
+  holding the old one would push to nobody.
+- **The record of builds is module-level**, for the same reason, and is keyed
+  by the index file.
+- **One build of an index at a time.** A second is refused, and so are removing
+  the index and deleting the source, until it ends. An upload is not: the
+  finished index is then reported out of date.
+- **Every way a build ends is recorded.** No request waits on the thread, so a
+  known error is recorded as `failed` with its code. An error that is not one
+  of ours is not caught, as everywhere outside a fatal boundary: it ends the
+  thread with a traceback on the server's output, and the build is still
+  recorded as `failed` on the way out. The index file is replaced only by a
+  build that finished, so a failed one leaves the last index in use.
+- **A build cut off by the server stopping leaves a temporary file**, which the
+  next build of that index removes.
+- **Replies to source requests are not put in the transcript**, and a reply to
+  an unlogged request is unlogged. A listing is what is on disk now, and a page
+  asks for it repeatedly.
+- **`EgressProxy._rewrite` holds a lock**, because a build registers and ends
+  its proxy session from its own thread while node sessions do the same from
+  others.
+
+A search embeds its query as the session that asked, like every other request
+the gateway makes for a node. The one model today is OpenAI's, whose host is in
+the baseline allowlist. A model at another host needs that host allowed for
+the workflow before a node's search can reach it.
+
+**An upload names a task and a folder, never a path on the machine.** Root
+resolves both below `sources/`, checks each part of the file's path, and writes
+with `graph.confined`, which follows no link. A source name follows the rule for
+node names, because it is a folder name. The file's text travels in a request
+marked `unlogged`, which keeps it out of the log at both ends.
 
 ## Providers
 
@@ -3848,6 +3991,7 @@ semagentic/
     project_file.py the project file: what init --from reads and export writes
     unattended.py   serve's options for running with nobody at the editor:
                     credential files, unlocking from a file, --start, the status file
+    sources.py      a client's source requests: list, upload, build an index
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
@@ -3883,6 +4027,11 @@ semagentic/
   gateway/          credentialed tools, provider key injection, the only keychain reader
     egress_opener.py  the opener a request is made with: the caller's, not this
                     process's, so the proxy log names the node that caused it
+    source_search.py  the SourceSearch tool: a task's search of its indexed sources
+  index/            search indexes over a task's source folders
+    chunk.py        Markdown and text, split into chunks that name their lines
+    store.py        one SQLite file per folder: build, search, and whether it is current
+    embed.py        the embedding models, and the request each takes (gateway)
   mcp/              MCP servers; each module names the process it runs in
     spec.py         a server's configuration, tool naming and the tool-list
                     fingerprint, shared by root, the supervisors and the gateway

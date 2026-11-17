@@ -199,6 +199,13 @@ const URL_ASK_NONE = "a URL, if this model is served here";
 // picker. The runtime treats the list literally, so a task left out of this one
 // would run, end its turn and deliver nothing.
 const EMIT_TOOL = "Emit";
+// The tool a task searches its indexed sources with: `SOURCE_SEARCH_TOOL` in
+// `graph/spec.py`. Like `Emit` it is not in the picker. A task has it by
+// having an index.
+const SOURCE_SEARCH_TOOL = "SourceSearch";
+// The kinds of workflow problem that are about a task's sources:
+// `source_problems` in `supervisor/workspace.py`.
+const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
 
 // The built-in tools, shown under Actions allowed. A key is the name the runtime
 // knows the tool by and the one saved in `allowed_tools`; `label` is what the
@@ -351,7 +358,7 @@ const view = {
   mcpServer: null,   // which MCP server's page, when panel is "mcpServer"
   taskId: null,      // which task, when panel is "task"
   jobId: null,       // which job's chat, when panel is "run"
-  tab: "agent",      // "agent" | "code" | "graph" | "schedules" | "test"
+  tab: "agent",      // "agent" | "code" | "graph" | "sources" | "schedules" | "test"
   graphZoom: 1,      // how far the graph tab is zoomed in, 1 being life size
   // Whether the run view is showing only the conversation. A view setting, not
   // a workflow one: it changes what is on screen and nothing about the run.
@@ -452,6 +459,7 @@ function addTask() {
       usesFilesFrom: [],
       listensTo: [],
       publishes: false,
+      sources: [],
     },
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -935,7 +943,11 @@ function nodeSpec(task) {
   // picker, so an empty picker means this task can answer and do nothing else —
   // which is a thing an author means, and is why the list is always sent: left
   // out, it would save as unset, which is every tool there is.
-  config.allowed_tools = [EMIT_TOOL, ...task.agent.tools];
+  // `SourceSearch` is written in the same way, for a task with an index.
+  config.allowed_tools = [
+    EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [SOURCE_SEARCH_TOOL] : []),
+    ...task.agent.tools,
+  ];
 
   return {
     kind: "agent",
@@ -948,8 +960,31 @@ function nodeSpec(task) {
     publishes: publishes(task),
     uses_files_from: task.agent.usesFilesFrom.slice(),
     listens_to: task.agent.listensTo.slice(),
+    ...(task.agent.sources.length ? { sources: task.agent.sources.map(sourceForFile) } : {}),
     ...(task.agent.voice ? { voice: task.agent.voice } : {}),
   };
+}
+
+/** One source as the task's file holds it: `SourceSpec.to_dict`. */
+function sourceForFile(source) {
+  return {
+    name: source.name,
+    ...(source.indexed ? { index: source.embedding ? { embedding: source.embedding } : {} } : {}),
+  };
+}
+
+/** The problems root found with the sources `task` needs: files that are not there, an index not built. */
+function sourceProblems(task) {
+  return graphProblems.filter((problem) => problem && SOURCE_PROBLEM_CODES.includes(problem.code) &&
+    problem.params && problem.params.task === task.node);
+}
+
+/** The mark on a task's sidebar row and on its Sources tab while a source it needs waits for files or an index, or "". */
+function sourcesFlag(task) {
+  const waiting = sourceProblems(task).length;
+  if (!waiting) return "";
+  const title = waiting === 1 ? "1 source needs files or an index" : waiting + " sources need files or an index";
+  return '<span class="sb-flag" title="' + title + '">' + icon("folder") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1096,6 +1131,10 @@ function taskFromNode(node) {
       listensTo: (spec.listens_to || []).slice(),
       // Whether it publishes files, which raises its `publish` event.
       publishes: spec.publishes === true,
+      // The source folders the task needs, and for each whether it is indexed and with which embedding model.
+      sources: (spec.sources || []).map((source) => ({
+        name: source.name, indexed: Boolean(source.index), embedding: (source.index && source.index.embedding) || "",
+      })),
     },
     deps: [],
     saved: true,
@@ -1331,10 +1370,18 @@ function renderSidebar() {
     row.innerHTML =
       taskBadge(task) +
       '<span class="label">' + esc(task.name) + "</span>" +
+      (task.authored ? sourcesFlag(task) : "") +
       (task.status === "gate"
         ? '<span style="color:var(--text-warning);font-size:13px">' + icon("hand-stop") + "</span>"
         : "");
-    row.onclick = () => selectTask(task.node);
+    row.onclick = (event) => {
+      selectTask(task.node);
+      // The mark leads to the tab where what it marks is put right.
+      if (event && event.target && event.target.closest && event.target.closest(".sb-flag")) {
+        view.tab = "sources";
+        render();
+      }
+    };
     list.append(row);
   }
   if (!workflow.tasks.length) {
@@ -1556,6 +1603,8 @@ function drawDetail() {
     tabs.push({ key: "code", icon: "code", label: "Code" });
   }
   tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
+  // A task's sources are a folder named for it, so only a task authored here has one.
+  if (task.authored) tabs.push({ key: "sources", icon: "folder", label: "Sources" });
   // A schedule is saved under the task it starts, so only a task authored here can
   // have one. A task on a voice model cannot, unless its file was edited by hand, and
   // then the tab stays so the schedule can be deleted.
@@ -1569,7 +1618,7 @@ function drawDetail() {
   for (const tab of tabs) {
     const button = document.createElement("button");
     button.className = "tab" + (view.tab === tab.key ? " active" : "");
-    button.innerHTML = icon(tab.icon) + esc(tab.label);
+    button.innerHTML = icon(tab.icon) + esc(tab.label) + (tab.key === "sources" ? sourcesFlag(task) : "");
     button.onclick = () => {
       view.tab = tab.key;
       renderDetail();
@@ -1580,6 +1629,7 @@ function drawDetail() {
   if (view.tab === "agent") renderAgentTab(task);
   else if (view.tab === "code") renderCodeTab(task);
   else if (view.tab === "graph") renderGraphTab(task);
+  else if (view.tab === "sources") renderSourcesTab(task);   // in app.js: it talks to the server
   else if (view.tab === "schedules") renderSchedulesTab(task);
   else renderTestTab(task);   // in app.js: the one tab with a session behind it
 }

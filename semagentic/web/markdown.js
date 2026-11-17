@@ -8,10 +8,11 @@
  * only attribute set from the document is a link's href, which is checked
  * against a scheme allowlist first.
  *
- * The subset is what answers are written in: headings, emphasis, code spans
- * and fences, lists, blockquotes, tables, links, rules. Anything unrecognised
- * stays as the literal text it was, which is the right failure for a format
- * nobody declared — an answer is readable prose before it is markdown.
+ * The subset is what answers are written in: headings, emphasis, code spans,
+ * fences and indented code, lists, blockquotes, tables, links, rules. Anything
+ * unrecognised stays as the literal text it was, which is the right failure
+ * for a format nobody declared — an answer is readable prose before it is
+ * markdown.
  *
  * `renderMarkdown(text)` returns a DocumentFragment.
  *
@@ -117,6 +118,8 @@
   /* -- blocks ------------------------------------------------------------ */
 
   const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([^`]*)$/;
+  // The indentation that makes a line code: four spaces, or a tab.
+  const INDENTED = /^(?: {4}| {0,3}\t)/;
   const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
   const RULE = /^\s{0,3}([-*_])\s*(?:\1\s*){2,}$/;
   const QUOTE = /^\s{0,3}>\s?(.*)$/;
@@ -192,6 +195,13 @@
         continue;
       }
 
+      // Reached only at the start of a block, so an indented line that
+      // continues a paragraph stays part of it.
+      if (INDENTED.test(line)) {
+        i = indentedCode(out, lines, i);
+        continue;
+      }
+
       i = paragraph(out, lines, i);
     }
 
@@ -216,6 +226,28 @@
     const code = element("code", body.join("\n"));
     if (language) code.setAttribute("data-language", language);
     pre.append(code);
+    out.append(pre);
+    return j;
+  }
+
+  /** Lines indented as code, drawn with their spacing kept.
+   *
+   * This is how a model writes a table it has lined up with spaces. Drawn as a
+   * paragraph, the browser would collapse those spaces and the columns with
+   * them.
+   */
+  function indentedCode(out, lines, i) {
+    const body = [];
+    let j = i;
+    for (; j < lines.length; j += 1) {
+      if (!isBlank(lines[j]) && !INDENTED.test(lines[j])) break;
+      body.push(lines[j].replace(INDENTED, ""));
+    }
+    // Blank lines between indented lines are part of the block; ones after
+    // the last are not.
+    while (body.length && isBlank(body[body.length - 1])) body.pop();
+    const pre = element("pre");
+    pre.append(element("code", body.join("\n")));
     out.append(pre);
     return j;
   }

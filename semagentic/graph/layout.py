@@ -151,6 +151,13 @@ the tree belongs here first.
                                 `current` to publish, which a sandbox already
                                 running sees through its mount.
 
+    index/<name>/<source>.sqlite
+                                ROOT-WRITTEN, GATEWAY-READ. The search index of
+                                the folder <source> of node <name>'s sources,
+                                when its `sources` lists that folder with an
+                                index. Never mounted: the gateway answers the
+                                node's searches of it.
+
     logs/<id>_log.jsonl         ROOT-WRITTEN execution audit log. The root
                                 routes the child supervisor's stream and its
                                 own workflow frames here, outside the ephemeral

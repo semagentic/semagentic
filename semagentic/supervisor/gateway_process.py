@@ -15,19 +15,24 @@ exist, so anything able to ask for one could issue itself a grant.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import secrets
 import socket
 import subprocess
 import sys
 import threading
-from typing import Callable, List, Optional, Set, Tuple
+from contextlib import contextmanager
+from typing import Callable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
 from ..home import current_instance_id
 from ..keychain_flag import keychain_argv
 
 from ..conversation_log import audited, current_tag
+from ..graph.spec import valid_node_name
+from ..index.store import index_path
 from ..logger import log_message, message_entry, write_entry
 from ..mcp.spec import McpServerSpec
 from ..mcp.store import session_grant
@@ -37,6 +42,9 @@ from .log_drain import LogDrain
 # How long a review waits for the gateway's answer. Longer than the gateway
 # gives the server, so the gateway's own error is the one that is reported.
 _REVIEW_TIMEOUT_SECONDS = 300.0
+# How long a build waits for the vectors of one batch of chunks. Longer than
+# the gateway gives the embedding model, for the same reason.
+_EMBED_TIMEOUT_SECONDS = 150.0
 # How long the editor waits for a model server to describe its model.
 _MODEL_LISTING_TIMEOUT_SECONDS = 10.0
 
@@ -245,6 +253,8 @@ class GatewayProcess:
         proxy: str = "",
         allowed_tools: Optional[list] = None,
         disallowed_tools: Optional[list] = None,
+        node: str = "",
+        indexes: Sequence[str] = (),
     ) -> None:
         """Tell the gateway a session exists, what will prove it, and what it may call.
 
@@ -252,6 +262,10 @@ class GatewayProcess:
         The approved tools of each MCP server the node may use are added here,
         from the project's store: every path that registers a session ends in
         this call, in root, which is the process that keeps that store.
+
+        ``indexes`` names the source folders of ``node`` that are indexed. The
+        file of each is named here, from the node's name, so a session is
+        granted its own node's indexes whatever the caller says about files.
 
         Called before the runtime can make its first call. The token is the
         gateway's whole answer to "who is asking" once a sandbox is calling it
@@ -262,6 +276,9 @@ class GatewayProcess:
         runtime that will present it; holding a copy afterwards would be a
         second place to leak it from and no use to anybody.
         """
+        # Each becomes part of a file's path, and a child supervisor sent them.
+        if indexes and not all(valid_node_name(name) for name in (node, *indexes)):
+            raise GatewayClientError("an index is named by a task and a source folder", code="supervisor.gateway_process.index_names_invalid")
         resp = self._call(
             {
                 "rid": rid,
@@ -272,7 +289,12 @@ class GatewayProcess:
                 # makes them as the caller, so the proxy's access log names the
                 # node that caused the request.
                 "proxy": proxy,
-                "tools": session_grant(allowed_tools, disallowed_tools),
+                "tools": {
+                    **session_grant(allowed_tools, disallowed_tools),
+                    "indexes": [
+                        {"name": source, "path": str(index_path(node, source))} for source in indexes
+                    ],
+                },
             },
         )
         self._raise_for_status(resp, "gateway refused the session registration")
@@ -407,6 +429,57 @@ class GatewayProcess:
         except ValueError:
             raise GatewayClientError(f"{url} did not answer with JSON", code="supervisor.gateway_process.did_not_answer_json")
         return listing if isinstance(listing, dict) else {}
+
+    @contextmanager
+    def embedder(self, model: str, rid: Optional[int], proxy: str = "") -> Iterator[Callable[[List[str]], List[bytes]]]:
+        """A function that asks the gateway for the vectors of a list of texts, for one index build.
+
+        The gateway holds the key the embedding model is paid with, so the
+        requests are made there, as a session of its own that may call no tool.
+        The model is bound to that session over the pipe and the socket frame
+        names none, as a review's server is. The session is registered
+        unlogged: its frames are the source text and its vectors.
+
+        Like a review it runs on the tool socket, so a build holds up no node
+        waiting to register. One connection carries every batch of the build.
+        """
+        session_id = "index-build/" + secrets.token_hex(8)
+        token = secrets.token_urlsafe(32)
+        resp = self._call({
+            "rid": rid,
+            "method": "register_session",
+            "session_id": session_id,
+            "token": token,
+            "proxy": proxy,
+            "log": False,
+            "tools": {"allowed": [], "embedding": model},
+        })
+        self._raise_for_status(resp, "gateway refused to start the index build")
+        self._sessions.add(session_id)
+        try:
+            host, port = self.get_endpoint(rid)
+            try:
+                conn = socket.create_connection((host, port), timeout=_EMBED_TIMEOUT_SECONDS)
+            except OSError as e:
+                raise GatewayClientError(f"could not reach the tool gateway to build the index: {e}", code="supervisor.gateway_process.could_not_reach_tool_3")
+            with conn, conn.makefile("r", encoding="utf-8") as reader:
+
+                def embed(texts: List[str]) -> List[bytes]:
+                    frame = {"rid": rid, "method": "embed", "session_id": session_id, "token": token, "texts": texts}
+                    try:
+                        conn.sendall((json.dumps(frame, ensure_ascii=True) + "\n").encode("utf-8"))
+                        reply = json.loads(reader.readline())
+                    except (OSError, ValueError) as e:
+                        raise GatewayClientError(f"the tool gateway did not answer the index build: {e}", code="supervisor.gateway_process.tool_gateway_no_embedding")
+                    self._raise_for_status(reply, "the embedding request failed")
+                    try:
+                        return [base64.b64decode(vector, validate=True) for vector in reply["result"]["vectors"]]
+                    except (KeyError, TypeError, ValueError, binascii.Error):
+                        raise GatewayClientError("the tool gateway returned invalid vectors", code="supervisor.gateway_process.tool_gateway_returned_invalid_4")
+
+                yield embed
+        finally:
+            self.end_session(session_id, rid)
 
     def end_session(self, session_id: Optional[str], rid: Optional[int]) -> None:
         """Revoke one session's grant, naming which.
