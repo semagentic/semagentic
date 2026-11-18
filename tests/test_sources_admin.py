@@ -26,7 +26,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from semagentic.graph.spec import SOURCE_SEARCH_TOOL, NodeSpec  # noqa: E402
+from semagentic.graph.spec import DOCUMENT_SEARCH_TOOL, NodeSpec  # noqa: E402
 from semagentic.index.store import MAX_FILE_BYTES, index_embedding, index_path, search_index  # noqa: E402
 from semagentic.root.sources import SourcesAdmin  # noqa: E402
 from semagentic.runtime.errors import EigenError, GatewayClientError, GraphError  # noqa: E402
@@ -382,10 +382,15 @@ def test_an_index_being_built_is_not_built_twice_removed_or_deleted(held):
     for method in ("build_source_index", "remove_source_index", "delete_source"):
         with pytest.raises(EigenError):
             held.handle(method, {"node": NODE, "source": "docs"}, 1)
+    with pytest.raises(EigenError, match="Wait for it to finish"):
+        held.delete_node({"name": NODE})
 
     held.gateway.release.set()
     assert _settled(held)["index"] is not None
     assert (node_source_dir(NODE) / "docs" / "guide.md").is_file()
+    held.delete_node({"name": NODE})
+    assert not node_source_dir(NODE).exists()
+    assert not index_path(NODE, "docs").exists()
 
 
 def test_a_file_can_be_uploaded_while_an_index_is_built_and_makes_it_out_of_date(held):
@@ -471,9 +476,9 @@ def test_a_task_that_searches_a_source_and_a_tool_list_that_leaves_the_search_ou
 
     searched = [{"name": "docs", "index": {}}]
     assert problems(searched) == []
-    assert problems(searched, allowed_tools=["Emit", SOURCE_SEARCH_TOOL]) == []
+    assert problems(searched, allowed_tools=["Emit", DOCUMENT_SEARCH_TOOL]) == []
     assert len(problems(searched, allowed_tools=["Emit"])) == 1
-    assert len(problems(searched, disallowed_tools=[SOURCE_SEARCH_TOOL])) == 1
+    assert len(problems(searched, disallowed_tools=[DOCUMENT_SEARCH_TOOL])) == 1
     # A source the task only reads needs no search tool.
     assert problems([{"name": "docs"}], allowed_tools=["Emit"]) == []
 
@@ -584,13 +589,13 @@ def test_a_task_searches_its_index_through_the_gateway_and_another_task_cannot(a
         other = running.link_with("other-session", "other-token")
 
         names = [tool["name"] for tool in running.link.describe(1)]
-        found = running.link.invoke(2, SOURCE_SEARCH_TOOL, {"query": "refund window"})
+        found = running.link.invoke(2, DOCUMENT_SEARCH_TOOL, {"query": "refund window"})
 
-        assert SOURCE_SEARCH_TOOL in names
+        assert DOCUMENT_SEARCH_TOOL in names
         assert "docs/guide.md lines 1-2" in found.to_text()
-        assert SOURCE_SEARCH_TOOL not in [tool["name"] for tool in other.describe(3)]
+        assert DOCUMENT_SEARCH_TOOL not in [tool["name"] for tool in other.describe(3)]
         with pytest.raises(EigenError):
-            other.invoke(4, SOURCE_SEARCH_TOOL, {"query": "refund window"})
+            other.invoke(4, DOCUMENT_SEARCH_TOOL, {"query": "refund window"})
         other.close()
     finally:
         running.close(5)

@@ -34,12 +34,14 @@ worse than none.
 from __future__ import annotations
 
 import shutil
+import uuid
 from pathlib import Path
 from typing import Callable, List, Optional
 
 from ..constants import HOME_DIR_NAME, QUEUE_DIR, WORKSPACE_DIR
 from ..logger import process_log_path, remove_log_dir
 from ..system_settings import SYSTEM_DIR, set_system_settings
+from ..graph import confined
 from ..graph.events import EventRef
 from ..graph.layout import prepare_workspace
 from ..graph.media import MEDIA_DIR
@@ -279,14 +281,14 @@ def source_problems(graph: GraphSpec) -> List[Problem]:
                 found.append(Problem(
                     "source_missing",
                     f"task '{name}': its source '{source.name}' has no files. Put them in {folder}, "
-                    "or upload them on the task's Sources tab",
+                    "or upload them on the task's Documents tab",
                     task=name, source=source.name,
                 ))
             elif source.indexed and not index_path(name, source.name).is_file():
                 found.append(Problem(
                     "source_index_not_built",
                     f"task '{name}': the index of its source '{source.name}' has not been built. "
-                    "Build it on the task's Sources tab",
+                    "Build it on the task's Documents tab",
                     task=name, source=source.name,
                 ))
     return found
@@ -398,9 +400,8 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     because there is no single operation that moves a document and two
     directories together: a name already taken, or a folder already standing
     where one of these is going, has to stop the rename rather than
-    half-complete it. Either folder can outlive the node it belonged to —
-    ``remove_node`` reports them rather than deleting them — so a name free in
-    the graph is not on its own proof the folders are free too.
+    half-complete it. A folder can already exist for a name the graph does
+    not use, so the graph is not on its own proof the folders are free too.
     """
     from_name = str(params.get("from") or "")
     to_name = str(params.get("to") or "")
@@ -502,21 +503,10 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
 
 
 def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
-    """Delete one node from the project's graph, and say what went.
+    """Delete a named node, its source folder, and its derived indexes.
 
-    The other half of :func:`save_graph`, and the half a save cannot be: saving
-    writes the graph it was given and leaves a spec it does not name on disk,
-    because a client holding half a graph must not delete the other half.
-    Removing a node is therefore something a client asks for by name.
-
-    Its workspace is reported rather than deleted. ``mount/<name>/`` is what
-    the node did rather than what it was, and this is the layer that knows where
-    it is — so it is named here, and left, so nothing is quietly thrown away
-    with the definition. Its source folder is reported for the stronger version
-    of the same reason: an author put those files there by hand. Its published
-    folder is reported and left for the first reason. Other tasks stop listening
-    to it and stop using its files, because a ``listens_to`` or ``uses_files_from``
-    naming a task that is gone names nothing.
+    The workspace and published files are kept and reported. Edges and task
+    references to the removed node are cleared from the authored workflow.
     """
     path = graph_paths(graph_path)
     name = str(params.get("name") or "")
@@ -541,14 +531,57 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
         for spec in kept.values():
             spec.uses_files_from = tuple(source for source in spec.uses_files_from if source != name)
             spec.listens_to = tuple(ref for ref in spec.listens_to if ref.task != name)
-        write_workflow(
-            GraphSpec(nodes=kept, edges=kept_edges, settings=graph.settings, defaults=graph.defaults),
-            path,
-        )
+        rewritten = GraphSpec(nodes=kept, edges=kept_edges, settings=graph.settings, defaults=graph.defaults)
+        try:
+            cleanup_errors = _remove_node_sources(name, lambda: write_workflow(rewritten, path))
+        except OSError as error:
+            raise GraphError(
+                f"could not remove the source folders for task '{name}': {error}",
+                code="supervisor.workspace.could_not_remove_node_sources",
+            ) from error
+        if cleanup_errors:
+            result["cleanup_errors"] = cleanup_errors
     result["workspace"] = str(node_workspace(name))
     result["source"] = str(node_source_dir(name))
     result["published"] = str(published_dir(name))
     return result
+
+
+def _remove_node_sources(name: str, commit: Callable[[], Path]) -> List[dict]:
+    """Detach both folders before saving, and put them back if the save fails."""
+    staged = []
+    committed = False
+    try:
+        for folder in (node_source_dir(name), index_root() / name):
+            try:
+                folder.lstat()
+            except FileNotFoundError:
+                continue
+            if not confined.is_dir(project_root(), folder.parent):
+                raise OSError(f"{folder.parent} is not a directory inside the project")
+            hidden = folder.with_name(f".{name}.{uuid.uuid4().hex}.deleted")
+            folder.rename(hidden)
+            staged.append((folder, hidden))
+        commit()
+        committed = True
+    finally:
+        if not committed:
+            for folder, hidden in reversed(staged):
+                hidden.rename(folder)
+
+    errors = []
+    for _, hidden in staged:
+        try:
+            if not hidden.is_symlink() and hidden.is_dir():
+                shutil.rmtree(hidden)
+            else:
+                hidden.unlink()
+        except OSError as error:
+            errors.append({
+                "error": f"could not remove the deleted task's files at {hidden}: {error}",
+                "code": "supervisor.workspace.could_not_clean_deleted_node",
+            })
+    return errors
 
 
 # What a reset leaves in the state folder: the project's identity, the lock the

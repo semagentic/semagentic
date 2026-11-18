@@ -147,7 +147,7 @@ makes the rest of the design fall into place.
 | Class | Tools | Runs | Why |
 |---|---|---|---|
 | **Workspace** | `Read` `Write` `Edit` `Ls` `Glob` `Grep` `Bash` `TodoWrite` `Emit` | **inside** the sandbox | act only on the node's own mounted folders and need no credential. The sandbox boundary is what contains them |
-| **Credentialed** | `WebSearch` `WebFetch` `SourceSearch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
+| **Credentialed** | `WebSearch` `WebFetch` `DocumentSearch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
 
 `Bash` staying inside is not a concession. It is the point. The agent needs a real
 shell in its workspace. Running it in the gateway would mean the *gateway* executes
@@ -159,7 +159,7 @@ shaping a request is not privileged. The API key stays outside, because spending
 is. So an adapter builds its request and hands it to the gateway, which attaches the
 key and sends it (§4.4).
 
-`SourceSearch` is outside for the same reason, although what it searches is the
+`DocumentSearch` is outside for the same reason, although what it searches is the
 node's own sources. A source folder can be indexed, and an index built with an
 embedding model embeds each query before it searches. That request spends a key. So
 the gateway answers the search, and the index is never mounted in the sandbox. The
@@ -1289,7 +1289,7 @@ A node lists the source folders it needs by name, and marks the ones it searches
   - name: analyst
     sources:                      # folders under sources/analyst/, by name
       - name: handbook
-        index:                    # searched with SourceSearch
+        index:                    # searched with DocumentSearch
           embedding: openai/text-embedding-3-small    # leave out for keyword search
       - name: templates           # read at /src/templates, not searched
 ```
@@ -1418,7 +1418,7 @@ malformed argument must not be able to end a conversation.
 
 **A grant can name data as well as tools.** A session registered for a node with indexed
 sources carries the index file of each. Root names those files from the node's name, so a
-session is granted its own node's indexes and no other's. The gateway offers `SourceSearch`
+session is granted its own node's indexes and no other's. The gateway offers `DocumentSearch`
 only to such a session, and a call names a folder, never a file.
 
 Root builds an index, and asks the gateway for the embeddings through a session of its own.

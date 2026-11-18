@@ -406,12 +406,16 @@ def test_a_client_deletes_a_node_over_the_seam():
     try:
         client = BrowserLikeClient(listener.port, listener.token)
         client.send_json({"rid": 1, "method": "save_graph", "params": _graph(_node())})
-        assert client.read_json()["ok"] is True
+        saved = client.read_json()
+        assert saved["ok"] is True
+        folder = Path(saved["result"]["sources"][0])
+        (folder / "guide.md").write_text("Task documents.\n", encoding="utf-8")
 
         client.send_json({"rid": 2, "method": "delete_node", "params": {"name": "drafter"}})
         gone = client.read_json()
         assert gone["ok"] is True, gone
         assert len(gone["result"]["removed"]) == 1
+        assert not folder.exists()
 
         client.send_json({"rid": 3, "method": "load_graph", "params": {}})
         assert client.read_json()["result"]["nodes"] == []

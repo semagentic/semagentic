@@ -20,8 +20,7 @@ on the supervisor's side and handed over as a path, for the same reason the
 workspace is: what a node may reach is not the sandbox's to work out.
 
 **The folder is keyed on the node's name**, so it moves when the node is renamed
-and is reported rather than deleted when the node is removed — an author put
-those files there by hand.
+and is removed with the node.
 """
 
 from __future__ import annotations
@@ -36,11 +35,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from semagentic.config import AgentConfig  # noqa: E402
-from semagentic.runtime.errors import SandboxError  # noqa: E402
+from semagentic.index.store import index_path  # noqa: E402
+from semagentic.runtime.errors import GraphError, SandboxError  # noqa: E402
 from semagentic.runtime.server import build_system_prompt  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 from semagentic.supervisor.launcher import ContainerLauncher  # noqa: E402
+from semagentic.supervisor import workspace  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     node_source_dir,
     remove_node,
@@ -239,15 +240,9 @@ def test_renaming_a_node_takes_its_sources_along():
 
 def test_a_rename_stops_before_writing_when_the_name_is_taken():
     """Nothing moves half-way: there is no one operation that moves both folders."""
-    save_graph({
-        "nodes": [
-            {"name": NODE, "spec": {"kind": "agent"}, "prompt": "a"},
-            {"name": "reporter", "spec": {"kind": "agent"}, "prompt": "b"},
-        ],
-        "edges": [],
-    })
+    save_graph(_authored())
+    node_source_dir("reporter").mkdir()
     (node_source_dir("reporter") / "theirs.py").write_text("theirs", encoding="utf-8")
-    remove_node({"name": "reporter"})
 
     with pytest.raises(Exception, match="source folder"):
         rename_node({"from": NODE, "to": "reporter"})
@@ -255,11 +250,40 @@ def test_a_rename_stops_before_writing_when_the_name_is_taken():
     assert node_source_dir(NODE).is_dir(), "the node being renamed still has its own"
 
 
-def test_removing_a_node_reports_its_sources_and_leaves_them():
+def test_removing_a_node_deletes_its_sources_and_indexes_before_reusing_its_name():
     save_graph(_authored())
-    (node_source_dir(NODE) / "report.py").write_text("print('hi')\n", encoding="utf-8")
+    folder = node_source_dir(NODE)
+    (folder / "report.py").write_text("print('hi')\n", encoding="utf-8")
+    index = index_path(NODE, "docs")
+    index.parent.mkdir(parents=True)
+    index.touch()
 
     result = remove_node({"name": NODE})
 
-    assert result["source"] == str(node_source_dir(NODE))
-    assert (node_source_dir(NODE) / "report.py").is_file()
+    assert result["source"] == str(folder)
+    assert not folder.exists()
+    assert not index.parent.exists()
+    save_graph(_authored())
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("error", [GraphError("save failed", code="test.save_failed"), RuntimeError("save failed")])
+def test_deleting_a_node_restores_its_sources_if_the_workflow_cannot_be_written(monkeypatch, error):
+    save_graph(_authored())
+    source_file = node_source_dir(NODE) / "report.py"
+    source_file.touch()
+    index = index_path(NODE, "docs")
+    index.parent.mkdir(parents=True)
+    index.touch()
+
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(workspace, "write_workflow", fail)
+    with pytest.raises(type(error), match="save failed") as raised:
+        remove_node({"name": NODE})
+
+    assert raised.value is error
+    assert NODE in workspace.read_graph().nodes
+    assert source_file.is_file()
+    assert index.is_file()

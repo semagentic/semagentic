@@ -37,7 +37,8 @@ const CONNECT_HINT_MS = 2500;
 // in flight cannot lose an edit made while it writes an earlier snapshot.
 let autoSaveTimer = null;
 let lastSavedGraph = null;
-let autoSaveInFlight = false;
+let autoSaveInFlight = null;
+let workflowEditInFlight = false;
 
 /** How far this page's clock sits behind the supervisor's, in milliseconds.
  *
@@ -1846,30 +1847,33 @@ async function forgetModel(id) {
   }
 }
 
-/** Delete a task, and the node's files with it if any were ever written.
- *
- * The trash can. A task the page has never saved exists only here, so dropping
- * it is a local edit; one that has been saved has a spec and a prompt on disk,
- * and `save_graph` cannot say they should go — writing a graph without a node
- * leaves that node's files where they are, deliberately, because a client
- * holding half a graph must not delete the other half. `delete_node` is how a
- * client says it.
- */
+/** Delete a task and its sources. An unsaved task only needs a local edit. */
 async function deleteTask(task) {
-  if (task.saved && task.authored) {
-    if (session.conn) {
-      try {
-        const gone = await session.conn.request("delete_node", { name: task.node });
-        saveState("ok", `deleted ${task.node} · ${(gone.removed || []).length} files · ${clockTime()}`);
-      } catch (e) {
-        saveState("bad", `could not delete ${task.node}: ${errorText(e)}`);
+  if (workflowEditInFlight) return;
+  workflowEditInFlight = true;
+  try {
+    // An earlier save can make a task persistent before the delete reaches root.
+    await autoSaveInFlight?.catch(() => {});
+    if (task.saved && task.authored) {
+      if (!session.conn) {
+        saveState("bad", "Reconnect to delete this task and its sources.");
         return;
       }
-    } else {
-      saveState("bad", "not connected — this task's files are still on disk");
+      const gone = await session.conn.request("delete_node", { name: task.node });
+      const cleanupError = gone.cleanup_errors?.[0];
+      if (cleanupError) saveState("bad", errorText(ProtocolError.fromReply(cleanupError)));
+      else saveState("ok", `deleted ${task.node} · ${clockTime()}`);
     }
+    if (sourcesView.node === task.node) {
+      clearTimeout(sourcesView.poll);
+      sourcesView.node = "";
+    }
+    removeTask(task.node);
+  } catch (e) {
+    saveState("bad", `could not delete ${task.node}: ${errorText(e)}`);
+  } finally {
+    workflowEditInFlight = false;
   }
-  removeTask(task.node);
 }
 
 /** Ask the user to type a word before something irreversible happens.
@@ -1945,16 +1949,12 @@ function confirmByTyping({ title, body, word, action }) {
 
 /** Reset the project: delete its workflow, sources, settings and state.
  *
- * In the Danger Zone, and the only control on the page that throws away files
- * it never wrote — the workflow, every task's sources, what each task wrote in
+ * In the Danger Zone. It clears the workflow, every task's sources, what each task wrote in
  * its workspace, the conversations, the logs and the project's settings. It is
  * the supervisor that does it, because the folder is the supervisor's and this
  * page only ever knew its name.
  *
- * Typing the word is the confirmation, not a click. A click is what the user
- * has already done to get here, and every other destructive control on this
- * page asks with a dialog that a second click dismisses — this one cannot be
- * pressed by mistake.
+ * Typing the word confirms the reset before the project is cleared.
  *
  * What is on screen is reloaded afterwards. The page held the workflow that
  * has just been deleted, and leaving those tasks on screen would leave the
@@ -1975,13 +1975,14 @@ async function resetProject() {
     word: "yes",
     action: "Project reset",
   });
-  if (!sure) return;
+  if (!sure || workflowEditInFlight) return;
 
   saveState("", "resetting…");
   // Held for the whole reset, so the autosave cannot write the workflow on
   // screen back between the delete and the reload below.
-  autoSaveInFlight = true;
+  workflowEditInFlight = true;
   try {
+    await autoSaveInFlight?.catch(() => {});
     const conn = session.conn;
     const gone = await conn.request("reset_project", {});
     // The workflow, the settings and the remembered models are all files the
@@ -1999,7 +2000,7 @@ async function resetProject() {
   } catch (e) {
     saveState("bad", "could not reset the project: " + errorText(e));
   } finally {
-    autoSaveInFlight = false;
+    workflowEditInFlight = false;
   }
 }
 
@@ -2597,23 +2598,23 @@ function renderProblemsPanel(panel) {
 }
 
 async function autoSave() {
-  if (!session.conn || !workflow.loaded || autoSaveInFlight) return;
+  if (!session.conn || !workflow.loaded || autoSaveInFlight || workflowEditInFlight) return;
 
   const graph = workflowIntoGraph();
   const serialized = JSON.stringify(graph);
   if (serialized === lastSavedGraph) return;
 
-  autoSaveInFlight = true;
   saveState("", "saving…");
+  autoSaveInFlight = saveWorkflow(session.conn);
   try {
-    const saved = await saveWorkflow(session.conn);
+    const saved = await autoSaveInFlight;
     const count = (saved.nodes || []).length;
     showGraphProblems(replyProblems(saved.problem_details, saved.problems),
       `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
   } catch (e) {
     saveState("bad", errorText(e));
   } finally {
-    autoSaveInFlight = false;
+    autoSaveInFlight = null;
   }
 }
 
@@ -3421,9 +3422,9 @@ async function applyPermissions() {
   }
 }
 
-/* -- the Sources tab ----------------------------------------------------- */
+/* -- the Documents tab ----------------------------------------------------- */
 
-/** What the Sources tab is showing: one task's source folders, as root last
+/** What the Documents tab is showing: one task's source folders, as root last
  * reported them, and the folder picked for upload, if one is waiting.
  *
  * Root reports what is on disk. Which sources the task needs, and which of
@@ -3514,10 +3515,10 @@ function sourceBuilding(source) {
   return Boolean(source.build && source.build.state === "building");
 }
 
-/** Whether root is building one of `task`'s indexes, as the Sources tab last heard.
+/** Whether root is building one of `task`'s indexes, as the Documents tab last heard.
  *
- * A build is started from its task's Sources tab, which keeps asking about
- * that task until another task's Sources tab is opened.
+ * A build is started from its task's Documents tab, which keeps asking about
+ * that task until another task's Documents tab is opened.
  */
 function buildingIndex(task) {
   return sourcesView.node === task.node && Boolean(sourcesView.listing) &&
@@ -3562,7 +3563,7 @@ async function pollSources(task) {
     } else {
       // A build that ended may have been what the workflow was waiting for.
       await checkGraphProblems(session.conn);
-      // The sidebar row and the Sources tab mark the build, whichever tab is open.
+      // The sidebar row and the Documents tab mark the build, whichever tab is open.
       renderSidebar();
       if (currentTask() === task) renderDetail();
     }
@@ -3740,6 +3741,7 @@ function sourceCard(task, source, number, models) {
   const keyNote = sourceKeyNote(models.find((model) => model.id === chosen));
   const building = sourceBuilding(source);
   const failed = source.build && source.build.state === "failed";
+  const firstBuild = source.files > 0 && !source.index;
   // A source whose index is being built is left alone until the build is over.
   const busy = sourcesView.busy || building ? " disabled" : "";
   return '<div class="panel-card source-card">' +
@@ -3763,7 +3765,8 @@ function sourceCard(task, source, number, models) {
     ">Keyword and vector search" + (models.length ? "" : " (no embedding model in known_models.yaml)") + "</option>" +
     '<option value=""' + (chosen ? "" : " selected") + ">Keyword search</option>" +
     "</select>" +
-    '<button class="btn" type="button" id="srcBuild' + number + '"' + (busy || keyNote ? " disabled" : "") + ">" + icon("hammer") +
+    '<button class="btn' + (firstBuild ? " next-step" : "") + '" type="button" id="srcBuild' + number + '"' +
+    (busy || keyNote ? " disabled" : "") + ">" + icon("hammer") +
     (indexed && source.index ? " Rebuild index" : " Build index") + "</button>" +
     (indexed
       ? '<button class="btn" type="button" id="srcUnindex' + number + '"' + busy + ">Remove index</button>"
@@ -3843,8 +3846,8 @@ function renderSourcesTab(task) {
     });
   }
   const content = el("tabContent");
-  const note = '<div class="panel-note">Sources are folders of Markdown and text files this task can read. ' +
-    'Use "Add source" to upload one, and "Build index" to make it searchable.</div>';
+  const note = '<div class="panel-note">Add a folder of Markdown or plain text documents for this task to read. ' +
+    'Choose "Build index" to let the task search those documents.</div>';
   if (!session.conn) {
     content.innerHTML = note + '<div class="empty">Not connected to a server.</div>';
     return;
@@ -3869,7 +3872,7 @@ function renderSourcesTab(task) {
     (sourcesView.busy ? '<div class="panel-note source-busy">' + esc(sourcesView.busy) + "</div>" : "") +
     needed.map(neededSourceCard).join("") +
     present.map((source, number) => sourceCard(task, source, number, models)).join("") +
-    (present.length || needed.length || pending ? "" : '<div class="empty" style="padding:6px 0">No sources yet.</div>') +
+    (present.length || needed.length || pending ? "" : '<div class="empty" style="padding:6px 0">No documents yet.</div>') +
     (pending
       ? '<div class="panel-card source-card">' +
         '<label class="schedule-label" for="srcName">Name</label>' +
@@ -3883,7 +3886,7 @@ function renderSourcesTab(task) {
         " from " + esc(pending.folder || "the selection") +
         (pending.skipped ? " · " + pending.skipped + " left out (not Markdown or text, too large, or hidden)" : "") +
         "</div></div>"
-      : '<button class="btn success" id="addSource" type="button"' + busy + ">" + icon("plus") + " Add source</button>") +
+      : '<button class="btn success" id="addSource" type="button"' + busy + ">" + icon("plus") + " Add documents</button>") +
     '<input type="file" id="srcPick" webkitdirectory multiple hidden>';
 
   present.forEach((source, number) => wireSourceCard(task, source, number, models));

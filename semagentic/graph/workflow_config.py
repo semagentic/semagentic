@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from ..runtime.errors import GraphError
-from .spec import Edge, GraphSpec, NodeSpec
+from .spec import Edge, GraphSpec, NodeSpec, normalize_tool_config
 from .workflow_settings import WorkflowSettings
 
 FORMAT = "semagentic.workflow"
@@ -95,7 +95,7 @@ def graph_from_document(raw: Any, where: str) -> GraphSpec:
         nodes=parsed,
         edges=tuple(Edge.from_dict(edge) for edge in edges),
         settings=WorkflowSettings.from_data(settings, where),
-        defaults=dict(defaults),
+        defaults=normalize_tool_config(defaults),
     ).derive_ports()
 
 

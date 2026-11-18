@@ -34,7 +34,6 @@ function workflowEditor() {
     window: {},
     console,
     esc: (text) => String(text),
-    icon: (name, cls) => (cls ? '<svg class="ic ' + cls + '"></svg>' : ""),
     systemSettings: () => ({}),
     session: {},
     setTimeout: () => 0,
@@ -46,12 +45,13 @@ function workflowEditor() {
     renderSourcesTab(task) { context.drawnSources = task.node; },
     buildingIndex: (task) => task.node === context.buildingNode,
   });
+  vm.runInContext(web("icons.js"), context);
   vm.runInContext(web("messages.js"), context);
   vm.runInContext(web("workflow.js"), context);
   return { run: (code) => vm.runInContext(code, context), element: (id) => context.document.getElementById(id), context };
 }
 
-/** `app.js` up to its wiring, with a connection that records what the Sources tab asks. */
+/** `app.js` up to its wiring, with a connection that records what the Documents tab asks. */
 function sourcesPage(answers = {}) {
   const requests = [];
   const checks = [];
@@ -148,7 +148,7 @@ test("a task is saved with the sources it needs, and with the search tool when i
 
   const spec = JSON.parse(run("JSON.stringify(nodeSpec(task))"));
   assert.deepEqual(spec.sources, [{ name: "docs", index: { embedding: MODEL } }, { name: "faq", index: {} }, { name: "templates" }]);
-  assert.deepEqual(spec.config.allowed_tools, ["Emit", "SourceSearch", "WebSearch"]);
+  assert.deepEqual(spec.config.allowed_tools, ["Emit", "DocumentSearch", "WebSearch"]);
 });
 
 test("a task that searches none of its sources is saved without the search tool, and one with no sources without the key", () => {
@@ -166,13 +166,13 @@ test("a task that searches none of its sources is saved without the search tool,
   assert.deepEqual(none.config.allowed_tools, ["Emit", "WebSearch"]);
 });
 
-test("a task's Sources tab sits immediately right of Graph and is drawn by the half of the page that talks to the server", () => {
+test("a task's Documents tab sits immediately right of Graph and is drawn by the half of the page that talks to the server", () => {
   const { run, element, context } = workflowEditor();
   run(`workflow.tasks = [taskFromNode({name: "analyst", spec: {description: "Analyst"}, prompt: "p"})];
        view.panel = "task"; view.taskId = "analyst"; view.tab = "sources"; drawDetail();`);
 
-  const tabs = element("tabBar").children.map((tab) => tab.innerHTML);
-  assert.equal(tabs[tabs.indexOf("Graph") + 1], "Sources");
+  const tabs = element("tabBar").children.map((tab) => tab.innerHTML.split("</svg>").pop());
+  assert.equal(tabs[tabs.indexOf("Graph") + 1], "Documents");
   assert.equal(context.drawnSources, "analyst");
 });
 
@@ -184,7 +184,7 @@ const NEEDS = [
   { code: "prompt_missing", params: { task: "analyst" }, text: "z" },
 ];
 
-test("a task whose sources wait for files or an index is marked on its sidebar row and on its Sources tab", () => {
+test("a task whose sources wait for files or an index is marked on its sidebar row and on its Documents tab", () => {
   const { run, element, context } = workflowEditor();
   run(`workflow.tasks = [taskFromNode({name: "analyst", spec: {description: "Analyst"}, prompt: "p"}),
                          taskFromNode({name: "reviewer", spec: {description: "Reviewer"}, prompt: "p"})];
@@ -196,11 +196,12 @@ test("a task whose sources wait for files or an index is marked on its sidebar r
   assert.equal(run(`sourceProblems(taskByNode("analyst")).length`), 2);
   assert.equal(run(`sourceProblems(taskByNode("reviewer")).length`), 0);
   const rows = element("sbList").children.map((row) => row.innerHTML);
-  assert.match(rows[0], /class="sb-flag"/);
+  assert.match(rows[0], /class="sb-flag"[^>]*><svg[^>]*><use href="#i-file-text"/);
   assert.doesNotMatch(rows[1], /class="sb-flag"/);
-  // The Sources tab colours its own icon rather than adding a second one.
-  const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Sources"));
+  // The Documents tab colours its own icon rather than adding a second one.
+  const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Documents"));
   assert.match(tab.innerHTML, /class="ic tab-mark"/);
+  assert.match(tab.innerHTML, /<use href="#i-file-text"/);
   assert.doesNotMatch(tab.innerHTML, /sb-flag/);
 
   // Once nothing is waiting, the mark goes.
@@ -220,7 +221,7 @@ test("the mark blinks on the task whose index is being built, with nothing waiti
   const rows = element("sbList").children.map((row) => row.innerHTML);
   assert.match(rows[0], /class="sb-flag building"/);
   assert.doesNotMatch(rows[1], /class="sb-flag/);
-  const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Sources"));
+  const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Documents"));
   assert.match(tab.innerHTML, /class="ic tab-mark building"/);
   assert.doesNotMatch(tab.innerHTML, /sb-flag/);
 
@@ -231,7 +232,7 @@ test("the mark blinks on the task whose index is being built, with nothing waiti
   assert.match(element("sbList").children.slice(-2)[0].innerHTML, /class="sb-flag"/);
 });
 
-test("clicking the mark on a task's row opens that task on its Sources tab", () => {
+test("clicking the mark on a task's row opens that task on its Documents tab", () => {
   const { run, element, context } = workflowEditor();
   // Only where the click leads is under test, so nothing is drawn after it.
   run(`workflow.tasks = [taskFromNode({name: "analyst", spec: {description: "Analyst"}, prompt: "p"})];
@@ -417,6 +418,25 @@ const LISTING = {
 const OPEN = `currentTask = () => task; renderDetail = () => { draws += 1; renderSourcesTab(task); }; var draws = 0;
               renderSourcesTab(task);`;
 
+test("deleting a task waits for a save and drops the Documents listing for that name", async () => {
+  const page = sourcesPage();
+  page.run(`task.saved = false; task.authored = true; sourcesView.node = task.node;
+            let finishSave;
+            autoSaveInFlight = new Promise((resolve) => {
+              finishSave = () => { task.saved = true; resolve(); };
+            });
+            let removed = null;
+            removeTask = (node) => { removed = node; };
+            saveState = () => {};
+            const deletion = deleteTask(task);`);
+  assert.deepEqual(page.requests, []);
+  page.run("finishSave()");
+  await page.run("deletion");
+  assert.deepEqual(page.requests.map(({ method }) => method), ["delete_node"]);
+  assert.equal(page.run("removed"), "analyst");
+  assert.equal(page.run("sourcesView.node"), "");
+});
+
 test("the tab asks for the task's sources when it is first opened, and draws one card for each", async () => {
   const page = sourcesPage({ list_sources: LISTING });
   page.run(`task.agent.sources = [{name: "docs", indexed: true, embedding: "${MODEL}"}, {name: "faq", indexed: false, embedding: ""}];` + OPEN);
@@ -427,6 +447,8 @@ test("the tab asks for the task's sources when it is first opened, and draws one
   assert.ok(page.element("srcBuild0") && page.element("srcUnindex0"));
   assert.ok(page.element("srcBuild1"));
   assert.equal(page.element("srcUnindex1"), null);
+  assert.match(page.element("tabContent").innerHTML, /class="btn next-step"[^>]*id="srcBuild1">/);
+  assert.doesNotMatch(page.element("tabContent").innerHTML, /class="btn next-step"[^>]*id="srcBuild0"/);
   // The model the task asks for is the one a rebuild starts on.
   assert.equal(page.run("sourceModel(task, sourcesView.listing.sources[0], sourcesView.listing.embedding_models)"), MODEL);
   assert.match(page.element("tabContent").innerHTML, new RegExp('id="srcEmbedding0"[^>]*title="' + MODEL + '"'));
@@ -556,11 +578,12 @@ test("a source built with a model whose key has gone says so where it is drawn",
   assert.match(page.element("tabContent").innerHTML, /id="srcKey0">/);
 });
 
-test("picking a folder offers its name and its files for upload, and Add source opens the picker", async () => {
+test("picking a folder offers its name and its files for upload, and Add documents opens the picker", async () => {
   const page = sourcesPage({ list_sources: LISTING });
   page.run(OPEN);
   await page.settle();
 
+  assert.match(page.element("tabContent").innerHTML, /Add documents<\/button>/);
   page.element("addSource").onclick();
   assert.equal(page.element("srcPick").clicked, true);
   page.element("srcPick").files = [file("Team Handbook/intro.md"), file("Team Handbook/logo.png")];
@@ -624,7 +647,7 @@ test("a source the task lists that has no files is shown with a way to upload th
     [["add_source_file", "handbook"], ["list_sources", ""]]);
   // Its entry is as the workflow had it: still indexed, with its model.
   assert.deepEqual(plain(page.run("task.agent.sources[0]")), entry("handbook", true, MODEL));
-  // A folder picked afterwards with Add source is named for itself again.
+  // A folder picked afterwards with Add documents is named for itself again.
   assert.equal(page.run("sourcesView.pickFor"), "");
 });
 
@@ -683,6 +706,7 @@ test("a build is recorded on the task as soon as root has started it, and the ta
   assert.equal(page.run("sourceBuilding(sourcesView.listing.sources[1])"), false);
   assert.equal(page.run("buildingIndex(task)"), false);
   assert.doesNotMatch(page.element("tabContent").innerHTML, /class="source-status building"/);
+  assert.doesNotMatch(page.element("tabContent").innerHTML, /class="btn next-step"[^>]*id="srcBuild1"/);
   assert.equal(page.waiting(), 0);
   // The workflow is checked again when the build ends, since it may have been waiting for it.
   assert.equal(page.checks.length, checked + 1);

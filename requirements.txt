@@ -5,5 +5,8 @@ pywin32-ctypes>=0.2.0; sys_platform == "win32"
 # The encrypted keyring file, which is the store pinned on Linux.
 keyrings.cryptfile>=1.3.9; sys_platform == "linux"
 PyYAML>=6.0
+# Native vector search in the host-side document index.
+faiss-cpu>=1.10,<2
+numpy>=1.25
 # Renders a model's Markdown as Telegram message entities, for the Telegram relay plugin.
 telegramify-markdown>=1.4,<2

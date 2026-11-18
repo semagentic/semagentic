@@ -723,18 +723,19 @@ files, reporting their locations.
 
 Each folder directly under `sources/<node-name>/` is a **source**: the node's
 own copy of some files. A source can be **indexed**. The node then searches it
-with the `SourceSearch` tool instead of reading every file.
+with the `DocumentSearch` tool instead of reading every file.
 
-A task's **Sources** tab lists its sources:
+A task's **Documents** tab lists its sources:
 
-- **Add source** uploads a folder from your computer and lists the source on
+- **Add documents** uploads a folder from your computer and lists the source on
   the task, in `workflow.yaml`. It takes Markdown and
   text files (`.md`, `.markdown`, `.txt`) of up to 4 MiB each, and leaves
   out hidden files and folders. The source is named for the folder, and you
   can change the name before uploading. A name follows the rule for node
   names. Uploading under an existing name adds to that source and replaces
   files with the same path.
-- **Build index** indexes the source. Choose **Keyword search** or **Keyword
+- **Build index** pulses green when an uploaded folder is ready for its first
+  build. Choose **Keyword search** or **Keyword
   and vector search** in the list beside it. Vector search also finds a
   passage that means what the query means without sharing its words. A source
   that has never been indexed starts on it, with the first embedding model in
@@ -743,12 +744,20 @@ A task's **Sources** tab lists its sources:
   marks as the **Agent** tab's model menu.
   The build runs in the background, and you can keep working in the editor.
   The source shows **Building…** until it is done, then **Index complete**.
-  Meanwhile the folder mark on the task's sidebar row, and the **Sources** tab's
-  own icon, blink slowly in green. Opening another task's **Sources** tab stops
+  The document icons on the task's sidebar row and **Documents** tab blink slowly
+  in green. Opening another task's **Documents** tab stops
   the editor following the build, and they stop blinking; the build itself goes
   on.
 - **Remove index** deletes the index and keeps the files. The trash button
   deletes the source and its index.
+
+For vector search, **Build index** and **Rebuild index** choose a strategy
+automatically from the number of passages and the embedding dimensions. Small
+and medium indexes use exact vector search. Large indexes use HNSW, which speeds
+up retrieval and can miss some passages that an exact vector search would return.
+The gateway loads medium and large vector indexes into memory on the first search.
+Previously built indexes continue to work and pick up automatic selection on the
+next rebuild.
 
 A folder you copy into `sources/<node-name>/` yourself is listed too, when its
 name is a valid source name.
@@ -773,7 +782,7 @@ wrong, and **Rebuild index** tries again. While an index is being built, its
 source cannot be deleted and its index cannot be removed. A build still running
 when the server stops is lost, so build it again.
 
-**A task with an index has `SourceSearch` without being given it.** The tool is
+**A task with an index has `DocumentSearch` without being given it.** The tool is
 not in the picker. A result is a passage with its file and lines, such as
 `docs/guide.md lines 12-40`. The path is relative to `/src`, so the agent can
 `Read` the file for the text around it. A task with several indexes can search
@@ -784,8 +793,9 @@ tool the next time it starts.
 **The workflow lists each source a task needs, by name.** The name is the
 folder's, under that task's sources. It is never a path, so the list means the
 same in any project. In a hand-authored workflow, list them on the node. A task
-that searches a source and has `allowed_tools` must name `SourceSearch` in it,
-and validation reports its omission.
+that searches a source and has `allowed_tools` must name `DocumentSearch` in it,
+and validation reports its omission. Existing `SourceSearch` entries in workflow
+allow and deny lists are read as `DocumentSearch`.
 
 ```yaml
 sources:
@@ -800,7 +810,7 @@ sources:
 **A workflow does not start until its sources are here.** A listed source with
 no files, or one the task searches whose index is not built, is one of the
 workflow's errors. **Start workflow** is refused, the task is marked in the
-sidebar, and its **Sources** tab's icon turns green. Clicking the mark opens that tab, where the
+sidebar, and its **Documents** tab's icon turns green. Clicking the mark opens that tab, where the
 source has an **Upload files** button, and then **Build index**. An index that
 is only out of date does not stop a start.
 
@@ -827,7 +837,7 @@ project, and a reset deletes them. Build them again in a project you cloned.
 | Search web | `WebSearch` | Gateway |
 | Fetch web page content | `WebFetch` | Gateway |
 | Send an output (not in the picker) | `Emit` | Sandbox |
-| Search indexed sources (not in the picker) | `SourceSearch` | Gateway |
+| Search indexed sources (not in the picker) | `DocumentSearch` | Gateway |
 | MCP tools | `mcp__<server>__<tool>` | Gateway to remote server |
 
 `allowed_tools` is literal: unset offers all available tools; `[]` offers
@@ -836,7 +846,7 @@ outside the resulting list without ending the turn. An agent with output
 ports must be allowed `Emit`; validation reports its omission.
 
 The editor always writes an explicit list, adding `Emit` itself, and
-`SourceSearch` for a task with an [index](#searching-a-source-folder). Leaving
+`DocumentSearch` for a task with an [index](#searching-a-source-folder). Leaving
 **Actions allowed** and **MCP tools** empty therefore gives a task with outputs
 only `Emit`, not every tool.
 
@@ -868,13 +878,17 @@ the returned text (default 100 KiB, cap 2 MiB). It is not an image-download tool
 Open the server's URL, unlock if asked, and author tasks. **Add task** creates
 a named agent; the first task is interactive when none already is. A new task
 starts on the first OpenAI model in the known models list, which is the
-cheapest one.
+cheapest one. The **Add task** button on the **No task selected** page pulses green.
+
+The task's trash button deletes the task and its source files and indexes.
+Wait for any active index build to finish before deleting the task. An empty
+workflow starts its task numbering at **Task 1**.
 
 | Tab | Purpose |
 | --- | --- |
 | **Agent** | Model, thinking, limits, prompt, tools, dependencies, file publishing and event subscriptions. |
 | **Graph** | Read-only drawing; click a node to select it. Dependencies are edited under **Depends on**, not by drawing. |
-| **Sources** | The task's [source folders](#searching-a-source-folder): upload one, and build its search index. |
+| **Documents** | The task's [source folders](#searching-a-source-folder): upload one, and build its search index. |
 | **Schedule** | A task's background schedule and status. |
 | **Test** | Run this task alone. |
 
@@ -1639,7 +1653,7 @@ rejected. Gemini models have no temperature setting, so the value is not sent.
 
 Hosted picker entries come from `<project>/system/known_models.yaml`, seeded
 by `init` and editable without a server restart. The same file lists the
-embedding models the **Sources** tab offers. Reload the page after editing:
+embedding models the **Documents** tab offers. Reload the page after editing:
 
 ```yaml
 models:
@@ -1682,7 +1696,7 @@ The shipped list orders each provider cheapest first, by `cached_input_price`. A
 voice model has no such price, so it goes last.
 
 An entry with `kind: embedding` is an embedding model, offered only on the
-**Sources** tab. It has no token limits, and it is priced per million input
+**Documents** tab. It has no token limits, and it is priced per million input
 tokens, because an embedding model writes no text and has no cached rate:
 
 ```yaml
@@ -1698,7 +1712,7 @@ tokens, because an embedding model writes no text and has no cached rate:
 | `provider` | Menu section. Only providers whose embedding endpoint semagentic knows are offered: OpenAI. |
 | `model` | The provider in lower case, a slash, and the id sent to the provider. Saved in the task's `sources`. |
 | `kind` | `embedding`. |
-| `label` | Optional. The name the **Sources** tab shows. Defaults to `model`. |
+| `label` | Optional. The name the **Documents** tab shows. Defaults to `model`. |
 | `input_price` | Optional. The provider's standard US dollars per million input tokens. Sets the cost mark, over the same ranges as above. |
 | `cost_band`, `cost_note` | Optional. As above, for a model with no input price. |
 

@@ -1,4 +1,4 @@
-"""``SourceSearch`` at the gateway: who is offered it, what it may search, and what a build may ask.
+"""``DocumentSearch`` at the gateway: who is offered it, what it may search, and what a build may ask.
 
 The tool is served by the gateway because embedding a query spends the user's
 key. These tests hold the grants around it:
@@ -28,7 +28,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.gateway import worker as worker_mod  # noqa: E402
-from semagentic.graph.spec import SOURCE_SEARCH_TOOL  # noqa: E402
+from semagentic.graph.spec import DOCUMENT_SEARCH_TOOL  # noqa: E402
 from semagentic.index.embed import embedding_model  # noqa: E402
 from semagentic.index.store import build_index  # noqa: E402
 from semagentic.mcp.tools import SessionGrant  # noqa: E402
@@ -94,7 +94,7 @@ def _frame(grant, method="invoke", **fields) -> dict:
 
 
 def _search(grant, **input) -> dict:
-    return _frame(grant, tool=SOURCE_SEARCH_TOOL, input=input)
+    return _frame(grant, tool=DOCUMENT_SEARCH_TOOL, input=input)
 
 
 @pytest.fixture
@@ -125,8 +125,10 @@ def _described(grant) -> dict:
 # -- who is offered the tool ------------------------------------------------
 
 def test_a_session_with_an_index_is_offered_the_tool_for_its_own_folders(indexes):
-    tool = _described(_grant(indexes))[SOURCE_SEARCH_TOOL]
+    tools = _described(_grant(indexes, allowed=["DocumentSearch"]))
+    tool = tools["DocumentSearch"]
 
+    assert "SourceSearch" not in tools
     assert tool["input_schema"]["properties"]["folder"]["enum"] == ["docs", "faq"]
     assert tool["requires_approval"] is False
 
@@ -134,14 +136,14 @@ def test_a_session_with_an_index_is_offered_the_tool_for_its_own_folders(indexes
 def test_a_session_with_no_index_is_not_offered_the_tool_and_cannot_call_it():
     grant = SessionGrant.from_wire({"allowed": None})
 
-    assert SOURCE_SEARCH_TOOL not in _described(grant)
+    assert DOCUMENT_SEARCH_TOOL not in _described(grant)
     assert _search(grant, query="refund")["ok"] is False
 
 
 def test_a_task_whose_tool_list_leaves_the_tool_out_cannot_search(indexes):
     grant = _grant(indexes, allowed=["WebSearch"])
 
-    assert SOURCE_SEARCH_TOOL not in _described(grant)
+    assert DOCUMENT_SEARCH_TOOL not in _described(grant)
     assert _search(grant, query="refund")["ok"] is False
 
 

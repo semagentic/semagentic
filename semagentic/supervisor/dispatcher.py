@@ -50,7 +50,7 @@ from .memory import (
 from .models import forget_model, known_models, recent_models
 from .session import Session
 from .transport import Transport
-from .workspace import check_graph, open_graph, remove_node, rename_node, save_graph
+from .workspace import check_graph, open_graph, rename_node, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -896,16 +896,6 @@ class Dispatcher:
                 self._send({"rid": rid, "type": "result", "ok": True, "result": check_graph(self.graph_path)})
             elif method == "load_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": open_graph(self.graph_path)})
-            elif method == "delete_node":
-                # The one edit a save cannot express. `save_graph` writes the
-                # graph it is given and leaves a spec it does not name on disk,
-                # so a client that has dropped a task has no way to say the
-                # node's files should go — this is that way, and it names the
-                # node rather than describing a graph without it.
-                self._send({
-                    "rid": rid, "type": "result", "ok": True,
-                    "result": remove_node(params, self.graph_path),
-                })
             elif method == "save_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
             elif method == "rename_node":

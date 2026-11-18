@@ -518,6 +518,9 @@ class Root:
         if request.get("method") in SOURCE_METHODS:
             self._handle_sources(request)
             return
+        if request.get("method") == "delete_node":
+            self._handle_delete_node(request)
+            return
         if request.get("method") == "local_model_info":
             self._handle_local_model_info(request)
             return
@@ -678,6 +681,17 @@ class Root:
             "rid": rid, "type": "result", "ok": True, "result": result,
             **({"unlogged": True} if request.get("unlogged") is True else {}),
         }, record=False)
+
+    def _handle_delete_node(self, request: dict) -> None:
+        rid = request.get("rid")
+        try:
+            result = self.sources.delete_node(request.get("params") or {}, self.dispatcher.graph_path)
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
+            return
+        self.dispatcher.send_result(rid, result)
+        if self.workflow_saved is not None:
+            self.workflow_saved()
 
     def _handle_reset_project(self, request: dict) -> None:
         rid = request.get("rid")
@@ -1817,7 +1831,7 @@ def main(argv=None) -> int:
                     folder = root / SOURCES_DIR / name / needed.name
                     then = ", then build its index on that tab" if needed.indexed else ""
                     print(f"  task {name} needs its source {needed.name}, whose files are not in the file", file=sys.stderr)
-                    print(f"    copy them to {folder}, or upload them on the task's Sources tab{then}", file=sys.stderr)
+                    print(f"    copy them to {folder}, or upload them on the task's Documents tab{then}", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
             return EXIT_OK
 

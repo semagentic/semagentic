@@ -50,6 +50,27 @@ test("Add server stays disabled while an MCP request is busy", () => {
     /<button class="btn success" id="mcpAdd" type="button" disabled><svg data-icon="plus"><\/svg> Add server<\/button>/);
 });
 
+test("Add task in the empty panel uses the next-step style and adds a task when clicked", () => {
+  const run = editor();
+  run("addTask = () => { workflow.tasks.push({ node: 'task-1' }); }; drawDetail();");
+
+  assert.match(run('document.getElementById("detailPanel").innerHTML'),
+    /<button class="chat-btn next-step" id="firstTaskBtn" type="button"><svg data-icon="plus"><\/svg> Add task<\/button>/);
+  run('document.getElementById("firstTaskBtn").onclick();');
+  assert.equal(run("workflow.tasks[0].node"), "task-1");
+});
+
+test("the next task starts at Task 1 after the last task is removed", () => {
+  const run = editor();
+  run(`render = () => {}; selectTask = () => {}; nameTheTask = () => {};
+       const first = addTask();
+       removeTask(first.node);
+       var replacement = addTask();`);
+
+  assert.equal(run("replacement.node"), "task-1");
+  assert.equal(run("replacement.name"), "Task 1");
+});
+
 test("the channel choices are the direct chat and the chat services, and nothing else", () => {
   const run = editor();
   run(`renderSettingsPanel(document.getElementById("panel"));`);

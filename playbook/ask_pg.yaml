@@ -24,7 +24,7 @@ workflow:
       base_url: http://localhost:8000/v1
       allowed_tools:
       - Emit
-      - SourceSearch
+      - DocumentSearch
     can_interact: true
     schedules: []
     publishes: false

@@ -205,10 +205,10 @@ const URL_ASK_NONE = "a URL, if this model is served here";
 // picker. The runtime treats the list literally, so a task left out of this one
 // would run, end its turn and deliver nothing.
 const EMIT_TOOL = "Emit";
-// The tool a task searches its indexed sources with: `SOURCE_SEARCH_TOOL` in
+// The tool a task searches its indexed sources with: `DOCUMENT_SEARCH_TOOL` in
 // `graph/spec.py`. Like `Emit` it is not in the picker. A task has it by
 // having an index.
-const SOURCE_SEARCH_TOOL = "SourceSearch";
+const DOCUMENT_SEARCH_TOOL = "DocumentSearch";
 // The kinds of workflow problem that are about a task's sources:
 // `source_problems` in `supervisor/workspace.py`.
 const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
@@ -733,6 +733,7 @@ function currentTask() {
 
 function removeTask(node) {
   workflow.tasks = workflow.tasks.filter((t) => t.node !== node);
+  if (!workflow.tasks.length) nextTaskNumber = 1;
   // Its schedules were saved under it, and nothing else publishes what it did.
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== node);
   for (const task of workflow.tasks) {
@@ -953,9 +954,9 @@ function nodeSpec(task) {
   // picker, so an empty picker means this task can answer and do nothing else —
   // which is a thing an author means, and is why the list is always sent: left
   // out, it would save as unset, which is every tool there is.
-  // `SourceSearch` is written in the same way, for a task with an index.
+  // `DocumentSearch` is written in the same way, for a task with an index.
   config.allowed_tools = [
-    EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [SOURCE_SEARCH_TOOL] : []),
+    EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [DOCUMENT_SEARCH_TOOL] : []),
     ...task.agent.tools,
   ];
 
@@ -1004,11 +1005,11 @@ function sourcesMark(task) {
   return { building, title };
 }
 
-/** The mark on a task's sidebar row, or "". The Sources tab colours its own icon instead. */
+/** The mark on a task's sidebar row, or "". The Documents tab colours its own icon instead. */
 function sourcesFlag(task) {
   const mark = sourcesMark(task);
   if (!mark) return "";
-  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" title="' + mark.title + '">' + icon("folder") + "</span>";
+  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" title="' + mark.title + '">' + icon("file-text") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1577,7 +1578,7 @@ function drawDetail() {
     'style="border:none;cursor:pointer;font-family:var(--font-sans);background:' + status.bg + ";color:" + status.fg + '">' +
     esc(status.label) + "</button>" +
     '<button class="icon-btn" id="deleteTaskBtn" title="' + esc(task.saved
-      ? "Delete this task, its spec and its prompt"
+      ? "Delete this task and its source files"
       : "Delete this task. Nothing has been saved for it yet.") + '">' + icon("trash") + "</button>" +
     "</div>" +
     '<div class="dt-body"><div class="tabs" id="tabBar"></div><div id="tabContent"></div></div>';
@@ -1636,7 +1637,7 @@ function drawDetail() {
   }
   tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
   // A task's sources are a folder named for it, so only a task authored here has one.
-  if (task.authored) tabs.push({ key: "sources", icon: "folder", label: "Sources" });
+  if (task.authored) tabs.push({ key: "sources", icon: "file-text", label: "Documents" });
   // A schedule is saved under the task it starts, so only a task authored here can
   // have one. A task on a voice model cannot, unless its file was edited by hand, and
   // then the tab stays so the schedule can be deleted.
@@ -1675,7 +1676,7 @@ function renderNoTaskPanel(panel) {
     '<span class="dt-title">No task selected</span></div>' +
     '<div class="dt-body"><p class="panel-note">Build a workflow by connecting tasks. Each task is an agent with ' +
     "its own instructions, model, and workspace. Add a task to get started.</p>" +
-    '<div><button class="chat-btn" id="firstTaskBtn">' + icon("plus") + " Add task</button></div></div>";
+    '<div><button class="chat-btn next-step" id="firstTaskBtn" type="button">' + icon("plus") + " Add task</button></div></div>";
   document.getElementById("firstTaskBtn").onclick = addTask;
 }
 

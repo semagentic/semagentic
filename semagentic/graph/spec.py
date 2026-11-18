@@ -141,8 +141,17 @@ EMIT_TOOL = "Emit"
 # The tool a task searches its indexed source folders with. The gateway offers
 # it only to a task that has an index, so it is granted by an indexed entry in
 # ``sources`` and is not a tool an author picks.
-SOURCE_SEARCH_TOOL = "SourceSearch"
+DOCUMENT_SEARCH_TOOL = "DocumentSearch"
 
+
+def normalize_tool_config(config: dict) -> dict:
+    """Use the current tool name in workflow allow and deny lists."""
+    normalized = dict(config)
+    for key in ("allowed_tools", "disallowed_tools"):
+        names = config.get(key)
+        if isinstance(names, list) and "SourceSearch" in names:
+            normalized[key] = [DOCUMENT_SEARCH_TOOL if name == "SourceSearch" else name for name in names]
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -368,7 +377,7 @@ class NodeSpec:
             entrypoint=str(data.get("entrypoint", "")),
             inputs=inputs,
             outputs=outputs,
-            config=config,
+            config=normalize_tool_config(config),
             can_interact=bool(data.get("can_interact", False)),
             schedules=schedules_from(data.get("schedules"), f"task '{name}'"),
             uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
@@ -568,8 +577,8 @@ class NodeSpec:
             return []
         allowed = self.config.get("allowed_tools")
         disallowed = self.config.get("disallowed_tools")
-        withheld = (isinstance(allowed, list) and SOURCE_SEARCH_TOOL not in allowed) or (
-            isinstance(disallowed, list) and SOURCE_SEARCH_TOOL in disallowed
+        withheld = (isinstance(allowed, list) and DOCUMENT_SEARCH_TOOL not in allowed) or (
+            isinstance(disallowed, list) and DOCUMENT_SEARCH_TOOL in disallowed
         )
         if not withheld:
             return []
@@ -577,7 +586,7 @@ class NodeSpec:
         return [Problem(
             "source_search_not_allowed",
             f"task '{self.name}': it has indexed sources ({sources}) but may not call "
-            f"'{SOURCE_SEARCH_TOOL}', so it cannot search them. Add '{SOURCE_SEARCH_TOOL}' to its "
+            f"'{DOCUMENT_SEARCH_TOOL}', so it cannot search them. Add '{DOCUMENT_SEARCH_TOOL}' to its "
             "'allowed_tools', or remove 'allowed_tools' to give it every tool",
             task=self.name, sources=sources,
         )]
@@ -1253,7 +1262,7 @@ class GraphSpec:
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             settings=WorkflowSettings.from_data(data, "a graph"),
-            defaults=dict(data.get("defaults") or {}),
+            defaults=normalize_tool_config(dict(data.get("defaults") or {})),
         ).derive_ports()
 
     def to_authored(self) -> dict:

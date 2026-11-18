@@ -989,15 +989,11 @@ meets are the ones every other reader of these files meets.
 the project is — resolved for reading and writing by the same `graph_paths`,
 so a save and a read cannot disagree about the folders.
 
-**Removing a node is the one edit a save cannot express, so it is its own
-verb.** `save_graph` writes the graph it is given and leaves a spec it does not
-name on disk — which is right for a save, because a client holding half a graph
-must not delete the other half, and wrong as the only option, because then
-nothing removes a node at all and orphaned specs pile up unseen. `delete_node`
-names the node instead of describing a graph without it, and takes everything
-the name is attached to at once: both authored files, the entry in the graph
-file, and every edge at either end of it — an edge to a node that is gone would
-be a fault reported against a graph nobody broke.
+**Removing a node is an explicit operation.** `delete_node` removes the node's
+definition, edges, and task references from `workflow.yaml`. Root checks for
+active index builds, then moves the task's sources and index directory aside.
+If the workflow save fails, both folders are restored. A successful save clears
+both folders so new tasks with the same name start with empty sources.
 
 Its **workspace is reported and left**. `mount/<name>/` is what the node did
 rather than what it was, and removing a definition is not a reason to throw away
@@ -1029,8 +1025,7 @@ wrote there, the conversation directories, the logs and channel state. At the
 top of the project it is `workflow.yaml`, `sources/` and `system/` — the
 project's settings and the model ids it noticed. It then writes an empty
 `workflow.yaml` and an empty `sources/`, so the project is as `semagentic init`
-makes one. This is why it takes the workspaces and source folders `delete_node`
-deliberately keeps.
+makes one.
 
 Three things in the state folder survive it: `instance.json`, `serve.lock` and
 the `.gitignore`. The instance id names the project's keychain store, so a reset
@@ -2098,7 +2093,7 @@ Workspace tools (`Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`,
 `TodoWrite`) live in `semagentic.runtime.tools` and are registered by
 `ToolRegistry.default()`. Credentialed tools (`WebSearch`, `WebFetch`) live in
 `semagentic.gateway` and are registered by `semagentic.gateway.default()`.
-`SourceSearch` is a credentialed tool too, but it is not in that registry: the
+`DocumentSearch` is a credentialed tool too, but it is not in that registry: the
 gateway offers it to a session from the session's grant ([Source
 indexes](#source-indexes)).
 
@@ -2404,7 +2399,7 @@ A server on this machine is reached directly, as a local model server is.
 
 A task's sources are `sources/<task>/`, mounted read-only at `/src`. Each
 folder directly under it is one data source, and an author may have one
-indexed. The task then searches it with `SourceSearch`.
+indexed. The task then searches it with `DocumentSearch`.
 
 The code is one package, `semagentic/index/`, plus the two modules that use it:
 
@@ -2414,7 +2409,7 @@ The code is one package, `semagentic/index/`, plus the two modules that use it:
 | The index file: building, searching, and whether it is current | `index/store.py` | root builds, the gateway searches |
 | The embedding providers and the request each takes | `index/embed.py` | gateway |
 | A client's requests: list, upload, build, remove | `root/sources.py` | root |
-| The `SourceSearch` tool | `gateway/source_search.py` | gateway |
+| The `DocumentSearch` tool | `gateway/doc_search.py` | gateway |
 
 **The search runs in the gateway, and the index is never mounted.** An index
 built with an embedding model embeds each query before it searches, and that
@@ -2424,14 +2419,22 @@ and its lines, which the task can `Read`, because it already has the folder.
 
 **An index is one SQLite file**, at `.semagentic/index/<task>/<source>.sqlite`.
 It is derived from the source folder, so it is state and not configuration. It
-holds the chunks, an FTS5 table over them for keyword search, and one vector
-for each chunk when the index has an embedding model. SQLite and FTS5 come with
-Python, so an index adds no dependency.
+holds the chunks, an FTS5 table over them for keyword search, and the vector
+data when the index has embeddings. Faiss and NumPy are host dependencies used
+by root and the gateway.
 
 - **A build writes a new file and renames it over the old one.** A search opens
-  the file for one query. It reads the old index whole or the new one whole.
-- **Vector search compares the query with every vector.** There is no vector
-  index. A source folder is thousands of chunks, and that takes milliseconds.
+  one snapshot and uses it for the embedding model, vector index, and passages.
+- **The build selects and records the vector strategy.** Small indexes use the
+  vectors stored on the chunk rows. Starting at 4.5 million vector values or
+  10,000 chunks, search uses Faiss exact search. With at least 153.6 million
+  values and 10,000 chunks, it uses HNSW approximate search. At 1,536 dimensions
+  the cutoffs are about 3,000 and 100,000 chunks. Indexes without a recorded strategy use the
+  chunk rows for vector search.
+- **Native indexes are stored in blocks in SQLite.** Their labels map to
+  chunk IDs. The gateway loads each index on demand and caches it by build ID
+  so a replacement gets its own cache entry. The cache evicts least recently
+  used entries around a 768 MiB budget and can retain one larger index on its own.
 - **The two result lists are merged by rank** (reciprocal rank fusion). A BM25
   score and a cosine similarity are on different scales, so their values are
   not compared.
@@ -2462,7 +2465,7 @@ entry when a source is uploaded.
   say so. A project made from a project file is in this state, because the
   file carries the list and none of the files. An index that is only out of
   date stops nothing: searches use it as it is.
-- **The editor marks the task**, on its sidebar row and its Sources tab, from
+- **The editor marks the task**, on its sidebar row and its Documents tab, from
   the problems with those two codes. This is the mark an MCP server waiting
   for review has, for the same reason: something the workflow names needs the
   operator before it can be used.
@@ -2476,12 +2479,13 @@ spends their key.
 **A task has the tool by having an index.** `GatewayProcess.register_session`
 takes the node's name and the folders it indexes, and names each index file
 from them. So a session is granted its own node's indexes, whatever a child
-supervisor says about paths. The gateway describes `SourceSearch` to a session
+supervisor says about paths. The gateway describes `DocumentSearch` to a session
 whose grant holds an index and whose tool lists permit it, and lists the
 folders in the tool's description. A call names a folder, never a file.
-`allowed_tools` stays literal, as for `Emit`: the editor writes `SourceSearch`
+`allowed_tools` stays literal, as for `Emit`: the editor writes `DocumentSearch`
 into the list of a task with an index, and `NodeSpec.problems` reports a task
-with an index whose lists withhold it.
+with an index whose lists withhold it. Workflow loading normalizes the legacy
+tool name in both allow and deny lists before validation and session setup.
 
 **Which embedding models are offered is data; how to ask one is code.** The
 embedding models are the entries of `known_models.yaml` marked `kind: embedding`
@@ -4085,7 +4089,7 @@ semagentic/
   gateway/          credentialed tools, provider key injection, the only keychain reader
     egress_opener.py  the opener a request is made with: the caller's, not this
                     process's, so the proxy log names the node that caused it
-    source_search.py  the SourceSearch tool: a task's search of its indexed sources
+    doc_search.py     the DocumentSearch tool: a task's search of its indexed sources
   index/            search indexes over a task's source folders
     chunk.py        Markdown and text, split into chunks that name their lines
     store.py        one SQLite file per folder: build, search, and whether it is current
