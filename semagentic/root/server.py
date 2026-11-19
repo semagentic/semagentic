@@ -89,7 +89,13 @@ from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
-from ..supervisor.workspace import SOURCES_DIR, read_graph, reset_project as clear_project, source_problems
+from ..supervisor.workspace import (
+    DOCS_DIR,
+    prepare_workflow_code,
+    read_graph,
+    reset_project as clear_project,
+    source_problems,
+)
 from ..home import semagentic_home
 from ..config import PERMISSION_AUTO
 from ..graph.workflow_settings import INPUT_LOCAL, Schedule
@@ -325,9 +331,11 @@ def _new_served_session(
     media: Optional[Callable[[str, str], dict]] = None,
     app: Optional[Callable[[str, str, str], dict]] = None,
     schedule_handler: Optional[Callable[[dict], None]] = None,
+    workflow_running: Optional[Callable[[], bool]] = None,
     workflow_saved: Optional[Callable[[], None]] = None,
     call_handler: Optional[Callable[[dict], None]] = None,
     call_audio: Optional[Callable[[dict], None]] = None,
+    on_detach: Optional[Callable[[], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -351,10 +359,12 @@ def _new_served_session(
         media=media,
         app=app,
         schedule_handler=schedule_handler,
+        workflow_running=workflow_running,
         workflow_saved=workflow_saved,
         call_handler=call_handler,
         call_audio=call_audio,
     )
+    session.dispatcher.on_detach = on_detach
     session.start()
     return session
 
@@ -402,6 +412,7 @@ class Root:
         media: Optional[Callable[[str, str], dict]] = None,
         app: Optional[Callable[[str, str, str], dict]] = None,
         schedule_handler: Optional[Callable[[dict], None]] = None,
+        workflow_running: Optional[Callable[[], bool]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
         call_handler: Optional[Callable[[dict], None]] = None,
         call_audio: Optional[Callable[[dict], None]] = None,
@@ -445,8 +456,9 @@ class Root:
         # Answers the requests in SCHEDULE_METHODS, which are about the
         # schedules root runs rather than about any session.
         self.schedule_handler = schedule_handler
-        # Told after a save of the authored workflow has been answered, so the
-        # schedules that are armed follow what was saved.
+        self._workflow_active = False
+        self.workflow_running = workflow_running or (lambda: self._workflow_active)
+        # Root rearms schedules when their saved definitions change.
         self.workflow_saved = workflow_saved
         # Answers the requests that start and end a voice call.
         self.call_handler = call_handler
@@ -499,7 +511,8 @@ class Root:
     def handle_request(self, request: dict) -> None:
         """Route one client request with access to supervisor-owned resources."""
         if request.get("method") == "list_jobs":
-            self.dispatcher.send_result(request.get("rid"), self.jobs() if self.jobs else {"active": False, "jobs": []})
+            listing = self.jobs() if self.jobs else {"active": self.workflow_running(), "jobs": []}
+            self.dispatcher.send_result(request.get("rid"), listing)
             return
         if request.get("method") == "get_media":
             self._handle_media(request)
@@ -518,6 +531,9 @@ class Root:
         if request.get("method") in SOURCE_METHODS:
             self._handle_sources(request)
             return
+        if request.get("method") == "delete_node":
+            self._handle_delete_node(request)
+            return
         if request.get("method") == "local_model_info":
             self._handle_local_model_info(request)
             return
@@ -533,7 +549,7 @@ class Root:
         if request.get("method") == "end_workflow":
             self._handle_end_workflow(request)
             return
-        if request.get("method") == "run_graph" and self.workflow_handler is not None:
+        if request.get("method") in {"run_graph", "workflow_approval_decision"} and self.workflow_handler is not None:
             self.workflow_handler(request)
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
@@ -542,7 +558,7 @@ class Root:
         if request.get("method") in CALL_METHODS and self.call_handler is not None:
             self.call_handler(request)
             return
-        self.dispatcher.dispatch_request(request)
+        self.dispatcher.dispatch_request(request, code_locked=self.workflow_running())
         if request.get("method") == "save_graph" and self.workflow_saved is not None:
             self.workflow_saved()
 
@@ -679,6 +695,18 @@ class Root:
             **({"unlogged": True} if request.get("unlogged") is True else {}),
         }, record=False)
 
+    def _handle_delete_node(self, request: dict) -> None:
+        rid = request.get("rid")
+        try:
+            result = self.sources.delete_node(request.get("params") or {}, self.dispatcher.graph_path,
+                                              code_locked=self.workflow_running())
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
+            return
+        self.dispatcher.send_result(rid, result)
+        if self.workflow_saved is not None:
+            self.workflow_saved()
+
     def _handle_reset_project(self, request: dict) -> None:
         rid = request.get("rid")
         if self.project_reset_guard is not None:
@@ -708,6 +736,9 @@ class Root:
 
     def _handle_start_workflow(self, request: dict) -> None:
         rid = request.get("rid")
+        if self.workflow_running():
+            self.dispatcher.send_result(rid, {"active": True})
+            return
         # The page asks ``needs_unlock`` and unlocks before it sends this.
         # Checked here too because the server is what enforces it: on a locked
         # store neither the nodes' model calls nor the relay's channels run.
@@ -721,7 +752,11 @@ class Root:
                                        code="root.server.keychain_locked")
             return
         try:
-            error = self.workflow_starter() if self.workflow_starter is not None else None
+            error = None
+            if self.workflow_starter is not None:
+                error = self.workflow_starter()
+            else:
+                prepare_workflow_code(read_graph(self.dispatcher.graph_path))
         except WorkflowRefused as refused:
             self.dispatcher.send_error(rid, str(refused), problems=refused.problems, code=error_code(refused))
             return
@@ -731,6 +766,7 @@ class Root:
         if error:
             self.dispatcher.send_error(rid, error, code="root.server.start_refused")
             return
+        self._workflow_active = True
         self.dispatcher.send_result(rid, {"active": True})
 
     def _handle_stop_workflow(self, request: dict) -> None:
@@ -738,6 +774,7 @@ class Root:
         if error:
             self.dispatcher.send_error(request.get("rid"), error, code="root.server.stop_refused")
             return
+        self._workflow_active = False
         self.dispatcher.send_result(request.get("rid"), {"active": False})
 
     def reset_project(self) -> dict:
@@ -1103,7 +1140,8 @@ def serve_clients(
     # channels' messages, so a rid names one request wherever it is logged.
     request_ids = RequestIds(semagentic_home() / REQUEST_ID_FILE)
     conversations = ConversationSupervisors(
-        service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next
+        service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next,
+        browser_attached=lambda: session is not None and session.dispatcher.attached,
     )
     # Before the relay starts, so a message from a chat frozen by the last run
     # of the server thaws it rather than starting a conversation beside it.
@@ -1179,14 +1217,11 @@ def serve_clients(
         scheduler.arm(graph.schedules())
 
     def workflow_saved() -> None:
-        # While it runs, a saved change to the schedules applies from now. One
-        # that cannot be armed leaves the armed ones as they were, and the
-        # editor shows what is wrong with it. Arming tells the page.
         if workflow_active:
             try:
                 arm_schedules()
             except EigenError:
-                pass
+                pass  # A save with scheduling problems leaves the existing schedule armed.
 
     def handle_schedule(request: dict) -> None:
         rid = request.get("rid")
@@ -1240,6 +1275,21 @@ def serve_clients(
 
     def route_browser_workflow(request: dict) -> None:
         if session is None:
+            return
+        if request.get("method") == "workflow_approval_decision":
+            rid = request.get("rid")
+            params = request.get("params")
+            if (not isinstance(params, dict) or not isinstance(params.get("job_id"), str)
+                    or type(params.get("approval_id")) is not int or type(params.get("approved")) is not bool):
+                session.dispatcher.send_error(rid, "an approval decision needs a conversation, request and decision",
+                                              code="root.server.invalid_workflow_approval")
+                return
+            try:
+                conversations.answer_approval(params["job_id"], params["approval_id"], params["approved"])
+            except EigenError as e:
+                session.dispatcher.send_error(rid, str(e), code=error_code(e))
+                return
+            session.dispatcher.send_result(rid, {"accepted": params["approved"]})
             return
         if not workflow_active:
             session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat",
@@ -1393,9 +1443,11 @@ def serve_clients(
                     media=conversations.media,
                     app=conversations.app,
                     schedule_handler=handle_schedule,
+                    workflow_running=lambda: workflow_active,
                     workflow_saved=workflow_saved,
                     call_handler=handle_call,
                     call_audio=call_audio,
+                    on_detach=conversations.deny_unattended_approvals,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1417,11 +1469,14 @@ def serve_clients(
         nonlocal workflow_active
         # A workflow that cannot run, or a schedule that cannot be armed, raises
         # and leaves the workflow stopped.
-        missing = source_problems(read_graph())
+        graph = read_graph()
+        missing = source_problems(graph)
         if missing:
             # A task whose files or index are not here would run without what
             # its author gave it, and nothing in its answers would say so.
             raise WorkflowRefused(missing)
+        conversations.wait_for_ended()
+        prepare_workflow_code(graph)
         arm_schedules()
         workflow_active = True
         remember_running(True)
@@ -1471,6 +1526,7 @@ def serve_clients(
             )
             return
         try:
+            prepare_workflow_code(read_graph())
             arm_schedules()
         except EigenError as e:
             print(f"not starting the workflow: {e}", file=sys.stderr)
@@ -1597,9 +1653,11 @@ def serve_clients(
                             media=conversations.media,
                             app=conversations.app,
                             schedule_handler=handle_schedule,
+                            workflow_running=lambda: workflow_active,
                             workflow_saved=workflow_saved,
                             call_handler=handle_call,
                             call_audio=call_audio,
+                            on_detach=conversations.deny_unattended_approvals,
                         )
                         signals.serving(session)
                     configure_channels()
@@ -1681,7 +1739,7 @@ def main(argv=None) -> int:
         "init",
         help="make a folder a semagentic project",
         description=(
-            "Make DIR a project: a workflow.yaml the editor saves to, a sources/ "
+            "Make DIR a project: a workflow.yaml the editor saves to, a docs/ "
             "folder for what each node runs, and a .semagentic/ folder for what "
             "running it produces. A DIR that is already a project is cleared "
             "first: its workflow, sources, settings and state are deleted, and "
@@ -1814,10 +1872,10 @@ def main(argv=None) -> int:
             # until they are in the project.
             for name in sorted(imported.graph.nodes):
                 for needed in imported.graph.nodes[name].sources:
-                    folder = root / SOURCES_DIR / name / needed.name
+                    folder = root / DOCS_DIR / name / needed.name
                     then = ", then build its index on that tab" if needed.indexed else ""
                     print(f"  task {name} needs its source {needed.name}, whose files are not in the file", file=sys.stderr)
-                    print(f"    copy them to {folder}, or upload them on the task's Sources tab{then}", file=sys.stderr)
+                    print(f"    copy them to {folder}, or upload them on the task's Documents tab{then}", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
             return EXIT_OK
 

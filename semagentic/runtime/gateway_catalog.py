@@ -31,9 +31,7 @@ class GatewayToolDescriptor:
     requires_approval: bool = False
     parallelizable: bool = False
     # Whether the operator approved this tool before any session was offered
-    # it, so ``ask`` mode runs it without asking again. ``plan`` mode still
-    # refuses it when ``requires_approval`` is set: the approval was to use the
-    # tool, not to let it change things while nothing may change.
+    # it, so ``ask`` mode runs it without asking again.
     preapproved: bool = False
 
     @staticmethod

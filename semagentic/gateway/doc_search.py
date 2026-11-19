@@ -13,11 +13,11 @@ root wrote: the tool's input names a folder, never a file.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from ..graph.spec import SOURCE_SEARCH_TOOL
+from ..graph.spec import DOCUMENT_SEARCH_TOOL
 from ..index.embed import Post, embed_texts
-from ..index.store import Hit, index_embedding, search_index
+from ..index.store import Hit, search_index
 from ..runtime.errors import EigenError, ToolError
 from ..runtime.tools import opt_int, req_str
 from ..runtime.types import ToolResultContent
@@ -30,11 +30,11 @@ def describe(indexes: Dict[str, str]) -> dict:
     """The catalog row for the tool, naming the folders this session may search."""
     names = sorted(indexes)
     return {
-        "name": SOURCE_SEARCH_TOOL,
+        "name": DOCUMENT_SEARCH_TOOL,
         "description": (
-            "Search the indexed folders of your sources and return the passages that best match "
-            "a query. Each result starts with a file path and a line range. The path is relative "
-            "to your sources folder, and Read can open that file for the text around the passage. "
+            "Search your indexed document folders and return the passages that best match "
+            "a query. Each result starts with a document path and line range for citation. "
+            "Search again with a more specific query to retrieve more context. "
             f"Indexed folders: {', '.join(names)}."
         ),
         "input_schema": {
@@ -85,22 +85,26 @@ def search(indexes: Dict[str, str], input: dict, post: Post) -> ToolResultConten
         if not path.is_file():
             searched.append(f"{name} (no index has been built)")
             continue
+        used_vector = False
+        failed = ""
+
+        def embed_query(embedding: str) -> Optional[bytes]:
+            nonlocal used_vector, failed
+            try:
+                if embedding not in query_vectors:
+                    query_vectors[embedding] = embed_texts(embedding, [query], post)[0]
+                used_vector = True
+                return query_vectors[embedding]
+            except EigenError as e:
+                failed = f"; vector search failed: {e}"
+                return None
+
         try:
-            embedding = index_embedding(path)
-            vector = None
-            failed = ""
-            if embedding:
-                try:
-                    if embedding not in query_vectors:
-                        query_vectors[embedding] = embed_texts(embedding, [query], post)[0]
-                    vector = query_vectors[embedding]
-                except EigenError as e:
-                    failed = f"; vector search failed: {e}"
-            hits = search_index(path, query, limit, vector)
+            hits = search_index(path, query, limit, embed_query=embed_query)
         except EigenError as e:
             searched.append(f"{name} (could not be searched: {e})")
             continue
-        searched.append(f"{name} ({'keyword and vector' if vector is not None else 'keyword'} search{failed})")
+        searched.append(f"{name} ({'keyword and vector' if used_vector else 'keyword'} search{failed})")
         found.extend((name, hit) for hit in hits)
 
     # A score is a sum over ranks, so scores from two folders compare.

@@ -309,7 +309,7 @@ body {
 /* Something on the row's page waits for the user, in the colour of the
    "Needs review" button it leads to. */
 .sb-settings .sb-flag { margin-left: auto; display: flex; color: var(--text-success); }
-/* The same mark on a task's row and on its Sources tab: a source it needs waits for files or an index. */
+/* The same mark on a task's row and on its Documents tab: a source it needs waits for files or an index. */
 .sb-item .sb-flag, .tab .sb-flag { display: inline-flex; margin-left: 6px; color: var(--text-success); }
 /* How many errors the row's page lists. */
 .sb-settings .sb-count {
@@ -575,7 +575,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .tab .ic { font-size: 15px; }
-.tab .ic.tab-mark { color: var(--text-success); }
+.tab .ic.tab-mark, .tab[aria-busy="true"] .ic { color: var(--text-success); }
 .tab:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
 
 .tab.active {
@@ -1002,6 +1002,20 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 /* -- code browser -------------------------------------------------------- */
 
+.code-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 8px;
+  margin-bottom: 12px;
+  border-bottom: 0.5px solid var(--border);
+}
+.code-toolbar .tabs { margin: 0; border: 0; align-self: end; }
+.code-toolbar .tab { padding: 6px 10px; font-size: 13px; }
+.code-toolbar > .btn { margin: 0 0 4px auto; }
+.code-tabpanel:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+
 .code-wrap {
   display: flex;
   flex: 1;
@@ -1012,8 +1026,46 @@ option { background: var(--surface-2); color: var(--text-primary); }
   overflow: hidden;
 }
 
+.code-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.panel-card.code-registration { display: grid; gap: 12px; padding-bottom: 12px; }
+.code-registration .panel-note,
+.code-registration .field { margin: 0; }
+.code-registration-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.code-registration .field { flex: 1 1 180px; min-width: 0; }
+.code-registration .settings-input { width: 100%; }
+#codeEntrypoint { width: min(100%, 260px); text-overflow: ellipsis; }
+.code-registration > .btn,
+.code-tool-registration > .btn { justify-self: start; }
+.code-tool-registration {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.code-tool-registration legend { padding: 0 4px; color: var(--text-secondary); }
+.code-tool-inputs { display: grid; gap: 8px; }
+.code-tool-inputs:empty { display: none; }
+.code-tool-input {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(100px, 0.8fr) auto auto;
+  align-items: end;
+  gap: 8px;
+}
+.code-input-required { display: flex; align-items: center; gap: 5px; min-height: 30px; white-space: nowrap; }
+@media (max-width: 690px) {
+  .code-tool-input { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .code-tool-input > .icon-btn { justify-self: start; }
+}
+.code-error { color: var(--text-danger); overflow-wrap: anywhere; }
+.code-editor { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.code-filename { padding: 8px 14px; color: var(--text-secondary); border-bottom: 1px solid var(--border); }
+.code-tree-branch { padding-left: 10px; }
+
 .code-tree {
-  width: 170px;
+  width: clamp(105px, 29%, 230px);
   flex: none;
   border-right: 0.5px solid var(--border);
   overflow-y: auto;
@@ -1033,33 +1085,47 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border: none;
   background: none;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .code-tree-item:hover { background: var(--fill-ghost-hover); color: var(--text-primary); }
 .code-tree-item.active { background: var(--bg-accent); color: var(--text-accent); }
 .code-tree-item.folder { color: var(--text-muted); font-weight: 500; font-family: var(--font-sans); cursor: default; }
+.code-tree-item.folder:is(summary) { cursor: pointer; }
 .code-tree-item .ic { font-size: 16px; }
 
 .code-content {
+  --code-keyword: #c8a7ed;
+  --code-string: #a7cd83;
+  --code-literal: #efb77a;
+  --code-comment: #a0a69b;
+  --code-name: #8ec5ee;
+  display: flex;
+  flex-direction: column;
   flex: 1;
-  overflow: auto;
-  padding: 12px 14px;
-  font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.6;
+  min-height: 0;
+  min-width: 0;
   color: var(--text-primary);
-  white-space: pre;
-  tab-size: 2;
 }
-
-.code-line-num {
+:root[data-theme="light"] .code-content {
+  --code-keyword: #723ba1;
+  --code-string: #32621d;
+  --code-literal: #8e450b;
+  --code-comment: #5b6759;
+  --code-name: #135f99;
+}
+.code-content > .panel-note, .code-content[role="alert"] { padding: 12px 14px; }
+.code-content > .cm-editor { flex: 1; min-height: 0; }
+.code-content .cm-editor .cm-scroller { font: 14px/1.6 var(--font-mono); }
+.code-content .cm-editor .cm-content { caret-color: var(--text-primary); }
+.code-content .cm-editor .cm-content, .code-content .cm-editor .cm-gutter { padding-block: 10px; }
+.code-content .cm-editor .cm-line { padding-inline: 12px; }
+.code-content .cm-editor .cm-gutters {
   color: var(--text-muted);
-  display: inline-block;
-  width: 26px;
-  text-align: right;
-  margin-right: 12px;
-  user-select: none;
+  background: var(--surface-1);
+  border-color: var(--border);
 }
+.code-content .cm-editor.cm-focused { outline: 1px solid var(--text-accent); outline-offset: -1px; }
 
 /* -- settings and history ------------------------------------------------ */
 
@@ -1915,6 +1981,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .approval .buttons { display: flex; gap: 8px; }
 .approval .verdict { color: var(--text-secondary); }
+.job-approval:not(:empty) { margin: 8px 0; }
 
 .btn {
   padding: 4px 12px;
@@ -2074,7 +2141,21 @@ option { background: var(--surface-2); color: var(--text-primary); }
    white on the dark theme's green and stays legible on the light theme's. */
 #beginChat { color: var(--text-primary); }
 
-#addSchedule, #addSource, #allowAddBtn, #mcpAdd {
+.btn.next-step:enabled, .chat-btn.next-step:enabled {
+  background: var(--bg-success);
+  border-color: var(--text-success);
+  color: var(--text-primary);
+}
+@keyframes next-step-pulse {
+  50% { background-color: var(--surface-2); border-color: var(--border-strong); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .next-step:enabled:not(:hover):not(:focus-visible) {
+    animation: next-step-pulse 3s ease-in-out infinite;
+  }
+}
+
+#addSchedule, #addSourceFolder, #addSourceFiles, #codeUpload, #codeAddFiles, #codeAddTool, #allowAddBtn, #mcpAdd {
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
@@ -2093,8 +2174,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .source-status.stale { color: var(--text-warning, var(--text-secondary)); }
 .source-status.failed { color: var(--text-danger); }
 /* Slow enough to read as "still working", not as an alarm. */
-.source-status.building, .sb-flag.building, .tab-mark.building { animation: pulse 2.4s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .source-status.building, .sb-flag.building, .tab-mark.building { animation: none; } }
+.source-status.building, .sb-flag.building, .tab-mark.building,
+.tab[aria-busy="true"] .ic { animation: pulse 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .source-status.building, .sb-flag.building, .tab-mark.building,
+  .tab[aria-busy="true"] .ic { animation: none; }
+}
 .source-index { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .source-index .settings-input { width: auto; max-width: 100%; }
 .source-index .btn, .source-model .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

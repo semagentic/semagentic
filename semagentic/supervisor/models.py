@@ -84,7 +84,7 @@ class KnownEmbeddingModel:
 
     provider: str
     model: str
-    # The name the Sources tab shows. The id itself for an entry that names none.
+    # The name the Documents tab shows. The id itself for an entry that names none.
     label: str
     # US dollars per million input tokens, or None for a model priced by hand.
     input_price: Optional[float] = None

@@ -25,15 +25,15 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 
 # The paths inside the container. The runtime source is copied into the image
 # at _APP and run from there. The agent's own workspace folder is bind-mounted
-# read-write at _WORKSPACE. A node given sources to run gets them at _SOURCE,
-# read-only; a node with none has no such path at all. A node that reads
+# read-write at _WORKSPACE. A node with code tools gets its shared code folder
+# read-only at _CODE. A node that reads
 # another task's published files gets each read-only under _PUBLISHED, named
 # by that task, and a node that publishes gets its own read-write at _PUBLISH.
 # Those are the only host paths mounted, which is what limits how much of the
 # user's disk the agent can reach (architecture §1.1).
 _APP = "/app"
 _WORKSPACE = "/workspace"
-_SOURCE = "/src"
+_CODE = "/code"
 _PUBLISHED = "/published"
 _PUBLISH = "/publish"
 
@@ -140,17 +140,10 @@ def no_docker(docker: str) -> EigenError:
 class ContainerLauncher(Launcher):
     """A runtime in its own container, the isolation the architecture targets.
 
-    The container gets the agent's own workspace folder at ``/workspace``, and,
-    when the supervisor assigned it one, its sources read-only at ``/src``. No
-    other host path is reachable from inside it. No secret is passed to it
-    either: the session token arrives in the ``start_session`` frame over stdin,
-    so it never appears in ``docker inspect`` or in the output of ``env``.
-
-    ``/src`` is mounted ``ro`` because one folder serves every run of the node
-    and two conversations may be running it at once: writable, they would be
-    writing over each other's inputs in a folder no run root cleans up. Each
-    ``/published/<task>`` is ``ro`` for the same reason, and because only root
-    replaces what is published.
+    The container gets its workspace at ``/workspace`` and the code and
+    published folders assigned to the task. Code and published inputs are
+    read-only because they are shared across conversations. The session token
+    arrives in the ``start_session`` frame over stdin.
 
     ``docker run -i`` gives stdin, stdout and stderr as ordinary pipes, the
     same three streams every other launcher returns, so the backend driving the
@@ -188,7 +181,7 @@ class ContainerLauncher(Launcher):
         cfg = replace(
             cfg,
             working_dir=_WORKSPACE,
-            source_dir=_SOURCE if cfg.source_dir else "",
+            code_dir=_CODE if cfg.code_dir else "",
             published_dirs={task: f"{_PUBLISHED}/{task}" for task in cfg.published_dirs},
             publish_dir=_PUBLISH if cfg.publish_dir else "",
         )
@@ -295,11 +288,8 @@ class ContainerLauncher(Launcher):
             "-w", _APP,
         ]
 
-        # Only when the supervisor named one. An empty source folder is not
-        # assigned, so there is no mount and no ``/src`` inside: the node is
-        # never shown a directory with nothing to run.
-        if cfg.source_dir:
-            argv += ["-v", f"{os.path.abspath(cfg.source_dir)}:{_SOURCE}:ro"]
+        if cfg.code_dir:
+            argv += ["-v", f"{os.path.abspath(cfg.code_dir)}:{_CODE}:ro"]
 
         # Each folder named by the task that publishes it. The folder is
         # mounted rather than one version in it, so a sandbox that is already

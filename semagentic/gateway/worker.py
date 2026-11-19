@@ -65,11 +65,11 @@ from ..secrets import (
     unlock_secret_store,
 )
 from . import default as gateway_default
-from . import source_search
+from . import doc_search
 from .bind import resolve_bind_host
 from .egress_opener import egress_as, urlopen as egress_urlopen
 from .live import LIVE_OPEN, serve_live
-from ..graph.spec import SOURCE_SEARCH_TOOL
+from ..graph.spec import DOCUMENT_SEARCH_TOOL
 from ..index.embed import embed_texts
 from ..mcp.tools import SessionGrant
 from .request_preparer import GatewayRequest
@@ -619,12 +619,12 @@ def _serve_tool_frame(
         grant = SessionGrant()
 
     # Offered only to a session whose task has an index and may search it.
-    searches = bool(grant.indexes) and grant.permits(SOURCE_SEARCH_TOOL)
+    searches = bool(grant.indexes) and grant.permits(DOCUMENT_SEARCH_TOOL)
 
     if method == "describe":
         tools = _describe(registry) + grant.describe()
         if searches:
-            tools.append(source_search.describe(grant.indexes))
+            tools.append(doc_search.describe(grant.indexes))
         _emit({"rid": rid, "ok": True, "tools": tools}, _AGENT, writer)
         return
 
@@ -688,14 +688,14 @@ def _serve_tool_frame(
         return
 
     tool = registry.get(tool_name)
-    search = tool_name == SOURCE_SEARCH_TOOL and searches
+    search = tool_name == DOCUMENT_SEARCH_TOOL and searches
     if tool is None and tool_name not in grant.tools and not search:
         _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}", "code": "gateway.worker.unknown_tool"}, _AGENT, writer)
         return
 
     try:
         if search:
-            content = source_search.search(grant.indexes, input_dict, _post_json)
+            content = doc_search.search(grant.indexes, input_dict, _post_json)
         elif tool is not None:
             content = tool.call_multimodal(input_dict)
         else:

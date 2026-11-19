@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, List, Optional
 
-from ..config import CONTEXT_COMPACTION, context_mode
+from ..config import CONTEXT_COMPACTION, PERMISSION_AUTO, context_mode
 from ..graph.spec import EMIT_TOOL
 from .context_manager import DEFAULT_HISTORY_CHARS, ContextManager
 from .errors import EigenError, GatewayClientError, GatewayLinkError, ProviderError
@@ -535,7 +535,7 @@ class Agent:
 
     def asks_approval(self, name: str, input_dict: dict) -> bool:
         """Whether calling ``name`` with this input would stop to ask a person."""
-        if self.permissions != "ask":
+        if self.permissions == PERMISSION_AUTO:
             return False
         tool = self.registry.get(name)
         if tool is not None:
@@ -548,16 +548,7 @@ class Agent:
         )
 
     def can_run_unattended(self, name: str, input_dict: dict) -> bool:
-        """Whether calling ``name`` with this input would run with no person there to ask.
-
-        Not if ``plan`` would refuse it, or if it would stop to ask.
-        """
-        if self.permissions == "plan":
-            tool = self.registry.get(name)
-            if tool is not None:
-                return not tool.requires_approval(input_dict)
-            catalog = self.gateway_catalog
-            return catalog is None or not catalog.requires_approval(name, input_dict)
+        """Whether calling ``name`` with this input can run without asking a person."""
         return not self.asks_approval(name, input_dict)
 
     def _dispatch(self, rid: int, tu: ToolUse):
@@ -589,21 +580,9 @@ class Agent:
         # tools resolve to a descriptor with no ``call`` on it — there is no
         # branch here that could execute one locally.
         workspace_tool = self.registry.get(tu.name)
-        if workspace_tool is not None:
-            needs_approval = workspace_tool.requires_approval(input_dict)
-        elif self.gateway_catalog is not None and self.gateway_catalog.has(tu.name):
-            needs_approval = self.gateway_catalog.requires_approval(tu.name, input_dict)
-        else:
+        if workspace_tool is None and (self.gateway_catalog is None or not self.gateway_catalog.has(tu.name)):
             return ToolResultContent.text(f"unknown tool: {tu.name}"), True
 
-        # Permission gate.
-        if self.permissions == "plan" and needs_approval:
-            return (
-                ToolResultContent.text(
-                    f"[plan mode] refused to run mutating tool '{tu.name}'."
-                ),
-                True,
-            )
         if self.asks_approval(tu.name, input_dict):
             approved = self.approver(rid, tu.name, input_dict) if self.approver else False
             if not approved:

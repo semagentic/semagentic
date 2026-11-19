@@ -1,17 +1,8 @@
 """The agent runtime as a service.
 
-Everything reachable from this module is what runs *inside* the sandbox once
-the runtime is containerized: the agent loop, the provider adapters, and the
-workspace tools. Nothing here reads a secret, starts a process, or decides a
-policy — those live outside the boundary, in the gateway and the supervisor
-(architecture §1.1).
-
-The point of it being a class with a method per verb is that the seam is
-already drawn. A :class:`RuntimeServer` is driven identically whether it is
-called directly in the supervisor's process, as it is today, or across a pipe
-into a container, as it will be. Both ends speak this method set, so
-containerizing the runtime is a change of transport rather than a change of
-contract — and the same golden transcript has to come out either way.
+The agent loop, provider adapters, workspace tools, and local code subprocess
+run inside the sandbox. The gateway holds secrets and the supervisor assigns
+the runtime's mounts (architecture §1.1).
 
 Two things it deliberately does not do:
 
@@ -27,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
 from ..config import AgentConfig
@@ -34,6 +26,7 @@ from ..graph.layout import PUBLISHED_CURRENT, read_memory, read_node_spec, write
 from ..graph.mailbox import Mailbox
 from ..graph.rendering import RENDER_HTML, RENDER_STATIC
 from ..graph.spec import NodeKind, NodeSpec
+from ..graph.task_code import CODE_TOOL
 from . import gateway_link
 from .agent import (
     Agent,
@@ -46,6 +39,7 @@ from .agent import (
     TurnDone,
 )
 from .errors import EigenError
+from .code_tool import LocalCodeServer
 from .gateway_catalog import GatewayToolCatalog
 from .gateway_link import GatewayLink
 from .nodes import AgentNode, Node, build_node
@@ -136,7 +130,6 @@ def build_system_prompt(
     node_prompt: str,
     tool_names: List[str],
     node_spec: Optional[NodeSpec] = None,
-    source_dir: str = "",
     rendering: str = "",
     published_dirs: Optional[Dict[str, str]] = None,
     publish_dir: str = "",
@@ -150,18 +143,12 @@ def build_system_prompt(
     instructions about work that is not theirs.
 
     What is added is context rather than instruction: the date, the tools this
-    node actually has, and where its sources are when it was given any. All are
+    node actually has, and where its published files are. All are
     facts about the run that the node cannot look up and that change between
     runs, and none says anything about what the node is for.
 
-    ``source_dir`` is named here rather than left to the author to write into the
-    prompt, because whether there is one is decided per run — an empty folder is
-    not mounted — and a prompt naming a directory that is not there would be
-    telling the node something false.
-
     ``published_dirs`` and ``publish_dir`` are the published folders this node
-    reads and the one it publishes in. Like ``source_dir``, whether there are
-    any is decided per run, by the supervisor.
+    reads and the one it publishes in, as assigned by the supervisor.
 
     ``rendering`` is how the conversation's channel shows visuals, which the
     supervisor reads from the workflow's input. It is said here so the author
@@ -188,14 +175,6 @@ def build_system_prompt(
 
     if tool_names:
         parts.append("# Available tools\n\n" + ", ".join(tool_names))
-
-    if source_dir:
-        parts.append(
-            "# Sources\n\n"
-            f"{source_dir} holds files prepared for this work: read them, and run them "
-            "when the task calls for it. It is read-only. Anything you need to write goes "
-            "in your working directory instead."
-        )
 
     if published_dirs:
         listed = "\n".join(
@@ -306,12 +285,13 @@ class RuntimeServer:
         self.registry: Optional[ToolRegistry] = None
         self.gateway_catalog: Optional[GatewayToolCatalog] = None
         self._gateway: Optional[GatewayLink] = None
+        self._code_server: Optional[LocalCodeServer] = None
 
     def start_session(self, cfg: AgentConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
+        self.stop_session()
         self.cfg = cfg
         self._gateway = gateway
         WorkspacePath.set_root(cfg.working_dir)
-        WorkspacePath.set_source(cfg.source_dir or None)
         WorkspacePath.set_published(cfg.published_dirs)
         WorkspacePath.set_publish(cfg.publish_dir or None)
 
@@ -340,24 +320,29 @@ class RuntimeServer:
 
         agent = None
         if self.spec.kind is NodeKind.AGENT:
-            system = build_system_prompt(
-                self.spec.prompt,
-                self.registry.names(cfg.allowed_tools, cfg.disallowed_tools)
-                + self.gateway_catalog.names(cfg.allowed_tools, cfg.disallowed_tools),
-                node_spec=self.spec,
-                source_dir=cfg.source_dir,
-                rendering=cfg.rendering,
-                published_dirs=cfg.published_dirs,
-                publish_dir=cfg.publish_dir,
-            )
-            agent = Agent.build(
-                cfg,
-                system,
-                self.registry,
-                self.gateway_catalog,
-                gateway,
-                approver=approver,
-            )
+            started = False
+            try:
+                if cfg.code_dir:
+                    self._include_code_grant(cfg)
+                    self._code_server = LocalCodeServer()
+                    for tool in self._code_server.start(Path(cfg.code_dir), cfg.working_dir):
+                        self.registry.register(tool)
+                system = build_system_prompt(
+                    self.spec.prompt,
+                    self.registry.names(cfg.allowed_tools, cfg.disallowed_tools)
+                    + self.gateway_catalog.names(cfg.allowed_tools, cfg.disallowed_tools),
+                    node_spec=self.spec,
+                    rendering=cfg.rendering,
+                    published_dirs=cfg.published_dirs,
+                    publish_dir=cfg.publish_dir,
+                )
+                agent = Agent.build(
+                    cfg, system, self.registry, self.gateway_catalog, gateway, approver=approver,
+                )
+                started = True
+            finally:
+                if not started:
+                    self.stop_session()
         self.node = build_node(self.spec, mailbox, agent)
         # Restore the conversation when a node runtime is starting after a
         # workflow restart or later resource-driven resurrection.
@@ -379,10 +364,11 @@ class RuntimeServer:
     def stop_session(self) -> None:
         """Drop the session's own state.
 
-        Nothing here stops the gateway: this process never owned it. Unbinding
-        is the whole of the runtime's obligation, and it is what keeps a stale
-        link from serving a session that has ended.
+        Close the local code subprocess and unbind the session's gateway link.
         """
+        if self._code_server is not None:
+            self._code_server.close()
+            self._code_server = None
         gateway_link.unbind()
         self.node = None
         self.spec = None
@@ -400,11 +386,18 @@ class RuntimeServer:
             raise EigenError("session not started", code="runtime.server.session_not_started")
 
         model_changed = cfg.model != self.cfg.model
+        if self._code_server is not None:
+            self._include_code_grant(cfg)
         self.cfg = cfg
         self.node.apply_config(cfg)
 
         if model_changed and isinstance(self.node, AgentNode):
             self.node.agent.provider = build_provider(cfg.model, cfg)
+
+    @staticmethod
+    def _include_code_grant(cfg: AgentConfig) -> None:
+        if cfg.allowed_tools is not None and CODE_TOOL not in cfg.allowed_tools:
+            cfg.allowed_tools = [*cfg.allowed_tools, CODE_TOOL]
 
     def status(self) -> SessionStatus:
         if self.node is None or self.cfg is None or self.spec is None:

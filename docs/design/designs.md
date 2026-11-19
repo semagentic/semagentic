@@ -544,13 +544,21 @@ name. The check that a workflow has an interactive task applies only to its
 conversation part, so a workflow that is nothing but a chain is valid.
 
 **Every task in a chain runs in `auto`.** Nobody is attached when a schedule
-comes due, so `ask` would refuse every gated tool call (§5.2 of the architecture),
-and `plan` would leave the run unable to act. Root passes `auto` as the run's
+comes due, so `ask` would refuse every gated tool call (§5.2 of the architecture).
+Root passes `auto` as the run's
 `config`, whatever `WorkflowSettings.permissions` says. That setting is the
 conversations' mode, and a chain's existence does not change it. Chains are
 allowed on any channel, because nothing they do reaches a chat directly: an
 event starts a pass in each chat's own conversation, which runs in that
 conversation's mode.
+
+A conversation supervisor applies the permission mode from its workflow
+snapshot before any explicit run override. In `ask` mode, a child sends a
+tool approval request to root. Root exposes it as live state on the browser
+conversation's job and routes a decision back to that child. A decision must
+match the job and the pending approval identifier. Without an attached
+browser, root denies the request. Prompts are cleared when the conversation
+ends or the browser disconnects.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its due times have been dealt with, its
@@ -989,15 +997,11 @@ meets are the ones every other reader of these files meets.
 the project is — resolved for reading and writing by the same `graph_paths`,
 so a save and a read cannot disagree about the folders.
 
-**Removing a node is the one edit a save cannot express, so it is its own
-verb.** `save_graph` writes the graph it is given and leaves a spec it does not
-name on disk — which is right for a save, because a client holding half a graph
-must not delete the other half, and wrong as the only option, because then
-nothing removes a node at all and orphaned specs pile up unseen. `delete_node`
-names the node instead of describing a graph without it, and takes everything
-the name is attached to at once: both authored files, the entry in the graph
-file, and every edge at either end of it — an edge to a node that is gone would
-be a fault reported against a graph nobody broke.
+**Removing a node is an explicit operation.** `delete_node` removes the node's
+definition, edges, and task references from `workflow.yaml`. Root checks for
+active index builds, then moves the task's sources and index directory aside.
+If the workflow save fails, both folders are restored. A successful save clears
+both folders so new tasks with the same name start with empty sources.
 
 Its **workspace is reported and left**. `mount/<name>/` is what the node did
 rather than what it was, and removing a definition is not a reason to throw away
@@ -1026,11 +1030,10 @@ renaming into it would hand the node another node's state.
 graph.** `reset_project` deletes everything semagentic keeps in the project
 folder. Under `<project>/.semagentic` that is each node's workspace and what it
 wrote there, the conversation directories, the logs and channel state. At the
-top of the project it is `workflow.yaml`, `sources/` and `system/` — the
-project's settings and the model ids it noticed. It then writes an empty
-`workflow.yaml` and an empty `sources/`, so the project is as `semagentic init`
-makes one. This is why it takes the workspaces and source folders `delete_node`
-deliberately keeps.
+top of the project it is `workflow.yaml`, `docs/`, prepared task folders
+under `code/`, and `system/` with the project's settings and model ids. It then
+writes an empty `workflow.yaml` and recreates `docs/`, so the project is as `semagentic init`
+makes one.
 
 Three things in the state folder survive it: `instance.json`, `serve.lock` and
 the `.gitignore`. The instance id names the project's keychain store, so a reset
@@ -1099,11 +1102,10 @@ a save then writes may be older than disk — but the alternative loses work the
 user can see, and this one loses nothing.
 
 **A page that never read the graph may not replace it.** `save_graph` writes the
-graph it is given, so `workflow.loaded` gates the Save button: a load that
-failed leaves the button reporting why rather than offering to write an empty
-graph over a real one. Saving is manual for now, one act on the whole graph —
-the same call the Test tab makes before it starts a session, because testing a
-task is testing the graph that task is in.
+graph it is given, so `workflow.loaded` gates saving. **Start workflow** waits for
+any outstanding autosave, then saves the current graph and pending Code edits
+before asking root to start. The Code tab stays read-only until the workflow
+stops, and root refuses graph saves that change the saved code bundles.
 
 **Two things a task holds that a spec has no place for.** Its display name goes
 in `description`, the spec's one field for prose about a node — a node's own
@@ -2098,7 +2100,7 @@ Workspace tools (`Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`,
 `TodoWrite`) live in `semagentic.runtime.tools` and are registered by
 `ToolRegistry.default()`. Credentialed tools (`WebSearch`, `WebFetch`) live in
 `semagentic.gateway` and are registered by `semagentic.gateway.default()`.
-`SourceSearch` is a credentialed tool too, but it is not in that registry: the
+`DocumentSearch` is a credentialed tool too, but it is not in that registry: the
 gateway offers it to a session from the session's grant ([Source
 indexes](#source-indexes)).
 
@@ -2301,13 +2303,9 @@ call. The gateway holds it as a `SessionGrant`.
 
 Every MCP tool is described with `requires_approval` and `preapproved` both
 true. Nothing in the protocol says reliably whether a tool changes anything; a
-server's own annotations are its claim. So `plan` refuses every MCP tool, as it
-refuses any tool that requires approval. `preapproved` says the operator
-approved the tool on its server's page before any session was offered it, so
-`ask` runs it without asking again. A session with nobody attached is then
-not refused an MCP call it could never get approved, which is every channel
-conversation. What limits a task's MCP calls under `ask` is the list of tools
-ticked for it.
+server's own annotations are its claim. `preapproved` records the operator's
+approval on the server's page, so an `ask` session can call its granted MCP
+tools without another prompt. The task's tool grants limit which calls it can make.
 
 ### Approval, and the fingerprint
 
@@ -2400,11 +2398,49 @@ host the workflow's allowlist does not cover.
 
 A server on this machine is reached directly, as a local model server is.
 
+## Task code tools
+
+The browser loads its bundled CodeMirror editor when a file is shown in
+**Code → Files**. The editor updates the same draft that the tool registration
+form uses. The static bundle is rebuilt with `npm ci` and `npm run build`
+in `semagentic/web/code-editor`. It ships with the web assets in the Python package.
+
+The Code tab saves a task's `code` bundle in `workflow.yaml`. It carries the
+UTF-8 files, folder name, and tool registrations from the form. Each registration
+names a callable in the selected Python file and describes its parameters.
+This makes a save atomic with the task definition and lets export, rename,
+and delete carry the bundle with the task.
+The logger masks the bundle's file contents.
+
+`graph.task_code.TaskCode` checks file paths and sizes, compiles Python for
+syntax diagnostics, and converts the saved tool registrations to MCP schemas.
+At startup root prepares one shared folder per task at
+`<project>/code/<task>/`, alongside `docs/`. Conversation snapshots name
+the tasks that mount that folder read-only at `/code`. A runtime workspace
+spec carries the task grant. Root refuses code changes while the workflow is
+active, including renaming or deleting a task that holds code. The next start replaces any
+changed folders. A test started on a stopped workflow prepares its saved code
+in the same shared location. Cleanup and reset identify prepared folders by
+their generated `.tools.json` and `.fingerprint` files.
+
+The runtime checks the mounted Python with its interpreter and launches
+`runtime/code_server.py` over stdio. The server registers the declarations
+via MCP 2025-06-18. It exposes schemas and the author's description from the
+manifest. The wrapper loads the selected Python file on the first allowed
+call and passes either named arguments or a single dictionary, as registered.
+
+`runtime/code_tool.py` registers names such as `CodeTool__add` in the workspace
+registry. The shared grant is `CodeTool`, added automatically for a configured
+entrypoint and filtered by `disallowed_tools`. The registry applies the same
+approval rules used for deferring a Bash call. The stdio client bounds requests
+and replies and closes the child when the session ends.
+The wrapper checks basic object, array, scalar and required-field schemas.
+
 ## Source indexes
 
-A task's sources are `sources/<task>/`, mounted read-only at `/src`. Each
-folder directly under it is one data source, and an author may have one
-indexed. The task then searches it with `SourceSearch`.
+A task's sources live on the host under `docs/<task>/`. Each folder directly
+under it is one data source. Agents access indexed passages through
+`DocumentSearch`.
 
 The code is one package, `semagentic/index/`, plus the two modules that use it:
 
@@ -2414,31 +2450,37 @@ The code is one package, `semagentic/index/`, plus the two modules that use it:
 | The index file: building, searching, and whether it is current | `index/store.py` | root builds, the gateway searches |
 | The embedding providers and the request each takes | `index/embed.py` | gateway |
 | A client's requests: list, upload, build, remove | `root/sources.py` | root |
-| The `SourceSearch` tool | `gateway/source_search.py` | gateway |
+| The `DocumentSearch` tool | `gateway/doc_search.py` | gateway |
 
 **The search runs in the gateway, and the index is never mounted.** An index
 built with an embedding model embeds each query before it searches, and that
 request spends the user's key. So the tool is a credentialed tool (§1.2), and a
-sandbox gets the passages and not the file. A result names a file under `/src`
-and its lines, which the task can `Read`, because it already has the folder.
+sandbox gets passages with the relative document path and line numbers for
+citation. The original files stay on the host.
 
 **An index is one SQLite file**, at `.semagentic/index/<task>/<source>.sqlite`.
 It is derived from the source folder, so it is state and not configuration. It
-holds the chunks, an FTS5 table over them for keyword search, and one vector
-for each chunk when the index has an embedding model. SQLite and FTS5 come with
-Python, so an index adds no dependency.
+holds the chunks, an FTS5 table over them for keyword search, and the vector
+data when the index has embeddings. Faiss and NumPy are host dependencies used
+by root and the gateway.
 
 - **A build writes a new file and renames it over the old one.** A search opens
-  the file for one query. It reads the old index whole or the new one whole.
-- **Vector search compares the query with every vector.** There is no vector
-  index. A source folder is thousands of chunks, and that takes milliseconds.
+  one snapshot and uses it for the embedding model, vector index, and passages.
+- **The build selects and records the vector strategy.** Small indexes use the
+  vectors stored on the chunk rows. Starting at 4.5 million vector values or
+  10,000 chunks, search uses Faiss exact search. With at least 153.6 million
+  values and 10,000 chunks, it uses HNSW approximate search. At 1,536 dimensions
+  the cutoffs are about 3,000 and 100,000 chunks.
+- **Native indexes are stored in blocks in SQLite.** Their labels map to
+  chunk IDs. The gateway loads each index on demand and caches it by build ID
+  so a replacement gets its own cache entry. The cache evicts least recently
+  used entries around a 768 MiB budget and can retain one larger index on its own.
 - **The two result lists are merged by rank** (reciprocal rank fusion). A BM25
   score and a cosine similarity are on different scales, so their values are
   not compared.
 - **A query is quoted word by word**, so nothing in it is read as FTS5 syntax.
-- **Links in a source folder are not followed.** In the sandbox a link out of
-  the mount leads nowhere. Indexing its target would show a model text the
-  mount keeps from it.
+- **Indexing skips symbolic links.** A source's index contains passages from
+  regular files within that source folder.
 
 **The sources a task needs are its `sources`, in `workflow.yaml`.** Each entry
 is a folder's name under the task's sources, with an `index` if the task
@@ -2447,9 +2489,6 @@ path: a path would either repeat what the names already fix, or let a workflow
 file point a task at any folder on the machine (§1.5). The editor adds the
 entry when a source is uploaded.
 
-- **The list says what the workflow needs. It does not limit what is
-  mounted.** The whole of `sources/<task>/` is mounted as before, so a folder
-  or a script that is on disk and not listed is still readable.
 - **A listed source that is not here is a workflow problem.**
   `source_problems`, in `supervisor/workspace.py`, reports a listed source with
   no file in it (`source_missing`) and a searched one whose index file is not
@@ -2462,7 +2501,7 @@ entry when a source is uploaded.
   say so. A project made from a project file is in this state, because the
   file carries the list and none of the files. An index that is only out of
   date stops nothing: searches use it as it is.
-- **The editor marks the task**, on its sidebar row and its Sources tab, from
+- **The editor marks the task**, on its sidebar row and its Documents tab, from
   the problems with those two codes. This is the mark an MCP server waiting
   for review has, for the same reason: something the workflow names needs the
   operator before it can be used.
@@ -2476,10 +2515,10 @@ spends their key.
 **A task has the tool by having an index.** `GatewayProcess.register_session`
 takes the node's name and the folders it indexes, and names each index file
 from them. So a session is granted its own node's indexes, whatever a child
-supervisor says about paths. The gateway describes `SourceSearch` to a session
+supervisor says about paths. The gateway describes `DocumentSearch` to a session
 whose grant holds an index and whose tool lists permit it, and lists the
 folders in the tool's description. A call names a folder, never a file.
-`allowed_tools` stays literal, as for `Emit`: the editor writes `SourceSearch`
+`allowed_tools` stays literal, as for `Emit`: the editor writes `DocumentSearch`
 into the list of a task with an index, and `NodeSpec.problems` reports a task
 with an index whose lists withhold it.
 
@@ -2545,7 +2584,7 @@ the baseline allowlist. A model at another host needs that host allowed for
 the workflow before a node's search can reach it.
 
 **An upload names a task and a folder, never a path on the machine.** Root
-resolves both below `sources/`, checks each part of the file's path, and writes
+resolves both below `docs/`, checks each part of the file's path, and writes
 with `graph.confined`, which follows no link. A source name follows the rule for
 node names, because it is a folder name. The file's text travels in a request
 marked `unlogged`, which keeps it out of the log at both ends.
@@ -3416,7 +3455,7 @@ chat bubble and nothing else.
 **A voice model has the task's tools on a call, except any that cannot run with nobody there to ask.**
 `approve` reads stdin for its one answer, and on a call stdin carries the audio, so reaching it would
 discard the audio and any hang-up. `LiveCall._offered` leaves out each tool `Agent.can_run_unattended`
-rules out: one that `asks_approval` says would stop to ask, or that `plan` would refuse. `_run_tool` refuses
+rules out because `asks_approval` says it would stop to ask. `_run_tool` refuses
 one that would ask if a model names it anyway, and `_dispatch` uses the same `asks_approval`, so the two
 cannot disagree. A task with `permissions: auto` therefore has all its tools, and one on `ask` has those
 that need no approval, such as `WebSearch` and `Read`. For a voice task, `RuntimeServer.status` reports the
@@ -3425,8 +3464,8 @@ same list as `tool_names`.
 **A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool
 the model does not have. `NodeSpec.tools_a_call_cannot_run` finds these from `allowed_tools` and the workflow's
 `permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow being started
-like any other problem. It is decided without the gateway: a built-in tool says whether it asks, and only `plan`
-refuses an MCP tool, because its server's page already approved it. A test in `test_voice_runtime.py` holds this
+like any other problem. A built-in tool says whether it asks, task code tools require approval, and
+external MCP tools are approved on their server's page. A test in `test_voice_runtime.py` holds this
 to what `Agent.can_run_unattended` does. A task with no `allowed_tools` is given every tool and has named none,
 so it is not reported.
 
@@ -3539,34 +3578,32 @@ the system prompt exactly the text the user authored.
 
 One folder holds everything a project keeps: the folder `semagentic init` made a
 project and `semagentic serve` was pointed at. Its top holds what configures
-the project — `workflow.yaml`, `sources/`, and `system/` with the project's
+the project — `workflow.yaml`, `docs/`, and `system/` with the project's
 settings and the model ids it noticed; `.semagentic/` inside it holds what
 running it produces. `home.project_root()` answers the first and
 `home.semagentic_home()` the second. All of it belongs to the supervisor, which
 is not sandboxed and reads and writes it directly. These subtrees of it are
 ever handed to a sandbox: `.semagentic/conv/<id>/mount/<name>/`, bind-mounted
-into that node's container at `/workspace`; `sources/<name>/` at `/src`,
-read-only and only when it has something in it; each `.semagentic/published/<task>/`
+into that node's container at `/workspace`; `code/<name>/` at `/code` when
+the task has a Code bundle; each `.semagentic/published/<task>/`
 the node's `uses_files_from` names, at `/published/<task>`, read-only; and, for
 a node whose `publishes` is on, `.semagentic/conv/<id>/publishing/<name>/` at `/publish`. One
-node at a time. The workspace and sources are never another node's; a published
-folder is another node's on purpose, and only to read.
+node at a time. The workspace and code belong to the task. The published
+inputs belong to the tasks that produced them and are mounted read-only.
 
-**A child supervisor is told the project, not only its execution root.** A
-node's sources are the project's, mounted from beside the authored workflow
-rather than copied into the run, and the instance id that labels the containers
-the child starts is read from the project. Both arrive in the `configure` frame.
+**A child supervisor gets the project and its execution root.** It resolves
+shared code from beside the authored workflow and looks up the project instance
+id for container labels. The project and execution root arrive in the
+`configure` frame.
 
 **The tree itself is not repeated here.** It is written out once, with what
 lives in each folder, in the docstring of `semagentic/graph/layout.py`; that is
 the canonical listing and the place to change it. Three things follow from the
 mount line, and they are the whole of the scoping:
 
-**A node sees its own two directories of the install.** Not `nodes/`, not
-`graph.json`, not another node's workspace or another node's sources — a node
-cannot name the other nodes, let alone read their prompts or their work. The
-container is told nothing about where either directory sits on the host; inside,
-they are `/workspace` and `/src`.
+**A task's files use container paths.** The container sees its workspace at
+`/workspace`, optional code at `/code`, and any published inputs or outputs
+assigned by the supervisor. Host document paths remain outside the runtime.
 
 **The authored files stay outside every mount.** `nodes/<name>.json` is where a
 node's spec really lives, and it is deliberately not the thing mounted: a node
@@ -3613,24 +3650,10 @@ before every run, and what arrives in the inbox next is whatever the supervisor
 delivers after clearing it. Holding either read-only against `Bash` would take a
 second mount for each, which is not worth the split.
 
-**Sources are the exception, and are a boundary.** `sources/<name>/` is where an
-author puts code a node runs and data it reads, and it is mounted at `/src`
-read-only. Read-only because it is not a copy: one folder serves every run of the
-node, including two conversations running it at once, so a run that could write
-it would be changing what every later run reads, somewhere no run root cleans up.
-`WorkspacePath` carries it as a second root that accepts reads and refuses
-writes, which is there to say why rather than to enforce it — the mount refuses
-the write whichever tool asks, `Bash` included.
-
-An empty source folder is not mounted at all, so a node with no sources has no
-`/src` rather than an empty one, and `build_system_prompt` names the directory
-only when there is one. `save_graph` creates the folder for every node it writes,
-because the author has to have somewhere to put the files; `source_mount` reads
-whether it has contents, on the supervisor's side, at startup — what a node may
-reach is not the sandbox's to work out, and a sandbox already running must not
-gain a mount it was not started with. The folder is keyed on the node's name, so
-`rename_node` moves it with the workspace and `remove_node` reports it rather
-than deleting it: an author put those files there by hand.
+**Task documents stay on the host.** `save_graph` creates `docs/<name>/` for
+the author's documents. Root indexes the files and the gateway returns
+passages through `DocumentSearch`. `rename_node` moves the folder with the
+task and `remove_node` deletes it together with its indexes.
 
 **Which node runs.** The caller says. `Supervisor._node` looks the name up in the
 graph and refuses one that is not there, naming what it could have named. Naming
@@ -3801,16 +3824,14 @@ by whoever is doing that.
 no module may read one of these names from `os.environ`, and no module may keep
 a constant naming one.
 
-**What the client is told.** The host path is never given to the runtime — inside
-the container the node sees `/workspace` and, at most, `/src` — so the runtime
-cannot report where it is working. The supervisor adds `workspace` to the status replies
-it sends the client.
+**What the client is told.** The runtime sees `/workspace`. The supervisor adds
+the host workspace path to status replies it sends the client.
 
 ## Where the runtime runs
 
 `ContainerLauncher` is the only runtime launcher. It runs `docker run -i --rm
 --read-only --cap-drop ALL --security-opt no-new-privileges`, a bind mount at
-`/workspace`, a read-only one at `/src` when the node was given sources, a
+`/workspace`, a read-only one at `/code` for a configured Code bundle, a
 read-only one at `/published/<task>` for each published folder it reads, a
 read-write one at `/publish` when it publishes, a tmpfs
 at `/tmp`, and the invoking uid so files the agent writes stay owned by the
@@ -4085,7 +4106,7 @@ semagentic/
   gateway/          credentialed tools, provider key injection, the only keychain reader
     egress_opener.py  the opener a request is made with: the caller's, not this
                     process's, so the proxy log names the node that caused it
-    source_search.py  the SourceSearch tool: a task's search of its indexed sources
+    doc_search.py     the DocumentSearch tool: a task's search of its indexed sources
   index/            search indexes over a task's source folders
     chunk.py        Markdown and text, split into chunks that name their lines
     store.py        one SQLite file per folder: build, search, and whether it is current

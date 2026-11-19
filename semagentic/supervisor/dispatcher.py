@@ -50,7 +50,7 @@ from .memory import (
 from .models import forget_model, known_models, recent_models
 from .session import Session
 from .transport import Transport
-from .workspace import check_graph, open_graph, remove_node, rename_node, save_graph
+from .workspace import check_graph, open_graph, rename_node, save_graph
 
 # How long a thread waiting on an approval sleeps before looking up. The wait
 # is bounded rather than indefinite because the thing it is waiting for may
@@ -181,6 +181,8 @@ class Dispatcher:
         # Which approval is outstanding, so a decision for an older one — from
         # a client that has since been displaced — is not taken for this one.
         self._pending_approval: Optional[int] = None
+        self.workflow_approval_sink: Optional[Callable[[dict], None]] = None
+        self.on_detach: Optional[Callable[[], None]] = None
         # Workflow run state, kept server-side so a reconnecting client sees the
         # current state. When a workflow run is active, these hold the run's data.
         self._workflow_run_id: Optional[str] = None
@@ -284,8 +286,11 @@ class Dispatcher:
                 pass
 
     def submit(self, request: dict) -> None:
-        """Put one non-client request onto the same worker queue clients use."""
-        self._requests.put(request)
+        """Accept a request from root, including decisions for a blocked turn."""
+        if request.get("method") == "approval_decision":
+            self._deliver_approval(request)
+        else:
+            self._requests.put(request)
 
     def add_workflow_sink(self, sink: Callable[[dict], None]) -> None:
         """Subscribe a process-local consumer to workflow events."""
@@ -467,6 +472,9 @@ class Dispatcher:
     def _ask_approval(
         self, rid: int, tool_name: str, input_dict: dict, node: Optional[str]
     ) -> bool:
+        sink = self.workflow_approval_sink if node else None
+        if sink is not None and self._stopping:
+            return False
         approval_id = int.from_bytes(os.urandom(4), "big")
         event = {
             "type": "approval_request",
@@ -482,20 +490,16 @@ class Dispatcher:
         self._pending_approval = approval_id
         self._approval_reply = None
         self._approval_ready.clear()
-        self._send({"rid": rid, "type": "event", "event": event})
-
         try:
+            if sink is not None:
+                sink({"type": "workflow_approval", "rid": rid, "event": event})
+            else:
+                self._send({"rid": rid, "type": "event", "event": event})
             while True:
-                if self._attachment is None:
-                    # Nobody is watching, so nobody can approve. A mutation
-                    # gated on a person is refused rather than assumed when
-                    # there is no person there — the turn carries on with the
-                    # call denied, which is what it would do if they said no.
+                if (self._stopping if sink is not None else not self.attached):
                     return False
                 if not self._approval_ready.wait(APPROVAL_POLL):
-                    # Nothing yet. The wait is bounded so that an attachment
-                    # going away is noticed here rather than only when the
-                    # client that left answers, which it never will.
+                    # Check for a detached client or a child being stopped.
                     continue
                 reply = self._approval_reply or {}
                 self._approval_reply = None
@@ -612,6 +616,10 @@ class Dispatcher:
         """Whether the session served here is over rather than merely unattached."""
         return self._ended
 
+    @property
+    def attached(self) -> bool:
+        return self._attachment is not None
+
     def cancel(self) -> None:
         """Cut short the pass the worker is running, so :meth:`finish` need not wait for it.
 
@@ -619,6 +627,7 @@ class Dispatcher:
         Without it, ``finish`` waits for the pass to run to its end, however
         long the model takes.
         """
+        self._stopping = True
         self.session.cancel_workflow()
 
     def finish(self, *, forget: bool = True, rid: Optional[int] = None) -> int:
@@ -654,6 +663,9 @@ class Dispatcher:
         with self._send_lock:
             if self._attachment is transport:
                 self._attachment = None
+            detached = self._attachment is None
+        if detached and self.on_detach is not None:
+            self.on_detach()
 
     def _read_from(self, transport: Transport) -> None:
         """Take what one connection says, for as long as it says anything.
@@ -750,7 +762,7 @@ class Dispatcher:
         if worker is not None:
             worker.join()
 
-    def dispatch_request(self, req: dict) -> None:
+    def dispatch_request(self, req: dict, *, code_locked: bool = False) -> None:
         """Handle ordinary session and build requests from a client.
 
         Six different things, and the grouping below is the point of this
@@ -896,20 +908,12 @@ class Dispatcher:
                 self._send({"rid": rid, "type": "result", "ok": True, "result": check_graph(self.graph_path)})
             elif method == "load_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": open_graph(self.graph_path)})
-            elif method == "delete_node":
-                # The one edit a save cannot express. `save_graph` writes the
-                # graph it is given and leaves a spec it does not name on disk,
-                # so a client that has dropped a task has no way to say the
-                # node's files should go — this is that way, and it names the
-                # node rather than describing a graph without it.
-                self._send({
-                    "rid": rid, "type": "result", "ok": True,
-                    "result": remove_node(params, self.graph_path),
-                })
             elif method == "save_graph":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
+                result = save_graph(params, self.graph_path, code_locked=code_locked)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": result})
             elif method == "rename_node":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": rename_node(params, self.graph_path)})
+                result = rename_node(params, self.graph_path, code_locked=code_locked)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- the install's own settings, which outlive every workflow -----
             # Separate verbs from the graph's, because they are a separate

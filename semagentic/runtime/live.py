@@ -12,7 +12,7 @@ this is a path of its own rather than a mode of the agent loop:
   is when the supervisor collects what the node emitted. An Emit made with no speech
   under way is a turn of its own, because nothing else would end one.
 * **The model has the node's tools on a call**, except any that would stop to ask a
-  person, or that ``plan`` would refuse. Stdin carries the call's audio, and an approval reads
+  person. Stdin carries the call's audio, and an approval reads
   stdin for its one answer. So those are neither offered nor run.
 * **A tool never holds up the call.** Reading the model is what keeps its audio moving,
   so any tool but Emit runs on a thread of its own, one at a time in the order asked.
@@ -324,7 +324,7 @@ class LiveCall:
         has_tools = any(name != EMIT_TOOL for name in names)
         # Where its files are is of use only to a model with a tool that can open them.
         cfg = self.runtime.cfg
-        files = {"source_dir": cfg.source_dir, "published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
+        files = {"published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
         parts = [
             build_system_prompt(self.spec.prompt, names, **files),
             _call_instructions(self.spec, has_tools),

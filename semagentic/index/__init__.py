@@ -1,8 +1,8 @@
 """Search indexes over a task's source folders.
 
-A task's sources are ``sources/<task>/``, mounted read-only in its sandbox. An
+A task's sources are ``docs/<task>/`` on the host. An
 author may turn one folder under it into an index, which the task then searches
-with the ``SourceSearch`` tool. The index is one SQLite file per folder, kept in
+with the ``DocumentSearch`` tool. The index is one SQLite file per folder, kept in
 the project's state folder and never mounted: the gateway answers the search.
 
 Three processes use this package and none of them is a sandbox. Root splits the

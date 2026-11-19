@@ -147,7 +147,7 @@ makes the rest of the design fall into place.
 | Class | Tools | Runs | Why |
 |---|---|---|---|
 | **Workspace** | `Read` `Write` `Edit` `Ls` `Glob` `Grep` `Bash` `TodoWrite` `Emit` | **inside** the sandbox | act only on the node's own mounted folders and need no credential. The sandbox boundary is what contains them |
-| **Credentialed** | `WebSearch` `WebFetch` `SourceSearch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
+| **Credentialed** | `WebSearch` `WebFetch` `DocumentSearch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
 
 `Bash` staying inside is not a concession. It is the point. The agent needs a real
 shell in its workspace. Running it in the gateway would mean the *gateway* executes
@@ -159,11 +159,11 @@ shaping a request is not privileged. The API key stays outside, because spending
 is. So an adapter builds its request and hands it to the gateway, which attaches the
 key and sends it (§4.4).
 
-`SourceSearch` is outside for the same reason, although what it searches is the
+`DocumentSearch` is outside for the same reason, although what it searches is the
 node's own sources. A source folder can be indexed, and an index built with an
 embedding model embeds each query before it searches. That request spends a key. So
-the gateway answers the search, and the index is never mounted in the sandbox. The
-node gets passages, each naming a file it can already read at `/src`.
+the gateway answers the search. The documents and indexes stay on the host.
+The node receives passages with their document paths and line ranges for citation.
 
 The rule is carried by imports, not by discipline. `semagentic.runtime` imports
 nothing that reads a secret. The runtime image is built from a list of files that
@@ -236,7 +236,7 @@ install.** Everything the boundaries in §1.4 enforce is set per node:
 
 | Capability | Declared in `workflow.yaml` | Enforced by |
 |---|---|---|
-| Which folders | the node's name: its own workspace, and its read-only sources; the node's `listens_to`: listening to a task's `publish` event grants that task's published folder (§1.9) | bind mounts on that node's sandbox, chosen by the supervisor (§7.3) |
+| Which folders | the node's name for its workspace and optional Code bundle, plus the tasks whose published files it reads (§1.9) | bind mounts on that node's sandbox, chosen by the supervisor (§7.3) |
 | Which sources it may search | the node's `sources`: each entry with an `index` | the gateway, from the session's grant. Root names each index file from the node's name (§7.5) |
 | Which tools | the node's `allowed_tools` | the runtime's registry and dispatch, and the gateway again for every tool it serves (§7.4) |
 | Which destinations | the workflow's `egress_allowlist`, on top of a curated provider baseline | the managed proxy, or the organisation's proxy when one is configured (§7.6) |
@@ -267,7 +267,7 @@ which would make the mount a suggestion. Because every node has a folder of its 
 two nodes never share a mount by accident.
 
 **A workflow names a node's sources, and never their paths.** A node's sources are
-the folder `sources/<node>/` in the project. The workflow lists each folder under it
+the folder `docs/<node>/` on the host. The workflow lists each folder under it
 that the node needs, by name. The path follows from the two names. So a workflow file
 cannot point a node at any other folder, and the list means the same in every project.
 A source reaches a node as a copy: the author uploads the files into that node's own
@@ -301,8 +301,8 @@ outbox. The supervisor reads that outbox and copies the message into the next no
 inbox. The supervisor is the only process that ever holds two workspaces.
 
 **A worked example.** A `concierge` node answers tenants over chat. It needs a balance
-that lives in a ledger it cannot read. The `bookkeeper` node has the ledger in its
-read-only sources. The workflow joins them with an `ask` edge and an `answer` edge.
+that lives in a ledger. The `bookkeeper` node has the searchable ledger index.
+The workflow joins them with an `ask` edge and an `answer` edge.
 
 ![Figure 3](diagrams/04-edges.svg)
 
@@ -315,8 +315,8 @@ supervisor; information does not.*
 2. The supervisor copies it into a queue outside every mount, then into the
    bookkeeper's inbox when the bookkeeper takes its turn. Nothing about the sender travels with
    it except the message and the port it arrived on.
-3. The bookkeeper reads `/src/ledger.csv` — its own read-only mount, which it was
-   always allowed to read. It never learns what the concierge can or cannot see.
+3. The bookkeeper searches its ledger index with `DocumentSearch` and receives
+   the matching passages from the gateway.
 4. It emits the figure on `answer`.
 5. The supervisor delivers the figure into the concierge's inbox.
 
@@ -493,7 +493,7 @@ every Docker name. The second would remove the first one's proxy and networks. A
 in the project's state folder refuses the second.
 
 **Configuration and state are kept apart.** The top of the project holds what
-configures it: `workflow.yaml`, `sources/` and `system/`. These can be versioned with
+configures it: `workflow.yaml`, `docs/`, `code/` and `system/`. These can be versioned with
 the project. `.semagentic/` holds what running it produces, and git ignores it. A reset
 deletes both and leaves the project as `init` makes one: an empty workflow, no settings
 and no state. It keeps the project's identity, and any file in the folder that
@@ -662,8 +662,8 @@ supervisor's job and never the sandbox's.
 
 `runtime/workspace_path.py` resolves a path and asserts that it stays under the node's
 workspace. That is correct and useful for `Read`, `Write`, `Edit`, `Ls`, `Glob` and
-`Grep`. It also refuses file-tool writes into the node's `spec/` folder, into
-`/src`, and into each `/published/<task>` folder.
+`Grep`. It also refuses file-tool writes into the node's `spec/` folder and
+into each `/published/<task>` folder.
 
 It does **not** apply to `Bash`. `Bash` sets its working directory and hands a string to
 a shell. Nothing checks that string. Absolute paths, `cd ..`, `curl` and `pip install`
@@ -745,7 +745,7 @@ user's laptop (on Windows, inside a WSL2 distribution)
 │                              for the gateway and relay
 └── agent runtime              container per node, driven over stdin/stdout
                                network: its own --internal network; the proxy is the only peer
-                               mounts:  /workspace (rw) and /src (ro), nothing else
+                               mounts:  /workspace, optional /code and publishing folders
 ```
 
 Loopback alone is not enough for a browser client. Loopback answers *which machines*
@@ -1279,19 +1279,18 @@ has written to the bot, and sends what changed to `operator` to pass on. In
 between, `expert` reads the same report in whichever chat asks.
 
 Users author nodes, prompts, tool grants, edges and workflow settings. They do not write
-Dockerfiles. A node that needs its own code or data gets it from its sources folder,
-mounted read-only at `/src`, and runs it on the one curated runtime image. Arbitrary user
-Dockerfiles would mean running a build farm and auditing supply chains.
+Dockerfiles. Tasks run on the curated runtime image. A task with a Code bundle
+gets it read-only at `/code`. Original documents stay on the host and the task
+searches its indexes through `DocumentSearch`.
 
 A node lists the source folders it needs by name, and marks the ones it searches (§1.5):
 
 ```yaml
   - name: analyst
-    sources:                      # folders under sources/analyst/, by name
+    sources:                      # folders under docs/analyst/, by name
       - name: handbook
-        index:                    # searched with SourceSearch
+        index:                    # searched with DocumentSearch
           embedding: openai/text-embedding-3-small    # leave out for keyword search
-      - name: templates           # read at /src/templates, not searched
 ```
 
 The files are not in the document. A workflow whose listed sources are not in the project
@@ -1332,7 +1331,7 @@ argv = [
     "--security-opt", "no-new-privileges",
     "--user", f"{uid}:{gid}",                   # the invoking user: not root
     "-v", f"{workspace}:/workspace",            # … except this node's own folder
-    "-v", f"{sources}:/src:ro",                 # only when it has something in it
+    "-v", f"{code}:/code:ro",                   # for a configured Code bundle
     "-v", f"{published}:/published/{task}:ro",  # one per task in its listens_to
     "-v", f"{publishing}:/publish",             # only for a task that publishes
     "--network", network,                       # this node's own, --internal
@@ -1418,7 +1417,7 @@ malformed argument must not be able to end a conversation.
 
 **A grant can name data as well as tools.** A session registered for a node with indexed
 sources carries the index file of each. Root names those files from the node's name, so a
-session is granted its own node's indexes and no other's. The gateway offers `SourceSearch`
+session is granted its own node's indexes and no other's. The gateway offers `DocumentSearch`
 only to such a session, and a call names a folder, never a file.
 
 Root builds an index, and asks the gateway for the embeddings through a session of its own.
@@ -1479,8 +1478,7 @@ message does, and it is too large to copy at every step.
 
 **Where an image comes from.** There are two sources.
 
-- **A node makes it** in its own workspace, with `Bash` or a script in `/src`. It is a
-  file the node wrote.
+- **A node makes it** in its workspace, for example with `Bash` or a CodeTool call.
 - **A credentialed tool returns it**, such as an MCP server's static-map tool. The
   gateway holds no workspace, so it does not write the file. It returns the image over
   the tool socket. The runtime, inside the sandbox, saves it under `/workspace/media/`
@@ -1573,7 +1571,7 @@ deployment shape, the abstraction leaked. Fix the abstraction, not the test.
 | a sandbox has no route to the internet, or to the gateway, except through the proxy | `test_egress_container.py` |
 | **one sandbox cannot reach another** | `test_egress_container.py` |
 | the access log names the node that reached out | `test_egress_container.py` |
-| a path outside the mounts is unreachable even from `Bash`; `/src` cannot be written | `test_container_launcher.py` |
+| the container cannot read host documents or other files outside its mounts | `test_container_launcher.py` |
 | the container is confined, does not run as root, and gets no credential on its command line | `test_container_launcher.py` |
 | only the gateway and the relay read the secret store, checked statically and in live processes | `test_secret_process_boundary.py` |
 | the runtime imports nothing outside itself, and cannot construct a gateway | `test_process_boundaries.py` |

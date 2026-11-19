@@ -33,17 +33,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
-from ..config import PERMISSION_AUTO, PERMISSION_PLAN
+from ..config import PERMISSION_AUTO
 from ..runtime.errors import GraphError
 from ..runtime.live_providers import live_provider_class
 from ..runtime.tools import ToolRegistry
 from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
 from .problems import Problem, problem_details
+from .task_code import CODE_TOOL, TaskCode
 from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
-
-# What an MCP tool's name starts with. This module runs in the runtime's image, which
-# has no ``semagentic.mcp`` package, so it cannot import ``mcp.spec.TOOL_PREFIX``.
-_MCP_TOOL_PREFIX = "mcp__"
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -141,15 +138,14 @@ EMIT_TOOL = "Emit"
 # The tool a task searches its indexed source folders with. The gateway offers
 # it only to a task that has an index, so it is granted by an indexed entry in
 # ``sources`` and is not a tool an author picks.
-SOURCE_SEARCH_TOOL = "SourceSearch"
-
+DOCUMENT_SEARCH_TOOL = "DocumentSearch"
 
 
 @dataclass(frozen=True)
 class SourceSpec:
     """One folder of files a task needs, by its name under the task's sources.
 
-    The name and never a path: the folder is ``sources/<task>/<name>/`` in
+    The name and never a path: the folder is ``docs/<task>/<name>/`` in
     whichever project the workflow is in. ``indexed`` says the task searches
     the folder, and ``embedding`` is the model its vectors come from, or ``""``
     for keyword search only.
@@ -265,6 +261,8 @@ class NodeSpec:
     # sources, and whether it is indexed for search. Left out of the file when
     # empty. Whether each is on disk is the project's to say, not the graph's.
     sources: Tuple[SourceSpec, ...] = ()
+    code: Optional[TaskCode] = None
+    shared_code: bool = False      # set only when loading an execution snapshot
     # How this task talks if it is on a voice model. Left out of the file when empty.
     voice: VoiceSpec = VoiceSpec()
 
@@ -361,6 +359,14 @@ class NodeSpec:
         except GraphError as e:
             raise GraphError(f"task '{name}': {e}", code="graph.spec.task")
 
+        code = TaskCode.from_data(data.get("code"), name)
+        if code is not None and kind is not NodeKind.AGENT:
+            raise GraphError(f"task '{name}': only agent tasks can register code tools",
+                             code="graph.spec.code_requires_agent")
+        config = dict(config)
+        allowed = config.get("allowed_tools")
+        if code and code.entrypoint and isinstance(allowed, list) and CODE_TOOL not in allowed:
+            config["allowed_tools"] = [*allowed, CODE_TOOL]
         return NodeSpec(
             name=name,
             kind=kind,
@@ -375,6 +381,7 @@ class NodeSpec:
             listens_to=_listens_to(data.get("listens_to"), name),
             publishes=_publishes(data.get("publishes", False), name),
             sources=_sources(data.get("sources"), name),
+            code=code,
             voice=VoiceSpec.from_data(data.get("voice"), name),
         )
 
@@ -418,7 +425,7 @@ class NodeSpec:
         """
         return {"name": self.name, "spec": self.to_dict(), "prompt": self.prompt}
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, include_code: bool = True) -> dict:
         data = {
             "name": self.name,
             "kind": self.kind.value,
@@ -433,6 +440,8 @@ class NodeSpec:
         }
         if self.sources:
             data["sources"] = [source.to_dict() for source in self.sources]
+        if include_code and self.code is not None:
+            data["code"] = self.code.to_dict()
         voice = self.voice.to_dict()
         if voice:
             data["voice"] = voice
@@ -446,7 +455,7 @@ class NodeSpec:
         reach. A runtime sees one workspace and no graph, so a port it was not
         told about is one it cannot have.
         """
-        data = self.to_dict()
+        data = self.to_dict(include_code=False)
         data["inputs"] = [p.to_dict() for p in self.inputs]
         data["outputs"] = [p.to_dict() for p in self.outputs]
         return data
@@ -502,10 +511,9 @@ class NodeSpec:
     def tools_a_call_cannot_run(self, permissions: str) -> List[str]:
         """The tools this task names that cannot run on a voice call under ``permissions``.
 
-        A call has nobody to ask for an approval, so a tool that would ask cannot run,
-        and neither can one that ``plan`` refuses. An MCP tool was approved on its
-        server's page, so only ``plan`` refuses it. A task with no ``allowed_tools``
-        names none: it is given every tool, and has those that can run.
+        A call has nobody to ask for an approval, so a tool that would ask cannot run.
+        External MCP tools are approved on their server's page. A task with no
+        ``allowed_tools`` is given the tools that can run on a call.
         """
         allowed = self.config.get("allowed_tools")
         if permissions == PERMISSION_AUTO or not isinstance(allowed, list):
@@ -515,9 +523,7 @@ class NodeSpec:
         found = []
         for name in allowed:
             tool = registry.get(name)
-            refused = tool.requires_approval({}) if tool is not None else (
-                permissions == PERMISSION_PLAN and name.startswith(_MCP_TOOL_PREFIX)
-            )
+            refused = tool.requires_approval({}) if tool is not None else name == CODE_TOOL
             if refused and name not in disallowed:
                 found.append(name)
         return found
@@ -568,8 +574,8 @@ class NodeSpec:
             return []
         allowed = self.config.get("allowed_tools")
         disallowed = self.config.get("disallowed_tools")
-        withheld = (isinstance(allowed, list) and SOURCE_SEARCH_TOOL not in allowed) or (
-            isinstance(disallowed, list) and SOURCE_SEARCH_TOOL in disallowed
+        withheld = (isinstance(allowed, list) and DOCUMENT_SEARCH_TOOL not in allowed) or (
+            isinstance(disallowed, list) and DOCUMENT_SEARCH_TOOL in disallowed
         )
         if not withheld:
             return []
@@ -577,7 +583,7 @@ class NodeSpec:
         return [Problem(
             "source_search_not_allowed",
             f"task '{self.name}': it has indexed sources ({sources}) but may not call "
-            f"'{SOURCE_SEARCH_TOOL}', so it cannot search them. Add '{SOURCE_SEARCH_TOOL}' to its "
+            f"'{DOCUMENT_SEARCH_TOOL}', so it cannot search them. Add '{DOCUMENT_SEARCH_TOOL}' to its "
             "'allowed_tools', or remove 'allowed_tools' to give it every tool",
             task=self.name, sources=sources,
         )]

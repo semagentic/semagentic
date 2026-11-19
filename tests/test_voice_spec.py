@@ -9,9 +9,7 @@ import pytest
 
 from semagentic.config import AgentConfig
 from semagentic.egress import KNOWN_EGRESS_HOSTS, LIVE_HOSTS
-from semagentic.graph import spec as graph_spec
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec
-from semagentic.mcp.spec import TOOL_PREFIX
 from semagentic.graph.mailbox import Mailbox
 from semagentic.graph.workflow_settings import WorkflowSettings
 from semagentic.logger import message_entry
@@ -359,7 +357,6 @@ def _voice_task_with_tools(permissions, **config):
 
 @pytest.mark.parametrize("permissions, expected", [
     ("ask", "Bash,Write,Edit"),
-    ("plan", "Bash,Write,Edit,mcp__s__t"),
     ("auto", None),
 ])
 def test_a_tool_a_call_cannot_run_is_a_problem_that_names_it(permissions, expected):
@@ -369,10 +366,6 @@ def test_a_tool_a_call_cannot_run_is_a_problem_that_names_it(permissions, expect
         assert found == []
     else:
         assert [p.params for p in found] == [{"task": "front", "tools": expected, "permissions": permissions}]
-
-
-def test_the_check_names_mcp_tools_as_the_mcp_package_does():
-    assert graph_spec._MCP_TOOL_PREFIX == TOOL_PREFIX
 
 
 def test_only_a_tool_the_author_named_is_a_problem():

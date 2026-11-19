@@ -32,6 +32,7 @@ _ROUTES = {
     # theme the stylesheet below it draws in.
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/code-editor.js": ("code-editor.js", "text/javascript; charset=utf-8"),
     "/workflow.js": ("workflow.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),

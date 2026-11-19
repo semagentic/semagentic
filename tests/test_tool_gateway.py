@@ -282,15 +282,15 @@ def test_ask_mode_asks_before_a_tool_that_was_not_preapproved():
     assert asked == ["GatewayEcho"]
 
 
-def test_plan_mode_refuses_a_preapproved_tool_that_may_change_things():
+def test_auto_mode_runs_a_tool_without_asking():
     asked = []
-    agent, link = _gated_agent("plan", preapproved=True, asked=asked)
+    agent, link = _gated_agent("auto", preapproved=False, asked=asked)
 
     _, tool_results, _ = _collect(agent, "go")
 
-    assert tool_results[0].is_error
-    assert "plan mode" in tool_results[0].output
-    assert link.calls == []
+    assert not tool_results[0].is_error
+    assert link.calls == [(1, "GatewayEcho", {"message": "hello"})]
+    assert asked == []
 
 
 def test_overlap_safe_calls_in_one_response_run_together():

@@ -27,6 +27,7 @@ class Tool:
 
     name: str = ""
     description: str = ""
+    grant_name: str = ""
 
     def input_schema(self) -> dict:
         return {"type": "object", "properties": {}}
@@ -84,9 +85,10 @@ class ToolRegistry:
     def defs(self, allowed: Optional[List[str]] = None, disallowed: Optional[List[str]] = None) -> List[ToolDef]:
         out = []
         for name, tool in self._tools.items():
-            if allowed is not None and name not in allowed:
+            grant = tool.grant_name or name
+            if allowed is not None and grant not in allowed:
                 continue
-            if disallowed is not None and name in disallowed:
+            if disallowed is not None and (grant in disallowed or name in disallowed):
                 continue
             out.append(tool.to_def())
         return out

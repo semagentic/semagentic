@@ -290,6 +290,8 @@ def _redact(value: Any) -> Any:
         for k, v in value.items():
             if isinstance(k, str) and k.lower() in _SECRET_KEYS:
                 out[k] = _REDACTED
+            elif k == "code" and isinstance(v, dict) and isinstance(v.get("files"), dict):
+                out[k] = _redact({**v, "files": _REDACTED})
             elif is_image and k == "data" and isinstance(v, str):
                 out[k] = f"<{len(v)} characters of base64>"
             else:

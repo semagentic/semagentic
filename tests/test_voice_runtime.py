@@ -121,7 +121,7 @@ class Rig:
         self.all_frames: list = []
         runtime = SimpleNamespace(
             spec=_spec(**(voice or {})),
-            cfg=SimpleNamespace(working_dir=str(tmp_path), source_dir="", published_dirs={}, publish_dir=""),
+            cfg=SimpleNamespace(working_dir=str(tmp_path), published_dirs={}, publish_dir=""),
             node=SimpleNamespace(agent=self.agent, memory=lambda: [m.to_wire() for m in self.agent.history]),
         )
         self.call = LiveCall(1, runtime, self.stdin, self._send, self._open)
@@ -445,19 +445,19 @@ def test_tools_run_one_at_a_time_in_the_order_asked(tmp_path):
 
 
 def test_a_model_told_it_has_tools_is_told_where_its_files_are(tmp_path):
-    agent = FakeAgent([_tool("WebSearch")])
+    agent = FakeAgent([_tool("Read")])
     rig = Rig(tmp_path, agent)
-    rig.call.runtime.cfg.source_dir = "/the-sources"
+    rig.call.runtime.cfg.published_dirs = {"research": "/published/research"}
     rig.start()
-    assert "/the-sources" in rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
+    assert "/published/research" in rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
     rig.end()
 
 
 def test_a_model_with_only_emit_is_not_told_where_files_are(tmp_path):
     rig = Rig(tmp_path, FakeAgent([_tool("Emit")]))
-    rig.call.runtime.cfg.source_dir = "/the-sources"
+    rig.call.runtime.cfg.published_dirs = {"research": "/published/research"}
     rig.start()
-    assert "/the-sources" not in rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
+    assert "/published/research" not in rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
     rig.end()
 
 
@@ -814,7 +814,6 @@ def _catalog():
 @pytest.mark.parametrize("permissions, unavailable", [
     ("auto", set()),
     ("ask", {"Write", "Edit", "Bash"}),
-    ("plan", {"Write", "Edit", "Bash", "mcp__s__t"}),
 ])
 def test_a_tool_that_cannot_run_unattended_is_not_offered_and_the_check_agrees(tmp_path, permissions, unavailable):
     agent = _real_agent(permissions, _catalog())

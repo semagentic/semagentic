@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from typing import Callable, Iterator, List, Optional
 
-from ..config import AgentConfig
+from ..config import AgentConfig, validate_permissions
 from ..graph.envelope import Envelope
 from ..graph.layout import clear_memory, empty_inbox, empty_outbox, outbox_dir
 from ..graph.mailbox import Mailbox
@@ -47,7 +47,7 @@ from .channel_store import rendering_for_input
 from .workspace import (
     node_workspace,
     prepare_node_workspace,
-    source_mount,
+    code_mount,
     read_graph,
 )
 
@@ -175,7 +175,7 @@ class Session:
         Naming nothing asks for a session with no graph behind it, which is a
         graph of one node — see :func:`interactive_node`.
         """
-        self._overrides.update(overrides)
+        self._remember_overrides(overrides)
         spec = self._node(node)
         graph = read_graph(self.graph_path) if node else None
         settings = graph.settings if graph else WorkflowSettings()
@@ -326,7 +326,7 @@ class Session:
         rather than patched: each call names only what it changes, and the
         chain below it may have moved.
         """
-        self._overrides.update(overrides)
+        self._remember_overrides(overrides)
         cfg = self._cfg_for(self._node(self.node_name or ""))
         cfg.working_dir = str(node_workspace(self.node_name or ""))
         self._refuse_during_call()
@@ -356,7 +356,13 @@ class Session:
             raise GraphError(f"this graph has no node called '{name}' (it has: {known})", code="supervisor.session.graph_no_node_called")
         return spec
 
-    def _cfg_for(self, spec: NodeSpec, defaults: Optional[dict] = None) -> AgentConfig:
+    def _remember_overrides(self, overrides: dict) -> None:
+        if "permissions" in overrides:
+            validate_permissions(overrides["permissions"])
+        self._overrides.update(overrides)
+
+    def _cfg_for(self, spec: NodeSpec, defaults: Optional[dict] = None, *,
+                 permissions: Optional[str] = None) -> AgentConfig:
         """Resolve a node's config: the files, then what this run asked for.
 
         The whole chain lives here rather than half here and half in the client,
@@ -368,10 +374,10 @@ class Session:
         starts the session, so neither a file nor a payload can move a node.
         """
         cfg = AgentConfig()
-        for key, value in (defaults if defaults is not None else self._workflow_defaults).items():
-            if key in cfg.settable_fields():
-                setattr(cfg, key, value)
+        cfg.apply_overrides(defaults if defaults is not None else self._workflow_defaults)
         cfg.apply_overrides(spec.config)
+        if permissions is not None:
+            cfg.permissions = permissions
         cfg.apply_overrides(self._overrides)
         # A label is a name for people. Routing needs the id it stands for, and
         # the runtime cannot see the list that says which that is.
@@ -417,7 +423,7 @@ class Session:
         # have all been applied, so this is the id the session will run with.
         remember_model(cfg.model)
         cfg.working_dir = str(prepare_node_workspace(spec, settings))
-        cfg.source_dir = str(source_mount(spec.name) or "")
+        cfg.code_dir = str(code_mount(spec) or "")
         cfg.rendering = rendering_for_input(settings.input)
         self.node_name = spec.name
         self.node_spec = spec
@@ -506,7 +512,7 @@ class Session:
         # What the run named explicitly — a model, a permission mode — on top of
         # every node's own config. A run-wide flag is the outermost layer, so it
         # is applied to each node as its config is resolved.
-        self._overrides.update(params.get("config") or {})
+        self._remember_overrides(params.get("config") or {})
 
         graph = read_graph(params.get("graph") or self.graph_path)
         self._workflow_defaults = graph.defaults
@@ -556,7 +562,7 @@ class Session:
                 graph=graph,
                 backend_factory=self.backend_factory,
                 gateway=self.gateway,
-                config_for=lambda spec: self._cfg_for(spec, graph.defaults),
+                config_for=lambda spec: self._cfg_for(spec, graph.defaults, permissions=graph.settings.permissions),
                 send=send,
                 approver=approver,
                 max_parallel=max_parallel,

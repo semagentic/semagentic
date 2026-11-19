@@ -18,6 +18,7 @@ for.
 from __future__ import annotations
 
 import base64
+import sqlite3
 import struct
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from semagentic.index import store, vectors  # noqa: E402
 from semagentic.index.chunk import CHUNK_CHARS, OVERLAP_CHARS, chunk_text  # noqa: E402
 from semagentic.index.embed import embed_texts, embedding_model  # noqa: E402
 from semagentic.index.store import (  # noqa: E402
@@ -164,6 +166,62 @@ def test_an_index_records_the_model_it_was_built_with(folder, tmp_path):
     assert index_embedding(vector) == "test/model"
 
 
+@pytest.mark.parametrize(("count", "dimensions", "strategy"), [
+    (50_000, 0, "keyword"),
+    (1_000, 1_536, "flat"),
+    (3_000, 1_536, "native_flat"),
+    (10_000, 3, "native_flat"),
+    (100_000, 768, "native_flat"),
+    (75_000, 1_536, "native_flat"),
+    (100_000, 1_536, "hnsw"),
+])
+def test_strategy_depends_on_the_number_and_size_of_vectors(count, dimensions, strategy):
+    assert vectors.strategy_for(count, dimensions) == strategy
+
+
+@pytest.mark.parametrize("strategy", [vectors.NATIVE_FLAT, vectors.HNSW])
+def test_native_indexes_use_the_same_passages_for_keywords_and_vectors(folder, tmp_path, monkeypatch, strategy):
+    monkeypatch.setattr(vectors, "strategy_for", lambda *args: strategy)
+    index = tmp_path / "docs.sqlite"
+    status = build_index(folder, index, "test/model", _embed)
+
+    assert status["vector_strategy"] == strategy
+    assert [hit.path for hit in search_index(index, "ERR_4012", 3)] == ["ops/codes.txt"]
+    assert [hit.heading for hit in search_index(index, "money back", 1, _vector("money back"))] == ["Policy > Refunds"]
+    assert search_index(index, "ERR_4012", 3, _vector("money back"))[0].path == "ops/codes.txt"
+    with pytest.raises(SourceIndexError, match="different size"):
+        search_index(index, "money back", 1, struct.pack("<2f", 1, 2))
+
+
+def test_an_index_missing_its_strategy_requires_a_rebuild(folder, tmp_path):
+    index = tmp_path / "docs.sqlite"
+    build_index(folder, index, "test/model", _embed)
+    with sqlite3.connect(index) as db:
+        db.execute("DELETE FROM meta WHERE key = 'vector_strategy'")
+
+    assert index_status(folder, index) is None
+    with pytest.raises(SourceIndexError, match="Build it again"):
+        search_index(index, "money back", 1, _vector("money back"))
+
+
+def test_a_query_uses_one_snapshot_even_if_the_native_index_is_rebuilt_while_embedding(folder, tmp_path, monkeypatch):
+    monkeypatch.setattr(vectors, "strategy_for", lambda *args: vectors.NATIVE_FLAT)
+    index = tmp_path / "docs.sqlite"
+    build_index(folder, index, "test/old", _embed)
+    query = "money back"
+    assert search_index(index, query, 1, _vector(query))[0].heading == "Policy > Refunds"
+
+    def rebuild(embedding):
+        assert embedding == "test/old"
+        (folder / "policy.md").write_text("# New policy\nRefunds are accepted.\n", encoding="utf-8")
+        build_index(folder, index, "test/new", _embed)
+        return _vector(query)
+
+    assert search_index(index, query, 1, embed_query=rebuild)[0].heading == "Policy > Refunds"
+    assert index_embedding(index) == "test/new"
+    assert search_index(index, query, 1, _vector(query))[0].heading == "New policy"
+
+
 def test_a_model_and_the_means_to_ask_it_go_together(folder, tmp_path):
     with pytest.raises(SourceIndexError):
         build_index(folder, tmp_path / "i.sqlite", "test/model")
@@ -179,6 +237,21 @@ def test_a_model_that_answers_too_few_vectors_builds_nothing(folder, tmp_path):
 
     assert not index.exists()
     assert list(tmp_path.glob(".docs.sqlite.*")) == []
+
+
+def test_a_native_rebuild_that_fails_during_a_later_batch_keeps_the_previous_index(folder, tmp_path, monkeypatch):
+    monkeypatch.setattr(vectors, "strategy_for", lambda *args: vectors.HNSW)
+    monkeypatch.setattr(store, "EMBED_BATCH", 1)
+    index = tmp_path / "docs.sqlite"
+    build_index(folder, index, "test/old", _embed)
+    batches = iter((_vector("refund"), struct.pack("<2f", 1, 2)))
+
+    with pytest.raises(SourceIndexError, match="vectors of different sizes"):
+        build_index(folder, index, "test/new", lambda texts: [next(batches)])
+
+    assert index_embedding(index) == "test/old"
+    assert list(tmp_path.glob(".docs.sqlite.*")) == []
+    assert [hit.heading for hit in search_index(index, "money back", 1, _vector("money back"))] == ["Policy > Refunds"]
 
 
 def test_a_build_clears_what_one_that_was_cut_off_left_behind(folder, tmp_path):

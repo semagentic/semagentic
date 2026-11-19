@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date as date_type
 from typing import List, Optional, Tuple, Union
 
-from ..config import PERMISSION_ASK, PERMISSION_AUTO, PERMISSION_PLAN
+from ..config import PERMISSION_ASK, PERMISSION_MODES
 from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
@@ -20,8 +20,6 @@ MAX_SAVED_CONVERSATIONS_CEILING = 256
 
 # The input of a workflow whose conversations are the browser client's own chat.
 INPUT_LOCAL = "local"
-
-PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO, PERMISSION_PLAN)
 
 # A schedule's name: the same shape as a task's, because both are written into
 # records and shown as labels.
@@ -240,7 +238,7 @@ class WorkflowSettings:
     # request came from.
     egress_allowlist: Tuple[str, ...] = field(default_factory=tuple)
     # The permission mode every task in a browser conversation starts with:
-    # ``ask``, ``auto`` or ``plan``. A task that runs on a schedule, and every
+    # ``ask`` or ``auto``. A task that runs on a schedule, and every
     # task connected to it, runs in ``auto`` whatever this says, because nobody
     # is there to approve a tool call.
     permissions: str = PERMISSION_ASK

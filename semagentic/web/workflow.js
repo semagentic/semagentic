@@ -205,10 +205,11 @@ const URL_ASK_NONE = "a URL, if this model is served here";
 // picker. The runtime treats the list literally, so a task left out of this one
 // would run, end its turn and deliver nothing.
 const EMIT_TOOL = "Emit";
-// The tool a task searches its indexed sources with: `SOURCE_SEARCH_TOOL` in
+// The tool a task searches its indexed sources with: `DOCUMENT_SEARCH_TOOL` in
 // `graph/spec.py`. Like `Emit` it is not in the picker. A task has it by
 // having an index.
-const SOURCE_SEARCH_TOOL = "SourceSearch";
+const DOCUMENT_SEARCH_TOOL = "DocumentSearch";
+const CODE_TOOL = "CodeTool";
 // The kinds of workflow problem that are about a task's sources:
 // `source_problems` in `supervisor/workspace.py`.
 const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
@@ -430,6 +431,8 @@ function portName(text, typing) {
   return name.slice(0, 64);
 }
 
+const pendingTaskRenames = new Set();
+
 function addTask() {
   const n = nextTaskNumber++;
   const name = `Task ${n}`;
@@ -468,6 +471,7 @@ function addTask() {
       listensTo: [],
       publishes: false,
       sources: [],
+      code: null,
     },
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -733,6 +737,7 @@ function currentTask() {
 
 function removeTask(node) {
   workflow.tasks = workflow.tasks.filter((t) => t.node !== node);
+  if (!workflow.tasks.length) nextTaskNumber = 1;
   // Its schedules were saved under it, and nothing else publishes what it did.
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== node);
   for (const task of workflow.tasks) {
@@ -953,9 +958,10 @@ function nodeSpec(task) {
   // picker, so an empty picker means this task can answer and do nothing else —
   // which is a thing an author means, and is why the list is always sent: left
   // out, it would save as unset, which is every tool there is.
-  // `SourceSearch` is written in the same way, for a task with an index.
+  // `DocumentSearch` is written in the same way, for a task with an index.
   config.allowed_tools = [
-    EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [SOURCE_SEARCH_TOOL] : []),
+    EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [DOCUMENT_SEARCH_TOOL] : []),
+    ...(task.agent.code?.entrypoint ? [CODE_TOOL] : []),
     ...task.agent.tools,
   ];
 
@@ -971,6 +977,7 @@ function nodeSpec(task) {
     uses_files_from: task.agent.usesFilesFrom.slice(),
     listens_to: task.agent.listensTo.slice(),
     ...(task.agent.sources.length ? { sources: task.agent.sources.map(sourceForFile) } : {}),
+    ...(task.agent.code ? { code: task.agent.code } : {}),
     ...(task.agent.voice ? { voice: task.agent.voice } : {}),
   };
 }
@@ -1004,11 +1011,11 @@ function sourcesMark(task) {
   return { building, title };
 }
 
-/** The mark on a task's sidebar row, or "". The Sources tab colours its own icon instead. */
+/** The mark on a task's sidebar row, or "". The Documents tab colours its own icon instead. */
 function sourcesFlag(task) {
   const mark = sourcesMark(task);
   if (!mark) return "";
-  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" title="' + mark.title + '">' + icon("folder") + "</span>";
+  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" title="' + mark.title + '">' + icon("file-text") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1167,6 +1174,7 @@ function taskFromNode(node) {
       sources: (spec.sources || []).map((source) => ({
         name: source.name, indexed: Boolean(source.index), embedding: (source.index && source.index.embedding) || "",
       })),
+      code: spec.code || null,
     },
     deps: [],
     saved: true,
@@ -1473,7 +1481,7 @@ function renderSidebar() {
     const stopping = session.workflowActive;
     // Stopping is always allowed: root suspends every running conversation,
     // and each carries on when its user next writes.
-    runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
+    runBtn.disabled = Boolean(session.workflowTransition || (!stopping && (!workflow.tasks.length || !session.conn)));
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"
       : icon("player-play") + " Start workflow";
@@ -1541,7 +1549,8 @@ function restoreFocus(held) {
 function renderDetail() {
   mcpApps.clear();
   const held = heldFocus();
-  drawDetail();
+  if (typeof preserveCodeEditor === "function") preserveCodeEditor(drawDetail);
+  else drawDetail();
   restoreFocus(held);
 }
 
@@ -1563,10 +1572,12 @@ function drawDetail() {
   if (!task) return renderNoTaskPanel(panel);
 
   const status = STATUS[task.status] || STATUS.ready;
+  const codeLocked = Boolean(task.agent.code && (session.workflowActive || session.workflowTransition));
   panel.innerHTML =
     '<div class="dt-hdr">' +
     taskBadge(task, 28) +
-    '<input class="dt-title" id="taskName" spellcheck="false" value="' + esc(task.name) + '">' +
+    '<input class="dt-title" id="taskName" spellcheck="false" value="' + esc(task.name) + '"' +
+    (codeLocked ? ' readonly title="Stop the workflow to rename a task with code"' : "") + ">" +
     '<span class="dt-node" title="' + esc(task.saved
       ? "The node this task is. Its spec, its prompt and its workspace are found by this name, " +
         "so it stays as it is now that those exist."
@@ -1576,8 +1587,9 @@ function drawDetail() {
     '<button class="dt-badge" id="statusBtn" title="Switch between a task that runs and one a human has to approve" ' +
     'style="border:none;cursor:pointer;font-family:var(--font-sans);background:' + status.bg + ";color:" + status.fg + '">' +
     esc(status.label) + "</button>" +
-    '<button class="icon-btn" id="deleteTaskBtn" title="' + esc(task.saved
-      ? "Delete this task, its spec and its prompt"
+    '<button class="icon-btn" id="deleteTaskBtn"' + (codeLocked ? " disabled" : "") + ' title="' + esc(codeLocked
+      ? "Stop the workflow to delete a task with code" : task.saved
+      ? "Delete this task and its source files"
       : "Delete this task. Nothing has been saved for it yet.") + '">' + icon("trash") + "</button>" +
     "</div>" +
     '<div class="dt-body"><div class="tabs" id="tabBar"></div><div id="tabContent"></div></div>';
@@ -1603,12 +1615,16 @@ function drawDetail() {
       nameInput.reportValidity();
       return;
     }
+    const rename = renameTask(task, nameInput.value);
+    pendingTaskRenames.add(rename);
     try {
-      await renameTask(task, nameInput.value);
+      await rename;
       render();
     } catch (e) {
       nameInput.value = task.name;
       saveState("bad", errorText(e));
+    } finally {
+      pendingTaskRenames.delete(rename);
     }
   };
   // Return is how a one-line box says "done". Blurring is what commits it, and
@@ -1628,15 +1644,15 @@ function drawDetail() {
   // supervisor, and only that half of the page talks to it.
   document.getElementById("deleteTaskBtn").onclick = () => deleteTask(task);
 
-  const tabs = [{ key: "agent", icon: "robot", label: "Agent" }];
-  // The Code tab is a task's own files, so a task that produces none has no
-  // tab rather than an empty one.
-  if (outputsOf(task).some((port) => port.type === "file[]")) {
+  const tabs = [
+    { key: "agent", icon: "robot", label: "Agent" },
+    { key: "graph", icon: "git-merge", label: "Graph" },
+  ];
+  if (task.authored) {
     tabs.push({ key: "code", icon: "code", label: "Code" });
   }
-  tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
   // A task's sources are a folder named for it, so only a task authored here has one.
-  if (task.authored) tabs.push({ key: "sources", icon: "folder", label: "Sources" });
+  if (task.authored) tabs.push({ key: "sources", icon: "file-text", label: "Documents" });
   // A schedule is saved under the task it starts, so only a task authored here can
   // have one. A task on a voice model cannot, unless its file was edited by hand, and
   // then the tab stays so the schedule can be deleted.
@@ -1650,6 +1666,10 @@ function drawDetail() {
   for (const tab of tabs) {
     const button = document.createElement("button");
     button.className = "tab" + (view.tab === tab.key ? " active" : "");
+    if (tab.key === "code") {
+      button.id = "codeTabBtn";
+      if (typeof codeBusy === "function" && codeBusy(task)) button.setAttribute("aria-busy", "true");
+    }
     const mark = tab.key === "sources" ? sourcesMark(task) : null;
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.building ? " building" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
@@ -1661,7 +1681,7 @@ function drawDetail() {
   }
 
   if (view.tab === "agent") renderAgentTab(task);
-  else if (view.tab === "code") renderCodeTab(task);
+  else if (view.tab === "code") renderCodeTab(task);         // in app.js: it saves code
   else if (view.tab === "graph") renderGraphTab(task);
   else if (view.tab === "sources") renderSourcesTab(task);   // in app.js: it talks to the server
   else if (view.tab === "schedules") renderSchedulesTab(task);
@@ -1675,7 +1695,7 @@ function renderNoTaskPanel(panel) {
     '<span class="dt-title">No task selected</span></div>' +
     '<div class="dt-body"><p class="panel-note">Build a workflow by connecting tasks. Each task is an agent with ' +
     "its own instructions, model, and workspace. Add a task to get started.</p>" +
-    '<div><button class="chat-btn" id="firstTaskBtn">' + icon("plus") + " Add task</button></div></div>";
+    '<div><button class="chat-btn next-step" id="firstTaskBtn" type="button">' + icon("plus") + " Add task</button></div></div>";
   document.getElementById("firstTaskBtn").onclick = addTask;
 }
 
@@ -2556,23 +2576,6 @@ function renderExistingNodeTab(task) {
     "The Test tab runs it as the supervisor describes it.</div></div>";
 }
 
-/* -- Code tab ------------------------------------------------------------ */
-
-/** The files a task produced, once a run has produced any.
- *
- * A task's files are in its workspace, which is the supervisor's to hand out
- * and is not reachable from this page yet. The tab says so rather than
- * standing empty, because an empty file tree and an unwired one look the same.
- */
-function renderCodeTab(task) {
-  document.getElementById("tabContent").innerHTML =
-    '<p class="panel-note">The files ' + esc(task.name) + " writes live in its own workspace on the " +
-    "supervisor's host. Reading them back over the client seam is not wired up yet.</p>" +
-    '<div class="code-wrap"><div class="code-tree">' +
-    '<div class="code-tree-item folder">' + icon("folder") + "workspace</div></div>" +
-    '<div class="code-content">(no run has produced files for this task)</div></div>';
-}
-
 /* -- Graph tab ----------------------------------------------------------- */
 
 function renderGraphTab(task) {
@@ -3088,7 +3091,6 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
     '<option value="ask">Ask — approval required</option>' +
     '<option value="auto">Auto — automatically approve</option>' +
-    '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
     (workflow.schedules.length
       ? '<div class="panel-note">' + icon("clock") +
@@ -4673,7 +4675,7 @@ function renderSystemSettingsPanel(panel) {
     '<div class="danger-title">Project reset</div>' +
     '<div class="danger-note">Deletes everything semagentic keeps under ' +
     '<span class="danger-path" id="sysResetProject">the project folder</span> — workflow.yaml, ' +
-    "sources/, system/, and everything in .semagentic/: what each task wrote in its workspace, " +
+    "docs/, system/, and everything in .semagentic/: what each task wrote in its workspace, " +
     "the conversations, the logs and channel state. " +
     "The egress proxy restarts with a fresh configuration and empty logs. " +
     "There is no going back." +

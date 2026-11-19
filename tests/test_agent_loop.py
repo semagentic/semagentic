@@ -218,7 +218,6 @@ def test_asks_approval_says_what_dispatch_would_do():
 
     assert agent("ask").asks_approval("Write", {}) is True
     assert agent("ask").asks_approval("Read", {}) is False
-    assert agent("plan").asks_approval("Write", {}) is False
     assert agent("auto").asks_approval("Write", {}) is False
 
 

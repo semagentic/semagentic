@@ -171,28 +171,17 @@ def test_the_workspace_exists_before_the_runtime_is_started():
     assert backend.workspace_existed is True
 
 
-def test_the_node_is_given_its_sources_when_it_has_any():
-    """The supervisor resolves the mount, so the sandbox never works out a host path."""
+def test_standalone_runtime_config_excludes_host_documents():
     declare_one_node()
-    sources = node_source_dir("solo")
-    sources.mkdir(parents=True, exist_ok=True)
-    (sources / "report.py").write_text("print('hi')\n", encoding="utf-8")
+    docs = node_source_dir("solo")
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "guide.md").write_text("Task documents.\n", encoding="utf-8")
 
     backend = CapturingBackend()
     _serve(backend, [_start()])
 
-    assert backend.started.source_dir == str(sources)
-
-
-def test_a_node_with_no_sources_is_given_none():
-    """An empty folder is not a mount, and there is nothing to tell the node about."""
-    declare_one_node()
-    node_source_dir("solo").mkdir(parents=True, exist_ok=True)
-
-    backend = CapturingBackend()
-    _serve(backend, [_start()])
-
-    assert backend.started.source_dir == ""
+    assert backend.started.working_dir == str(node_workspace("solo"))
+    assert str(docs) not in repr(backend.started)
 
 
 def test_a_browser_session_is_told_to_show_html():
@@ -239,13 +228,13 @@ def test_the_nodes_own_spec_configures_it():
 
 
 def test_what_the_run_asked_for_beats_the_nodes_spec():
-    declare_one_node(config={"model": "claude-opus-5-5", "permissions": "plan"})
+    declare_one_node(config={"model": "claude-opus-5-5", "permissions": "auto"})
 
     backend = CapturingBackend()
     _serve(backend, [_start(config={"model": "qwen3.5"})])
 
     assert backend.started.model == "qwen3.5"        # the flag
-    assert backend.started.permissions == "plan"     # still the spec
+    assert backend.started.permissions == "auto"     # still the spec
 
 
 def test_a_later_change_does_not_undo_an_earlier_one():
@@ -263,6 +252,19 @@ def test_a_later_change_does_not_undo_an_earlier_one():
     assert backend.updated.model == "qwen3.5"
     assert backend.updated.permissions == "auto"
 
+
+def test_a_removed_permission_mode_does_not_change_the_running_config():
+    declare_one_node()
+    backend = CapturingBackend()
+    frames = _serve(backend, [
+        _start(config={"permissions": "ask"}),
+        {"rid": 2, "method": "set_config", "params": {"config": {"permissions": "plan"}}},
+        {"rid": 3, "method": "set_config", "params": {"config": {"max_tokens": 1234}}},
+    ])
+    rejected = next(frame for frame in frames if frame.get("rid") == 2)
+    assert rejected["code"] == "config.invalid_permissions"
+    assert backend.updated.permissions == "ask"
+    assert backend.updated.max_tokens == 1234
 
 def test_the_directory_the_command_ran_in_configures_nothing(tmp_path):
     """A settings file beside the user is not read: a node cannot see there."""

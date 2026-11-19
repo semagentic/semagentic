@@ -51,7 +51,7 @@ from semagentic.supervisor.workspace import (  # noqa: E402
 )
 
 from support import declare_graph  # noqa: E402
-from test_supervisor_transport import FakeBackend, FakeGateway  # noqa: E402
+from test_supervisor_transport import FakeBackend, FakeGateway, ScriptedTransport  # noqa: E402
 from test_websocket_transport import BrowserLikeClient  # noqa: E402
 
 
@@ -87,6 +87,42 @@ def test_a_saved_node_is_embedded_in_the_workflow_document():
     assert spec.prompt == "You draft the thing."
     assert spec.config == {"model": "gpt-5.6-luna"}
     assert spec.problems() == []
+
+
+def test_code_edits_are_read_only_until_the_workflow_stops():
+    node = _node()
+    code = {"folder": "sample", "files": {"notes.md": "Original"}}
+    node["spec"]["code"] = code
+    original = _graph(node)
+    edited = _graph({**node, "spec": {**node["spec"], "code": {**code, "files": {"notes.md": "Edited"}}}})
+    prompt_edit = _graph({**node, "prompt": "An edit while running."})
+    transport = ScriptedTransport([
+        {"rid": 1, "method": "save_graph", "params": original},
+        {"rid": 2, "method": "start_workflow", "params": {}},
+        {"rid": 3, "method": "save_graph", "params": edited},
+        {"rid": 4, "method": "delete_node", "params": {"name": "drafter"}},
+        {"rid": 5, "method": "rename_node", "params": {"from": "drafter", "to": "writer"}},
+        {"rid": 6, "method": "save_graph", "params": prompt_edit},
+        {"rid": 7, "method": "load_graph", "params": {}},
+        {"rid": 8, "method": "stop_workflow", "params": {}},
+        {"rid": 9, "method": "save_graph", "params": edited},
+        {"rid": 10, "method": "shutdown", "params": {}},
+    ])
+    assert Root(FakeBackend(), transport=transport, gateway=FakeGateway()).serve() == 0
+
+    replies = {frame["rid"]: frame for frame in transport.sent if frame.get("type") == "result"}
+    assert replies[1]["ok"]
+    assert replies[2]["result"] == {"active": True}
+    for rid in (3, 4, 5):
+        assert replies[rid]["ok"] is False
+        assert replies[rid]["code"] == "supervisor.workspace.code_read_only"
+    assert replies[6]["ok"]
+    saved = replies[7]["result"]["nodes"][0]
+    assert saved["prompt"] == "An edit while running."
+    assert saved["spec"]["code"]["files"]["notes.md"] == "Original"
+    assert replies[8]["result"] == {"active": False}
+    assert replies[9]["ok"]
+    assert load_workflow(graph_file()).nodes["drafter"].code.files["notes.md"] == "Edited"
 
 
 def test_the_communication_ports_survive_the_round_trip():
@@ -406,12 +442,16 @@ def test_a_client_deletes_a_node_over_the_seam():
     try:
         client = BrowserLikeClient(listener.port, listener.token)
         client.send_json({"rid": 1, "method": "save_graph", "params": _graph(_node())})
-        assert client.read_json()["ok"] is True
+        saved = client.read_json()
+        assert saved["ok"] is True
+        folder = Path(saved["result"]["sources"][0])
+        (folder / "guide.md").write_text("Task documents.\n", encoding="utf-8")
 
         client.send_json({"rid": 2, "method": "delete_node", "params": {"name": "drafter"}})
         gone = client.read_json()
         assert gone["ok"] is True, gone
         assert len(gone["result"]["removed"]) == 1
+        assert not folder.exists()
 
         client.send_json({"rid": 3, "method": "load_graph", "params": {}})
         assert client.read_json()["result"]["nodes"] == []

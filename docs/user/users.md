@@ -535,7 +535,7 @@ its own workflow snapshot and each node has its own sandbox.
 ```text
 <project>/
   workflow.yaml               authored workflow
-  sources/<name>/              node's read-only code and data
+  docs/<name>/                 host documents for indexing
   system/
     settings.yaml             project server settings
     known_models.yaml         hosted model picker entries
@@ -606,7 +606,7 @@ each node's `config`; workflow settings apply across the execution.
 | `name` | blank | Display name; blank appears as **Untitled workflow**. |
 | `max_parallel` | `4` | Tasks running concurrently within one execution, not a project-wide conversation limit. |
 | `input` | `local` | Browser chat, or `telegram`, `discord`, `slack`. |
-| `permissions` | `ask` | Conversation tool permissions: `ask`, `auto`, `plan`. Scheduled tasks use `auto`. |
+| `permissions` | `ask` | Conversation tool permissions are `ask` or `auto`. Scheduled tasks use `auto`. |
 | `idle_timeout_minutes` | `5` | Whole minutes before a quiet chat is suspended; 1-60. |
 | `suspended_timeout_minutes` | `90` | Whole minutes from suspension before a chat ends; 60-300. |
 | `max_saved_conversations` | `64` | Suspended and ended conversations retained together; whole number, 1-256. The least recently active is removed first. |
@@ -662,13 +662,14 @@ two edges to it:
 nodes:
   - name: scorer
     kind: function
-    entrypoint: /src/score.py:score
+    entrypoint: score.py:score
 edges:
   - {name: draft, from: researcher, to: scorer}
   - {name: score, from: scorer, to: operator}
 ```
 
-Place `score.py` in `<project>/sources/scorer/`:
+The entrypoint is relative to the function node's workspace. Make `score.py`
+available there before the node runs:
 
 ```python
 def score(inputs):
@@ -701,40 +702,25 @@ The sandbox sees its workspace as `/workspace`, not the host path. It receives
 only its own spec/prompt, not the complete workflow or another node's workspace.
 Changing the spec copy does not edit the authored workflow.
 
-### Giving a node code and data to run
-
-Put prepared scripts, datasets, and templates in
-`<project>/sources/<node-name>/`; saving the workflow creates these folders.
-Non-empty sources are mounted read-only at `/src`, shared by every run of
-that node. Outputs belong in `/workspace` or, for publishing tasks, `/publish`.
-
-An empty sources folder is not mounted. If you add its first file after a
-node starts, restart that node's chat/test to gain `/src`. Once mounted,
-changes to the host sources are visible through the mount; it is not a frozen
-copy.
-
-Renaming a saved node updates its workflow references and moves its source
-and published folders and any workspace handled by the rename. Existing
-destination folders can prevent a rename. Removing a node removes its
-definition and references but leaves its source, workspace, and published
-files, reporting their locations.
-
 ### Searching a source folder
 
-Each folder directly under `sources/<node-name>/` is a **source**: the node's
-own copy of some files. A source can be **indexed**. The node then searches it
-with the `SourceSearch` tool instead of reading every file.
+Each folder directly under `docs/<node-name>/` is a **source** on the host.
+Build an index to give the node access to its passages through `DocumentSearch`.
+The document files stay outside the runtime container.
 
-A task's **Sources** tab lists its sources:
+A task's **Documents** tab lists its sources:
 
-- **Add source** uploads a folder from your computer and lists the source on
-  the task, in `workflow.yaml`. It takes Markdown and
-  text files (`.md`, `.markdown`, `.txt`) of up to 4 MiB each, and leaves
-  out hidden files and folders. The source is named for the folder, and you
-  can change the name before uploading. A name follows the rule for node
-  names. Uploading under an existing name adds to that source and replaces
-  files with the same path.
-- **Build index** indexes the source. Choose **Keyword search** or **Keyword
+- **Add document folder** selects a folder and preserves its relative paths.
+  **Add document files** selects multiple files and puts them at the top level
+  of the source. Both accept Markdown and plain text (`.md`, `.markdown`,
+  `.txt`) up to 4 MiB per file and skip hidden files and folders. The upload
+  card suggests a source name based on the folder name, or `documents` for
+  individual files. You can change the name before choosing **Upload**. A
+  name follows the rule for node names. Uploading lists the source on the
+  task in `workflow.yaml`. Uploading under an existing name adds to that
+  source and replaces files with the same path.
+- **Build index** pulses green when an uploaded folder is ready for its first
+  build. Choose **Keyword search** or **Keyword
   and vector search** in the list beside it. Vector search also finds a
   passage that means what the query means without sharing its words. A source
   that has never been indexed starts on it, with the first embedding model in
@@ -743,14 +729,22 @@ A task's **Sources** tab lists its sources:
   marks as the **Agent** tab's model menu.
   The build runs in the background, and you can keep working in the editor.
   The source shows **Building…** until it is done, then **Index complete**.
-  Meanwhile the folder mark on the task's sidebar row, and the **Sources** tab's
-  own icon, blink slowly in green. Opening another task's **Sources** tab stops
+  The document icons on the task's sidebar row and **Documents** tab blink slowly
+  in green. Opening another task's **Documents** tab stops
   the editor following the build, and they stop blinking; the build itself goes
   on.
 - **Remove index** deletes the index and keeps the files. The trash button
   deletes the source and its index.
 
-A folder you copy into `sources/<node-name>/` yourself is listed too, when its
+For vector search, **Build index** and **Rebuild index** choose a strategy
+automatically from the number of passages and the embedding dimensions. Small
+and medium indexes use exact vector search. Large indexes use HNSW, which speeds
+up retrieval and can miss some passages that an exact vector search would return.
+The gateway loads medium and large vector indexes into memory on the first search.
+Previously built indexes continue to work and pick up automatic selection on the
+next rebuild.
+
+A folder you copy into `docs/<node-name>/` yourself is listed too, when its
 name is a valid source name.
 
 **Vector search needs the embedding model's API key.** The models offered are
@@ -773,18 +767,18 @@ wrong, and **Rebuild index** tries again. While an index is being built, its
 source cannot be deleted and its index cannot be removed. A build still running
 when the server stops is lost, so build it again.
 
-**A task with an index has `SourceSearch` without being given it.** The tool is
+**A task with an index has `DocumentSearch` without being given it.** The tool is
 not in the picker. A result is a passage with its file and lines, such as
-`docs/guide.md lines 12-40`. The path is relative to `/src`, so the agent can
-`Read` the file for the text around it. A task with several indexes can search
-one by name or all of them at once. Say in its prompt which to search for what.
+`docs/guide.md lines 12-40`. Use the relative path and line range to cite the
+passage. A task with several indexes can search one by name or all of them at
+once. Say in its prompt which to search for what.
 A chat or test that was already running when an index was first built gets the
 tool the next time it starts.
 
 **The workflow lists each source a task needs, by name.** The name is the
 folder's, under that task's sources. It is never a path, so the list means the
 same in any project. In a hand-authored workflow, list them on the node. A task
-that searches a source and has `allowed_tools` must name `SourceSearch` in it,
+that searches a source and has `allowed_tools` must name `DocumentSearch` in it,
 and validation reports its omission.
 
 ```yaml
@@ -794,20 +788,18 @@ sources:
       embedding: openai/text-embedding-3-small   # vector search
   - name: faq
     index: {}                                    # keyword search
-  - name: templates                              # read, not searched
 ```
 
 **A workflow does not start until its sources are here.** A listed source with
 no files, or one the task searches whose index is not built, is one of the
 workflow's errors. **Start workflow** is refused, the task is marked in the
-sidebar, and its **Sources** tab's icon turns green. Clicking the mark opens that tab, where the
+sidebar, and its **Documents** tab's icon turns green. Clicking the mark opens that tab, where the
 source has an **Upload files** button, and then **Build index**. An index that
 is only out of date does not stop a start.
 
 This is what you see after `init --from` a [project file](#the-project-file):
-the file carries each task's list of sources, and none of their files. A
-folder that is on disk and not listed is still readable at `/src`, and stops
-nothing.
+the file carries each task's list of sources. Add their files on the Documents
+tab or under `docs/<node-name>/` and build the indexes before running.
 
 Indexes are kept in `.semagentic/index/`. They are not versioned with the
 project, and a reset deletes them. Build them again in a project you cloned.
@@ -827,7 +819,7 @@ project, and a reset deletes them. Build them again in a project you cloned.
 | Search web | `WebSearch` | Gateway |
 | Fetch web page content | `WebFetch` | Gateway |
 | Send an output (not in the picker) | `Emit` | Sandbox |
-| Search indexed sources (not in the picker) | `SourceSearch` | Gateway |
+| Search indexed sources (not in the picker) | `DocumentSearch` | Gateway |
 | MCP tools | `mcp__<server>__<tool>` | Gateway to remote server |
 
 `allowed_tools` is literal: unset offers all available tools; `[]` offers
@@ -836,7 +828,7 @@ outside the resulting list without ending the turn. An agent with output
 ports must be allowed `Emit`; validation reports its omission.
 
 The editor always writes an explicit list, adding `Emit` itself, and
-`SourceSearch` for a task with an [index](#searching-a-source-folder). Leaving
+`DocumentSearch` for a task with an [index](#searching-a-source-folder). Leaving
 **Actions allowed** and **MCP tools** empty therefore gives a task with outputs
 only `Emit`, not every tool.
 
@@ -868,13 +860,18 @@ the returned text (default 100 KiB, cap 2 MiB). It is not an image-download tool
 Open the server's URL, unlock if asked, and author tasks. **Add task** creates
 a named agent; the first task is interactive when none already is. A new task
 starts on the first OpenAI model in the known models list, which is the
-cheapest one.
+cheapest one. The **Add task** button on the **No task selected** page pulses green.
+
+The task's trash button deletes the task and its source files and indexes.
+Wait for any active index build to finish before deleting the task. An empty
+workflow starts its task numbering at **Task 1**.
 
 | Tab | Purpose |
 | --- | --- |
 | **Agent** | Model, thinking, limits, prompt, tools, dependencies, file publishing and event subscriptions. |
+| **Code** | Upload and edit Python and Markdown for [task-specific tools](#task-code-tools). |
 | **Graph** | Read-only drawing; click a node to select it. Dependencies are edited under **Depends on**, not by drawing. |
-| **Sources** | The task's [source folders](#searching-a-source-folder): upload one, and build its search index. |
+| **Documents** | The task's [source folders](#searching-a-source-folder): upload one, and build its search index. |
 | **Schedule** | A task's background schedule and status. |
 | **Test** | Run this task alone. |
 
@@ -882,6 +879,45 @@ Under **Depends on**, select an upstream task, name the connection, and press
 Enter. That name is the port at both ends. The editor normalizes names as you
 type (for example, `Plan Budget` becomes `plan-budget`); click a tag to remove
 it. **Inputs** and **Outputs** display the derived ports as `wired` or `open`.
+
+### Task code tools
+
+Open **Code → Files** on an authored task. **Add code files** opens a file picker
+where you can select multiple `.py` and `.md` files. They go at the top level of
+the task's code and replace any files there with matching names. **Add code
+folder** imports a whole folder and preserves relative paths. Folder names
+that start with a dot are excluded.
+
+Choose **Upload** on the selection card to read the files, or **Cancel** to
+discard the selection. The Code tab icon pulses while files are read and while
+your code is saved and checked. The task's code can contain up to 128 files and
+512 KiB of UTF-8 text. Select a file in the tree to edit it with Python or
+Markdown syntax highlighting.
+
+The agent can call a function after you register it as a tool. In **Code →
+Tool registration**, choose a Python file and enter the **Function name** and
+**Tool description**. Use **Add input** for each parameter and choose its
+type. Leave **Required** unchecked for a parameter with a default. The editor
+uses the function name as the tool name.
+
+For `def add(a, b):`, use **Named arguments** and add two required **Number**
+inputs called `a` and `b`. Choose **One arguments dictionary** for a function
+such as `def add(arguments):` that reads its inputs from one dictionary.
+Use **Add tool** to expose another function in the same file.
+
+Select **Save code** from either tab. Saves check the registration and report Python syntax
+errors with the file, line, and column. The editor keeps your draft. **Start
+workflow** saves any pending Code edits and makes the Code tab read-only.
+All conversations share the code prepared from the saved bundle in the
+project's `code/<task>/` folder. You can browse and copy code until **Stop
+workflow** restores editing. Stop the workflow before renaming or deleting a
+task that has code.
+
+Functions return text or JSON data. Python modules in the folder can import
+one another. Semagentic provides the MCP server and grants the task its
+registered tools. The agent sees a tool such as `CodeTool__add`, and calls use
+the task's approval settings. **Remove folder** followed by **Save code**
+clears the bundle.
 
 ### Choosing a model
 
@@ -920,7 +956,8 @@ The UI has no numeric thinking-budget or temperature editor.
 Changes autosave to the complete `workflow.yaml`, at the interval under
 **System > Settings** (default five seconds). There is no separate graph JSON
 or prompt-file layout to maintain. The status line reports saves and failures.
-**Start workflow** and task tests save first.
+**Start workflow** saves the latest edits, including unsaved changes in the
+Code tab, before starting. The Code tab stays read-only until **Stop workflow**.
 
 Opening a new page loads the saved workflow. Reconnecting the same page keeps
 its edits rather than replacing them. If loading failed, autosave is disabled
@@ -931,9 +968,9 @@ The editor writes the settings it exposes. For hand-authored function nodes
 or advanced config fields not exposed in the UI, keep a version-controlled
 copy and avoid relying on an editor save to preserve those fields.
 
-Renaming a task renames its node and references after saving. The trash button
-deletes its definition immediately, without confirmation or undo; prepared
-and generated files remain. See [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
+Renaming a task updates its node name, references, and document folder. The
+trash button immediately deletes the task, documents, and indexes. Its workspace
+and published files remain.
 
 The sidebar's **Errors** row lists workflow validation failures and follows
 your edits. **Start workflow** reports all problems that prevent starting it.
@@ -1044,8 +1081,8 @@ nodes:
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
   each appears in the chat.
 - **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under the default `permissions: ask`, that rules out `Bash`, `Write` and `Edit`. Under
-  `plan`, it also rules out MCP tools. Under `auto` the task has them all. If you turn one of these on
+  during one. Under `permissions: ask`, that rules out `Bash`, `Write`, `Edit`, and registered task code
+  tools. Under `auto` the task has all its granted tools. If you turn one of these on
   under **Actions allowed**, it is listed under **Errors**, and the workflow cannot start until you fix
   it. A task with no `allowed_tools` is not checked: it has every tool that can run.
 - **Anything else goes to a connected task**, which does it with its own tools. The voice
@@ -1498,8 +1535,7 @@ Tasks are offered only their granted MCP tools, named
 all approved tools. An explicit list keeps only its named tools when a server
 is re-approved with more; tick new tools deliberately.
 
-**Approval also approves use:** `ask` and `auto` do not ask again for an MCP
-call. `plan` refuses every MCP tool because its mutation behavior is unknown.
+Approval on the server's page covers that tool's calls in both `ask` and `auto`.
 Untick tools that book, pay, or delete from tasks that should not do that.
 
 Results retain text (up to 100 KiB per text block) and supported images.
@@ -1639,7 +1675,7 @@ rejected. Gemini models have no temperature setting, so the value is not sent.
 
 Hosted picker entries come from `<project>/system/known_models.yaml`, seeded
 by `init` and editable without a server restart. The same file lists the
-embedding models the **Sources** tab offers. Reload the page after editing:
+embedding models the **Documents** tab offers. Reload the page after editing:
 
 ```yaml
 models:
@@ -1682,7 +1718,7 @@ The shipped list orders each provider cheapest first, by `cached_input_price`. A
 voice model has no such price, so it goes last.
 
 An entry with `kind: embedding` is an embedding model, offered only on the
-**Sources** tab. It has no token limits, and it is priced per million input
+**Documents** tab. It has no token limits, and it is priced per million input
 tokens, because an embedding model writes no text and has no cached rate:
 
 ```yaml
@@ -1698,7 +1734,7 @@ tokens, because an embedding model writes no text and has no cached rate:
 | `provider` | Menu section. Only providers whose embedding endpoint semagentic knows are offered: OpenAI. |
 | `model` | The provider in lower case, a slash, and the id sent to the provider. Saved in the task's `sources`. |
 | `kind` | `embedding`. |
-| `label` | Optional. The name the **Sources** tab shows. Defaults to `model`. |
+| `label` | Optional. The name the **Documents** tab shows. Defaults to `model`. |
 | `input_price` | Optional. The provider's standard US dollars per million input tokens. Sets the cost mark, over the same ranges as above. |
 | `cost_band`, `cost_note` | Optional. As above, for a model with no input price. |
 
@@ -1758,17 +1794,17 @@ launch example with tool-call and reasoning parsers.
 
 ## Permissions and the workspace
 
-The sandbox mounts only this node's workspace, optional sources, explicitly
+The sandbox mounts only this node's workspace, optional task code, explicitly
 granted published folders, and its own publishing folder:
 
 | Sandbox path | Access |
 | --- | --- |
 | `/workspace` | Read/write; file tools reject writes to reserved `spec/`. |
-| `/src` | Read-only, when sources exist. |
+| `/code` | Read-only, for CodeTool. |
 | `/published/<task>` | Read-only, for each `uses_files_from` task. |
 | `/publish` | Read/write, only for publishing tasks. |
 
-File tools check paths against those roots. `Bash` runs a real shell inside
+File tools check paths against the workspace and publishing roots. `Bash` runs a real shell inside
 the container, not through the file-path guard; the container's mounts and
 network contain it. Its root filesystem is read-only, with writable temporary
 space at `/tmp`. Starting in another host directory does not grant it to a
@@ -1776,11 +1812,13 @@ node. There is no automatic snapshot/rollback of workspace writes.
 
 | Mode | Tool behavior |
 | --- | --- |
-| `ask` (default) | `Write`, `Edit`, and every `Bash` call require approval; suspicious shell commands are flagged. Approved MCP tools run without another prompt. |
+| `ask` (default) | `Write`, `Edit`, `Bash`, and registered task code tools ask for approval. Suspicious shell commands are flagged. Approved external MCP tools run without another prompt. |
 | `auto` | Tool calls run without approval. |
-| `plan` | Refuses `Write`, `Edit`, `Bash`, and all MCP tools; read tools and `Emit` remain available when granted. |
 
-Approval without an attached browser is denied, not silently approved.
+In a browser conversation, the approval card shows the task, tool, and
+arguments while the call waits for **Approve** or **Deny**. When the browser
+disconnects, pending approvals are denied. Calls that need approval in an
+external chat channel are denied.
 Permission modes gate agent tools, not the execution of a function node's
 Python entrypoint. They do not replace sandbox isolation.
 
@@ -1851,7 +1889,7 @@ Credentials are never read from this configuration.
 | `model` | `gpt-5.6-luna` | Model id; prefix selects the provider. |
 | `base_url` | unset | Node's OpenAI-compatible/Ollama endpoint; unset uses the provider default. |
 | `max_tokens` | `32768` | Per-response output budget, including reasoning where the provider counts it. |
-| `permissions` | `ask` | `ask`, `auto`, or `plan`; a run override can supersede it. |
+| `permissions` | `ask` | `ask` or `auto`. A run override can supersede it. |
 | `thinking_budget` | unset | Provider default when unset, zero for off where supported, positive for a budget; see [Thinking](#thinking). |
 | `thinking_level` | unset | Named thinking depth, such as `high` or `xhigh`, for a model that takes levels; unset uses the model's default. See [Thinking](#thinking). UI: **Level**. |
 | `temperature` | unset | Sampling temperature, subject to provider support. |
@@ -1904,10 +1942,11 @@ Use node `base_url` for a custom supported model endpoint.
 Stop the workflow and end task tests first; otherwise the server refuses it.
 There is no undo or backup.
 
-Reset deletes `workflow.yaml`, `sources/`, `system/`, and runtime state under
-`.semagentic/`, including conversations, generated files, channel state,
-approvals, and logs. It recreates an empty workflow/sources and the shipped
-known models list; settings return to defaults.
+Reset deletes `workflow.yaml`, `docs/`, `system/`, prepared task folders
+under `code/`, and runtime state under `.semagentic/`, including conversations,
+generated files, channel state, approvals, and logs. It recreates an empty
+workflow and sources folder and restores the shipped known models list and
+default settings.
 
 It keeps the project identity/remembered port, the external keychain store,
 and unrelated project files, such as a git repository or your own notes.

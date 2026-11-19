@@ -37,6 +37,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from .runtime.errors import GraphError
+
 # What is done with a conversation that outgrows the model's context window.
 # ``compaction`` summarises the oldest turns and keeps the recent ones, and is
 # also what lets an overflow be retried instead of ending the turn;
@@ -55,16 +57,20 @@ def context_mode(value) -> str:
     return _CONTEXT_ALIASES.get(text, text) or CONTEXT_COMPACTION
 
 
-# Permission modes, mirroring the original ``permissions`` string field.
-PERMISSION_ASK = "ask"          # approve each mutating tool call
-PERMISSION_AUTO = "auto"        # auto-approve everything
-PERMISSION_PLAN = "plan"        # read-only; refuse mutations (simplified)
+PERMISSION_ASK = "ask"
+PERMISSION_AUTO = "auto"
+PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO)
+
+
+def validate_permissions(value) -> None:
+    if value not in PERMISSION_MODES:
+        raise GraphError("tool permissions must be ask or auto", code="config.invalid_permissions")
 
 # The fields nobody outside the supervisor may set. Everything else in
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
 # naming — and naming it once, next to the field, is what keeps a settings file
 # and a client payload from disagreeing about it.
-SUPERVISOR_OWNED = frozenset({"working_dir", "source_dir", "published_dirs", "publish_dir", "rendering"})
+SUPERVISOR_OWNED = frozenset({"working_dir", "code_dir", "published_dirs", "publish_dir", "rendering"})
 
 
 @dataclass
@@ -111,16 +117,12 @@ class AgentConfig:
     # process started in, which nothing else reads.
     working_dir: str = field(default_factory=lambda: os.getcwd())
 
-    # The read-only folder of sources this node may read and run, assigned by
-    # the supervisor, and empty for a node that has none. It is a second path
-    # rather than somewhere under ``working_dir`` because the node may not write
-    # it: what the author put there serves every run, and a run that could
-    # change it would be changing the next one's inputs.
-    source_dir: str = ""
+    # The read-only tool bundle version assigned to this task session.
+    code_dir: str = ""
 
     # The published folders this node may read, by the name of the task that
     # publishes each, assigned by the supervisor from the node's
-    # ``uses_files_from``. Read-only, like ``source_dir``: what is published
+    # ``uses_files_from``. Read-only: what is published
     # serves every conversation, and only root replaces it.
     published_dirs: Dict[str, str] = field(default_factory=dict)
 
@@ -138,6 +140,9 @@ class AgentConfig:
 
     # -- loading --------------------------------------------------------
 
+    def __post_init__(self) -> None:
+        validate_permissions(self.permissions)
+
     @classmethod
     def settable_fields(cls) -> frozenset:
         """The fields a settings file or a client payload may set.
@@ -154,10 +159,7 @@ class AgentConfig:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
-        settable = self.settable_fields()
-        for k, v in data.items():
-            if k in settable:
-                setattr(self, k, v)
+        self.apply_overrides(data)
 
     @classmethod
     def from_dict(cls, data: dict) -> "AgentConfig":
@@ -172,6 +174,7 @@ class AgentConfig:
         for key, value in (data or {}).items():
             if hasattr(cfg, key):
                 setattr(cfg, key, value)
+        validate_permissions(cfg.permissions)
         return cfg
 
     def apply_overrides(self, overrides: dict) -> None:
@@ -180,6 +183,8 @@ class AgentConfig:
         Only settable fields, so this is safe to hand a payload that arrived
         from another process.
         """
+        if overrides and "permissions" in overrides:
+            validate_permissions(overrides["permissions"])
         settable = self.settable_fields()
         for k, v in (overrides or {}).items():
             if k in settable:

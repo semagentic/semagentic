@@ -384,7 +384,12 @@ def test_a_permission_mode_that_is_not_one_of_the_three_is_refused(authored):
 
 def test_a_scheduled_chain_beside_a_chat_on_any_channel_and_permission_mode_has_no_problems():
     assert _scheduled().problems() == []
-    assert _scheduled(input="local", permissions="plan").problems() == []
+    assert _scheduled(input="local", permissions="auto").problems() == []
+
+
+def test_workflow_permissions_reject_the_removed_mode():
+    with pytest.raises(GraphError, match="must be one of ask, auto"):
+        _scheduled(permissions="plan")
 
 
 def test_a_scheduled_task_s_chain_is_everything_connected_to_it_and_the_rest_is_the_conversation():

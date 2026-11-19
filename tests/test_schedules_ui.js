@@ -134,9 +134,9 @@ test("each schedule is saved under its task and read back naming that task", () 
 
 test("a workflow loaded with schedules keeps the permission mode it was saved with", () => {
   const { run } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify({ ...CHAIN_GRAPH, permissions: "plan" })});`);
+  run(`graphIntoWorkflow(${JSON.stringify({ ...CHAIN_GRAPH, permissions: "auto" })});`);
 
-  assert.equal(run("workflow.permissions"), "plan");
+  assert.equal(run("workflow.permissions"), "auto");
 });
 
 test("a schedule added on a task's Schedules tab starts that task and leaves the permission mode alone", () => {
@@ -537,7 +537,10 @@ test("the permission mode can be changed while the workflow has schedules", () =
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        renderSettingsPanel(document.getElementById("detailPanel"));`);
 
-  assert.doesNotMatch(element("detailPanel").innerHTML, /id="wfPermissions"[^>]* disabled/);
+  const html = element("detailPanel").innerHTML;
+  assert.doesNotMatch(html, /id="wfPermissions"[^>]* disabled/);
+  const [, permissions] = html.match(/<select[^>]* id="wfPermissions"[^>]*>(.*?)<\/select>/);
+  assert.deepEqual([...permissions.matchAll(/<option value="([^"]+)"/g)].map(([, value]) => value), ["ask", "auto"]);
 });
 
 function agentTabEditor() {

@@ -1,6 +1,6 @@
 # The hosted models the model pickers offer, in the order they show them. An entry
 # with no kind is a model a task runs on, offered on the Agent tab. An entry with
-# kind: embedding is a model an index is built with, offered on the Sources tab.
+# kind: embedding is a model an index is built with, offered on the Documents tab.
 #
 # Group the entries by provider. The picker shows one section per provider. Within
 # a provider, list the cheapest first, by cached_input_price. Where two prices match,
@@ -27,12 +27,12 @@
 #                          cached input price
 #
 # An embedding entry has these fields instead:
-#   provider               as above. The Sources tab offers only providers whose embedding
+#   provider               as above. The Documents tab offers only providers whose embedding
 #                          endpoint the runtime knows: OpenAI
 #   model                  the provider in lower case, a slash, and the id sent to the provider,
 #                          such as openai/text-embedding-3-small
 #   kind                   embedding
-#   label                  optional: the name the Sources tab shows. Defaults to model
+#   label                  optional: the name the Documents tab shows. Defaults to model
 #   input_price            optional: the provider's standard US dollars per million input
 #                          tokens. Marked $, $$ or $$$ over the same ranges as above
 #   cost_band, cost_note   optional: as above, for a model with no input price

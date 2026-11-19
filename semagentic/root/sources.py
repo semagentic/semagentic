@@ -1,12 +1,12 @@
 """What a client asks of root about a task's source folders: list, upload, index.
 
-A task's sources are ``sources/<task>/``, and each folder directly under it is
+A task's sources are ``docs/<task>/``, and each folder directly under it is
 one data source: the task's own copy of some files, uploaded from the editor.
 An author may have one indexed, and the task then searches it with
-``SourceSearch`` (:mod:`semagentic.index`).
+``DocumentSearch`` (:mod:`semagentic.index`).
 
 **A client names a task and a folder, never a path on this machine.** Root
-resolves both below the project's ``sources/``, so an upload cannot write
+resolves both below the project's ``docs/``, so an upload cannot write
 anywhere else and a client cannot have an arbitrary folder indexed.
 
 **Root builds the index and the gateway makes the embedding requests.** Root
@@ -37,11 +37,11 @@ from ..graph import confined
 from ..graph.spec import valid_node_name
 from ..index.chunk import INDEXED_SUFFIXES, is_indexed
 from ..index.embed import EmbeddingModel, embedding_model
-from ..index.store import MAX_FILE_BYTES, build_index, index_path, index_status
+from ..index.store import MAX_FILE_BYTES, build_index, index_path, index_root, index_status
 from ..runtime.errors import EigenError, SourceIndexError, error_code
 from ..supervisor.models import KnownEmbeddingModel, cost_band, read_known_embedding_models
 from ..supervisor.runner import mint_session_token
-from ..supervisor.workspace import node_source_dir, read_graph
+from ..supervisor.workspace import node_source_dir, read_graph, remove_node
 
 METHODS = frozenset({
     "list_sources",
@@ -113,6 +113,24 @@ class SourcesAdmin:
     def __init__(self, gateway, proxy=None):
         self.gateway = gateway
         self.proxy = proxy
+
+    def delete_node(self, params: dict, graph_path: str | None = None, *, code_locked: bool = False) -> dict:
+        """Delete the task while its source indexes have no active writer."""
+        if not isinstance(params, dict):
+            raise SourceIndexError("a task deletion request must be an object", code="root.sources.delete_node_request_invalid")
+        name = str(params.get("name") or "")
+        folder = index_root() / name
+        with _lock:
+            indexes = [index for index in _builds if index.parent == folder]
+            if any(_builds[index]["state"] == "building" for index in indexes):
+                raise SourceIndexError(
+                    f"an index for task '{name}' is being built. Wait for it to finish",
+                    code="root.sources.task_build_in_progress",
+                )
+            result = remove_node(params, graph_path, code_locked=code_locked)
+            for index in indexes:
+                _builds.pop(index)
+            return result
 
     def handle(self, method: str, params, rid) -> dict:
         if not isinstance(params, dict):

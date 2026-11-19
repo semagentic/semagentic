@@ -36,6 +36,7 @@ class FakeProcess:
         self.on_event = on_event
         self.requests = []
         self.rids = []
+        self.approvals = []
         self.started = False
         self.closed = False
         self.forgot = None
@@ -59,6 +60,10 @@ class FakeProcess:
         self.forgot = forget_memory
         self.stopped_rid = rid
         self.closed = True
+
+    def answer_approval(self, approval_id, approved):
+        self.approvals.append((approval_id, approved))
+        return True
 
 
 class FakeRelay:
@@ -229,11 +234,35 @@ def _browser_message(job_id, text="hello"):
     return InboundMessage("browser", job_id, "operator", "browser-1", text, "operator")
 
 
-def _job_root(updates=None):
+def _job_root(updates=None, **kwargs):
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []
     return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess,
-                                   on_job_event=updates.append if updates is not None else None)
+                                   on_job_event=updates.append if updates is not None else None, **kwargs)
+
+
+def test_unattended_approvals_are_denied_and_attached_ones_clear_on_disconnect():
+    attached = True
+    root = _job_root(browser_attached=lambda: attached)
+    try:
+        root.submit(_browser_message("job-1"), "operator:input")
+        child = FakeProcess.instances[0]
+        event = {"type": "approval_request", "approval_id": 12, "node": "operator",
+                 "tool_name": "CodeTool__multiply", "input": {"a": 1, "b": 2}}
+        child.on_event({"type": "workflow_approval", "rid": child.rids[0], "event": event})
+        assert root.jobs()[0]["approval"] == event
+        assert "approval_request" not in [row["type"] for row in root.jobs()[0]["events"]]
+
+        attached = False
+        root.deny_unattended_approvals()
+        assert child.approvals == [(12, False)]
+        assert "approval" not in root.jobs()[0]
+
+        child.on_event({"type": "workflow_approval", "rid": child.rids[0],
+                        "event": {**event, "approval_id": 13}})
+        assert child.approvals == [(12, False), (13, False)]
+    finally:
+        root.close()
 
 
 def test_a_browser_job_is_recorded_like_a_channel_job():
