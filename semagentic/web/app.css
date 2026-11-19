@@ -309,7 +309,7 @@ body {
 /* Something on the row's page waits for the user, in the colour of the
    "Needs review" button it leads to. */
 .sb-settings .sb-flag { margin-left: auto; display: flex; color: var(--text-success); }
-/* The same mark on a task's row and on its Documents tab: a source it needs waits for files or an index. */
+/* A task row marks the tabs that need attention. */
 .sb-item .sb-flag, .tab .sb-flag { display: inline-flex; margin-left: 6px; color: var(--text-success); }
 /* How many errors the row's page lists. */
 .sb-settings .sb-count {
@@ -394,9 +394,6 @@ body {
 }
 
 .sb-save[data-kind="ok"] { color: var(--text-success); }
-.sb-save[data-kind="bad"] { color: var(--text-danger); }
-.sb-save[data-kind="warn"] { color: var(--text-warning); }
-.sb-save[role="button"] { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .run-problem { padding: 8px 12px; margin-bottom: 8px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
 
 .run-btn { margin-top: 6px; }
@@ -575,7 +572,8 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 }
 
 .tab .ic { font-size: 15px; }
-.tab .ic.tab-mark, .tab[aria-busy="true"] .ic { color: var(--text-success); }
+.tab .ic.tab-mark, .tab[aria-busy="true"] .ic,
+.tab[data-needs-registration] .ic { color: var(--text-success); }
 .tab:hover { color: var(--text-primary); background: var(--fill-ghost-hover); }
 
 .tab.active {
@@ -1002,18 +1000,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 /* -- code browser -------------------------------------------------------- */
 
-.code-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  flex: none;
-  gap: 8px;
-  margin-bottom: 12px;
-  border-bottom: 0.5px solid var(--border);
-}
-.code-toolbar .tabs { margin: 0; border: 0; align-self: end; }
-.code-toolbar .tab { padding: 6px 10px; font-size: 13px; }
-.code-toolbar > .btn { margin: 0 0 4px auto; }
+.code-tabs { margin-bottom: 12px; }
+.code-tabs .tab { padding: 6px 10px; font-size: 13px; }
 .code-tabpanel:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 
 .code-wrap {
@@ -1027,6 +1015,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 }
 
 .code-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.code-actions > .icon-btn { align-self: center; margin-inline-start: auto; }
 .panel-card.code-registration { display: grid; gap: 12px; padding-bottom: 12px; }
 .code-registration .panel-note,
 .code-registration .field { margin: 0; }
@@ -1037,15 +1026,17 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .code-registration > .btn,
 .code-tool-registration > .btn { justify-self: start; }
 .code-tool-registration {
+  position: relative;
   display: grid;
   gap: 10px;
   min-width: 0;
   margin: 0;
-  padding: 10px 12px 12px;
+  padding: 28px 12px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 .code-tool-registration legend { padding: 0 4px; color: var(--text-secondary); }
+.code-tool-registration > .icon-btn { position: absolute; inset-block-start: 0; inset-inline-end: 12px; }
 .code-tool-inputs { display: grid; gap: 8px; }
 .code-tool-inputs:empty { display: none; }
 .code-tool-input {
@@ -2173,12 +2164,12 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .source-status { margin: 6px 0 10px; }
 .source-status.stale { color: var(--text-warning, var(--text-secondary)); }
 .source-status.failed { color: var(--text-danger); }
-/* Slow enough to read as "still working", not as an alarm. */
-.source-status.building, .sb-flag.building, .tab-mark.building,
-.tab[aria-busy="true"] .ic { animation: pulse 2.4s ease-in-out infinite; }
+/* Slow pulse for work in progress or a registration that needs attention. */
+.source-status.building, .sb-flag.building, .sb-flag[data-task-tab="code"] .ic, .tab-mark.building,
+.tab[aria-busy="true"] .ic, .tab[data-needs-registration] .ic { animation: pulse 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .source-status.building, .sb-flag.building, .tab-mark.building,
-  .tab[aria-busy="true"] .ic { animation: none; }
+  .source-status.building, .sb-flag.building, .sb-flag[data-task-tab="code"] .ic, .tab-mark.building,
+  .tab[aria-busy="true"] .ic, .tab[data-needs-registration] .ic { animation: none; }
 }
 .source-index { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .source-index .settings-input { width: auto; max-width: 100%; }

@@ -889,12 +889,12 @@ function removeDep(task, node, label) {
   );
 }
 
-function selectTask(node) {
+function selectTask(node, tab = "agent") {
   // A dependency half-named on one task is not one the next task is adding.
   pendingDep = null;
   view.panel = "task";
   view.taskId = node;
-  view.tab = "agent";
+  view.tab = tab;
   render();
 }
 
@@ -1015,7 +1015,8 @@ function sourcesMark(task) {
 function sourcesFlag(task) {
   const mark = sourcesMark(task);
   if (!mark) return "";
-  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" title="' + mark.title + '">' + icon("file-text") + "</span>";
+  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" data-task-tab="sources" title="' +
+    mark.title + '">' + icon("file-text") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1406,21 +1407,23 @@ function renderSidebar() {
   for (const task of workflow.tasks) {
     const row = document.createElement("div");
     const active = view.panel === "task" && task.node === view.taskId;
+    const registrationMark = task.authored && typeof codeRegistrationMark === "function" ? codeRegistrationMark(task) : "";
     row.className = "sb-item" + (active ? " active" : "");
     row.innerHTML =
       taskBadge(task) +
       '<span class="label">' + esc(task.name) + "</span>" +
       (task.authored ? sourcesFlag(task) : "") +
+      (registrationMark ? '<button class="icon-btn sb-flag" type="button" data-task-tab="code" title="' +
+        esc(registrationMark) + '" aria-label="Open tool registration for ' + esc(task.name) + '">' + icon("tool") + "</button>" : "") +
       (task.status === "gate"
         ? '<span style="color:var(--text-warning);font-size:13px">' + icon("hand-stop") + "</span>"
         : "");
     row.onclick = (event) => {
-      selectTask(task.node);
       // The mark leads to the tab where what it marks is put right.
-      if (event && event.target && event.target.closest && event.target.closest(".sb-flag")) {
-        view.tab = "sources";
-        render();
-      }
+      const tab = event?.target?.closest?.(".sb-flag")?.dataset.taskTab;
+      if (tab === "code") codeDraft(task).tab = "registration";
+      selectTask(task.node, tab);
+      if (tab === "code") document.getElementById("codeTab-registration")?.focus();
     };
     list.append(row);
   }
@@ -1453,14 +1456,13 @@ function renderSidebar() {
   jobsRow.onclick = () => selectPanel("jobs");
   panels.append(jobsRow);
 
-  // What would stop the workflow running, as root's last check found it, and
-  // how many. Shown only while there is something to fix.
-  if (graphProblems.length) {
+  const errorCount = typeof workflowErrors === "function" ? workflowErrors().length : graphProblems.length;
+  if (errorCount) {
     const errorsRow = document.createElement("div");
-    errorsRow.className = "sb-settings" + (view.panel === "problems" && shownError && shownError.live ? " active" : "");
+    errorsRow.className = "sb-settings" + (view.panel === "problems" ? " active" : "");
     errorsRow.innerHTML = icon("alert-triangle") + "Errors" +
-      '<span class="sb-count" title="' + graphProblems.length + (graphProblems.length === 1 ? " error" : " errors") +
-      '">' + graphProblems.length + "</span>";
+      '<span class="sb-count" title="' + errorCount + (errorCount === 1 ? " error" : " errors") +
+      '">' + errorCount + "</span>";
     errorsRow.onclick = () => openWorkflowErrors();
     panels.append(errorsRow);
   }
@@ -1619,10 +1621,11 @@ function drawDetail() {
     pendingTaskRenames.add(rename);
     try {
       await rename;
+      setEditorFailure("rename task");
       render();
     } catch (e) {
       nameInput.value = task.name;
-      saveState("bad", errorText(e));
+      setEditorFailure("rename task", [errorText(e)]);
     } finally {
       pendingTaskRenames.delete(rename);
     }
@@ -1649,10 +1652,9 @@ function drawDetail() {
     { key: "graph", icon: "git-merge", label: "Graph" },
   ];
   if (task.authored) {
-    tabs.push({ key: "code", icon: "code", label: "Code" });
+    tabs.push({ key: "sources", icon: "file-text", label: "Documents" },
+      { key: "code", icon: "code", label: "Code" });
   }
-  // A task's sources are a folder named for it, so only a task authored here has one.
-  if (task.authored) tabs.push({ key: "sources", icon: "file-text", label: "Documents" });
   // A schedule is saved under the task it starts, so only a task authored here can
   // have one. A task on a voice model cannot, unless its file was edited by hand, and
   // then the tab stays so the schedule can be deleted.
@@ -1669,6 +1671,7 @@ function drawDetail() {
     if (tab.key === "code") {
       button.id = "codeTabBtn";
       if (typeof codeBusy === "function" && codeBusy(task)) button.setAttribute("aria-busy", "true");
+      if (typeof codeRegistrationMark === "function") setCodeRegistrationMark(button, codeRegistrationMark(task));
     }
     const mark = tab.key === "sources" ? sourcesMark(task) : null;
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.building ? " building" : "") : "") + esc(tab.label);

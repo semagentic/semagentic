@@ -889,25 +889,29 @@ folder** imports a whole folder and preserves relative paths. Folder names
 that start with a dot are excluded.
 
 Choose **Upload** on the selection card to read the files, or **Cancel** to
-discard the selection. The Code tab icon pulses while files are read and while
-your code is saved and checked. The task's code can contain up to 128 files and
-512 KiB of UTF-8 text. Select a file in the tree to edit it with Python or
-Markdown syntax highlighting.
+discard the selection. The Code tab icon pulses while files are read. The task's
+code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
+tree to edit it with Python or Markdown syntax highlighting.
 
-The agent can call a function after you register it as a tool. In **Code →
-Tool registration**, choose a Python file and enter the **Function name** and
-**Tool description**. Use **Add input** for each parameter and choose its
-type. Leave **Required** unchecked for a parameter with a default. The editor
-uses the function name as the tool name.
+The **Code** icon pulses alongside the sidebar and **Tool registration** wrenches
+when a task has a Python file and its tool registration is missing or incomplete.
+The pulse responds as you fill or clear fields. Click the sidebar wrench to open
+**Tool registration**. The agent can call a function
+after you register it as a tool. Choose a Python file and enter the
+**Function name** and **Tool description**. Use **Add input** for each parameter
+and choose its type. Leave **Required** unchecked for a parameter with a default.
+The editor uses the function name as the tool name.
 
 For `def add(a, b):`, use **Named arguments** and add two required **Number**
 inputs called `a` and `b`. Choose **One arguments dictionary** for a function
 such as `def add(arguments):` that reads its inputs from one dictionary.
-Use **Add tool** to expose another function in the same file.
+Use **Add tool** to expose another function in the same file. Use the trash icon
+at the upper right of a tool card to remove that registration.
 
-Select **Save code** from either tab. Saves check the registration and report Python syntax
-errors with the file, line, and column. The editor keeps your draft. **Start
-workflow** saves any pending Code edits and makes the Code tab read-only.
+Code files and tool registrations autosave with the workflow. Saves check the
+registration and report Python syntax errors with the file, line, and column in
+the **Errors** page. The editor keeps your draft when a save fails. **Start workflow**
+saves any pending Code edits and makes the Code tab read-only.
 All conversations share the code prepared from the saved bundle in the
 project's `code/<task>/` folder. You can browse and copy code until **Stop
 workflow** restores editing. Stop the workflow before renaming or deleting a
@@ -916,8 +920,9 @@ task that has code.
 Functions return text or JSON data. Python modules in the folder can import
 one another. Semagentic provides the MCP server and grants the task its
 registered tools. The agent sees a tool such as `CodeTool__add`, and calls use
-the task's approval settings. **Remove folder** followed by **Save code**
-clears the bundle.
+the task's approval settings. The trash icon inside **Files** clears the code
+files and all tool registrations on the next save. The **Tool registration** tab
+returns when you upload code again.
 
 ### Choosing a model
 
@@ -955,7 +960,9 @@ The UI has no numeric thinking-budget or temperature editor.
 
 Changes autosave to the complete `workflow.yaml`, at the interval under
 **System > Settings** (default five seconds). There is no separate graph JSON
-or prompt-file layout to maintain. The status line reports saves and failures.
+or prompt-file layout to maintain. The status line reports save progress. Open
+**Errors** in the workflow sidebar for the full text of save failures and other
+editor errors.
 **Start workflow** saves the latest edits, including unsaved changes in the
 Code tab, before starting. The Code tab stays read-only until **Stop workflow**.
 

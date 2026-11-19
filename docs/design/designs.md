@@ -1107,6 +1107,10 @@ any outstanding autosave, then saves the current graph and pending Code edits
 before asking root to start. The Code tab stays read-only until the workflow
 stops, and root refuses graph saves that change the saved code bundles.
 
+The **Errors** page lists the latest graph problems and failed editor operations.
+The sidebar counts those same entries. An operation keeps its error visible
+until it succeeds or is no longer needed.
+
 **Two things a task holds that a spec has no place for.** Its display name goes
 in `description`, the spec's one field for prose about a node — a node's own
 name is `valid_node_name` and cannot hold "Draft the brief". The two are not
@@ -2405,9 +2409,12 @@ The browser loads its bundled CodeMirror editor when a file is shown in
 form uses. The static bundle is rebuilt with `npm ci` and `npm run build`
 in `semagentic/web/code-editor`. It ships with the web assets in the Python package.
 
-The Code tab saves a task's `code` bundle in `workflow.yaml`. It carries the
-UTF-8 files, folder name, and tool registrations from the form. Each registration
-names a callable in the selected Python file and describes its parameters.
+Workflow autosave includes pending Code edits while the workflow is stopped.
+Each save captures the submitted code separately from the editable draft, so
+edits made while a save is in flight are picked up on a later pass. The task's
+`code` bundle in `workflow.yaml` carries the UTF-8 files, folder name, and tool
+registrations from the form. Each registration names a callable in the selected
+Python file and describes its parameters.
 This makes a save atomic with the task definition and lets export, rename,
 and delete carry the bundle with the task.
 The logger masks the bundle's file contents.

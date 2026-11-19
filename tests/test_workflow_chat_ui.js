@@ -28,6 +28,8 @@ function page({ refuse = false } = {}) {
     session.jobs = [{jobId: "job-1", channel: null, run: newRun("first")}];
     say = () => {};
     render = () => {};
+    renderSidebar = () => {};
+    renderDetail = () => {};
     setState = () => {};
     showWorkflowState = () => {};
     paintJobState = () => {};
@@ -283,43 +285,55 @@ test("starting waits for autosave and flushes the current graph and Code draft",
     workflow.tasks = [task];
     workflow.loaded = true;
     taskByNode = () => task;
-    workflowIntoGraph = () => ({nodes: [{name: task.node, prompt: "Latest prompt", spec: nodeSpec(task)}]});
+    renameTask = async () => {};
+    renderSidebar = () => {};
+    let prompt = "Previous prompt";
+    workflowIntoGraph = () => ({nodes: [{name: task.node, prompt, spec: nodeSpec(task)}]});
     nodeSpec = ({agent}) => ({code: agent.code});
+    lastSavedGraph = JSON.stringify(workflowIntoGraph());
     const draft = codeDraft(task);
-    draft.bundle = {entrypoint: "tools.py", files: {"tools.py": "def predict(): return 'result'"},
+    draft.bundle = {entrypoint: "tools.py", files: {"tools.py": "def predict(): return 'previous'"},
       tools: [{function: "predict", description: "Run inference", inputs: []}]};
     const requests = [];
+    let completeAutosave;
     session.conn.request = async (method, params) => {
       requests.push({method, params});
+      if (requests.length === 1) return new Promise((resolve) => { completeAutosave = resolve; });
       if (method === "save_graph") return {nodes: [task.node]};
       return {};
     };
     refreshSchedules = async () => {};
     saveWorkflow = realSaveWorkflow;
-    let completeAutosave;
-    autoSaveInFlight = new Promise((resolve) => { completeAutosave = resolve; });
+    const saving = autoSave();
+    draft.bundle.files["tools.py"] = "def predict(): return 'result'";
+    prompt = "Latest prompt";
     const starting = startWorkflow();
   `);
 
   assert.equal(p.run("session.workflowTransition"), true);
-  assert.equal(p.run("requests.length"), 0);
-  p.run("completeAutosave(); autoSaveInFlight = null;");
+  assert.equal(p.run("requests.length"), 1);
+  p.run("completeAutosave({nodes: [task.node]});");
+  await p.run("saving");
   await p.run("starting");
 
   const requests = JSON.parse(p.run("JSON.stringify(requests)"));
-  assert.deepEqual(requests.map(({ method }) => method), ["save_graph", "needs_unlock", "start_workflow"]);
-  assert.equal(requests[0].params.nodes[0].prompt, "Latest prompt");
-  assert.equal(requests[0].params.nodes[0].spec.code.files["tools.py"], "def predict(): return 'result'");
-  assert.equal(requests[0].params.nodes[0].spec.code.tools[0].function, "predict");
+  assert.deepEqual(requests.map(({ method }) => method), ["save_graph", "save_graph", "needs_unlock", "start_workflow"]);
+  assert.equal(requests[0].params.nodes[0].spec.code.files["tools.py"], "def predict(): return 'previous'");
+  assert.equal(requests[1].params.nodes[0].prompt, "Latest prompt");
+  assert.equal(requests[1].params.nodes[0].spec.code.files["tools.py"], "def predict(): return 'result'");
+  assert.equal(requests[1].params.nodes[0].spec.code.tools[0].function, "predict");
   assert.equal(p.run("codeChanged(task, draft)"), false);
   assert.equal(p.run("session.workflowActive"), true);
   assert.equal(p.run("session.workflowTransition"), false);
 
-  await assert.rejects(p.run("saveTaskCode(task, draft.bundle)"), /Stop the workflow/);
-  assert.equal(p.run("requests.length"), 3);
-
-  await p.run("saveWorkflow(session.conn)");
+  await p.run(`
+    draft.bundle.files["tools.py"] = "def predict(): return 'unwanted'";
+    prompt = "An edit while running";
+    autoSave();
+  `);
   assert.equal(p.run("requests.at(-1).method"), "save_graph");
+  assert.equal(p.run("requests.at(-1).params.nodes[0].prompt"), "An edit while running");
+  assert.equal(p.run('requests.at(-1).params.nodes[0].spec.code.files["tools.py"]'), "def predict(): return 'result'");
 
   await p.run("stopWorkflow()");
   assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
@@ -329,34 +343,31 @@ test("a refused final save keeps the workflow stopped and releases the editor", 
   const p = page();
   p.run(`
     const requests = [];
-    let failure;
     session.conn.request = async (method) => { requests.push(method); };
-    saveWorkflow = async () => { throw new Error("Invalid Python syntax"); };
-    showRunFailure = (action, error) => { failure = [action, error.message]; };
+    saveWorkflow = realSaveWorkflow;
+    writeWorkflow = async () => { throw new Error("Invalid Python syntax"); };
   `);
 
   await p.run("startWorkflow()");
 
   assert.equal(p.run("requests.length"), 0);
   assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
-  assert.deepEqual(JSON.parse(p.run("JSON.stringify(failure)")), ["start", "Invalid Python syntax"]);
+  assert.equal(p.run("view.panel"), "problems");
+  assert.equal(p.run("workflowErrors()[0].problem"), "Invalid Python syntax.");
 });
 
-test("a refused start is summed up beside the run button and listed in full in the detail panel", async () => {
+test("a refused start is listed in Errors and clears after a successful start", async () => {
   const p = page();
   const problems = [
     "task 'task-1': an agent task needs a prompt",
     "this workflow has no interactive task, so nothing can reach it and nothing it produces can leave",
   ];
   p.run(`
-    globalThis.saveStates = [];
     globalThis.refuseStart = true;
     // Defined by workflow.js, which this harness does not load.
     globalThis.CHANNELS = {};
     esc = (text) => String(text);
     panelHeader = () => "";
-    const shown = saveState;
-    saveState = (...state) => { saveStates.push(state); shown(...state); };
     session.conn.request = async (method) => {
       if (method === "start_workflow" && refuseStart) {
         throw new ProtocolError("this workflow cannot run", false, ${JSON.stringify(problems)});
@@ -367,47 +378,66 @@ test("a refused start is summed up beside the run button and listed in full in t
 
   await p.run(`startWorkflow()`);
   assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
-  const [kind, line, open] = p.run("saveStates.at(-1)");
-  assert.equal(kind, "bad");
-  assert.ok(!problems.some((problem) => line.includes(problem)), "the sidebar line holds no problem text");
-  assert.equal(typeof open, "function");
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
   const html = p.run("problemsPanel.innerHTML");
-  // Root's sentences carry no code here, so each is shown tidied.
-  assert.deepEqual([...html.matchAll(/class="panel-card run-problem">([^<]*)</g)].map((m) => m[1]),
-    problems.map((problem) => p.run(`friendlyError(${JSON.stringify(problem)})`)));
+  assert.match(html, /Could not start the workflow/);
+  for (const problem of problems) assert.ok(html.includes(p.run(`friendlyError(${JSON.stringify(problem)})`)));
 
   p.run(`refuseStart = false;`);
   await p.run(`startWorkflow()`);
-  assert.deepEqual(JSON.parse(p.run("JSON.stringify(saveStates.at(-1))")), ["", ""]);
-  assert.equal(p.run("shownError"), null);
+  assert.equal(p.run("workflowErrors().length"), 0);
   assert.equal(p.run("session.workflowActive"), true);
 });
 
-test("any error on the line beside the run button opens in full in the detail panel", () => {
+test("an autosave failure appears in Errors with its server code and clears after a successful save", async () => {
   const p = page();
-  const message = "'task-2' already has a source folder at /home/me/bots/gameday/docs/task-2, " +
-    "left by a node of that name. Move or delete it before renaming 'task-1' into it";
+  const message = "__init__.py: invalid tool registration. describe what multiply does";
+  const code = "graph.task_code.invalid_registration";
   p.run(`
-    globalThis.line = { dataset: {}, setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } };
+    globalThis.line = { dataset: {} };
     document.getElementById = (id) => (id === "saveState" ? line : null);
     esc = (text) => String(text);
     panelHeader = () => "";
     selectPanel = (panel) => { view.panel = panel; };
-    saveState("bad", ${JSON.stringify(message)});
+    workflow.loaded = true;
+    workflowIntoGraph = () => ({nodes: []});
+    saveWorkflow = realSaveWorkflow;
+    let refused = true;
+    writeWorkflow = async () => {
+      if (refused) throw ProtocolError.fromReply({error: ${JSON.stringify(message)}, code: ${JSON.stringify(code)}});
+      return {nodes: []};
+    };
   `);
 
-  assert.equal(p.run("line.role"), "button");
-  p.run("line.onclick()");
+  await p.run("autoSave()");
+  await p.run("autoSave()");
+  assert.equal(p.run("workflowErrors().length"), 1);
+  assert.equal(p.run("line.hidden"), true);
+  assert.equal(p.run("line.title"), "");
+  assert.equal(p.run("view.panel"), "run");
+  p.run("openWorkflowErrors()");
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
-  assert.deepEqual([...p.run("problemsPanel.innerHTML").matchAll(/class="panel-card run-problem">([^<]*)</g)]
-    .map((m) => m[1]), [p.run(`friendlyError(${JSON.stringify(message)})`)]);
+  assert.ok(p.run("problemsPanel.innerHTML").includes(`Server error: ${message} (code: ${code}).`));
 
-  p.run(`saveState("ok", "saved 2 tasks");`);
-  assert.equal(p.run("line.onclick"), null);
-  assert.equal(p.run("line.role"), undefined);
+  p.run(`setEditorFailure("settings", ["Could not save settings"]); refused = false;`);
+  await p.run("autoSave()");
+  assert.equal(p.run("line.dataset.kind"), "ok");
+  assert.equal(p.run("workflowErrors().length"), 1);
+  assert.equal(p.run("workflowErrors()[0].problem"), "Could not save settings");
+});
+
+test("the save error clears when the draft is restored to the saved version", async () => {
+  const p = page();
+  p.run(`
+    workflow.loaded = true;
+    workflowIntoGraph = () => ({nodes: []});
+    lastSavedGraph = JSON.stringify(workflowIntoGraph());
+    setEditorFailure("save", ["Invalid tool registration"]);
+  `);
+  await p.run("autoSave()");
+  assert.equal(p.run("workflowErrors().length"), 0);
 });
 
 test("each save updates the Errors row, whose panel lists the problems until they are fixed", async () => {
@@ -432,7 +462,6 @@ test("each save updates the Errors row, whose panel lists the problems until the
 
   await p.run("autoSave()");
   assert.equal(p.run("line.dataset.kind"), "ok");
-  assert.equal(p.run("line.onclick"), null);
   assert.deepEqual(JSON.parse(p.run("JSON.stringify(graphProblems)")), [problem]);
   assert.ok(p.run("sidebarDrawn") > 0, "the sidebar is redrawn to count them");
   p.run("openWorkflowErrors()");
