@@ -34,7 +34,7 @@ const CONNECT_HINT_MS = 2500;
 // in flight cannot lose an edit made while it writes an earlier snapshot.
 let autoSaveTimer = null;
 let lastSavedGraph = null;
-let autoSaveInFlight = null;
+let workflowSaveInFlight = null;
 let workflowEditInFlight = false;
 
 /** How far this page's clock sits behind the supervisor's, in milliseconds.
@@ -720,9 +720,10 @@ async function saveSystemSettings(changed) {
   try {
     const saved = await session.conn.request("save_system_settings", { settings: changed });
     applySystemSettings(saved);
+    setEditorFailure("settings");
     render();
   } catch (e) {
-    saveState("bad", errorText(e));
+    setEditorFailure("settings", [errorText(e)]);
   }
 }
 
@@ -1809,10 +1810,11 @@ async function loadWorkflow(conn) {
     try {
       graphIntoWorkflow(await conn.request("load_graph", {}));
       lastSavedGraph = JSON.stringify(workflowIntoGraph());
+      setEditorFailure("load");
       saveState("", "");
       await checkGraphProblems(conn);
     } catch (e) {
-      saveState("bad", "could not load the graph: " + errorText(e));
+      setEditorFailure("load", ["could not load the graph: " + errorText(e)]);
     }
   }
   try {
@@ -1856,8 +1858,9 @@ async function forgetModel(id) {
   if (!session.conn) return;
   try {
     workflow.recentModels = (await session.conn.request("forget_model", { model: id })).models || [];
+    setEditorFailure("forget model");
   } catch (e) {
-    saveState("bad", "could not forget " + id + ": " + errorText(e));
+    setEditorFailure("forget model", ["could not forget " + id + ": " + errorText(e)]);
   }
 }
 
@@ -1867,16 +1870,16 @@ async function deleteTask(task) {
   workflowEditInFlight = true;
   try {
     // An earlier save can make a task persistent before the delete reaches root.
-    await autoSaveInFlight?.catch(() => {});
+    await workflowSaveInFlight?.catch(() => {});
     if (task.saved && task.authored) {
       if (!session.conn) {
-        saveState("bad", "Reconnect to delete this task and its sources.");
+        setEditorFailure("delete task", ["Reconnect to delete this task and its sources."]);
         return;
       }
       const gone = await session.conn.request("delete_node", { name: task.node });
-      const cleanupError = gone.cleanup_errors?.[0];
-      if (cleanupError) saveState("bad", errorText(ProtocolError.fromReply(cleanupError)));
-      else saveState("ok", `deleted ${task.node} · ${clockTime()}`);
+      const cleanupErrors = (gone.cleanup_errors || []).map((reply) => errorText(ProtocolError.fromReply(reply)));
+      setEditorFailure("delete task", cleanupErrors);
+      if (!cleanupErrors.length) saveState("ok", `deleted ${task.node} · ${clockTime()}`);
     }
     if (sourcesView.node === task.node) {
       clearTimeout(sourcesView.poll);
@@ -1884,7 +1887,7 @@ async function deleteTask(task) {
     }
     removeTask(task.node);
   } catch (e) {
-    saveState("bad", `could not delete ${task.node}: ${errorText(e)}`);
+    setEditorFailure("delete task", [`could not delete ${task.node}: ${errorText(e)}`]);
   } finally {
     workflowEditInFlight = false;
   }
@@ -1976,7 +1979,7 @@ function confirmByTyping({ title, body, word, action }) {
  */
 async function resetProject() {
   if (!session.conn) {
-    saveState("bad", "not connected to a supervisor");
+    setEditorFailure("reset", ["not connected to a supervisor"]);
     return;
   }
   const folder = projectFolder() || "the project folder";
@@ -1996,7 +1999,7 @@ async function resetProject() {
   // screen back between the delete and the reload below.
   workflowEditInFlight = true;
   try {
-    await autoSaveInFlight?.catch(() => {});
+    await workflowSaveInFlight?.catch(() => {});
     const conn = session.conn;
     const gone = await conn.request("reset_project", {});
     // The workflow, the settings and the remembered models are all files the
@@ -2006,13 +2009,15 @@ async function resetProject() {
     view.taskId = null;
     applySystemSettings(await conn.request("get_system_settings", {}));
     await refreshRecentModels(conn);
+    graphProblems = [];
+    editorFailures.clear();
     render();
     // The folder is named on the panel the button is on, so the line that
     // reports the click says what happened rather than repeating the path.
     const count = (gone.removed || []).length;
     saveState("ok", `project reset · ${count} entr${count === 1 ? "y" : "ies"} · ${clockTime()}`);
   } catch (e) {
-    saveState("bad", "could not reset the project: " + errorText(e));
+    setEditorFailure("reset", ["could not reset the project: " + errorText(e)]);
   } finally {
     workflowEditInFlight = false;
   }
@@ -2047,14 +2052,14 @@ async function offerSecretsToNewProject() {
 
 async function manageSecrets() {
   if (!session.conn) {
-    saveState("bad", "not connected to a supervisor");
+    setEditorFailure("secrets", ["not connected to a supervisor"]);
     return;
   }
   let status;
   try {
     status = await session.conn.request("secrets_status", {});
   } catch (e) {
-    saveState("bad", "could not read the keychain status: " + errorText(e));
+    setEditorFailure("secrets", ["could not read the keychain status: " + errorText(e)]);
     return;
   }
   const groups = status.groups || [];
@@ -2063,7 +2068,7 @@ async function manageSecrets() {
   try {
     needsUnlock = (await session.conn.request("needs_unlock", {})).needed;
   } catch (e) {
-    saveState("bad", "could not read the keychain state: " + errorText(e));
+    setEditorFailure("secrets", ["could not read the keychain state: " + errorText(e)]);
     return;
   }
   if (takesPassphrase && (needsUnlock || status.has_stored)) {
@@ -2074,9 +2079,10 @@ async function manageSecrets() {
   try {
     values = (await session.conn.request("get_secrets", {})) || {};
   } catch (e) {
-    saveState("bad", "could not read the stored secrets: " + errorText(e));
+    setEditorFailure("secrets", ["could not read the stored secrets: " + errorText(e)]);
     return;
   }
+  setEditorFailure("secrets");
   await openSecretsDialog(groups, values, takesPassphrase);
 }
 
@@ -2098,12 +2104,13 @@ async function unlockSecretsStore() {
     if (typed === null) return null;
     try {
       await session.conn.request("unlock", { passphrase: typed });
+      setEditorFailure("secrets");
       return typed;
     } catch (e) {
       error = errorText(e);
     }
   }
-  saveState("bad", "could not unlock the keychain: " + error);
+  setEditorFailure("secrets", ["could not unlock the keychain: " + error]);
   return null;
 }
 
@@ -2466,35 +2473,49 @@ function openSecretsDialog(groups, values, takesPassphrase) {
  * writes the graph it is given — a node left out of one is a node out of play —
  * which is why this is refused until a load has said what is there.
  */
-async function saveWorkflow(conn, graph, { flushCode = false } = {}) {
+async function saveWorkflow(conn) {
+  while (workflowSaveInFlight) await workflowSaveInFlight.catch(() => {});
+  workflowSaveInFlight = writeWorkflow(conn);
+  try {
+    const saved = await workflowSaveInFlight;
+    setEditorFailure("save");
+    return saved;
+  } catch (error) {
+    const problems = error?.problems;
+    setEditorFailure("save", problems?.length ? problems : [errorText(error)]);
+    throw error;
+  } finally {
+    workflowSaveInFlight = null;
+  }
+}
+
+async function writeWorkflow(conn) {
   if (!workflow.loaded) {
     throw new Error(
       "this page has not read the graph on disk, so saving would replace it with " +
       "what is on screen. Reconnect and try again."
     );
   }
-  if (!graph) {
-    if (pendingTaskRenames.size) await Promise.all(pendingTaskRenames);
-    for (const task of workflow.tasks) {
-      if (!task.authored || !task.saved || (session.workflowActive && task.agent.code)) continue;
-      await renameTask(task, task.name);
-    }
-    graph = workflowIntoGraph();
+  if (pendingTaskRenames.size) await Promise.all(pendingTaskRenames);
+  for (const task of workflow.tasks) {
+    if (!task.authored || !task.saved || (session.workflowActive && task.agent.code)) continue;
+    await renameTask(task, task.name);
   }
+  const graph = workflowIntoGraph();
   const codeChanges = new Map();
-  if (flushCode) {
+  if (!session.workflowActive) {
     for (const node of graph.nodes) {
       const task = taskByNode(node.name);
       const draft = codeDrafts.get(task);
-      if (!draft || !codeChanged(task, draft)) continue;
-      const code = draft.bundle;
+      if (!codeChanged(task, draft)) continue;
+      const code = copyCodeBundle(draft.bundle);
       node.spec = nodeSpec({ ...task, agent: { ...task.agent, code } });
       codeChanges.set(task, code);
     }
   }
   const saved = await conn.request("save_graph", graph);
   for (const [task, code] of codeChanges) {
-    task.agent.code = copyCodeBundle(code);
+    task.agent.code = code;
   }
   // From here these names are what files are called, so a later rename is the
   // supervisor's to carry out. Marked from what it says it wrote rather than
@@ -2508,39 +2529,43 @@ async function saveWorkflow(conn, graph, { flushCode = false } = {}) {
   return saved;
 }
 
-/** Put one line of status beside the run button: nothing, saving, saved, or why not.
- *
- * The line is one line in a narrow sidebar, so a long one is cut short and
- * carried whole in its tooltip. An error can be clicked to read it whole in
- * the detail panel; `open`, when given, is what clicking shows instead.
- */
-function saveState(kind, text, open = null) {
+/** Put the save progress or confirmation beside the run button. */
+function saveState(kind, text) {
   const line = el("saveState");
-  runFailureShown = false;
-  if (!open && kind === "bad" && text) {
-    open = () => {
-      shownError = { title: "Error", items: [text] };
-      selectPanel("problems");
-    };
-  }
   if (!line) return;
-  // An error reads as a sentence; a status such as "saving…" is left as it is.
-  const shown = kind === "bad" ? friendlyError(text) : text;
-  line.textContent = shown;
-  line.title = shown;
+  line.textContent = text;
+  line.title = text;
   line.dataset.kind = kind;
   line.hidden = !text;
-  line.onclick = open;
-  if (open) line.setAttribute("role", "button");
-  else line.removeAttribute("role");
 }
 
-// The error the Problems panel shows, `{title, items}`, or null. `live` marks
-// the workflow's own problems, which every save replaces.
-let shownError = null;
 // What the last check said would stop the workflow running: one per problem,
 // each with its code (`friendlyProblem`), `[]` when nothing would.
 let graphProblems = [];
+// A failed operation stays visible until that operation succeeds or is no longer needed.
+const editorFailures = new Map();
+
+function setEditorFailure(operation, items = [], title = "") {
+  if (items.length) {
+    editorFailures.set(operation, { title, items });
+    saveState("", "");
+  } else if (!editorFailures.delete(operation)) return;
+  refreshWorkflowErrors();
+}
+
+/** The same list drives the sidebar count and the Errors page. */
+function workflowErrors() {
+  const entries = new Map(graphProblems.map((problem) => [friendlyProblem(problem), { problem }]));
+  for (const { title, items } of editorFailures.values()) {
+    for (const problem of items) entries.set(friendlyProblem(problem), { problem, title });
+  }
+  return [...entries.values()];
+}
+
+function refreshWorkflowErrors() {
+  renderSidebar();
+  if (view.panel === "problems") renderDetail();
+}
 
 /** Take up what root's check of the workflow found, and count them on the sidebar's Errors row.
  *
@@ -2550,17 +2575,11 @@ let graphProblems = [];
  */
 function showGraphProblems(problems, saved) {
   graphProblems = Array.isArray(problems) ? problems.slice() : [];
-  if (shownError && shownError.live) {
-    shownError.items = graphProblems;
-    if (view.panel === "problems") renderDetail();
-  }
   saveState(saved ? "ok" : "", saved || "");
-  renderSidebar();
+  refreshWorkflowErrors();
 }
 
-/** Show the workflow's own problems in the detail panel, as the sidebar's Errors row does. */
 function openWorkflowErrors() {
-  shownError = { title: "Errors", items: graphProblems, live: true };
   selectPanel("problems");
 }
 
@@ -2573,79 +2592,44 @@ async function checkGraphProblems(conn) {
     console.warn("could not check the workflow:", e.message || e);
   }
 }
-// Whether the line beside the run button holds the last Start workflow or Stop workflow failure.
-let runFailureShown = false;
-
-/** Record why Start workflow or Stop workflow failed, point the line beside the run button at it, and show it.
- *
- * `setState` writes only into a chat, and these buttons are pressed from the
- * sidebar, usually with no chat on screen. What root refused with can be many
- * problems long, so the line says how many and the detail panel lists them.
- */
+/** Show why Start workflow or Stop workflow failed. */
 function showRunFailure(action, error) {
-  const problems = (error && error.problems) || [];
-  const failure = {
-    title: `Could not ${action} the workflow`,
-    items: problems.length ? problems : [errorText(error)],
-  };
-  const count = problems.length;
-  // Short enough to fit the sidebar whole, count included.
-  saveState("bad", `can't ${action} · ` + (count ? `${count} problem${count === 1 ? "" : "s"}` : "why"), () => {
-    shownError = failure;
-    selectPanel("problems");
-  });
-  runFailureShown = true;
-  shownError = failure;
+  const problems = error?.problems;
   view.panel = "problems";
+  setEditorFailure("run", problems?.length ? problems : [errorText(error)], `Could not ${action} the workflow`);
 }
 
-/** Forget the last Start workflow or Stop workflow failure, once one succeeds. Any other status on the line is left alone. */
-function clearRunFailure() {
-  if (!runFailureShown) return;
-  shownError = null;
-  saveState("", "");
-}
-
-/** The error last chosen to read in full, one card per problem. */
 function renderProblemsPanel(panel) {
-  if (!shownError) {
-    view.panel = "jobs";
-    return renderJobQueue(panel);
-  }
+  const errors = workflowErrors();
   panel.innerHTML =
-    panelHeader("alert-triangle", shownError.title) +
+    panelHeader("alert-triangle", "Errors") +
     '<div class="dt-body">' +
-    // Each said the editor's way, with root's own sentence in the tooltip.
-    shownError.items.map((item) => {
-      const source = problemSource(item);
+    errors.map(({ problem, title }) => {
+      const source = problemSource(problem);
       return '<div class="panel-card run-problem"' + (source ? ' title="' + esc(source) + '"' : "") + ">" +
-        esc(friendlyProblem(item)) + "</div>";
+        (title ? "<strong>" + esc(title) + "</strong><br>" : "") + esc(friendlyProblem(problem)) + "</div>";
     }).join("") +
-    // The workflow's own problems: none, or all fixed while the panel was open.
-    (shownError.items.length ? "" : '<div class="empty">No errors.</div>') +
+    (errors.length ? "" : '<div class="empty">No errors.</div>') +
     "</div>";
 }
 
 async function autoSave() {
   if (!session.conn || !workflow.loaded || session.workflowTransition ||
-      autoSaveInFlight || workflowEditInFlight) return;
+      workflowSaveInFlight || workflowEditInFlight) return;
 
-  const graph = workflowIntoGraph();
-  const serialized = JSON.stringify(graph);
-  if (serialized === lastSavedGraph) return;
+  const graphChanged = JSON.stringify(workflowIntoGraph()) !== lastSavedGraph;
+  const codeDirty = !session.workflowActive && workflow.tasks.some((task) => codeChanged(task));
+  if (!graphChanged && !codeDirty) {
+    setEditorFailure("save");
+    return;
+  }
 
   saveState("", "saving…");
-  autoSaveInFlight = saveWorkflow(session.conn);
-  try {
-    const saved = await autoSaveInFlight;
-    const count = (saved.nodes || []).length;
-    showGraphProblems(replyProblems(saved.problem_details, saved.problems),
-      `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
-  } catch (e) {
-    saveState("bad", errorText(e));
-  } finally {
-    autoSaveInFlight = null;
-  }
+  const saved = await saveWorkflow(session.conn).catch(() => null);
+  if (!saved) return;
+  const count = (saved.nodes || []).length;
+  showGraphProblems(replyProblems(saved.problem_details, saved.problems),
+    `saved ${count} task${count === 1 ? "" : "s"} · ${clockTime()}`);
 }
 
 function clockTime() {
@@ -3341,13 +3325,14 @@ async function startWorkflow() {
   }
   document.activeElement?.blur();
   session.workflowTransition = true;
+  let saved = false;
   let started = false;
   try {
     if (typeof closeDropdown === "function") closeDropdown();
     render();
     setState("working", "saving workflow");
-    await autoSaveInFlight?.catch(() => {});
-    await saveWorkflow(conn, undefined, { flushCode: true });
+    await saveWorkflow(conn);
+    saved = true;
     // Already unlocked at attach in the ordinary case. Asked again because a
     // relay that restarted since then has its own copy of the store locked.
     if ((await conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
@@ -3361,7 +3346,7 @@ async function startWorkflow() {
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "jobs";
-    clearRunFailure();
+    setEditorFailure("run");
     showWorkflowState();
   } catch (e) {
     if (started) {
@@ -3371,7 +3356,8 @@ async function startWorkflow() {
       } catch (_error) { /* Preserve the startup error. */ }
     }
     setState("error", "could not start workflow: " + errorText(e));
-    showRunFailure("start", e);
+    if (saved) showRunFailure("start", e);
+    else view.panel = "problems";
   } finally {
     session.workflowTransition = false;
     render();
@@ -3396,7 +3382,7 @@ async function stopWorkflow() {
     await refreshSchedules();
     view.panel = "task";
     setState("idle", "workflow stopped");
-    clearRunFailure();
+    setEditorFailure("run");
   } catch (e) {
     setState("error", "could not stop workflow: " + errorText(e));
     showRunFailure("stop", e);
@@ -3539,12 +3525,11 @@ function preserveCodeEditor(draw) {
   }
 }
 
-async function mountCodeEditor(draft, updateSave) {
+async function mountCodeEditor(draft) {
   const host = el("codeEditor");
   const { bundle, selected } = draft;
   const readOnly = () => Boolean(codeEditingLocked() || draft.busy);
   if (codeEditor?.bundle === bundle && codeEditor.path === selected) {
-    codeEditor.updateSave = updateSave;
     host.replaceChildren(codeEditor.view.dom);
     codeEditor.setReadOnly(readOnly());
     codeEditor.view.requestMeasure();
@@ -3555,7 +3540,7 @@ async function mountCodeEditor(draft, updateSave) {
   try {
     const { createCodeEditor } = await loadCodeEditor();
     if (el("codeEditor") !== host) return;
-    const editor = { bundle, path: selected, updateSave };
+    const editor = { bundle, path: selected };
     host.replaceChildren();
     Object.assign(editor, createCodeEditor(host, {
       path: selected,
@@ -3564,7 +3549,6 @@ async function mountCodeEditor(draft, updateSave) {
       onChange(source) {
         if (codeEditor !== editor || readOnly()) return;
         bundle.files[selected] = source;
-        editor.updateSave();
       },
     }));
     codeEditor = editor;
@@ -3630,31 +3614,35 @@ async function readCodeSelection({ files, folder, fromFolder }) {
   return { bundle: { folder, files: contents, entrypoint: "", description: "", tools: [] }, skipped };
 }
 
-function codeChanged(task, draft) {
-  return JSON.stringify(task.agent.code || null) !== JSON.stringify(draft.bundle);
+function codeChanged(task, draft = codeDrafts.get(task)) {
+  return Boolean(draft && JSON.stringify(task.agent.code || null) !== JSON.stringify(draft.bundle));
 }
 
 function codeEditingLocked() {
   return session.workflowActive || session.workflowTransition;
 }
 
-async function saveTaskCode(task, bundle) {
-  if (!session.conn || !workflow.loaded) throw new Error("Connect to save this task's code.");
-  if (codeEditingLocked()) throw new Error("Stop the workflow before editing task code.");
-  if (workflowEditInFlight) throw new Error("Another workflow edit is in progress. Try saving again.");
-  workflowEditInFlight = true;
-  try {
-    await autoSaveInFlight?.catch(() => {});
-    const graph = workflowIntoGraph();
-    const node = graph.nodes.find((item) => item.name === task.node);
-    if (!node || taskByNode(task.node) !== task) throw new Error("This task is no longer open for editing.");
-    node.spec = nodeSpec({ ...task, agent: { ...task.agent, code: bundle } });
-    const saved = await saveWorkflow(session.conn, graph);
-    task.agent.code = copyCodeBundle(bundle);
-    showGraphProblems(replyProblems(saved.problem_details, saved.problems), "saved code · " + clockTime());
-  } finally {
-    workflowEditInFlight = false;
-  }
+function codeRegistrationMark(task) {
+  const draft = codeDrafts.get(task);
+  const bundle = draft ? draft.bundle : task.agent.code;
+  const files = bundle?.files || {};
+  if (!Object.keys(files).some((path) => path.endsWith(".py"))) return "";
+  if (!bundle.tools?.length) return "No tool registered";
+  const incomplete = !bundle.entrypoint?.endsWith(".py") || !Object.hasOwn(files, bundle.entrypoint) ||
+    bundle.tools.some((tool) => !tool.function?.trim() || !tool.description?.trim() ||
+      tool.inputs?.some((input) => !input.name?.trim() || !input.type));
+  return incomplete ? "Tool registration is incomplete" : "";
+}
+
+function setCodeRegistrationMark(tab, mark) {
+  if (!tab) return;
+  tab.toggleAttribute("data-needs-registration", Boolean(mark));
+  tab.title = mark;
+}
+
+function updateCodeRegistrationMark(mark) {
+  setCodeRegistrationMark(el("codeTabBtn"), mark);
+  setCodeRegistrationMark(el("codeTab-registration"), mark);
 }
 
 function newCodeRegistration() {
@@ -3674,12 +3662,13 @@ function codeRegistration(bundle, python, disabled, textState) {
     '" title="' + esc(label) + '" aria-label="' + esc(label) + '"' + disabled + ">" + icon("trash") + "</button>";
   const tools = bundle.tools.map((tool, index) =>
     '<fieldset class="code-tool-registration"><legend>Tool</legend>' +
+    remove("codeRemoveTool" + index, "Remove tool") +
     '<div class="code-registration-fields">' +
     field("codeFunction" + index, "Function name", tool.function, "predict", ' spellcheck="false"') +
     '<label class="field"><span class="field-label">Call style</span>' +
     '<select class="settings-input" id="codeCallStyle' + index + '"' + disabled + ">" +
     options([["keywords", "Named arguments"], ["dictionary", "One arguments dictionary"]], tool.callStyle || "keywords") +
-    '</select></label>' + (bundle.tools.length > 1 ? remove("codeRemoveTool" + index, "Remove tool") : "") + "</div>" +
+    '</select></label></div>' +
     field("codeToolDescription" + index, "Tool description", tool.description, "When should the agent use this tool?") +
     '<div class="code-tool-inputs">' + (tool.inputs || []).map((input, inputIndex) => {
       const key = index + "-" + inputIndex;
@@ -3704,7 +3693,7 @@ function codeRegistration(bundle, python, disabled, textState) {
     (disabled || (bundle.tools.length >= MAX_CODE_TOOLS ? " disabled" : "")) + ">" + icon("plus") + " Add tool</button>" : "") + "</div>";
 }
 
-function wireCodeRegistration(draft, update, redraw) {
+function wireCodeRegistration(draft, redraw, refreshRegistrationMark) {
   const { bundle } = draft;
   const entrypoint = el("codeEntrypoint");
   if (!entrypoint) return;
@@ -3726,14 +3715,21 @@ function wireCodeRegistration(draft, update, redraw) {
   };
 
   const bind = (id, target, key, eventName = "input", value = (field) => field.value) => {
-    el(id)["on" + eventName] = (event) => { target[key] = value(event.target); update(); };
+    el(id)["on" + eventName] = (event) => {
+      target[key] = value(event.target);
+      refreshRegistrationMark();
+    };
   };
   bundle.tools.forEach((tool, index) => {
     bind("codeFunction" + index, tool, "function");
     bind("codeToolDescription" + index, tool, "description");
     bind("codeCallStyle" + index, tool, "callStyle", "change");
-    const removeTool = el("codeRemoveTool" + index);
-    if (removeTool) removeTool.onclick = () => { bundle.tools.splice(index, 1); redraw(); };
+    el("codeRemoveTool" + index).onclick = () => {
+      bundle.tools.splice(index, 1);
+      if (!bundle.tools.length) bundle.entrypoint = "";
+      redraw();
+      (el("codeRemoveTool" + index) || el("codeEntrypoint"))?.focus();
+    };
     el("codeAddInput" + index).onclick = () => {
       tool.inputs = [...(tool.inputs || []), { name: "", type: "string", required: true }];
       redraw();
@@ -3751,7 +3747,7 @@ function wireCodeRegistration(draft, update, redraw) {
 
 function codeFilesPanel(draft, locked, disabled) {
   const { bundle, selected, pending } = draft;
-  return (locked ? "" : '<p class="panel-note">Upload Python and Markdown files or a folder of code.</p>') +
+  return (!bundle && !locked ? '<p class="panel-note">Upload Python and Markdown files or a folder of code.</p>' : "") +
     (pending ? '<div class="panel-card source-card">' +
       (pending.fromFolder ? '<label class="schedule-label" for="codeFolderName">Name</label>' : "") +
       '<div class="source-index">' +
@@ -3767,8 +3763,9 @@ function codeFilesPanel(draft, locked, disabled) {
       icon("plus") + (bundle ? " Replace code folder" : " Add code folder") + "</button>" +
       '<button class="btn success" id="codeAddFiles" type="button"' + disabled + ">" +
       icon("plus") + " Add code files</button>" +
-      (bundle ? '<button class="btn" id="codeRemove" type="button"' + disabled + ">Remove folder</button>" : "") +
-      "</div>") +
+      (bundle ? '<button class="icon-btn" id="codeRemove" type="button"' +
+        ' title="Remove code files and tool registrations" aria-label="Remove code files and tool registrations"' +
+        disabled + ">" + icon("trash") + "</button>" : "") + "</div>") +
     '<input type="file" id="codePick" webkitdirectory multiple hidden' + disabled + ">" +
     '<input type="file" id="codePickFiles" accept=".py,.md" multiple hidden' + disabled + ">" +
     (bundle ? '<div class="code-wrap"><div class="code-tree"><div class="code-tree-item folder">' +
@@ -3780,22 +3777,21 @@ function codeFilesPanel(draft, locked, disabled) {
 
 function renderCodeTab(task) {
   const draft = codeDraft(task);
-  const { bundle, selected, pending } = draft;
+  const { bundle, pending } = draft;
   const locked = codeEditingLocked();
   const disabled = locked || draft.busy ? " disabled" : "";
   const textState = (draft.busy ? " disabled" : "") + (locked ? " readonly" : "");
-  const cannotSave = () => codeEditingLocked() || draft.busy || draft.pending || !codeChanged(task, draft);
   const content = el("tabContent");
-  const tabs = [["files", "Files"], ["registration", "Tool registration"]];
-  content.innerHTML = '<div class="code-toolbar"><div class="tabs" role="tablist" aria-label="Code">' +
-    tabs.map(([key, label]) => {
+  const tabs = [["files", "Files", "folder"]];
+  if (bundle) tabs.push(["registration", "Tool registration", "tool"]);
+  else draft.tab = "files";
+  content.innerHTML = '<div class="tabs code-tabs" role="tablist" aria-label="Code">' +
+    tabs.map(([key, label, symbol]) => {
       const active = key === draft.tab;
       return '<button type="button" role="tab" class="tab' + (active ? " active" : "") + '" id="codeTab-' + key +
         '" aria-controls="codePanel-' + key + '" aria-selected="' + active + '" tabindex="' +
-        (active ? "0" : "-1") + '">' + label + "</button>";
+        (active ? "0" : "-1") + '">' + icon(symbol) + label + "</button>";
     }).join("") + "</div>" +
-    (!pending && (bundle || task.agent.code) ? '<button class="btn primary" id="codeSave" type="button"' +
-      (cannotSave() ? " disabled" : "") + ">Save code</button>" : "") + "</div>" +
     (locked ? '<p class="panel-note" role="status">Stop the workflow to edit task code.</p>' : "") +
     (draft.busy ? '<p class="panel-note" role="status">' + esc(draft.busy) + "</p>" :
       draft.error ? '<p class="code-error" role="alert">' + esc(draft.error) + "</p>" :
@@ -3805,16 +3801,24 @@ function renderCodeTab(task) {
       let panel = "";
       if (active && key === "files") panel = codeFilesPanel(draft, locked, disabled);
       if (active && key === "registration") {
-        const python = Object.keys(bundle?.files || {}).filter((path) => path.endsWith(".py")).sort();
+        const python = Object.keys(bundle.files).filter((path) => path.endsWith(".py")).sort();
         panel = codeRegistration(bundle, python, disabled, textState);
       }
       return '<div class="code-tabpanel" role="tabpanel" id="codePanel-' + key +
         '" aria-labelledby="codeTab-' + key + '"' + (active ? ' tabindex="0"' : " hidden") + ">" + panel + "</div>";
     }).join("");
 
-  const save = el("codeSave");
-  const update = () => { if (save) save.disabled = Boolean(cannotSave()); };
+  let registrationMark = codeRegistrationMark(task);
+  updateCodeRegistrationMark(registrationMark);
+  const refreshRegistrationMark = () => {
+    const mark = codeRegistrationMark(task);
+    if (mark === registrationMark) return;
+    registrationMark = mark;
+    if (currentTask() === task) updateCodeRegistrationMark(mark);
+    renderSidebar();
+  };
   const redraw = () => {
+    refreshRegistrationMark();
     if (currentTask() !== task) return;
     el("codeTabBtn")?.setAttribute("aria-busy", String(codeBusy(task)));
     if (view.tab === "code") renderCodeTab(task);
@@ -3840,24 +3844,9 @@ function renderCodeTab(task) {
       selectTab(tabs[target][0]);
     };
   });
-  if (save) save.onclick = async () => {
-    if (cannotSave()) return;
-    draft.busy = "Saving and checking code…";
-    draft.error = draft.message = "";
-    redraw();
-    try {
-      await saveTaskCode(task, draft.bundle);
-      draft.message = "Code saved. Start a new task session to use it.";
-    } catch (error) {
-      draft.error = errorText(error);
-    } finally {
-      draft.busy = "";
-      redraw();
-    }
-  };
   if (draft.tab === "registration" || !bundle) destroyCodeEditor();
   if (draft.tab === "registration") {
-    if (bundle) wireCodeRegistration(draft, update, redraw);
+    wireCodeRegistration(draft, redraw, refreshRegistrationMark);
     return;
   }
   const wirePicker = (buttonId, inputId, fromFolder) => {
@@ -3931,8 +3920,9 @@ function renderCodeTab(task) {
     draft.bundle = null;
     draft.selected = draft.error = draft.message = "";
     redraw();
+    el("codeUpload")?.focus();
   };
-  mountCodeEditor(draft, update);
+  mountCodeEditor(draft);
   content.querySelectorAll("[data-code-file]").forEach((button) => {
     button.onclick = () => { draft.selected = button.dataset.codeFile; redraw(); };
   });

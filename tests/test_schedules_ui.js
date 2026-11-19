@@ -66,7 +66,6 @@ function editor() {
     // Defined by app.js, which this harness does not load.
     graphProblems: [],
     buildingIndex: () => false,
-    shownError: null,
   });
   vm.runInContext(fs.readFileSync(
     path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);

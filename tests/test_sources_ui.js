@@ -13,13 +13,16 @@ const LARGE = "openai/text-embedding-3-large";
 // An object made inside the page's context, as one of this file's own to compare.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-/** `workflow.js` alone: the task model, and the tabs of a task's page. */
-function workflowEditor() {
+/** The task model and sidebar, with app state when the test needs it. */
+function workflowEditor({ withApp = false } = {}) {
   const elements = new Map();
   const context = vm.createContext({
     document: {
       addEventListener() {},
-      createElement: (tag) => ({ tag, className: "", innerHTML: "" }),
+      createElement: (tag) => ({
+        tag, className: "", innerHTML: "",
+        toggleAttribute(name, present) { if (present) this[name] = ""; else delete this[name]; },
+      }),
       querySelectorAll: () => [],
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, {
@@ -31,7 +34,7 @@ function workflowEditor() {
         return elements.get(id);
       },
     },
-    window: {},
+    window: { addEventListener() {} },
     console,
     esc: (text) => String(text),
     systemSettings: () => ({}),
@@ -40,7 +43,6 @@ function workflowEditor() {
     clearTimeout() {},
     mcpApps: { clear() {} },
     graphProblems: [],
-    shownError: null,
     // Defined by app.js, which this harness does not load.
     renderSourcesTab(task) { context.drawnSources = task.node; },
     renderCodeTab(task) { context.drawnCode = task.node; },
@@ -49,6 +51,10 @@ function workflowEditor() {
   vm.runInContext(web("icons.js"), context);
   vm.runInContext(web("messages.js"), context);
   vm.runInContext(web("workflow.js"), context);
+  if (withApp) {
+    const source = web("app.js");
+    vm.runInContext(source.slice(0, source.lastIndexOf("/* -- wiring")), context);
+  }
   return { run: (code) => vm.runInContext(code, context), element: (id) => context.document.getElementById(id), context };
 }
 
@@ -72,21 +78,23 @@ function sourcesPage(answers = {}) {
     render() {},
     setState() {},
     esc: (text) => String(text),
-    icon: () => "",
     document: {
       // Only what the tab's markup names is an element, as on the page.
       getElementById(id) {
+        if (id === "iconSprite") return {};
         const drawn = (elements.get("tabContent") || {}).innerHTML || "";
         if (id !== "tabContent" && id !== "codeTabBtn" && !drawn.includes('id="' + id + '"')) return null;
         if (!elements.has(id)) elements.set(id, {
           id, value: "", files: [], click() { this.clicked = true; }, focus() {}, querySelectorAll: () => [],
           setAttribute(name, value) { this[name] = value; },
+          toggleAttribute(name, present) { if (present) this[name] = ""; else delete this[name]; },
           replaceChildren(child) { this.editor = child; },
         });
         return elements.get(id);
       },
     },
   });
+  vm.runInContext(web("icons.js"), context);
   vm.runInContext(web("messages.js"), context);
   const source = web("app.js");
   vm.runInContext(source.slice(0, source.lastIndexOf("/* -- wiring")), context);
@@ -111,6 +119,7 @@ function sourcesPage(answers = {}) {
     currentTask = () => null;
     var sidebarDraws = 0;
     renderSidebar = () => { sidebarDraws += 1; };
+    const realAutoSave = autoSave;
     autoSave = async () => { saves.push(JSON.stringify(task.agent.sources)); };
     confirmByTyping = async () => true;
     loadCodeEditor = async () => ({
@@ -182,13 +191,13 @@ test("a task that searches none of its sources is saved without the search tool,
   assert.deepEqual(none.config.allowed_tools, ["Emit", "WebSearch"]);
 });
 
-test("a task's Code tab sits between Graph and Documents, and the Documents tab is wired to the server", () => {
+test("a task's Code tab sits immediately after Documents, and the Documents tab is wired to the server", () => {
   const { run, element, context } = workflowEditor();
   run(`workflow.tasks = [taskFromNode({name: "analyst", spec: {description: "Analyst"}, prompt: "p"})];
        view.panel = "task"; view.taskId = "analyst"; view.tab = "sources"; drawDetail();`);
 
   const tabs = element("tabBar").children.map((tab) => tab.innerHTML.split("</svg>").pop());
-  assert.deepEqual(tabs.slice(0, 4), ["Agent", "Graph", "Code", "Documents"]);
+  assert.deepEqual(tabs.slice(0, 4), ["Agent", "Graph", "Documents", "Code"]);
   assert.equal(context.drawnSources, "analyst");
 });
 
@@ -230,8 +239,9 @@ test("code folder uploads preserve relative Python and Markdown paths and omit h
 });
 
 test("the Code tab stages its folder before scanning or reading any files", async () => {
-  const { run, element, tick, settle } = sourcesPage();
+  const { run, element, tick, settle, requests } = sourcesPage({ save_graph: { nodes: ["analyst"] } });
   run('view.tab = "code"; currentTask = () => task; renderCodeTab(task);');
+  enableCodeAutosave(run);
   let scans = 0;
   let finishRead;
   const picked = {
@@ -245,6 +255,9 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   const select = () => element("codePick").onchange({ target: { files } });
   const markup = () => element("tabContent").innerHTML;
   assert.equal(element("codeSave"), null);
+  assert.equal(element("codeRemove"), null);
+  assert.equal(element("codeTab-registration"), null);
+  assert.match(markup(), /Upload Python and Markdown files or a folder of code/);
   select();
   assert.match(markup(), /class="panel-card source-card"/);
   assert.match(markup(), /id="codeFolderName" value="kiwi"/);
@@ -252,6 +265,8 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   assert.equal(element("codeSave"), null);
   assert.equal(scans, 0);
   assert.equal(element("codeEntrypoint"), null);
+  await run("autoSave()");
+  assert.deepEqual(requests, []);
 
   element("codeCancel").onclick();
   assert.equal(element("codeLoad"), null);
@@ -269,9 +284,17 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   await settle();
   assert.equal(element("codeLoad"), null);
   assert.equal(element("codeEntrypoint"), null);
-  assert.match(markup(), /id="codeSave" type="button">Save code/);
+  assert.equal(element("codeSave"), null);
+  assert.ok(element("codeRemove"));
+  assert.ok(element("codeTab-registration"));
+  assert.doesNotMatch(markup(), /Upload Python and Markdown files or a folder of code/);
+  assert.equal(run("codeRegistrationMark(task)"), "No tool registered");
+  assert.equal(run("sidebarDraws"), 1);
   assert.equal(element("codeEditor").editor.source, "def predict(): return 1\n");
   assert.equal(element("codeTabBtn")["aria-busy"], "false");
+  await run("autoSave()");
+  assert.deepEqual(requests.map(({ method }) => method), ["save_graph"]);
+  assert.equal(requests[0].params.nodes[0].spec.code.files["predict.py"], "def predict(): return 1\n");
 });
 
 test("the Code tab picks multiple Python and Markdown files and adds them at the top level", async () => {
@@ -310,17 +333,42 @@ test("the Code tab picks multiple Python and Markdown files and adds them at the
   });
 });
 
-test("the Code tabs keep file and registration edits in the same draft", async () => {
-  const { run, element, settle } = sourcesPage();
+function enableCodeAutosave(run) {
+  run(`
+    workflow.loaded = true;
+    workflow.tasks = [task];
+    taskByNode = () => task;
+    var pendingTaskRenames = new Set();
+    renameTask = async () => {};
+    nodeSpec = ({agent}) => agent.code ? {code: agent.code} : {};
+    workflowIntoGraph = () => ({nodes: [{name: task.node, spec: nodeSpec(task)}]});
+    lastSavedGraph = JSON.stringify(workflowIntoGraph());
+    autoSave = realAutoSave;
+  `);
+}
+
+test("the Code tabs show icons and autosave file and registration edits together", async () => {
+  const { run, element, settle, requests } = sourcesPage({
+    save_graph: [new Error("Invalid registration"), { nodes: ["analyst"] }],
+  });
   run(`
     view.tab = "code";
     currentTask = () => task;
     task.agent.code = {folder: "kiwi", files: {"predict.py": "def predict(prompt): return prompt\\n"},
       entrypoint: "", description: "", tools: []};
-    saveTaskCode = async (_task, bundle) => { globalThis.savedCode = copyCodeBundle(bundle); };
     renderCodeTab(task);
   `);
+  enableCodeAutosave(run);
   await settle();
+  const markup = element("tabContent").innerHTML;
+  const registrationMarked = () => {
+    const marked = element("codeTab-registration")["data-needs-registration"] === "";
+    assert.equal(element("codeTabBtn")["data-needs-registration"] === "", marked);
+    return marked;
+  };
+  assert.match(markup, /id="codeTab-files"[^>]*><svg[^>]*><use href="#i-folder"\/><\/svg>Files/);
+  assert.match(markup, /id="codeTab-registration"[^>]*><svg[^>]*><use href="#i-tool"\/><\/svg>Tool registration/);
+  assert.equal(registrationMarked(), true);
   const editor = element("codeEditor").editor;
   const editedSource = "def predict(prompt): return str(prompt)\n";
   editor.onChange(editedSource);
@@ -336,49 +384,127 @@ test("the Code tabs keep file and registration edits in the same draft", async (
   assert.equal(element("codeDescription"), null);
   assert.equal(element("codeToolName0"), null);
   element("codeFunction0").oninput({ target: { value: "predict" } });
+  assert.equal(registrationMarked(), true);
   element("codeToolDescription0").oninput({ target: { value: "Run inference for a prompt." } });
+  assert.equal(registrationMarked(), false);
   element("codeAddInput0").onclick();
+  assert.equal(registrationMarked(), true);
   assert.equal(element("codeInputDescription0-0"), null);
   element("codeInputName0-0").oninput({ target: { value: "prompt" } });
+  assert.equal(registrationMarked(), false);
   element("codeTab-files").onclick();
   await settle();
   assert.equal(element("codeFunction0"), null);
   assert.equal(element("codeEditor").editor.source, editedSource);
 
-  const saving = element("codeSave").onclick();
-  assert.equal(element("codeTabBtn")["aria-busy"], "true");
-  await saving;
-  assert.equal(element("codeTabBtn")["aria-busy"], "false");
+  assert.equal(element("codeSave"), null);
+  await run("autoSave()");
+  assert.equal(registrationMarked(), false);
+  assert.deepEqual(plain(run("task.agent.code.tools")), []);
+  await run("autoSave()");
+  assert.equal(registrationMarked(), false);
+  assert.equal(element("codeEditor").editor.source, editedSource);
 
-  const saved = plain(run("savedCode"));
+  assert.deepEqual(requests.map(({ method }) => method), ["save_graph", "save_graph"]);
+  const saved = plain(requests[1].params.nodes[0].spec.code);
   assert.deepEqual(saved.tools, [{ function: "predict", description: "Run inference for a prompt.",
     callStyle: "keywords", inputs: [{ name: "prompt", type: "string", required: true }] }]);
   assert.equal(saved.files["predict.py"], editedSource);
-  assert.deepEqual(plain(run("task.agent.code.tools")), []);
+  assert.deepEqual(plain(run("task.agent.code")), saved);
+  await run("autoSave()");
+  assert.equal(requests.length, 2);
+
+  element("codeTab-registration").onclick();
+  const sidebarDraws = run("sidebarDraws");
+  element("codeToolDescription0").oninput({ target: { value: "  " } });
+  assert.equal(registrationMarked(), true);
+  assert.equal(run("codeRegistrationMark(task)"), "Tool registration is incomplete");
+  assert.equal(run("sidebarDraws"), sidebarDraws + 1);
+  assert.equal(run("task.agent.code.tools[0].description"), "Run inference for a prompt.");
+  element("codeToolDescription0").oninput({ target: { value: "Run inference for a prompt." } });
+  assert.equal(registrationMarked(), false);
+  assert.equal(run("sidebarDraws"), sidebarDraws + 2);
+  element("codeTab-files").onclick();
+  await settle();
+
   run("session.workflowActive = true; renderCodeTab(task);");
   assert.equal(element("codeEditor").editor.readOnly, true);
+  assert.match(element("tabContent").innerHTML, /id="codeRemove"[^>]* disabled/);
   element("codeEditor").editor.onChange("unwanted edit");
   assert.equal(run('codeDraft(task).bundle.files["predict.py"]'), editedSource);
   element("codeTab-registration").onclick();
+  assert.equal(element("codeRemove"), null);
   assert.match(element("tabContent").innerHTML, /id="codeEntrypoint" disabled/);
   assert.match(element("tabContent").innerHTML, /id="codeFunction0"[^>]* readonly/);
+  assert.match(element("tabContent").innerHTML, /id="codeRemoveTool0"[^>]* disabled/);
 });
 
-test("removing a saved code folder still offers a way to save its removal", async () => {
-  const { run, element } = sourcesPage();
+test("each tool card can be removed, including the last tool, while keeping its code files", async () => {
+  const { run, element, requests } = sourcesPage({ save_graph: { nodes: ["analyst"] } });
   run(`
     view.tab = "code";
     currentTask = () => task;
-    task.agent.code = {folder: "kiwi", files: {"README.md": "Usage"},
-      entrypoint: "", description: "", tools: []};
-    saveTaskCode = async (task, bundle) => { task.agent.code = bundle; };
+    task.agent.code = {folder: "kiwi", files: {"tools.py": "def multiply(a, b): return a * b"},
+      entrypoint: "tools.py", description: "", tools: [
+        {function: "multiply", description: "Multiply two numbers"},
+        {function: "add", description: "Add two numbers"},
+      ]};
+    codeDraft(task).tab = "registration";
     renderCodeTab(task);
   `);
+  enableCodeAutosave(run);
+  const markup = () => element("tabContent").innerHTML;
+  assert.equal((markup().match(/<legend>Tool<\/legend><button class="icon-btn" type="button" id="codeRemoveTool\d/g) || []).length, 2);
+  element("codeRemoveTool0").onclick();
+  assert.deepEqual(plain(run("codeDraft(task).bundle.tools")), [{ function: "add", description: "Add two numbers" }]);
+  assert.ok(element("codeRemoveTool0"));
+  assert.equal(element("codeRemoveTool1"), null);
+  assert.equal(element("codeTab-registration")["data-needs-registration"], undefined);
+  element("codeRemoveTool0").onclick();
+  assert.equal(element("codeRemoveTool0"), null);
+  assert.equal(element("codeTab-registration")["data-needs-registration"], "");
+  await run("autoSave()");
+  const saved = plain(requests[0].params.nodes[0].spec.code);
+  assert.equal(saved.entrypoint, "");
+  assert.deepEqual(saved.tools, []);
+  assert.equal(saved.files["tools.py"], "def multiply(a, b): return a * b");
+});
+
+test("the trash button inside Files clears the code and registrations until another upload", async () => {
+  const { run, element, requests, tick } = sourcesPage({ save_graph: { nodes: ["analyst"] } });
+  run(`
+    view.tab = "code";
+    currentTask = () => task;
+    task.agent.code = {folder: "kiwi", files: {"tool.py": "def example(): return 1"},
+      entrypoint: "tool.py", description: "", tools: [{function: "example", description: "Returns one"}]};
+    renderCodeTab(task);
+  `);
+  enableCodeAutosave(run);
+  assert.equal(element("codeTab-registration")["data-needs-registration"], undefined);
+  const markup = () => element("tabContent").innerHTML;
+  assert.match(markup(), /id="codePanel-files"[^>]*><div class="code-actions">.*<button class="icon-btn" id="codeRemove"[^>]* aria-label="Remove code files and tool registrations"[^>]*><svg[^>]*><use href="#i-trash"/);
+  assert.doesNotMatch(markup(), /Upload Python and Markdown files or a folder of code/);
   element("codeRemove").onclick();
-  assert.match(element("tabContent").innerHTML, /id="codeSave" type="button">Save code/);
-  await element("codeSave").onclick();
-  assert.equal(run("task.agent.code"), null);
   assert.equal(element("codeSave"), null);
+  assert.equal(element("codeRemove"), null);
+  assert.equal(element("codeEditor"), null);
+  assert.equal(element("codeTab-registration"), null);
+  assert.equal(element("codePanel-registration"), null);
+  assert.match(markup(), /Upload Python and Markdown files or a folder of code/);
+  await run("autoSave()");
+  assert.equal(run("task.agent.code"), null);
+  assert.deepEqual(requests.map(({ method }) => method), ["save_graph"]);
+  assert.deepEqual(plain(requests[0].params.nodes[0].spec), {});
+
+  element("codePickFiles").onchange({ target: { files: [
+    { name: "new.py", size: 4, text: async () => "pass" },
+  ] } });
+  const uploading = element("codeLoad").onclick();
+  await tick();
+  await uploading;
+  element("codeTab-registration").onclick();
+  assert.match(markup(), /id="codeEntrypoint"[^>]*><option value="" selected>/);
+  assert.equal(element("codeRemoveTool0"), null);
 });
 // -- the mark on a task whose sources are not ready --------------------------------
 
@@ -445,12 +571,54 @@ test("clicking the mark on a task's row opens that task on its Documents tab", (
   run("renderSidebar();");
   const row = element("sbList").children[0];
 
-  row.onclick({ target: { closest: (selector) => (selector === ".sb-flag" ? {} : null) } });
+  row.onclick({ target: { closest: (selector) => (selector === ".sb-flag" ? { dataset: { taskTab: "sources" } } : null) } });
   assert.deepEqual([run("view.panel"), run("view.taskId"), run("view.tab")], ["task", "analyst", "sources"]);
 
   // Anywhere else on the row opens the task where a task opens.
   row.onclick({ target: { closest: () => null } });
   assert.equal(run("view.tab"), "agent");
+});
+
+test("the Code tab and sidebar flag unregistered Python code even when Documents is open", () => {
+  const { run, element } = workflowEditor({ withApp: true });
+  run(`
+    const python = {folder: "example", files: {"tool.py": "pass"}, entrypoint: "", tools: []};
+    workflow.tasks = [
+      taskFromNode({name: "analyst", spec: {code: python}}),
+      taskFromNode({name: "reviewer", spec: {code: {...python, files: {"readme.md": "Usage"}}}}),
+    ];
+    graphProblems.push({code: "source_missing", params: {task: "analyst", source: "docs"}});
+    view.panel = "task";
+    view.taskId = "analyst";
+    view.tab = "sources";
+    renderSourcesTab = () => {};
+    render = () => {};
+    renderSidebar();
+    drawDetail();
+  `);
+  const [analyst, reviewer] = element("sbList").children;
+  assert.match(analyst.innerHTML, /data-task-tab="code" title="No tool registered"[^>]*><svg[^>]*><use href="#i-tool"/);
+  assert.match(analyst.innerHTML, /data-task-tab="sources"[^>]*><svg[^>]*><use href="#i-file-text"/);
+  assert.doesNotMatch(reviewer.innerHTML, /data-task-tab="code"/);
+  const codeTab = () => element("tabBar").children.findLast((tab) => tab.id === "codeTabBtn");
+  assert.equal(codeTab()["data-needs-registration"], "");
+  assert.equal(codeTab().title, "No tool registered");
+
+  analyst.onclick({ target: { closest: () => ({ dataset: { taskTab: "code" } }) } });
+  assert.deepEqual([run("view.taskId"), run("view.tab"), run("codeDraft(currentTask()).tab")],
+    ["analyst", "code", "registration"]);
+
+  run(`
+    Object.assign(codeDraft(currentTask()).bundle, {entrypoint: "tool.py",
+      tools: [{function: "example", description: "Example tool"}]});
+    renderSidebar();
+    view.tab = "sources";
+    drawDetail();
+  `);
+  const updated = element("sbList").children.at(-2).innerHTML;
+  assert.doesNotMatch(updated, /data-task-tab="code"/);
+  assert.match(updated, /data-task-tab="sources"/);
+  assert.equal(codeTab()["data-needs-registration"], undefined);
 });
 
 test("each kind of source problem is said in the editor's words, naming the task and the source", () => {
@@ -626,7 +794,7 @@ test("deleting a task waits for a save and drops the Documents listing for that 
   const page = sourcesPage();
   page.run(`task.saved = false; task.authored = true; sourcesView.node = task.node;
             let finishSave;
-            autoSaveInFlight = new Promise((resolve) => {
+            workflowSaveInFlight = new Promise((resolve) => {
               finishSave = () => { task.saved = true; resolve(); };
             });
             let removed = null;
