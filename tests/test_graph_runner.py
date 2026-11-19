@@ -43,7 +43,7 @@ from semagentic.supervisor.media import MediaStore  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
 from semagentic.supervisor.transport import Transport  # noqa: E402
-from semagentic.supervisor.workspace import media_root, node_workspace  # noqa: E402
+from semagentic.supervisor.workspace import media_root, node_source_dir, node_workspace  # noqa: E402
 from support import declare_graph  # noqa: E402
 
 
@@ -452,6 +452,38 @@ def test_a_run_does_not_read_the_previous_runs_deliveries():
 
 
 # -- sessions ---------------------------------------------------------------
+
+def test_workflow_registers_document_indexes_without_passing_host_paths_to_the_runtime():
+    spec = _spec("operator", can_interact=True, sources=[{"name": "handbook", "index": {}}])
+    graph = GraphSpec(nodes={spec.name: spec}).derive_ports()
+    docs = node_source_dir(spec.name)
+    source = docs / "handbook"
+    source.mkdir(parents=True)
+    (source / "guide.md").write_text("Task documentation.\n", encoding="utf-8")
+    cfg = AgentConfig(allowed_tools=["Emit", "DocumentSearch", "Read", "Bash"])
+    recorder = Recorder()
+
+    class Gateway(FakeGateway):
+        def register_session(self, session_id, token, rid, **grant):
+            assert grant["node"] == "operator"
+            assert grant["indexes"] == ["handbook"]
+            super().register_session(session_id, token, rid, **grant)
+
+    runner = GraphRunner(
+        graph=graph,
+        backend_factory=lambda: ScriptedBackend({"operator": [("output", "done")]}, recorder),
+        gateway=Gateway(),
+        config_for=lambda _: cfg,
+        send=lambda _node, _event: None,
+        max_parallel=1,
+    )
+    try:
+        runner.run(rid=1, seeds={"operator:input": ["Look it up"]})
+        assert recorder.started == ["operator"]
+        assert str(docs) not in repr(cfg)
+    finally:
+        runner.close(rid=1)
+
 
 def test_every_node_keeps_one_session_with_its_own_token_for_the_run():
     _, recorder, gateway = _run(_PIPELINE)

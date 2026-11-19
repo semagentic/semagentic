@@ -64,7 +64,7 @@ PERMISSION_PLAN = "plan"        # read-only; refuse mutations (simplified)
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
 # naming — and naming it once, next to the field, is what keeps a settings file
 # and a client payload from disagreeing about it.
-SUPERVISOR_OWNED = frozenset({"working_dir", "source_dir", "published_dirs", "publish_dir", "rendering"})
+SUPERVISOR_OWNED = frozenset({"working_dir", "code_dir", "published_dirs", "publish_dir", "rendering"})
 
 
 @dataclass
@@ -111,16 +111,12 @@ class AgentConfig:
     # process started in, which nothing else reads.
     working_dir: str = field(default_factory=lambda: os.getcwd())
 
-    # The read-only folder of sources this node may read and run, assigned by
-    # the supervisor, and empty for a node that has none. It is a second path
-    # rather than somewhere under ``working_dir`` because the node may not write
-    # it: what the author put there serves every run, and a run that could
-    # change it would be changing the next one's inputs.
-    source_dir: str = ""
+    # The read-only tool bundle version assigned to this task session.
+    code_dir: str = ""
 
     # The published folders this node may read, by the name of the task that
     # publishes each, assigned by the supervisor from the node's
-    # ``uses_files_from``. Read-only, like ``source_dir``: what is published
+    # ``uses_files_from``. Read-only: what is published
     # serves every conversation, and only root replaces it.
     published_dirs: Dict[str, str] = field(default_factory=dict)
 

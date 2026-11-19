@@ -179,6 +179,7 @@ def main(argv=None) -> int:
     while True:
         raw = session.reader.readline()
         if not raw:
+            session.stop_session(None, {})
             return EXIT_OK
         line = raw.strip()
         if not line:

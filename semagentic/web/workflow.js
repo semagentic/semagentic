@@ -209,6 +209,7 @@ const EMIT_TOOL = "Emit";
 // `graph/spec.py`. Like `Emit` it is not in the picker. A task has it by
 // having an index.
 const DOCUMENT_SEARCH_TOOL = "DocumentSearch";
+const CODE_TOOL = "CodeTool";
 // The kinds of workflow problem that are about a task's sources:
 // `source_problems` in `supervisor/workspace.py`.
 const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
@@ -430,6 +431,8 @@ function portName(text, typing) {
   return name.slice(0, 64);
 }
 
+const pendingTaskRenames = new Set();
+
 function addTask() {
   const n = nextTaskNumber++;
   const name = `Task ${n}`;
@@ -468,6 +471,7 @@ function addTask() {
       listensTo: [],
       publishes: false,
       sources: [],
+      code: null,
     },
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -957,6 +961,7 @@ function nodeSpec(task) {
   // `DocumentSearch` is written in the same way, for a task with an index.
   config.allowed_tools = [
     EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [DOCUMENT_SEARCH_TOOL] : []),
+    ...(task.agent.code?.entrypoint ? [CODE_TOOL] : []),
     ...task.agent.tools,
   ];
 
@@ -972,6 +977,7 @@ function nodeSpec(task) {
     uses_files_from: task.agent.usesFilesFrom.slice(),
     listens_to: task.agent.listensTo.slice(),
     ...(task.agent.sources.length ? { sources: task.agent.sources.map(sourceForFile) } : {}),
+    ...(task.agent.code ? { code: task.agent.code } : {}),
     ...(task.agent.voice ? { voice: task.agent.voice } : {}),
   };
 }
@@ -1168,6 +1174,7 @@ function taskFromNode(node) {
       sources: (spec.sources || []).map((source) => ({
         name: source.name, indexed: Boolean(source.index), embedding: (source.index && source.index.embedding) || "",
       })),
+      code: spec.code || null,
     },
     deps: [],
     saved: true,
@@ -1474,7 +1481,7 @@ function renderSidebar() {
     const stopping = session.workflowActive;
     // Stopping is always allowed: root suspends every running conversation,
     // and each carries on when its user next writes.
-    runBtn.disabled = !stopping && Boolean(!workflow.tasks.length || !session.conn);
+    runBtn.disabled = Boolean(session.workflowTransition || (!stopping && (!workflow.tasks.length || !session.conn)));
     runBtn.innerHTML = stopping
       ? icon("player-stop") + " Stop workflow"
       : icon("player-play") + " Start workflow";
@@ -1564,10 +1571,12 @@ function drawDetail() {
   if (!task) return renderNoTaskPanel(panel);
 
   const status = STATUS[task.status] || STATUS.ready;
+  const codeLocked = Boolean(task.agent.code && (session.workflowActive || session.workflowTransition));
   panel.innerHTML =
     '<div class="dt-hdr">' +
     taskBadge(task, 28) +
-    '<input class="dt-title" id="taskName" spellcheck="false" value="' + esc(task.name) + '">' +
+    '<input class="dt-title" id="taskName" spellcheck="false" value="' + esc(task.name) + '"' +
+    (codeLocked ? ' readonly title="Stop the workflow to rename a task with code"' : "") + ">" +
     '<span class="dt-node" title="' + esc(task.saved
       ? "The node this task is. Its spec, its prompt and its workspace are found by this name, " +
         "so it stays as it is now that those exist."
@@ -1577,7 +1586,8 @@ function drawDetail() {
     '<button class="dt-badge" id="statusBtn" title="Switch between a task that runs and one a human has to approve" ' +
     'style="border:none;cursor:pointer;font-family:var(--font-sans);background:' + status.bg + ";color:" + status.fg + '">' +
     esc(status.label) + "</button>" +
-    '<button class="icon-btn" id="deleteTaskBtn" title="' + esc(task.saved
+    '<button class="icon-btn" id="deleteTaskBtn"' + (codeLocked ? " disabled" : "") + ' title="' + esc(codeLocked
+      ? "Stop the workflow to delete a task with code" : task.saved
       ? "Delete this task and its source files"
       : "Delete this task. Nothing has been saved for it yet.") + '">' + icon("trash") + "</button>" +
     "</div>" +
@@ -1604,12 +1614,16 @@ function drawDetail() {
       nameInput.reportValidity();
       return;
     }
+    const rename = renameTask(task, nameInput.value);
+    pendingTaskRenames.add(rename);
     try {
-      await renameTask(task, nameInput.value);
+      await rename;
       render();
     } catch (e) {
       nameInput.value = task.name;
       saveState("bad", errorText(e));
+    } finally {
+      pendingTaskRenames.delete(rename);
     }
   };
   // Return is how a one-line box says "done". Blurring is what commits it, and
@@ -1629,13 +1643,13 @@ function drawDetail() {
   // supervisor, and only that half of the page talks to it.
   document.getElementById("deleteTaskBtn").onclick = () => deleteTask(task);
 
-  const tabs = [{ key: "agent", icon: "robot", label: "Agent" }];
-  // The Code tab is a task's own files, so a task that produces none has no
-  // tab rather than an empty one.
-  if (outputsOf(task).some((port) => port.type === "file[]")) {
+  const tabs = [
+    { key: "agent", icon: "robot", label: "Agent" },
+    { key: "graph", icon: "git-merge", label: "Graph" },
+  ];
+  if (task.authored) {
     tabs.push({ key: "code", icon: "code", label: "Code" });
   }
-  tabs.push({ key: "graph", icon: "git-merge", label: "Graph" });
   // A task's sources are a folder named for it, so only a task authored here has one.
   if (task.authored) tabs.push({ key: "sources", icon: "file-text", label: "Documents" });
   // A schedule is saved under the task it starts, so only a task authored here can
@@ -1651,6 +1665,10 @@ function drawDetail() {
   for (const tab of tabs) {
     const button = document.createElement("button");
     button.className = "tab" + (view.tab === tab.key ? " active" : "");
+    if (tab.key === "code") {
+      button.id = "codeTabBtn";
+      if (typeof codeBusy === "function" && codeBusy(task)) button.setAttribute("aria-busy", "true");
+    }
     const mark = tab.key === "sources" ? sourcesMark(task) : null;
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.building ? " building" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
@@ -1662,7 +1680,7 @@ function drawDetail() {
   }
 
   if (view.tab === "agent") renderAgentTab(task);
-  else if (view.tab === "code") renderCodeTab(task);
+  else if (view.tab === "code") renderCodeTab(task);         // in app.js: it saves code
   else if (view.tab === "graph") renderGraphTab(task);
   else if (view.tab === "sources") renderSourcesTab(task);   // in app.js: it talks to the server
   else if (view.tab === "schedules") renderSchedulesTab(task);
@@ -2555,23 +2573,6 @@ function renderExistingNodeTab(task) {
     '<span style="font-family:var(--font-mono)">' + esc(task.node) + "</span>, which the " +
     "graph does not hold — so there is nothing here to edit and saving leaves it alone. " +
     "The Test tab runs it as the supervisor describes it.</div></div>";
-}
-
-/* -- Code tab ------------------------------------------------------------ */
-
-/** The files a task produced, once a run has produced any.
- *
- * A task's files are in its workspace, which is the supervisor's to hand out
- * and is not reachable from this page yet. The tab says so rather than
- * standing empty, because an empty file tree and an unwired one look the same.
- */
-function renderCodeTab(task) {
-  document.getElementById("tabContent").innerHTML =
-    '<p class="panel-note">The files ' + esc(task.name) + " writes live in its own workspace on the " +
-    "supervisor's host. Reading them back over the client seam is not wired up yet.</p>" +
-    '<div class="code-wrap"><div class="code-tree">' +
-    '<div class="code-tree-item folder">' + icon("folder") + "workspace</div></div>" +
-    '<div class="code-content">(no run has produced files for this task)</div></div>';
 }
 
 /* -- Graph tab ----------------------------------------------------------- */
@@ -4674,7 +4675,7 @@ function renderSystemSettingsPanel(panel) {
     '<div class="danger-title">Project reset</div>' +
     '<div class="danger-note">Deletes everything semagentic keeps under ' +
     '<span class="danger-path" id="sysResetProject">the project folder</span> — workflow.yaml, ' +
-    "sources/, system/, and everything in .semagentic/: what each task wrote in its workspace, " +
+    "docs/, system/, and everything in .semagentic/: what each task wrote in its workspace, " +
     "the conversations, the logs and channel state. " +
     "The egress proxy restarts with a fresh configuration and empty logs. " +
     "There is no going back." +

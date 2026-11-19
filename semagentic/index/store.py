@@ -38,7 +38,6 @@ from .chunk import Chunk, chunk_text, is_indexed
 
 INDEX_DIR = "index"
 _SCHEMA_VERSION = "2"
-_READABLE_SCHEMAS = ("1", _SCHEMA_VERSION)
 
 # The largest file an index reads. A longer one is left out and reported.
 MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -83,9 +82,7 @@ def index_path(node: str, source: str) -> Path:
 def source_files(folder: Path) -> Tuple[Dict[str, Path], List[str]]:
     """The files of ``folder`` an index reads, by path below it, and the ones left out for size.
 
-    Links are not followed. A sandbox is given the folder as a mount, where a
-    link out of it leads nowhere, so indexing its target would put text in
-    front of a model that the mount keeps from it.
+    Skipping symlinks confines indexing to files inside the source folder.
     """
     found: Dict[str, Path] = {}
     oversized: List[str] = []
@@ -247,18 +244,14 @@ def _open(path: Path) -> Tuple[sqlite3.Connection, Dict[str, str]]:
     try:
         db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
         meta = dict(db.execute("SELECT key, value FROM meta"))
-        if meta.get("schema") not in _READABLE_SCHEMAS:
+        if meta.get("schema") != _SCHEMA_VERSION or "vector_strategy" not in meta:
             db.close()
-            raise SourceIndexError(f"the index at {path} was built by another version. Build it again", code="index.store.other_version")
+            raise SourceIndexError(f"the index at {path} has an unsupported format. Build it again", code="index.store.other_version")
         return db, meta
     except sqlite3.Error as e:
         if db is not None:
             db.close()
         raise SourceIndexError(f"could not open the index at {path}: {e}", code="index.store.could_not_open_index")
-
-
-def _strategy(meta: Dict[str, str]) -> str:
-    return meta.get("vector_strategy", vector_index.FLAT if meta.get("embedding") else vector_index.KEYWORD)
 
 
 def index_embedding(path: Path) -> str:
@@ -269,14 +262,19 @@ def index_embedding(path: Path) -> str:
 
 
 def index_status(folder: Path, path: Path) -> Optional[dict]:
-    """What the index at ``path`` holds, and whether it still matches ``folder``. ``None`` when there is none.
+    """What the index at ``path`` holds. ``None`` when it needs to be built.
 
     ``stale`` is true when a file the index reads was added, changed or removed
     since the build.
     """
     if not path.is_file():
         return None
-    db, meta = _open(path)
+    try:
+        db, meta = _open(path)
+    except SourceIndexError as error:
+        if error.code == "index.store.other_version":
+            return None
+        raise
     try:
         indexed = dict(db.execute("SELECT path, sha256 FROM files"))
         chunks = db.execute("SELECT count(*) FROM chunks").fetchone()[0]
@@ -292,7 +290,7 @@ def index_status(folder: Path, path: Path) -> Optional[dict]:
         "chunks": chunks,
         "files": len(indexed),
         "embedding": meta.get("embedding", ""),
-        "vector_strategy": _strategy(meta),
+        "vector_strategy": meta["vector_strategy"],
         "built_at": int(meta.get("built_at") or 0),
         "oversized": [name for name in meta.get("oversized", "").split("\n") if name],
         "stale": current != indexed,
@@ -335,7 +333,7 @@ def _flat_ids(db: sqlite3.Connection, query_vector: bytes, limit: int) -> List[i
 
 
 def _vector_ids(db: sqlite3.Connection, meta: Dict[str, str], query: bytes, limit: int) -> List[int]:
-    strategy = _strategy(meta)
+    strategy = meta["vector_strategy"]
     if strategy == vector_index.KEYWORD:
         return []
     normalized = _unit(query).tobytes()
@@ -355,7 +353,7 @@ def search_index(
     """
     db, meta = _open(path)
     try:
-        if embed_query is not None and meta.get("embedding") and _strategy(meta) != vector_index.KEYWORD:
+        if embed_query is not None and meta.get("embedding") and meta["vector_strategy"] != vector_index.KEYWORD:
             query_vector = embed_query(meta["embedding"])
         wanted = max(1, limit) * _CANDIDATES
         scores: Dict[int, float] = {}

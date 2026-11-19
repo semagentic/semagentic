@@ -750,7 +750,7 @@ class Dispatcher:
         if worker is not None:
             worker.join()
 
-    def dispatch_request(self, req: dict) -> None:
+    def dispatch_request(self, req: dict, *, code_locked: bool = False) -> None:
         """Handle ordinary session and build requests from a client.
 
         Six different things, and the grouping below is the point of this
@@ -897,9 +897,11 @@ class Dispatcher:
             elif method == "load_graph":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": open_graph(self.graph_path)})
             elif method == "save_graph":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": save_graph(params, self.graph_path)})
+                result = save_graph(params, self.graph_path, code_locked=code_locked)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": result})
             elif method == "rename_node":
-                self._send({"rid": rid, "type": "result", "ok": True, "result": rename_node(params, self.graph_path)})
+                result = rename_node(params, self.graph_path, code_locked=code_locked)
+                self._send({"rid": rid, "type": "result", "ok": True, "result": result})
 
             # -- the install's own settings, which outlive every workflow -----
             # Separate verbs from the graph's, because they are a separate

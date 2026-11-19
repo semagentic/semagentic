@@ -20,7 +20,7 @@ from pathlib import Path
 
 # The folder inside a project that holds what running it produces: each node's
 # workspace, the logs, channel state, the proxy's session file and the
-# project's settings. The authored ``workflow.yaml`` and ``sources/`` sit beside
+# project's settings. The authored ``workflow.yaml`` and ``docs/`` sit beside
 # it, in the project folder itself (:mod:`semagentic.home`).
 HOME_DIR_NAME = ".semagentic"
 

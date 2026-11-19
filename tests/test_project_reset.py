@@ -87,11 +87,11 @@ def test_the_state_the_workflow_the_sources_and_the_settings_go_and_identity_sta
     assert semagentic_home().is_dir()
     assert _left() == _KEPT
     assert result["project"] == str(root)
-    assert {".semagentic/mount", "workflow.yaml", "sources", "system"} <= set(result["removed"])
+    assert {".semagentic/mount", "workflow.yaml", "docs", "system"} <= set(result["removed"])
     # The project is as ``init`` makes one: an empty workflow, empty sources
     # and the known models list this build ships.
     assert read_graph().nodes == {}
-    assert list((root / "sources").iterdir()) == []
+    assert list((root / "docs").iterdir()) == []
     assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
     assert recent_models()["models"] == []
 
@@ -129,7 +129,7 @@ def test_a_state_folder_that_is_not_there_does_not_stop_the_reset():
 
     result = reset_project()
 
-    assert result["removed"] == ["system", "sources", "workflow.yaml"]
+    assert result["removed"] == ["system", "docs", "workflow.yaml"]
     assert read_graph().nodes == {}
 
 
@@ -152,7 +152,7 @@ def test_a_symlinked_sources_folder_is_unlinked_rather_than_followed():
     outside = project_root().parent / "shared-sources"
     outside.mkdir()
     (outside / "keep.txt").write_text("someone else's", encoding="utf-8")
-    sources = project_root() / "sources"
+    sources = project_root() / "docs"
     shutil.rmtree(sources)
     sources.symlink_to(outside, target_is_directory=True)
 

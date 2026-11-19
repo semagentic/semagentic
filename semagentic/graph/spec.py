@@ -39,6 +39,7 @@ from ..runtime.live_providers import live_provider_class
 from ..runtime.tools import ToolRegistry
 from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
 from .problems import Problem, problem_details
+from .task_code import CODE_TOOL, TaskCode
 from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
 
 # What an MCP tool's name starts with. This module runs in the runtime's image, which
@@ -144,21 +145,11 @@ EMIT_TOOL = "Emit"
 DOCUMENT_SEARCH_TOOL = "DocumentSearch"
 
 
-def normalize_tool_config(config: dict) -> dict:
-    """Use the current tool name in workflow allow and deny lists."""
-    normalized = dict(config)
-    for key in ("allowed_tools", "disallowed_tools"):
-        names = config.get(key)
-        if isinstance(names, list) and "SourceSearch" in names:
-            normalized[key] = [DOCUMENT_SEARCH_TOOL if name == "SourceSearch" else name for name in names]
-    return normalized
-
-
 @dataclass(frozen=True)
 class SourceSpec:
     """One folder of files a task needs, by its name under the task's sources.
 
-    The name and never a path: the folder is ``sources/<task>/<name>/`` in
+    The name and never a path: the folder is ``docs/<task>/<name>/`` in
     whichever project the workflow is in. ``indexed`` says the task searches
     the folder, and ``embedding`` is the model its vectors come from, or ``""``
     for keyword search only.
@@ -274,6 +265,8 @@ class NodeSpec:
     # sources, and whether it is indexed for search. Left out of the file when
     # empty. Whether each is on disk is the project's to say, not the graph's.
     sources: Tuple[SourceSpec, ...] = ()
+    code: Optional[TaskCode] = None
+    shared_code: bool = False      # set only when loading an execution snapshot
     # How this task talks if it is on a voice model. Left out of the file when empty.
     voice: VoiceSpec = VoiceSpec()
 
@@ -370,6 +363,14 @@ class NodeSpec:
         except GraphError as e:
             raise GraphError(f"task '{name}': {e}", code="graph.spec.task")
 
+        code = TaskCode.from_data(data.get("code"), name)
+        if code is not None and kind is not NodeKind.AGENT:
+            raise GraphError(f"task '{name}': only agent tasks can register code tools",
+                             code="graph.spec.code_requires_agent")
+        config = dict(config)
+        allowed = config.get("allowed_tools")
+        if code and code.entrypoint and isinstance(allowed, list) and CODE_TOOL not in allowed:
+            config["allowed_tools"] = [*allowed, CODE_TOOL]
         return NodeSpec(
             name=name,
             kind=kind,
@@ -377,13 +378,14 @@ class NodeSpec:
             entrypoint=str(data.get("entrypoint", "")),
             inputs=inputs,
             outputs=outputs,
-            config=normalize_tool_config(config),
+            config=config,
             can_interact=bool(data.get("can_interact", False)),
             schedules=schedules_from(data.get("schedules"), f"task '{name}'"),
             uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
             listens_to=_listens_to(data.get("listens_to"), name),
             publishes=_publishes(data.get("publishes", False), name),
             sources=_sources(data.get("sources"), name),
+            code=code,
             voice=VoiceSpec.from_data(data.get("voice"), name),
         )
 
@@ -427,7 +429,7 @@ class NodeSpec:
         """
         return {"name": self.name, "spec": self.to_dict(), "prompt": self.prompt}
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, include_code: bool = True) -> dict:
         data = {
             "name": self.name,
             "kind": self.kind.value,
@@ -442,6 +444,8 @@ class NodeSpec:
         }
         if self.sources:
             data["sources"] = [source.to_dict() for source in self.sources]
+        if include_code and self.code is not None:
+            data["code"] = self.code.to_dict()
         voice = self.voice.to_dict()
         if voice:
             data["voice"] = voice
@@ -455,7 +459,7 @@ class NodeSpec:
         reach. A runtime sees one workspace and no graph, so a port it was not
         told about is one it cannot have.
         """
-        data = self.to_dict()
+        data = self.to_dict(include_code=False)
         data["inputs"] = [p.to_dict() for p in self.inputs]
         data["outputs"] = [p.to_dict() for p in self.outputs]
         return data
@@ -525,7 +529,7 @@ class NodeSpec:
         for name in allowed:
             tool = registry.get(name)
             refused = tool.requires_approval({}) if tool is not None else (
-                permissions == PERMISSION_PLAN and name.startswith(_MCP_TOOL_PREFIX)
+                name == CODE_TOOL or (permissions == PERMISSION_PLAN and name.startswith(_MCP_TOOL_PREFIX))
             )
             if refused and name not in disallowed:
                 found.append(name)
@@ -1262,7 +1266,7 @@ class GraphSpec:
             nodes=nodes,
             edges=tuple(Edge.from_dict(e) for e in raw_edges),
             settings=WorkflowSettings.from_data(data, "a graph"),
-            defaults=normalize_tool_config(dict(data.get("defaults") or {})),
+            defaults=dict(data.get("defaults") or {}),
         ).derive_ports()
 
     def to_authored(self) -> dict:

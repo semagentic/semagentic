@@ -22,18 +22,17 @@ file stays where the node cannot reach it, and
 runtime to read. The copy is rewritten from the authored file before every run,
 so editing the copy achieves nothing.
 
-**Sources are not copied at all.** ``sources/<name>/`` is what an author
-prepared for one node to read and run, and it is mounted into that node's
-sandbox read-only rather than duplicated per run: one folder serves every run of
-the node, so a run that could write it would be changing what every later run
-reads. :func:`source_mount` is what decides there is a mount, and answers ``None``
-for an empty folder — most nodes never have sources, and an empty ``/src`` is
-worse than none.
+**Document sources live under ``docs/<name>/`` on the host.** Root indexes
+those files, and the gateway returns passages from the indexes to each task.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -52,7 +51,7 @@ from ..graph.spec import (
     NodeSpec,
     valid_node_name,
 )
-from ..graph.workflow_config import load_workflow, write_workflow
+from ..graph.workflow_config import read_workflow, write_workflow
 from ..graph.workflow_settings import WorkflowSettings
 from ..index.store import index_path, index_root
 from ..runtime.errors import EigenError, GraphError
@@ -65,11 +64,13 @@ from .models import seed_known_models
 LOCK_FILE = "serve.lock"
 
 WORKFLOW_FILE = "workflow.yaml"
-SOURCES_DIR = "sources"
+DOCS_DIR = "docs"
+CODE_DIR = "code"
 CONVERSATIONS_DIR = "conv"
 PUBLISHED_DIR = "published"
 PUBLISHING_DIR = "publishing"
 _execution_root: Optional[Path] = None
+_code_lock = threading.Lock()
 
 
 def conversations_root() -> Path:
@@ -107,31 +108,96 @@ def node_workspace(name: str) -> Path:
 def node_source_dir(name: str) -> Path:
     """The folder an author puts node ``name``'s sources in. Does not create it.
 
-    Beside the authored workflow rather than inside a run root, because nothing
-    here is copied: one folder serves every run of the node, including runs of
-    two conversations at once.
+    Root reads this folder when preparing document indexes for the task.
     """
-    return project_root() / SOURCES_DIR / name
+    return project_root() / DOCS_DIR / name
 
 
-def source_mount(name: str) -> Optional[Path]:
-    """Node ``name``'s source folder when there is something in it, else ``None``.
+def node_code_dir(name: str) -> Path:
+    """The task's shared code beside the authored workflow. Does not create it."""
+    return project_root() / CODE_DIR / name
 
-    An empty folder is not mounted. Every node gets one created for it when the
-    graph is saved, so mounting regardless would give every sandbox a ``/src``
-    holding nothing and a briefing naming a folder with nothing to run.
 
-    Decided here rather than by the launcher, and read at startup rather than
-    per turn: what a node may reach is the supervisor's to decide, and a
-    sandbox already running must not gain a mount it was not started with.
-    """
-    path = node_source_dir(name)
-    try:
-        return path if any(path.iterdir()) else None
-    except OSError:
-        # A folder that is not there is one with nothing in it, which is the
-        # same answer: no mount.
+def _is_prepared_code(root: Path, folder: Path) -> bool:
+    return {".fingerprint", ".tools.json"}.issubset(confined.regular_files(root, folder))
+
+
+def _prepared_code_folders(root: Path, directory: Path) -> list[Path]:
+    if not confined.is_dir(root, directory):
+        return []
+    return [folder for folder in sorted(directory.iterdir())
+            if valid_node_name(folder.name) and _is_prepared_code(root, folder)]
+
+
+def _code_folder_conflict(folder: Path) -> GraphError:
+    return GraphError(f"{folder} already exists. Move it to make room for the task's code.",
+                      code="supervisor.workspace.code_folder_conflict")
+
+
+def code_mount(spec: NodeSpec) -> Optional[Path]:
+    """Resolve the task's shared code folder, preparing it for an authored task."""
+    code = spec.code
+    if not spec.shared_code and not (code and code.entrypoint):
         return None
+    if not valid_node_name(spec.name):
+        raise GraphError(f"invalid task name for code: {spec.name!r}", code="supervisor.workspace.code_task_name")
+    root = project_root()
+    folder = node_code_dir(spec.name)
+    if spec.shared_code:
+        if _is_prepared_code(root, folder):
+            return folder
+        raise GraphError(f"task '{spec.name}': shared code is missing", code="supervisor.workspace.shared_code_missing")
+    payload = json.dumps(code.to_dict(), sort_keys=True).encode("utf-8")
+    fingerprint = hashlib.sha256(payload).hexdigest().encode("ascii")
+    try:
+        with _code_lock:
+            prepared = _is_prepared_code(root, folder)
+            if prepared and confined.read_bytes(root, folder / ".fingerprint", limit=64) == fingerprint:
+                return folder
+            if not prepared and (folder.exists() or folder.is_symlink()):
+                raise _code_folder_conflict(folder)
+            tools = code.validate()
+            confined.make_dirs(root, folder.parent)
+            with tempfile.TemporaryDirectory(prefix=".code-", dir=folder.parent) as temporary:
+                staged = Path(temporary) / "bundle"
+                staged.mkdir()
+                for relative, source in code.files.items():
+                    path = staged / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(source.encode("utf-8"))
+                manifest = {"entrypoint": code.entrypoint, "description": code.description, "tools": tools}
+                (staged / ".tools.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+                (staged / ".fingerprint").write_bytes(fingerprint)
+                previous = Path(temporary) / "previous"
+                if prepared:
+                    folder.rename(previous)
+                try:
+                    staged.rename(folder)
+                except OSError:
+                    if previous.exists() or previous.is_symlink():
+                        previous.rename(folder)
+                    raise
+    except OSError as error:
+        raise GraphError(f"could not prepare code for task '{spec.name}': {error}",
+                         code="supervisor.workspace.could_not_prepare_code") from error
+    return folder
+
+
+def prepare_workflow_code(graph: GraphSpec) -> None:
+    """Materialize the source shared by the workflow's conversation runtimes."""
+    mounted = set()
+    for spec in graph.nodes.values():
+        folder = code_mount(spec)
+        if folder is not None:
+            mounted.add(folder)
+    root = project_root()
+    try:
+        unused = set(_prepared_code_folders(root, root / CODE_DIR)) - mounted
+        for folder in sorted(unused):
+            shutil.rmtree(folder)
+    except OSError as error:
+        raise GraphError(f"could not clear unused task code: {error}",
+                         code="supervisor.workspace.could_not_clear_code") from error
 
 
 def published_dir(name: str) -> Path:
@@ -235,7 +301,19 @@ def read_graph(graph_path: Optional[str] = None) -> GraphSpec:
         raise EigenError(f"there is no workflow at {workflow}", code="supervisor.workspace.no_workflow")
     if not workflow.is_file():
         return GraphSpec()
-    return load_workflow(workflow)
+    root = execution_root()
+    execution = root is not None and workflow.resolve() == root / WORKFLOW_FILE
+    return read_workflow(workflow, execution=execution)[1]
+
+
+def snapshot_graph(destination: Path) -> GraphSpec:
+    """Snapshot task definitions with references to their shared code folders."""
+    text, graph = read_workflow(authored_graph_file())
+    if not any(spec.code is not None for spec in graph.nodes.values()):
+        destination.write_text(text, encoding="utf-8", newline="\n")
+        return graph
+    write_workflow(graph, destination, execution=True)
+    return graph
 
 
 def check_graph(graph_path: Optional[str] = None) -> dict:
@@ -309,7 +387,7 @@ def open_graph(graph_path: Optional[str] = None) -> dict:
     return read_graph(graph_path).to_authored()
 
 
-def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
+def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: bool = False) -> dict:
     """Write the authored graph: every node in it, and the file wiring them together.
 
     The unit a client authors is the graph, so it is the unit it saves. A graph
@@ -323,6 +401,12 @@ def save_graph(params: dict, graph_path: Optional[str] = None) -> dict:
     read cannot disagree about the folders.
     """
     graph = GraphSpec.from_authored(params)
+    if code_locked:
+        saved = read_graph(graph_path)
+        incoming_code = {name: spec.code for name, spec in graph.nodes.items() if spec.code is not None}
+        saved_code = {name: spec.code for name, spec in saved.nodes.items() if spec.code is not None}
+        if incoming_code != saved_code:
+            raise _code_read_only()
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
     sources = _make_source_dirs(names)
@@ -366,9 +450,7 @@ def _make_source_dirs(names: List[str]) -> List[str]:
     author who fills them and they need somewhere to put the files. Made before
     the document is written, so a failure here leaves the saved graph alone.
 
-    Reported rather than done quietly: an empty folder is not mounted, so an
-    author who is never told the path has no way to find out why a node has no
-    ``/src``.
+    The reply tells the author where to put documents for indexing.
     """
     made = []
     for name in names:
@@ -383,21 +465,25 @@ def _make_source_dirs(names: List[str]) -> List[str]:
     return made
 
 
-def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
-    """Rename a saved node: its graph entry, every edge naming it, its mount point and its sources.
+def _code_read_only() -> GraphError:
+    return GraphError("Stop the workflow before changing task code.", code="supervisor.workspace.code_read_only")
 
-    A node's name is its identity, and four things on disk are keyed by it —
+
+def rename_node(params: dict, graph_path: Optional[str] = None, *, code_locked: bool = False) -> dict:
+    """Rename a saved node, its graph references, and its folders.
+
+    A node's name is its identity. Several paths on disk are keyed by it —
     the entry in ``workflow.yaml`` that both ends of every edge and every
     ``uses_files_from`` and ``listens_to`` name, ``mount/<name>/``, which
-    holds whatever the node kept between runs, ``sources/<name>/``, which holds
-    what an author prepared for it to run, and ``published/<name>/``, which
-    holds what it published.
+    holds whatever the node kept between runs, ``docs/<name>/``, which holds
+    what an author prepared for it to run, ``code/<name>/`` for shared code,
+    and ``published/<name>/`` for what it published.
     Moving one without the others leaves an edge pointing at a node that is not
     there, or a node running against an empty workspace beside its own, so all
     of them move here or none does.
 
     Everything that can refuse the rename is checked before anything is written,
-    because there is no single operation that moves a document and two
+    because there is no single operation that moves a document and several
     directories together: a name already taken, or a folder already standing
     where one of these is going, has to stop the rename rather than
     half-complete it. A folder can already exist for a name the graph does
@@ -414,6 +500,8 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     graph = read_graph(graph_path)
     if from_name not in graph.nodes:
         raise GraphError(f"this graph has no node called '{from_name}'", code="supervisor.workspace.graph_no_node_called")
+    if code_locked and graph.nodes[from_name].code is not None:
+        raise _code_read_only()
     if not valid_node_name(to_name):
         raise GraphError(
             f"'{to_name}' is not a node name. A name is lowercase letters, digits, '-' or "
@@ -445,6 +533,12 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
             f"'{to_name}' already has published files at {new_published}, left by a node of "
             f"that name. Move or delete them before renaming '{from_name}' into it", code="supervisor.workspace.already_published_files_left"
         )
+
+    old_code = node_code_dir(from_name)
+    new_code = node_code_dir(to_name)
+    move_code = _is_prepared_code(project_root(), old_code)
+    if move_code and (new_code.exists() or new_code.is_symlink()):
+        raise _code_folder_conflict(new_code)
 
     renamed = {}
     for name, spec in graph.nodes.items():
@@ -485,6 +579,8 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
         _make_source_dirs([to_name])
     if old_published.exists():
         old_published.rename(new_published)
+    if move_code:
+        old_code.rename(new_code)
     # The indexes of its source folders are filed under its name too. An index
     # left behind is only one to build again, so a stale one at the new name
     # is replaced.
@@ -502,8 +598,8 @@ def rename_node(params: dict, graph_path: Optional[str] = None) -> dict:
     }
 
 
-def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
-    """Delete a named node, its source folder, and its derived indexes.
+def remove_node(params: dict, graph_path: Optional[str] = None, *, code_locked: bool = False) -> dict:
+    """Delete a named node, its source folder, indexes, and shared code.
 
     The workspace and published files are kept and reported. Edges and task
     references to the removed node are cleared from the authored workflow.
@@ -519,6 +615,8 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     if name not in graph.nodes:
         result = {"name": name, "removed": [], "edges_removed": 0}
     else:
+        if code_locked and graph.nodes[name].code is not None:
+            raise _code_read_only()
         kept_edges = tuple(
             edge for edge in graph.edges if edge.source != name and edge.target != name
         )
@@ -533,10 +631,10 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
             spec.listens_to = tuple(ref for ref in spec.listens_to if ref.task != name)
         rewritten = GraphSpec(nodes=kept, edges=kept_edges, settings=graph.settings, defaults=graph.defaults)
         try:
-            cleanup_errors = _remove_node_sources(name, lambda: write_workflow(rewritten, path))
+            cleanup_errors = _remove_node_files(name, lambda: write_workflow(rewritten, path))
         except OSError as error:
             raise GraphError(
-                f"could not remove the source folders for task '{name}': {error}",
+                f"could not remove the files for task '{name}': {error}",
                 code="supervisor.workspace.could_not_remove_node_sources",
             ) from error
         if cleanup_errors:
@@ -547,17 +645,22 @@ def remove_node(params: dict, graph_path: Optional[str] = None) -> dict:
     return result
 
 
-def _remove_node_sources(name: str, commit: Callable[[], Path]) -> List[dict]:
-    """Detach both folders before saving, and put them back if the save fails."""
+def _remove_node_files(name: str, commit: Callable[[], Path]) -> List[dict]:
+    """Detach the task's folders before saving, and put them back if the save fails."""
     staged = []
     committed = False
+    root = project_root()
+    code = node_code_dir(name)
+    folders = [node_source_dir(name), index_root() / name]
+    if _is_prepared_code(root, code):
+        folders.append(code)
     try:
-        for folder in (node_source_dir(name), index_root() / name):
+        for folder in folders:
             try:
                 folder.lstat()
             except FileNotFoundError:
                 continue
-            if not confined.is_dir(project_root(), folder.parent):
+            if not confined.is_dir(root, folder.parent):
                 raise OSError(f"{folder.parent} is not a directory inside the project")
             hidden = folder.with_name(f".{name}.{uuid.uuid4().hex}.deleted")
             folder.rename(hidden)
@@ -595,7 +698,8 @@ def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str
     """Delete what semagentic keeps in the project at ``root``, and say what went.
 
     Under ``.semagentic/`` that is everything but the project's identity. At the
-    top of the project it is ``workflow.yaml``, ``sources/`` and ``system/``.
+    top of the project it is ``workflow.yaml``, ``docs/``, ``system/`` and
+    the prepared task folders under ``code/``.
     Any other file in the folder is left: ``init`` accepts a folder that already
     holds a git repository or the user's own files, and those were never
     semagentic's to delete.
@@ -614,7 +718,12 @@ def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str
     entries = []
     if home.is_dir():
         entries += [entry for entry in sorted(home.iterdir()) if entry.name not in _KEPT_BY_RESET]
-    entries += [root / SYSTEM_DIR, root / SOURCES_DIR, root / WORKFLOW_FILE]
+    try:
+        entries += _prepared_code_folders(root, root / CODE_DIR)
+    except OSError as error:
+        raise GraphError(f"could not list task code in {root}: {error}",
+                         code="supervisor.workspace.could_not_list_code") from error
+    entries += [root / SYSTEM_DIR, root / DOCS_DIR, root / WORKFLOW_FILE]
     removed = []
     for entry in entries:
         if not entry.is_symlink() and not entry.exists():
@@ -647,8 +756,9 @@ def reset_project() -> dict:
     Everything :func:`delete_project_files` names goes: under ``.semagentic/``
     each node's mount point and what it wrote there, the job directories, the
     logs, channel state and the proxy's files, and at the top of the project
-    ``workflow.yaml``, ``sources/`` and ``system/``. An empty ``workflow.yaml``,
-    an empty ``sources/`` and this build's ``system/known_models.yaml`` are
+    ``workflow.yaml``, ``docs/``, ``system/`` and prepared folders under
+    ``code/``. An empty ``workflow.yaml``,
+    a new ``docs/`` and this build's ``system/known_models.yaml`` are
     then written back, as ``init`` writes them.
     A caller that only wants one node gone has :func:`remove_node`.
 
@@ -669,9 +779,10 @@ def reset_project() -> dict:
         # reads it again rather than keep running on what the file said.
         set_system_settings(None)
     try:
-        (root / SOURCES_DIR).mkdir(exist_ok=True)
-    except OSError as e:
-        raise GraphError(f"could not reset {root}: {SOURCES_DIR}: {e}", code="supervisor.workspace.could_not_reset")
+        (root / DOCS_DIR).mkdir(exist_ok=True)
+    except OSError as error:
+        raise GraphError(f"could not reset {root}: {DOCS_DIR}: {error}",
+                         code="supervisor.workspace.could_not_reset") from error
     write_workflow(GraphSpec(), root / WORKFLOW_FILE)
     seed_known_models(root)
     return {"project": str(root), "removed": removed}

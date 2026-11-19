@@ -133,6 +133,7 @@ const PROBLEM_MESSAGES = {
 const ERROR_MESSAGES = {
   "root.server.keychain_locked": () => "Unlock the keychain before starting the workflow.",
   "root.server.workflow_not_running": () => "Start the workflow before starting a chat.",
+  "supervisor.workspace.code_read_only": () => "Stop the workflow before changing task code.",
 };
 
 /** An error sentence with a capital first letter and a full stop, which is all that can be done for one with no code. */

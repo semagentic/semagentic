@@ -33,8 +33,8 @@ def describe(indexes: Dict[str, str]) -> dict:
         "name": DOCUMENT_SEARCH_TOOL,
         "description": (
             "Search your indexed document folders and return the passages that best match "
-            "a query. Each result starts with a file path and a line range. The path is relative "
-            "to your sources folder, and Read can open that file for the text around the passage. "
+            "a query. Each result starts with a document path and line range for citation. "
+            "Search again with a more specific query to retrieve more context. "
             f"Indexed folders: {', '.join(names)}."
         ),
         "input_schema": {

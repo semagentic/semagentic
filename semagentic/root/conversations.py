@@ -64,7 +64,7 @@ from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_S
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
 from ..runtime.errors import EigenError
 from ..supervisor.media import MediaStore
-from ..supervisor.workspace import authored_graph_file, conversations_root
+from ..supervisor.workspace import authored_graph_file, conversations_root, snapshot_graph
 from ..system_settings import system_settings
 from ..graph.events import EVENT_PUBLISH
 from . import published
@@ -862,10 +862,9 @@ class ConversationSupervisors:
         key = (message.channel, message.conversation)
         root = folder if folder is not None else self._new_execution_root()
         try:
-            shutil.copy2(authored_graph_file(), root / "workflow.yaml")
+            graph = snapshot_graph(root / "workflow.yaml")
         except OSError as e:
             raise EigenError(f"could not snapshot authored workflow: {e}", code="root.conversations.could_not_snapshot_authored")
-        graph = load_workflow(root / "workflow.yaml")
         if folder is not None:
             _drop_departed_nodes(root, graph)
         runs = graph.chain(chain) if chain else graph.conversation_tasks()

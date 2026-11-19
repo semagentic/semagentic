@@ -535,7 +535,7 @@ its own workflow snapshot and each node has its own sandbox.
 ```text
 <project>/
   workflow.yaml               authored workflow
-  sources/<name>/              node's read-only code and data
+  docs/<name>/                 host documents for indexing
   system/
     settings.yaml             project server settings
     known_models.yaml         hosted model picker entries
@@ -662,13 +662,14 @@ two edges to it:
 nodes:
   - name: scorer
     kind: function
-    entrypoint: /src/score.py:score
+    entrypoint: score.py:score
 edges:
   - {name: draft, from: researcher, to: scorer}
   - {name: score, from: scorer, to: operator}
 ```
 
-Place `score.py` in `<project>/sources/scorer/`:
+The entrypoint is relative to the function node's workspace. Make `score.py`
+available there before the node runs:
 
 ```python
 def score(inputs):
@@ -701,39 +702,23 @@ The sandbox sees its workspace as `/workspace`, not the host path. It receives
 only its own spec/prompt, not the complete workflow or another node's workspace.
 Changing the spec copy does not edit the authored workflow.
 
-### Giving a node code and data to run
-
-Put prepared scripts, datasets, and templates in
-`<project>/sources/<node-name>/`; saving the workflow creates these folders.
-Non-empty sources are mounted read-only at `/src`, shared by every run of
-that node. Outputs belong in `/workspace` or, for publishing tasks, `/publish`.
-
-An empty sources folder is not mounted. If you add its first file after a
-node starts, restart that node's chat/test to gain `/src`. Once mounted,
-changes to the host sources are visible through the mount; it is not a frozen
-copy.
-
-Renaming a saved node updates its workflow references and moves its source
-and published folders and any workspace handled by the rename. Existing
-destination folders can prevent a rename. Removing a node removes its
-definition and references but leaves its source, workspace, and published
-files, reporting their locations.
-
 ### Searching a source folder
 
-Each folder directly under `sources/<node-name>/` is a **source**: the node's
-own copy of some files. A source can be **indexed**. The node then searches it
-with the `DocumentSearch` tool instead of reading every file.
+Each folder directly under `docs/<node-name>/` is a **source** on the host.
+Build an index to give the node access to its passages through `DocumentSearch`.
+The document files stay outside the runtime container.
 
 A task's **Documents** tab lists its sources:
 
-- **Add documents** uploads a folder from your computer and lists the source on
-  the task, in `workflow.yaml`. It takes Markdown and
-  text files (`.md`, `.markdown`, `.txt`) of up to 4 MiB each, and leaves
-  out hidden files and folders. The source is named for the folder, and you
-  can change the name before uploading. A name follows the rule for node
-  names. Uploading under an existing name adds to that source and replaces
-  files with the same path.
+- **Add document folder** selects a folder and preserves its relative paths.
+  **Add document files** selects multiple files and puts them at the top level
+  of the source. Both accept Markdown and plain text (`.md`, `.markdown`,
+  `.txt`) up to 4 MiB per file and skip hidden files and folders. The upload
+  card suggests a source name based on the folder name, or `documents` for
+  individual files. You can change the name before choosing **Upload**. A
+  name follows the rule for node names. Uploading lists the source on the
+  task in `workflow.yaml`. Uploading under an existing name adds to that
+  source and replaces files with the same path.
 - **Build index** pulses green when an uploaded folder is ready for its first
   build. Choose **Keyword search** or **Keyword
   and vector search** in the list beside it. Vector search also finds a
@@ -759,7 +744,7 @@ The gateway loads medium and large vector indexes into memory on the first searc
 Previously built indexes continue to work and pick up automatic selection on the
 next rebuild.
 
-A folder you copy into `sources/<node-name>/` yourself is listed too, when its
+A folder you copy into `docs/<node-name>/` yourself is listed too, when its
 name is a valid source name.
 
 **Vector search needs the embedding model's API key.** The models offered are
@@ -784,9 +769,9 @@ when the server stops is lost, so build it again.
 
 **A task with an index has `DocumentSearch` without being given it.** The tool is
 not in the picker. A result is a passage with its file and lines, such as
-`docs/guide.md lines 12-40`. The path is relative to `/src`, so the agent can
-`Read` the file for the text around it. A task with several indexes can search
-one by name or all of them at once. Say in its prompt which to search for what.
+`docs/guide.md lines 12-40`. Use the relative path and line range to cite the
+passage. A task with several indexes can search one by name or all of them at
+once. Say in its prompt which to search for what.
 A chat or test that was already running when an index was first built gets the
 tool the next time it starts.
 
@@ -794,8 +779,7 @@ tool the next time it starts.
 folder's, under that task's sources. It is never a path, so the list means the
 same in any project. In a hand-authored workflow, list them on the node. A task
 that searches a source and has `allowed_tools` must name `DocumentSearch` in it,
-and validation reports its omission. Existing `SourceSearch` entries in workflow
-allow and deny lists are read as `DocumentSearch`.
+and validation reports its omission.
 
 ```yaml
 sources:
@@ -804,7 +788,6 @@ sources:
       embedding: openai/text-embedding-3-small   # vector search
   - name: faq
     index: {}                                    # keyword search
-  - name: templates                              # read, not searched
 ```
 
 **A workflow does not start until its sources are here.** A listed source with
@@ -815,9 +798,8 @@ source has an **Upload files** button, and then **Build index**. An index that
 is only out of date does not stop a start.
 
 This is what you see after `init --from` a [project file](#the-project-file):
-the file carries each task's list of sources, and none of their files. A
-folder that is on disk and not listed is still readable at `/src`, and stops
-nothing.
+the file carries each task's list of sources. Add their files on the Documents
+tab or under `docs/<node-name>/` and build the indexes before running.
 
 Indexes are kept in `.semagentic/index/`. They are not versioned with the
 project, and a reset deletes them. Build them again in a project you cloned.
@@ -887,6 +869,7 @@ workflow starts its task numbering at **Task 1**.
 | Tab | Purpose |
 | --- | --- |
 | **Agent** | Model, thinking, limits, prompt, tools, dependencies, file publishing and event subscriptions. |
+| **Code** | Upload and edit Python and Markdown for [task-specific tools](#task-code-tools). |
 | **Graph** | Read-only drawing; click a node to select it. Dependencies are edited under **Depends on**, not by drawing. |
 | **Documents** | The task's [source folders](#searching-a-source-folder): upload one, and build its search index. |
 | **Schedule** | A task's background schedule and status. |
@@ -896,6 +879,44 @@ Under **Depends on**, select an upstream task, name the connection, and press
 Enter. That name is the port at both ends. The editor normalizes names as you
 type (for example, `Plan Budget` becomes `plan-budget`); click a tag to remove
 it. **Inputs** and **Outputs** display the derived ports as `wired` or `open`.
+
+### Task code tools
+
+Open **Code → Files** on an authored task. **Add code files** opens a file picker
+where you can select multiple `.py` and `.md` files. They go at the top level of
+the task's code and replace any files there with matching names. **Add code
+folder** imports a whole folder and preserves relative paths. Folder names
+that start with a dot are excluded.
+
+Choose **Upload** on the selection card to read the files, or **Cancel** to
+discard the selection. The Code tab icon pulses while files are read and while
+your code is saved and checked. The task's code can contain up to 128 files and
+512 KiB of UTF-8 text. Select a file in the tree to edit it.
+
+The agent can call a function after you register it as a tool. In **Code →
+Tool registration**, choose a Python file and enter the **Function name** and
+**Tool description**. Use **Add input** for each parameter and choose its
+type. Leave **Required** unchecked for a parameter with a default. The editor
+uses the function name as the tool name.
+
+For `def add(a, b):`, use **Named arguments** and add two required **Number**
+inputs called `a` and `b`. Choose **One arguments dictionary** for a function
+such as `def add(arguments):` that reads its inputs from one dictionary.
+Use **Add tool** to expose another function in the same file.
+
+Select **Save code** from either tab. Saves check the registration and report Python syntax
+errors with the file, line, and column. The editor keeps your draft. **Start
+workflow** saves any pending Code edits and makes the Code tab read-only.
+All conversations share the code prepared from the saved bundle in the
+project's `code/<task>/` folder. You can browse and copy code until **Stop
+workflow** restores editing. Stop the workflow before renaming or deleting a
+task that has code.
+
+Functions return text or JSON data. Python modules in the folder can import
+one another. Semagentic provides the MCP server and grants the task its
+registered tools. The agent sees a tool such as `CodeTool__add`, and calls use
+the task's approval settings. **Remove folder** followed by **Save code**
+clears the bundle.
 
 ### Choosing a model
 
@@ -934,7 +955,8 @@ The UI has no numeric thinking-budget or temperature editor.
 Changes autosave to the complete `workflow.yaml`, at the interval under
 **System > Settings** (default five seconds). There is no separate graph JSON
 or prompt-file layout to maintain. The status line reports saves and failures.
-**Start workflow** and task tests save first.
+**Start workflow** saves the latest edits, including unsaved changes in the
+Code tab, before starting. The Code tab stays read-only until **Stop workflow**.
 
 Opening a new page loads the saved workflow. Reconnecting the same page keeps
 its edits rather than replacing them. If loading failed, autosave is disabled
@@ -945,9 +967,9 @@ The editor writes the settings it exposes. For hand-authored function nodes
 or advanced config fields not exposed in the UI, keep a version-controlled
 copy and avoid relying on an editor save to preserve those fields.
 
-Renaming a task renames its node and references after saving. The trash button
-deletes its definition immediately, without confirmation or undo; prepared
-and generated files remain. See [Giving a node code and data to run](#giving-a-node-code-and-data-to-run).
+Renaming a task updates its node name, references, and document folder. The
+trash button immediately deletes the task, documents, and indexes. Its workspace
+and published files remain.
 
 The sidebar's **Errors** row lists workflow validation failures and follows
 your edits. **Start workflow** reports all problems that prevent starting it.
@@ -1772,17 +1794,17 @@ launch example with tool-call and reasoning parsers.
 
 ## Permissions and the workspace
 
-The sandbox mounts only this node's workspace, optional sources, explicitly
+The sandbox mounts only this node's workspace, optional task code, explicitly
 granted published folders, and its own publishing folder:
 
 | Sandbox path | Access |
 | --- | --- |
 | `/workspace` | Read/write; file tools reject writes to reserved `spec/`. |
-| `/src` | Read-only, when sources exist. |
+| `/code` | Read-only, for CodeTool. |
 | `/published/<task>` | Read-only, for each `uses_files_from` task. |
 | `/publish` | Read/write, only for publishing tasks. |
 
-File tools check paths against those roots. `Bash` runs a real shell inside
+File tools check paths against the workspace and publishing roots. `Bash` runs a real shell inside
 the container, not through the file-path guard; the container's mounts and
 network contain it. Its root filesystem is read-only, with writable temporary
 space at `/tmp`. Starting in another host directory does not grant it to a
@@ -1918,10 +1940,11 @@ Use node `base_url` for a custom supported model endpoint.
 Stop the workflow and end task tests first; otherwise the server refuses it.
 There is no undo or backup.
 
-Reset deletes `workflow.yaml`, `sources/`, `system/`, and runtime state under
-`.semagentic/`, including conversations, generated files, channel state,
-approvals, and logs. It recreates an empty workflow/sources and the shipped
-known models list; settings return to defaults.
+Reset deletes `workflow.yaml`, `docs/`, `system/`, prepared task folders
+under `code/`, and runtime state under `.semagentic/`, including conversations,
+generated files, channel state, approvals, and logs. It recreates an empty
+workflow and sources folder and restores the shipped known models list and
+default settings.
 
 It keeps the project identity/remembered port, the external keychain store,
 and unrelated project files, such as a git repository or your own notes.

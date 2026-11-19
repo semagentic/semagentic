@@ -128,7 +128,6 @@ def test_a_session_with_an_index_is_offered_the_tool_for_its_own_folders(indexes
     tools = _described(_grant(indexes, allowed=["DocumentSearch"]))
     tool = tools["DocumentSearch"]
 
-    assert "SourceSearch" not in tools
     assert tool["input_schema"]["properties"]["folder"]["enum"] == ["docs", "faq"]
     assert tool["requires_approval"] is False
 

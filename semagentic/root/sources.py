@@ -1,12 +1,12 @@
 """What a client asks of root about a task's source folders: list, upload, index.
 
-A task's sources are ``sources/<task>/``, and each folder directly under it is
+A task's sources are ``docs/<task>/``, and each folder directly under it is
 one data source: the task's own copy of some files, uploaded from the editor.
 An author may have one indexed, and the task then searches it with
 ``DocumentSearch`` (:mod:`semagentic.index`).
 
 **A client names a task and a folder, never a path on this machine.** Root
-resolves both below the project's ``sources/``, so an upload cannot write
+resolves both below the project's ``docs/``, so an upload cannot write
 anywhere else and a client cannot have an arbitrary folder indexed.
 
 **Root builds the index and the gateway makes the embedding requests.** Root
@@ -114,7 +114,7 @@ class SourcesAdmin:
         self.gateway = gateway
         self.proxy = proxy
 
-    def delete_node(self, params: dict, graph_path: str | None = None) -> dict:
+    def delete_node(self, params: dict, graph_path: str | None = None, *, code_locked: bool = False) -> dict:
         """Delete the task while its source indexes have no active writer."""
         if not isinstance(params, dict):
             raise SourceIndexError("a task deletion request must be an object", code="root.sources.delete_node_request_invalid")
@@ -127,7 +127,7 @@ class SourcesAdmin:
                     f"an index for task '{name}' is being built. Wait for it to finish",
                     code="root.sources.task_build_in_progress",
                 )
-            result = remove_node(params, graph_path)
+            result = remove_node(params, graph_path, code_locked=code_locked)
             for index in indexes:
                 _builds.pop(index)
             return result

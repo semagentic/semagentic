@@ -171,28 +171,17 @@ def test_the_workspace_exists_before_the_runtime_is_started():
     assert backend.workspace_existed is True
 
 
-def test_the_node_is_given_its_sources_when_it_has_any():
-    """The supervisor resolves the mount, so the sandbox never works out a host path."""
+def test_standalone_runtime_config_excludes_host_documents():
     declare_one_node()
-    sources = node_source_dir("solo")
-    sources.mkdir(parents=True, exist_ok=True)
-    (sources / "report.py").write_text("print('hi')\n", encoding="utf-8")
+    docs = node_source_dir("solo")
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "guide.md").write_text("Task documents.\n", encoding="utf-8")
 
     backend = CapturingBackend()
     _serve(backend, [_start()])
 
-    assert backend.started.source_dir == str(sources)
-
-
-def test_a_node_with_no_sources_is_given_none():
-    """An empty folder is not a mount, and there is nothing to tell the node about."""
-    declare_one_node()
-    node_source_dir("solo").mkdir(parents=True, exist_ok=True)
-
-    backend = CapturingBackend()
-    _serve(backend, [_start()])
-
-    assert backend.started.source_dir == ""
+    assert backend.started.working_dir == str(node_workspace("solo"))
+    assert str(docs) not in repr(backend.started)
 
 
 def test_a_browser_session_is_told_to_show_html():

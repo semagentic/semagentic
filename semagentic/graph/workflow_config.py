@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from ..runtime.errors import GraphError
-from .spec import Edge, GraphSpec, NodeSpec, normalize_tool_config
+from .spec import Edge, GraphSpec, NodeSpec
 from .workflow_settings import WorkflowSettings
 
 FORMAT = "semagentic.workflow"
@@ -19,18 +19,31 @@ VERSION = 0.1
 
 def load_workflow(path: Path) -> GraphSpec:
     """Read one complete workflow document from ``path``."""
+    return read_workflow(path)[1]
+
+
+def read_workflow(path: Path, *, execution: bool = False) -> tuple[str, GraphSpec]:
+    """Read a workflow and retain the exact text used to parse it."""
     try:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        text = Path(path).read_text(encoding="utf-8")
+        raw = yaml.safe_load(text)
     except OSError as e:
         raise GraphError(f"could not read the workflow at {path}: {e}", code="graph.workflow_config.could_not_read_workflow")
     except yaml.YAMLError as e:
         raise GraphError(f"{path} is not valid YAML ({e})", code="graph.workflow_config.not_valid_yaml")
-    return graph_from_document(raw, str(path))
+    graph = graph_from_document(raw, str(path))
+    if execution:
+        tasks = raw.get("code_tasks", [])
+        if not isinstance(tasks, list) or any(not isinstance(name, str) or name not in graph.nodes for name in tasks):
+            raise GraphError(f"{path}: invalid shared code tasks", code="graph.workflow_config.invalid_code_tasks")
+        for name in tasks:
+            graph.nodes[name].shared_code = True
+    return text, graph
 
 
-def write_workflow(graph: GraphSpec, path: Path) -> Path:
+def write_workflow(graph: GraphSpec, path: Path, *, execution: bool = False) -> Path:
     """Write a complete workflow document atomically and return its path."""
-    document = document_from_graph(graph)
+    document = document_from_graph(graph, execution=execution)
     destination = Path(path)
     temporary = None
     try:
@@ -95,11 +108,11 @@ def graph_from_document(raw: Any, where: str) -> GraphSpec:
         nodes=parsed,
         edges=tuple(Edge.from_dict(edge) for edge in edges),
         settings=WorkflowSettings.from_data(settings, where),
-        defaults=normalize_tool_config(defaults),
+        defaults=dict(defaults),
     ).derive_ports()
 
 
-def document_from_graph(graph: GraphSpec) -> dict:
+def document_from_graph(graph: GraphSpec, *, execution: bool = False) -> dict:
     """The workflow document for ``graph``, as plain data ready to be written as YAML."""
     problems = [
         problem
@@ -112,7 +125,9 @@ def document_from_graph(graph: GraphSpec) -> dict:
     nodes = []
     for name in sorted(graph.nodes):
         spec = graph.nodes[name]
-        node = spec.to_dict()
+        if not execution and spec.code is not None:
+            spec.code.validate()
+        node = spec.to_dict(include_code=not execution)
         node.pop("name", None)
         node["name"] = name
         node["prompt"] = spec.prompt
@@ -122,6 +137,8 @@ def document_from_graph(graph: GraphSpec) -> dict:
         "version": VERSION,
         "defaults": graph.defaults,
         "settings": graph.settings.to_dict(),
+        **({"code_tasks": sorted(name for name, spec in graph.nodes.items() if spec.code and spec.code.entrypoint)}
+           if execution else {}),
         "nodes": nodes,
         "edges": [edge.to_dict() for edge in graph.edges],
     }

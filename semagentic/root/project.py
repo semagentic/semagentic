@@ -4,7 +4,7 @@ A project is a folder the user chose::
 
     <project>/
       workflow.yaml        the authored workflow; the editor saves here
-      sources/<node>/      what each node is given, read-only, at /src
+      docs/<node>/         documents indexed on the host for the node
       system/              this project's settings and its known models list
       .semagentic/         what running it produces; ignored by git
         instance.json      the instance id, and the port it last served on
@@ -47,7 +47,7 @@ from ..supervisor.channel_store import write_channel_config
 from ..supervisor.models import seed_known_models
 from ..mcp.store import write_server
 from ..supervisor.transport import DEFAULT_SUPERVISOR_PORT
-from ..supervisor.workspace import LOCK_FILE, SOURCES_DIR, WORKFLOW_FILE, delete_project_files
+from ..supervisor.workspace import DOCS_DIR, LOCK_FILE, WORKFLOW_FILE, delete_project_files
 from .project_file import ProjectFile, load_project_file
 
 
@@ -118,12 +118,13 @@ def init_project(directory, source=None) -> Path:
         delete_project_files(root)
 
     state = root / HOME_DIR_NAME
+    docs = root / DOCS_DIR
     try:
+        docs.mkdir(parents=True, exist_ok=True)
         state.mkdir(parents=True, exist_ok=True)
         (state / ".gitignore").write_text(_STATE_GITIGNORE, encoding="utf-8")
         for name in sorted(graph.nodes):
-            (root / SOURCES_DIR / name).mkdir(parents=True, exist_ok=True)
-        (root / SOURCES_DIR).mkdir(parents=True, exist_ok=True)
+            (docs / name).mkdir(exist_ok=True)
     except OSError as e:
         raise EigenError(f"could not create the project at {root}: {e}", code="root.project.could_not_create_project")
     write_workflow(graph, target)

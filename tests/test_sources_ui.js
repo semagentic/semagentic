@@ -43,6 +43,7 @@ function workflowEditor() {
     shownError: null,
     // Defined by app.js, which this harness does not load.
     renderSourcesTab(task) { context.drawnSources = task.node; },
+    renderCodeTab(task) { context.drawnCode = task.node; },
     buildingIndex: (task) => task.node === context.buildingNode,
   });
   vm.runInContext(web("icons.js"), context);
@@ -63,6 +64,7 @@ function sourcesPage(answers = {}) {
   const context = vm.createContext({
     window: { addEventListener() {} },
     console,
+    TextEncoder,
     setTimeout: (callback) => { timers.set(++lastTimer, callback); return lastTimer; },
     clearTimeout: (id) => { timers.delete(id); },
     workflow: { recentModels: [], input: "local" },
@@ -75,8 +77,11 @@ function sourcesPage(answers = {}) {
       // Only what the tab's markup names is an element, as on the page.
       getElementById(id) {
         const drawn = (elements.get("tabContent") || {}).innerHTML || "";
-        if (id !== "tabContent" && !drawn.includes('id="' + id + '"')) return null;
-        if (!elements.has(id)) elements.set(id, { id, value: "", files: [], click() { this.clicked = true; } });
+        if (id !== "tabContent" && id !== "codeTabBtn" && !drawn.includes('id="' + id + '"')) return null;
+        if (!elements.has(id)) elements.set(id, {
+          id, value: "", files: [], click() { this.clicked = true; }, focus() {}, querySelectorAll: () => [],
+          setAttribute(name, value) { this[name] = value; },
+        });
         return elements.get(id);
       },
     },
@@ -139,7 +144,7 @@ test("a task is saved with the sources it needs, and with the search tool when i
   const { run } = workflowEditor();
   run(`var task = taskFromNode({name: "analyst", spec: {description: "Analyst",
          sources: [{name: "docs", index: {embedding: "${MODEL}"}}, {name: "faq", index: {}}, {name: "templates"}],
-         config: {allowed_tools: ["Emit", "SourceSearch", "WebSearch"]}}, prompt: "p"});`);
+         config: {allowed_tools: ["Emit", "DocumentSearch", "WebSearch"]}}, prompt: "p"});`);
 
   assert.deepEqual(JSON.parse(run("JSON.stringify(task.agent.sources)")),
     [entry("docs", true, MODEL), entry("faq", true), entry("templates")]);
@@ -166,16 +171,196 @@ test("a task that searches none of its sources is saved without the search tool,
   assert.deepEqual(none.config.allowed_tools, ["Emit", "WebSearch"]);
 });
 
-test("a task's Documents tab sits immediately right of Graph and is drawn by the half of the page that talks to the server", () => {
+test("a task's Code tab sits between Graph and Documents, and the Documents tab is wired to the server", () => {
   const { run, element, context } = workflowEditor();
   run(`workflow.tasks = [taskFromNode({name: "analyst", spec: {description: "Analyst"}, prompt: "p"})];
        view.panel = "task"; view.taskId = "analyst"; view.tab = "sources"; drawDetail();`);
 
   const tabs = element("tabBar").children.map((tab) => tab.innerHTML.split("</svg>").pop());
-  assert.equal(tabs[tabs.indexOf("Graph") + 1], "Documents");
+  assert.deepEqual(tabs.slice(0, 4), ["Agent", "Graph", "Code", "Documents"]);
   assert.equal(context.drawnSources, "analyst");
 });
 
+test("the Code tab saves the task bundle with an internal tool grant outside the picker", () => {
+  const { run, element, context } = workflowEditor();
+  run(`workflow.tasks = [taskFromNode({
+         name: "analyst", prompt: "p",
+         spec: {config: {allowed_tools: ["Read", "CodeTool"]},
+                code: {folder: "math", files: {"tools.py": "pass"}, entrypoint: "tools.py", description: "Math",
+                  tools: [{function: "add", description: "Add numbers", inputs: []}]}}
+       })]; view.panel = "task"; view.taskId = "analyst"; view.tab = "code"; drawDetail();`);
+
+  assert.equal(context.drawnCode, "analyst");
+  assert.ok(element("tabBar").children.some((tab) => tab.innerHTML.endsWith("Code")));
+  assert.deepEqual(plain(run("workflow.tasks[0].agent.tools")), ["Read"]);
+  const spec = plain(run("nodeSpec(workflow.tasks[0])"));
+  assert.deepEqual(spec.config.allowed_tools, ["Emit", "CodeTool", "Read"]);
+  assert.equal(spec.code.description, "Math");
+  run('workflow.tasks[0].agent.code = null;');
+  assert.deepEqual(plain(run("nodeSpec(workflow.tasks[0]).config.allowed_tools")), ["Emit", "Read"]);
+});
+
+test("code folder uploads preserve relative Python and Markdown paths and omit hidden or unsupported files", async () => {
+  const page = sourcesPage();
+  page.run(`var codeFiles = [
+    {webkitRelativePath: "math/tools.py", size: 10, text: async () => "pass\\r\\n"},
+    {webkitRelativePath: "math/docs/guide.md", size: 5, text: async () => "Usage"},
+    {webkitRelativePath: "math/docs/.hidden/foo.py", size: 2},
+    {webkitRelativePath: "math/deps.txt", size: 2}
+  ];`);
+  const result = plain(await page.run('readCodeSelection({files: codeFiles, folder: "math", fromFolder: true})'));
+
+  assert.deepEqual(result, {
+    bundle: { folder: "math", files: { "tools.py": "pass\n", "docs/guide.md": "Usage" },
+      entrypoint: "", description: "", tools: [] },
+    skipped: 2,
+  });
+  await assert.rejects(page.run('readCodeSelection({files: [], folder: ".math", fromFolder: true})'), /does not start with a dot/);
+});
+
+test("the Code tab stages its folder before scanning or reading any files", async () => {
+  const { run, element, tick } = sourcesPage();
+  run('view.tab = "code"; currentTask = () => task; renderCodeTab(task);');
+  let scans = 0;
+  let finishRead;
+  const picked = {
+    ...file("kiwi/predict.py"),
+    text: () => new Promise((resolve) => { finishRead = resolve; }),
+  };
+  const files = {
+    length: 1, 0: picked,
+    *[Symbol.iterator]() { scans++; yield picked; },
+  };
+  const select = () => element("codePick").onchange({ target: { files } });
+  const markup = () => element("tabContent").innerHTML;
+  assert.equal(element("codeSave"), null);
+  select();
+  assert.match(markup(), /class="panel-card source-card"/);
+  assert.match(markup(), /id="codeFolderName" value="kiwi"/);
+  assert.match(markup(), /id="codeLoad">Upload/);
+  assert.equal(element("codeSave"), null);
+  assert.equal(scans, 0);
+  assert.equal(element("codeEntrypoint"), null);
+
+  element("codeCancel").onclick();
+  assert.equal(element("codeLoad"), null);
+  assert.equal(scans, 0);
+  select();
+  const uploading = element("codeLoad").onclick();
+  assert.match(markup(), /Reading code files/);
+  assert.match(markup(), /id="codeLoad" disabled/);
+  assert.equal(element("codeTabBtn")["aria-busy"], "true");
+  assert.equal(scans, 0);
+  await tick();
+  assert.equal(scans, 1);
+  finishRead("def predict(): return 1\n");
+  await uploading;
+  assert.equal(element("codeLoad"), null);
+  assert.equal(element("codeEntrypoint"), null);
+  assert.match(markup(), /id="codeSave" type="button">Save code/);
+  assert.equal(element("codeEditor").value, "def predict(): return 1\n");
+  assert.equal(element("codeTabBtn")["aria-busy"], "false");
+});
+
+test("the Code tab picks multiple Python and Markdown files and adds them at the top level", async () => {
+  const { run, element, tick } = sourcesPage();
+  run(`
+    view.tab = "code";
+    currentTask = () => task;
+    task.agent.code = {folder: "kiwi", files: {"main.py": "pass", "docs/guide.md": "Usage"},
+      entrypoint: "main.py", description: "", tools: [newCodeRegistration()]};
+    renderCodeTab(task);
+  `);
+  const markup = () => element("tabContent").innerHTML;
+  assert.match(markup(), /id="codePickFiles" accept="\.py,\.md" multiple hidden/);
+  element("codeAddFiles").onclick();
+  const picker = element("codePickFiles");
+  assert.equal(picker.clicked, true);
+  let reads = 0;
+  picker.onchange({ target: { files: [
+    { name: "main.py", size: 8, text: async () => { reads++; return "# Main"; } },
+    { name: "README.md", size: 8, text: async () => { reads++; return "Read me"; } },
+    { name: "notes.txt", size: 8 },
+  ] } });
+  assert.match(markup(), /3 files selected/);
+  assert.match(markup(), /Matching files at the top level will be replaced/);
+  assert.equal(reads, 0);
+  const uploading = element("codeLoad").onclick();
+  await tick();
+  await uploading;
+
+  assert.equal(reads, 2);
+  assert.match(markup(), /Skipped 1 hidden or unsupported files/);
+  assert.deepEqual(plain(run("codeDraft(task).bundle")), {
+    folder: "kiwi", files: { "main.py": "# Main", "docs/guide.md": "Usage", "README.md": "Read me" },
+    entrypoint: "main.py", description: "",
+    tools: [{ function: "", description: "", callStyle: "keywords", inputs: [] }],
+  });
+});
+
+test("the Code tabs keep file and registration edits in the same draft", async () => {
+  const { run, element } = sourcesPage();
+  run(`
+    view.tab = "code";
+    currentTask = () => task;
+    task.agent.code = {folder: "kiwi", files: {"predict.py": "def predict(prompt): return prompt\\n"},
+      entrypoint: "", description: "", tools: []};
+    saveTaskCode = async (_task, bundle) => { globalThis.savedCode = copyCodeBundle(bundle); };
+    renderCodeTab(task);
+  `);
+  const editor = element("codeEditor");
+  const editedSource = "def predict(prompt): return str(prompt)\n";
+  editor.value = editedSource;
+  editor.oninput();
+  assert.equal(element("codeEntrypoint"), null);
+  element("codeTab-files").onkeydown({ key: "ArrowRight", preventDefault() {} });
+  assert.equal(element("codeEditor"), null);
+  assert.equal(element("codeAddFiles"), null);
+  assert.match(element("tabContent").innerHTML, /id="codeTab-registration"[^>]* aria-selected="true"/);
+  element("codeEntrypoint").onchange({ target: { value: "predict.py" } });
+  assert.equal(element("codeDescription"), null);
+  assert.equal(element("codeToolName0"), null);
+  element("codeFunction0").oninput({ target: { value: "predict" } });
+  element("codeToolDescription0").oninput({ target: { value: "Run inference for a prompt." } });
+  element("codeAddInput0").onclick();
+  assert.equal(element("codeInputDescription0-0"), null);
+  element("codeInputName0-0").oninput({ target: { value: "prompt" } });
+  element("codeTab-files").onclick();
+  assert.equal(element("codeFunction0"), null);
+  assert.equal(element("codeEditor").value, editedSource);
+
+  const saving = element("codeSave").onclick();
+  assert.equal(element("codeTabBtn")["aria-busy"], "true");
+  await saving;
+  assert.equal(element("codeTabBtn")["aria-busy"], "false");
+
+  const saved = plain(run("savedCode"));
+  assert.deepEqual(saved.tools, [{ function: "predict", description: "Run inference for a prompt.",
+    callStyle: "keywords", inputs: [{ name: "prompt", type: "string", required: true }] }]);
+  assert.equal(saved.files["predict.py"], editedSource);
+  assert.deepEqual(plain(run("task.agent.code.tools")), []);
+  run("session.workflowActive = true; renderCodeTab(task);");
+  element("codeTab-registration").onclick();
+  assert.match(element("tabContent").innerHTML, /id="codeEntrypoint" disabled/);
+  assert.match(element("tabContent").innerHTML, /id="codeFunction0"[^>]* readonly/);
+});
+
+test("removing a saved code folder still offers a way to save its removal", async () => {
+  const { run, element } = sourcesPage();
+  run(`
+    view.tab = "code";
+    currentTask = () => task;
+    task.agent.code = {folder: "kiwi", files: {"README.md": "Usage"},
+      entrypoint: "", description: "", tools: []};
+    saveTaskCode = async (task, bundle) => { task.agent.code = bundle; };
+    renderCodeTab(task);
+  `);
+  element("codeRemove").onclick();
+  assert.match(element("tabContent").innerHTML, /id="codeSave" type="button">Save code/);
+  await element("codeSave").onclick();
+  assert.equal(run("task.agent.code"), null);
+  assert.equal(element("codeSave"), null);
+});
 // -- the mark on a task whose sources are not ready --------------------------------
 
 const NEEDS = [
@@ -578,13 +763,13 @@ test("a source built with a model whose key has gone says so where it is drawn",
   assert.match(page.element("tabContent").innerHTML, /id="srcKey0">/);
 });
 
-test("picking a folder offers its name and its files for upload, and Add documents opens the picker", async () => {
+test("Add document folder opens the folder picker and offers its name and files for upload", async () => {
   const page = sourcesPage({ list_sources: LISTING });
   page.run(OPEN);
   await page.settle();
 
-  assert.match(page.element("tabContent").innerHTML, /Add documents<\/button>/);
-  page.element("addSource").onclick();
+  assert.match(page.element("tabContent").innerHTML, /Add document folder<\/button>/);
+  page.element("addSourceFolder").onclick();
   assert.equal(page.element("srcPick").clicked, true);
   page.element("srcPick").files = [file("Team Handbook/intro.md"), file("Team Handbook/logo.png")];
   page.element("srcPick").onchange();
@@ -604,6 +789,33 @@ test("picking a folder offers its name and its files for upload, and Add documen
   await page.settle();
   assert.deepEqual(page.requests.slice(1).map((sent) => [sent.method, sent.params.source || ""]),
     [["add_source_file", "handbook"], ["list_sources", ""]]);
+});
+
+test("Add document files stages multiple Markdown and text files in one named source", async () => {
+  const page = sourcesPage({ list_sources: LISTING });
+  page.run(OPEN);
+  await page.settle();
+
+  const markup = () => page.element("tabContent").innerHTML;
+  assert.match(markup(), /Add document files<\/button>/);
+  assert.match(markup(), /id="srcPickFiles" accept="\.md,\.markdown,\.txt" multiple hidden/);
+  page.element("addSourceFiles").onclick();
+  const picker = page.element("srcPickFiles");
+  assert.equal(picker.clicked, true);
+  picker.files = ["intro.md", "notes.txt", ".hidden.md"].map((name) => ({
+    ...file(name), webkitRelativePath: "",
+  }));
+  picker.onchange();
+  assert.match(markup(), /2 files selected · 1 left out/);
+  assert.equal(page.run("sourcesView.pending.name"), "documents");
+  assert.deepEqual(page.requests.map((sent) => sent.method), ["list_sources"]);
+
+  page.element("srcName").value = "handbook";
+  page.element("srcName").oninput();
+  await page.element("srcUpload").onclick();
+  assert.deepEqual(page.requests.filter(({ method }) => method === "add_source_file")
+    .map(({ params }) => [params.source, params.path]), [["handbook", "intro.md"], ["handbook", "notes.txt"]]);
+  assert.deepEqual(plain(page.run("task.agent.sources")), [entry("handbook")]);
 });
 
 test("opening another task's tab asks for that task's sources", async () => {
@@ -647,7 +859,7 @@ test("a source the task lists that has no files is shown with a way to upload th
     [["add_source_file", "handbook"], ["list_sources", ""]]);
   // Its entry is as the workflow had it: still indexed, with its model.
   assert.deepEqual(plain(page.run("task.agent.sources[0]")), entry("handbook", true, MODEL));
-  // A folder picked afterwards with Add documents is named for itself again.
+  // A new selection can choose its own source name.
   assert.equal(page.run("sourcesView.pickFor"), "");
 });
 

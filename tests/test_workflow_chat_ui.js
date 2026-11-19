@@ -13,7 +13,7 @@ function page({ refuse = false } = {}) {
     document: { getElementById: () => null },
     LOCAL_INPUT: "local",
     console,
-    workflow: { recentModels: [], input: "local", permissions: "auto" },
+    workflow: { tasks: [], recentModels: [], input: "local", permissions: "auto" },
     view: { panel: "run", jobId: "job-1" },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
@@ -31,6 +31,7 @@ function page({ refuse = false } = {}) {
     setState = () => {};
     showWorkflowState = () => {};
     paintJobState = () => {};
+    const realSaveWorkflow = saveWorkflow;
     saveWorkflow = async () => {};
     workflowPromptInputs = () => ({"concierge:input": "make it 9 days"});
   `, context);
@@ -244,6 +245,74 @@ for (const enabled of [true, false]) {
   });
 }
 
+test("starting waits for autosave and flushes the current graph and Code draft", async () => {
+  const p = page();
+  p.run(`
+    globalThis.CHANNELS = {};
+    globalThis.pendingTaskRenames = new Set();
+    const task = {node: "task-1", authored: true, agent: {code: null}};
+    workflow.tasks = [task];
+    workflow.loaded = true;
+    taskByNode = () => task;
+    workflowIntoGraph = () => ({nodes: [{name: task.node, prompt: "Latest prompt", spec: nodeSpec(task)}]});
+    nodeSpec = ({agent}) => ({code: agent.code});
+    const draft = codeDraft(task);
+    draft.bundle = {entrypoint: "tools.py", files: {"tools.py": "def predict(): return 'result'"},
+      tools: [{function: "predict", description: "Run inference", inputs: []}]};
+    const requests = [];
+    session.conn.request = async (method, params) => {
+      requests.push({method, params});
+      if (method === "save_graph") return {nodes: [task.node]};
+      return {};
+    };
+    refreshSchedules = async () => {};
+    saveWorkflow = realSaveWorkflow;
+    let completeAutosave;
+    autoSaveInFlight = new Promise((resolve) => { completeAutosave = resolve; });
+    const starting = startWorkflow();
+  `);
+
+  assert.equal(p.run("session.workflowTransition"), true);
+  assert.equal(p.run("requests.length"), 0);
+  p.run("completeAutosave(); autoSaveInFlight = null;");
+  await p.run("starting");
+
+  const requests = JSON.parse(p.run("JSON.stringify(requests)"));
+  assert.deepEqual(requests.map(({ method }) => method), ["save_graph", "needs_unlock", "start_workflow"]);
+  assert.equal(requests[0].params.nodes[0].prompt, "Latest prompt");
+  assert.equal(requests[0].params.nodes[0].spec.code.files["tools.py"], "def predict(): return 'result'");
+  assert.equal(requests[0].params.nodes[0].spec.code.tools[0].function, "predict");
+  assert.equal(p.run("codeChanged(task, draft)"), false);
+  assert.equal(p.run("session.workflowActive"), true);
+  assert.equal(p.run("session.workflowTransition"), false);
+
+  await assert.rejects(p.run("saveTaskCode(task, draft.bundle)"), /Stop the workflow/);
+  assert.equal(p.run("requests.length"), 3);
+
+  await p.run("saveWorkflow(session.conn)");
+  assert.equal(p.run("requests.at(-1).method"), "save_graph");
+
+  await p.run("stopWorkflow()");
+  assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
+});
+
+test("a refused final save keeps the workflow stopped and releases the editor", async () => {
+  const p = page();
+  p.run(`
+    const requests = [];
+    let failure;
+    session.conn.request = async (method) => { requests.push(method); };
+    saveWorkflow = async () => { throw new Error("Invalid Python syntax"); };
+    showRunFailure = (action, error) => { failure = [action, error.message]; };
+  `);
+
+  await p.run("startWorkflow()");
+
+  assert.equal(p.run("requests.length"), 0);
+  assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(failure)")), ["start", "Invalid Python syntax"]);
+});
+
 test("a refused start is summed up beside the run button and listed in full in the detail panel", async () => {
   const p = page();
   const problems = [
@@ -268,6 +337,7 @@ test("a refused start is summed up beside the run button and listed in full in t
   `);
 
   await p.run(`startWorkflow()`);
+  assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
   const [kind, line, open] = p.run("saveStates.at(-1)");
   assert.equal(kind, "bad");
   assert.ok(!problems.some((problem) => line.includes(problem)), "the sidebar line holds no problem text");
@@ -288,7 +358,7 @@ test("a refused start is summed up beside the run button and listed in full in t
 
 test("any error on the line beside the run button opens in full in the detail panel", () => {
   const p = page();
-  const message = "'task-2' already has a source folder at /home/me/bots/gameday/sources/task-2, " +
+  const message = "'task-2' already has a source folder at /home/me/bots/gameday/docs/task-2, " +
     "left by a node of that name. Move or delete it before renaming 'task-1' into it";
   p.run(`
     globalThis.line = { dataset: {}, setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } };

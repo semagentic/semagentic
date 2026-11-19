@@ -81,7 +81,6 @@ def test_an_envelope_keeps_what_it_names_and_what_was_stored():
 @pytest.fixture
 def workspace(tmp_path):
     WorkspacePath.set_root(tmp_path)
-    WorkspacePath.set_source(None)
     return tmp_path
 
 

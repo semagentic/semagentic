@@ -5,13 +5,10 @@
  * other half: the gate the user meets first, and the Test tab, where one task
  * becomes a running session.
  *
- * Testing a task is two verbs in order. `save_graph` writes the workflow where
- * the supervisor keeps it — every node's spec and prompt, and the wiring — and
- * `start_session` names the node to run. It is that way round because a node's
- * prompt is not a setting a client may send: it lives in a file the node's own
- * workspace is built from, so an agent tested without writing it first would be
- * a different agent from the one on screen. The graph is the unit that is
- * saved; there is no verb for one node of it.
+ * Starting a workflow flushes the authored graph with `save_graph`. While
+ * stopped, testing a task also saves the graph before `start_session` names
+ * the node to run. The supervisor builds the node's workspace from the saved
+ * spec and prompt.
  *
  * There is deliberately no shell escape. The CLI's `!` runs a command on the
  * machine the *client* is on, which for a page is the browser; the same key
@@ -687,6 +684,7 @@ const session = {
   // Whether Start workflow has been clicked. Gates Begin chat: no job can be
   // begun while this is false, though the ended ones can still be read.
   workflowActive: false,
+  workflowTransition: false,
   // What root last said about each schedule: when it next comes due, and what
   // became of its last run. One row per schedule, by name.
   schedules: [],
@@ -1849,7 +1847,7 @@ async function forgetModel(id) {
 
 /** Delete a task and its sources. An unsaved task only needs a local edit. */
 async function deleteTask(task) {
-  if (workflowEditInFlight) return;
+  if (session.workflowTransition || workflowEditInFlight) return;
   workflowEditInFlight = true;
   try {
     // An earlier save can make a task persistent before the delete reaches root.
@@ -1969,13 +1967,13 @@ async function resetProject() {
   const sure = await confirmByTyping({
     title: "Project reset",
     body: "Everything semagentic keeps under <span class=\"danger-path\">" + esc(folder) +
-          "</span> is deleted: workflow.yaml, sources/, system/, and everything in .semagentic/ — " +
+          "</span> is deleted: workflow.yaml, docs/, system/, prepared task code in code/, and everything in .semagentic/ — " +
           "what each task wrote in its workspace, the conversations, the logs and channel state. " +
           "The egress proxy restarts with a fresh configuration and empty logs. There is no going back.",
     word: "yes",
     action: "Project reset",
   });
-  if (!sure || workflowEditInFlight) return;
+  if (!sure || session.workflowTransition || workflowEditInFlight) return;
 
   saveState("", "resetting…");
   // Held for the whole reset, so the autosave cannot write the workflow on
@@ -2452,7 +2450,7 @@ function openSecretsDialog(groups, values, takesPassphrase) {
  * writes the graph it is given — a node left out of one is a node out of play —
  * which is why this is refused until a load has said what is there.
  */
-async function saveWorkflow(conn, graph) {
+async function saveWorkflow(conn, graph, { flushCode = false } = {}) {
   if (!workflow.loaded) {
     throw new Error(
       "this page has not read the graph on disk, so saving would replace it with " +
@@ -2460,13 +2458,28 @@ async function saveWorkflow(conn, graph) {
     );
   }
   if (!graph) {
+    if (pendingTaskRenames.size) await Promise.all(pendingTaskRenames);
     for (const task of workflow.tasks) {
-      if (!task.authored || !task.saved) continue;
+      if (!task.authored || !task.saved || (session.workflowActive && task.agent.code)) continue;
       await renameTask(task, task.name);
     }
     graph = workflowIntoGraph();
   }
+  const codeChanges = new Map();
+  if (flushCode) {
+    for (const node of graph.nodes) {
+      const task = taskByNode(node.name);
+      const draft = codeDrafts.get(task);
+      if (!draft || !codeChanged(task, draft)) continue;
+      const code = draft.bundle;
+      node.spec = nodeSpec({ ...task, agent: { ...task.agent, code } });
+      codeChanges.set(task, code);
+    }
+  }
   const saved = await conn.request("save_graph", graph);
+  for (const [task, code] of codeChanges) {
+    task.agent.code = copyCodeBundle(code);
+  }
   // From here these names are what files are called, so a later rename is the
   // supervisor's to carry out. Marked from what it says it wrote rather than
   // from what was sent, so a task is only treated as being on disk once
@@ -2598,7 +2611,8 @@ function renderProblemsPanel(panel) {
 }
 
 async function autoSave() {
-  if (!session.conn || !workflow.loaded || autoSaveInFlight || workflowEditInFlight) return;
+  if (!session.conn || !workflow.loaded || session.workflowTransition ||
+      autoSaveInFlight || workflowEditInFlight) return;
 
   const graph = workflowIntoGraph();
   const serialized = JSON.stringify(graph);
@@ -2623,7 +2637,7 @@ function clockTime() {
 }
 
 async function startTest(task, seed = "") {
-  if (session.starting || !session.conn) return;
+  if (session.starting || session.workflowTransition || !session.conn) return;
 
   // Asked here as well as at the far end, and not to gate the button: the
   // supervisor's refusal names the file a prompt lives in, which is the right
@@ -3286,20 +3300,31 @@ function renderWorkflowRun(panel, jobId) {
  * message meant for whatever was saved last.
  */
 async function startWorkflow() {
-  if (!session.conn) return;
+  const conn = session.conn;
+  if (!conn || session.workflowActive || session.workflowTransition) return;
+  if (workflowEditInFlight || session.starting ||
+      (typeof callStarting !== "undefined" && callStarting) ||
+      workflow.tasks.some((task) => codeDrafts.get(task)?.busy)) {
+    showRunFailure("start", new Error("Wait for the current operation to finish before starting the workflow."));
+    return;
+  }
+  document.activeElement?.blur();
+  session.workflowTransition = true;
   let started = false;
   try {
+    if (typeof closeDropdown === "function") closeDropdown();
+    render();
     setState("working", "saving workflow");
-    await saveWorkflow(session.conn);
+    await autoSaveInFlight?.catch(() => {});
+    await saveWorkflow(conn, undefined, { flushCode: true });
     // Already unlocked at attach in the ordinary case. Asked again because a
     // relay that restarted since then has its own copy of the store locked.
-    if ((await session.conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
+    if ((await conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
       setState("idle", "workflow not started");
-      render();
       return;
     }
     setState("working", "starting workflow");
-    await session.conn.request("start_workflow", {});
+    await conn.request("start_workflow", {});
     started = true;
     session.workflowActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
@@ -3309,12 +3334,17 @@ async function startWorkflow() {
     showWorkflowState();
   } catch (e) {
     if (started) {
-      try { await session.conn.request("stop_workflow", {}); } catch (_error) { /* Preserve the startup error. */ }
+      try {
+        await conn.request("stop_workflow", {});
+        session.workflowActive = false;
+      } catch (_error) { /* Preserve the startup error. */ }
     }
     setState("error", "could not start workflow: " + errorText(e));
     showRunFailure("start", e);
+  } finally {
+    session.workflowTransition = false;
+    render();
   }
-  render();
 }
 
 /** Disarm the workflow, from Stop workflow.
@@ -3323,12 +3353,14 @@ async function startWorkflow() {
  * next writes after the workflow is started again.
  */
 async function stopWorkflow() {
-  if (!session.conn) return;
+  if (!session.conn || session.workflowTransition) return;
+  session.workflowTransition = true;
   try {
+    render();
     setState("working", "stopping workflow");
     await session.conn.request("stop_workflow", {});
-    await refreshRecentModels(session.conn);
     session.workflowActive = false;
+    await refreshRecentModels(session.conn);
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "task";
@@ -3337,8 +3369,10 @@ async function stopWorkflow() {
   } catch (e) {
     setState("error", "could not stop workflow: " + errorText(e));
     showRunFailure("stop", e);
+  } finally {
+    session.workflowTransition = false;
+    render();
   }
-  render();
 }
 
 async function runWorkflow(jobId) {
@@ -3422,6 +3456,401 @@ async function applyPermissions() {
   }
 }
 
+/* -- the Code tab ---------------------------------------------------------- */
+
+const codeDrafts = new WeakMap();
+const MAX_CODE_FILES = 128;
+const MAX_CODE_BYTES = 512 * 1024;
+const MAX_CODE_TOOLS = 32;
+const CODE_INPUT_TYPES = [
+  ["string", "Text"], ["integer", "Integer"], ["number", "Number"],
+  ["boolean", "True or false"], ["array", "List"], ["object", "Object"],
+];
+
+function copyCodeBundle(code) {
+  return code ? JSON.parse(JSON.stringify(code)) : null;
+}
+
+function codeDraft(task) {
+  if (!codeDrafts.has(task)) {
+    const code = task.agent.code;
+    codeDrafts.set(task, {
+      bundle: copyCodeBundle(code),
+      selected: code?.entrypoint || Object.keys(code?.files || {}).sort()[0] || "",
+      tab: "files", pending: null, busy: "", message: "", error: "",
+    });
+  }
+  return codeDrafts.get(task);
+}
+
+function codeBusy(task) {
+  return Boolean(codeDrafts.get(task)?.busy);
+}
+
+function codeTree(files, selected) {
+  const root = { folders: new Map(), files: [] };
+  for (const path of Object.keys(files).sort()) {
+    const parts = path.split("/");
+    const name = parts.pop();
+    let branch = root;
+    for (const folder of parts) {
+      if (!branch.folders.has(folder)) branch.folders.set(folder, { folders: new Map(), files: [] });
+      branch = branch.folders.get(folder);
+    }
+    branch.files.push({ name, path });
+  }
+  function draw(branch) {
+    return Array.from(branch.folders, ([name, child]) =>
+      '<details open><summary class="code-tree-item folder">' + icon("folder") + esc(name) +
+      '</summary><div class="code-tree-branch">' + draw(child) + "</div></details>"
+    ).join("") + branch.files.map(({ name, path }) =>
+      '<button class="code-tree-item' + (selected === path ? " active" : "") + '" type="button" data-code-file="' +
+      esc(path) + '"' + (selected === path ? ' aria-current="true"' : "") + ">" +
+      icon("file-text") + esc(name) + "</button>"
+    ).join("");
+  }
+  return draw(root);
+}
+
+function codeFolderName(files) {
+  return (files[0]?.webkitRelativePath || "").split("/")[0];
+}
+
+async function readCodeSelection({ files, folder, fromFolder }) {
+  if (!folder || folder.startsWith(".")) throw new Error("Choose a folder whose name does not start with a dot.");
+  const accepted = new Map();
+  let bytes = 0;
+  let skipped = 0;
+  for (const file of files) {
+    const [parent, ...parts] = fromFolder ? file.webkitRelativePath.split("/") : [folder, file.name];
+    const path = parts.join("/");
+    if (parent !== folder || !/\.(py|md)$/.test(path) || parts.some((part) => !part || part.startsWith("."))) {
+      skipped++;
+      continue;
+    }
+    if (accepted.has(path)) throw new Error("More than one selected file is named " + path + ".");
+    accepted.set(path, file);
+    bytes += file.size;
+  }
+  if (!accepted.size) throw new Error("The selection has no visible .py or .md files.");
+  if (accepted.size > MAX_CODE_FILES || bytes > MAX_CODE_BYTES) {
+    throw new Error("A code folder can contain up to 128 files and 512 KiB of text.");
+  }
+  const contents = Object.fromEntries(await Promise.all(Array.from(accepted, async ([path, file]) =>
+    [path, (await file.text()).replace(/\r\n?/g, "\n")]
+  )));
+  return { bundle: { folder, files: contents, entrypoint: "", description: "", tools: [] }, skipped };
+}
+
+function codeChanged(task, draft) {
+  return JSON.stringify(task.agent.code || null) !== JSON.stringify(draft.bundle);
+}
+
+function codeEditingLocked() {
+  return session.workflowActive || session.workflowTransition;
+}
+
+async function saveTaskCode(task, bundle) {
+  if (!session.conn || !workflow.loaded) throw new Error("Connect to save this task's code.");
+  if (codeEditingLocked()) throw new Error("Stop the workflow before editing task code.");
+  if (workflowEditInFlight) throw new Error("Another workflow edit is in progress. Try saving again.");
+  workflowEditInFlight = true;
+  try {
+    await autoSaveInFlight?.catch(() => {});
+    const graph = workflowIntoGraph();
+    const node = graph.nodes.find((item) => item.name === task.node);
+    if (!node || taskByNode(task.node) !== task) throw new Error("This task is no longer open for editing.");
+    node.spec = nodeSpec({ ...task, agent: { ...task.agent, code: bundle } });
+    const saved = await saveWorkflow(session.conn, graph);
+    task.agent.code = copyCodeBundle(bundle);
+    showGraphProblems(replyProblems(saved.problem_details, saved.problems), "saved code · " + clockTime());
+  } finally {
+    workflowEditInFlight = false;
+  }
+}
+
+function newCodeRegistration() {
+  return { function: "", description: "", callStyle: "keywords", inputs: [] };
+}
+
+function codeRegistration(bundle, python, disabled, textState) {
+  if (!python.length) return '<p class="panel-note">Add a Python file on the Files tab to register a tool.</p>';
+  const options = (choices, selected) => choices.map(([value, label]) =>
+    '<option value="' + esc(value) + '"' + (value === selected ? " selected" : "") + ">" + esc(label) + "</option>"
+  ).join("");
+  const field = (id, label, value, placeholder, attributes = "") =>
+    '<label class="field"><span class="field-label">' + label + '</span>' +
+    '<input class="settings-input" id="' + id + '" value="' + esc(value) +
+    '" placeholder="' + placeholder + '"' + attributes + textState + "></label>";
+  const remove = (id, label) => '<button class="icon-btn" type="button" id="' + id +
+    '" title="' + esc(label) + '" aria-label="' + esc(label) + '"' + disabled + ">" + icon("trash") + "</button>";
+  const tools = bundle.tools.map((tool, index) =>
+    '<fieldset class="code-tool-registration"><legend>Tool</legend>' +
+    '<div class="code-registration-fields">' +
+    field("codeFunction" + index, "Function name", tool.function, "predict", ' spellcheck="false"') +
+    '<label class="field"><span class="field-label">Call style</span>' +
+    '<select class="settings-input" id="codeCallStyle' + index + '"' + disabled + ">" +
+    options([["keywords", "Named arguments"], ["dictionary", "One arguments dictionary"]], tool.callStyle || "keywords") +
+    '</select></label>' + (bundle.tools.length > 1 ? remove("codeRemoveTool" + index, "Remove tool") : "") + "</div>" +
+    field("codeToolDescription" + index, "Tool description", tool.description, "When should the agent use this tool?") +
+    '<div class="code-tool-inputs">' + (tool.inputs || []).map((input, inputIndex) => {
+      const key = index + "-" + inputIndex;
+      return '<div class="code-tool-input">' +
+        field("codeInputName" + key, "Parameter name", input.name, "prompt", ' spellcheck="false"') +
+        '<label class="field"><span class="field-label">Type</span>' +
+        '<select class="settings-input" id="codeInputType' + key + '"' + disabled + ">" +
+        options(CODE_INPUT_TYPES, input.type) + "</select></label>" +
+        '<label class="code-input-required"><input type="checkbox" id="codeInputRequired' + key + '"' +
+        (input.required !== false ? " checked" : "") + disabled + "> Required</label>" +
+        remove("codeRemoveInput" + key, "Remove input") + "</div>";
+    }).join("") + '</div><button class="btn" type="button" id="codeAddInput' + index + '"' + disabled + ">" +
+    icon("plus") + " Add input</button></fieldset>"
+  ).join("");
+  return '<div class="panel-card code-registration">' +
+    '<p class="panel-note">Register a function as a tool so the agent can call it. Choose a Python file, ' +
+    'enter the function name, and add its inputs using the Python parameter names.</p>' +
+    '<label class="field"><span class="field-label">Python file</span>' +
+    '<select class="settings-input" id="codeEntrypoint"' + disabled + ">" +
+    options([["", "Choose a Python file"], ...python.map((path) => [path, path])], bundle.entrypoint) + "</select></label>" +
+    tools + (bundle.entrypoint ? '<button class="btn success" type="button" id="codeAddTool"' +
+    (disabled || (bundle.tools.length >= MAX_CODE_TOOLS ? " disabled" : "")) + ">" + icon("plus") + " Add tool</button>" : "") + "</div>";
+}
+
+function wireCodeRegistration(draft, update, redraw) {
+  const { bundle } = draft;
+  const entrypoint = el("codeEntrypoint");
+  if (!entrypoint) return;
+  entrypoint.onchange = (event) => {
+    bundle.entrypoint = event.target.value;
+    if (!bundle.entrypoint) bundle.tools = [];
+    else {
+      draft.selected = bundle.entrypoint;
+      if (!bundle.tools.length) bundle.tools.push(newCodeRegistration());
+    }
+    redraw();
+    el("codeEntrypoint")?.focus();
+  };
+  if (!bundle.entrypoint) return;
+  el("codeAddTool").onclick = () => {
+    bundle.tools.push(newCodeRegistration());
+    redraw();
+    el("codeFunction" + (bundle.tools.length - 1))?.focus();
+  };
+
+  const bind = (id, target, key, eventName = "input", value = (field) => field.value) => {
+    el(id)["on" + eventName] = (event) => { target[key] = value(event.target); update(); };
+  };
+  bundle.tools.forEach((tool, index) => {
+    bind("codeFunction" + index, tool, "function");
+    bind("codeToolDescription" + index, tool, "description");
+    bind("codeCallStyle" + index, tool, "callStyle", "change");
+    const removeTool = el("codeRemoveTool" + index);
+    if (removeTool) removeTool.onclick = () => { bundle.tools.splice(index, 1); redraw(); };
+    el("codeAddInput" + index).onclick = () => {
+      tool.inputs = [...(tool.inputs || []), { name: "", type: "string", required: true }];
+      redraw();
+      el("codeInputName" + index + "-" + (tool.inputs.length - 1))?.focus();
+    };
+    (tool.inputs || []).forEach((input, inputIndex) => {
+      const key = index + "-" + inputIndex;
+      bind("codeInputName" + key, input, "name");
+      bind("codeInputType" + key, input, "type", "change");
+      bind("codeInputRequired" + key, input, "required", "change", (field) => field.checked);
+      el("codeRemoveInput" + key).onclick = () => { tool.inputs.splice(inputIndex, 1); redraw(); };
+    });
+  });
+}
+
+function codeFilesPanel(draft, locked, disabled, textState) {
+  const { bundle, selected, pending } = draft;
+  return (locked ? "" : '<p class="panel-note">Upload Python and Markdown files or a folder of code.</p>') +
+    (pending ? '<div class="panel-card source-card">' +
+      (pending.fromFolder ? '<label class="schedule-label" for="codeFolderName">Name</label>' : "") +
+      '<div class="source-index">' +
+      (pending.fromFolder ? '<input class="settings-input" id="codeFolderName" value="' +
+        esc(pending.folder) + '" readonly>' : "") +
+      '<button class="btn success" type="button" id="codeLoad"' + disabled + '>Upload</button>' +
+      '<button class="btn" type="button" id="codeCancel"' + disabled + '>Cancel</button></div>' +
+      '<div class="source-status">' + pending.files.length +
+      (pending.files.length === 1 ? " file selected" : " files selected") +
+      (!pending.fromFolder && bundle ? ". Matching files at the top level will be replaced." : "") +
+      '</div></div>' :
+      '<div class="code-actions"><button class="btn success" id="codeUpload" type="button"' + disabled + ">" +
+      icon("plus") + (bundle ? " Replace code folder" : " Add code folder") + "</button>" +
+      '<button class="btn success" id="codeAddFiles" type="button"' + disabled + ">" +
+      icon("plus") + " Add code files</button>" +
+      (bundle ? '<button class="btn" id="codeRemove" type="button"' + disabled + ">Remove folder</button>" : "") +
+      "</div>") +
+    '<input type="file" id="codePick" webkitdirectory multiple hidden' + disabled + ">" +
+    '<input type="file" id="codePickFiles" accept=".py,.md" multiple hidden' + disabled + ">" +
+    (bundle ? '<div class="code-wrap"><div class="code-tree"><div class="code-tree-item folder">' +
+      icon("folder") + esc(bundle.folder) + '</div><div class="code-tree-branch">' +
+      codeTree(bundle.files, selected) + '</div></div><div class="code-editor">' +
+      '<label for="codeEditor" class="code-filename">' + esc(selected) + "</label>" +
+      '<textarea class="code-content" id="codeEditor" spellcheck="false" wrap="off"' + textState + "></textarea></div></div>" : "");
+}
+
+function renderCodeTab(task) {
+  const draft = codeDraft(task);
+  const { bundle, selected, pending } = draft;
+  const locked = codeEditingLocked();
+  const disabled = locked || draft.busy ? " disabled" : "";
+  const textState = (draft.busy ? " disabled" : "") + (locked ? " readonly" : "");
+  const cannotSave = () => codeEditingLocked() || draft.busy || draft.pending || !codeChanged(task, draft);
+  const content = el("tabContent");
+  const tabs = [["files", "Files"], ["registration", "Tool registration"]];
+  content.innerHTML = '<div class="code-toolbar"><div class="tabs" role="tablist" aria-label="Code">' +
+    tabs.map(([key, label]) => {
+      const active = key === draft.tab;
+      return '<button type="button" role="tab" class="tab' + (active ? " active" : "") + '" id="codeTab-' + key +
+        '" aria-controls="codePanel-' + key + '" aria-selected="' + active + '" tabindex="' +
+        (active ? "0" : "-1") + '">' + label + "</button>";
+    }).join("") + "</div>" +
+    (!pending && (bundle || task.agent.code) ? '<button class="btn primary" id="codeSave" type="button"' +
+      (cannotSave() ? " disabled" : "") + ">Save code</button>" : "") + "</div>" +
+    (locked ? '<p class="panel-note" role="status">Stop the workflow to edit task code.</p>' : "") +
+    (draft.busy ? '<p class="panel-note" role="status">' + esc(draft.busy) + "</p>" :
+      draft.error ? '<p class="code-error" role="alert">' + esc(draft.error) + "</p>" :
+      draft.message ? '<p class="panel-note" role="status">' + esc(draft.message) + "</p>" : "") +
+    tabs.map(([key]) => {
+      const active = key === draft.tab;
+      let panel = "";
+      if (active && key === "files") panel = codeFilesPanel(draft, locked, disabled, textState);
+      if (active && key === "registration") {
+        const python = Object.keys(bundle?.files || {}).filter((path) => path.endsWith(".py")).sort();
+        panel = codeRegistration(bundle, python, disabled, textState);
+      }
+      return '<div class="code-tabpanel" role="tabpanel" id="codePanel-' + key +
+        '" aria-labelledby="codeTab-' + key + '"' + (active ? ' tabindex="0"' : " hidden") + ">" + panel + "</div>";
+    }).join("");
+
+  const save = el("codeSave");
+  const update = () => { if (save) save.disabled = Boolean(cannotSave()); };
+  const redraw = () => {
+    if (currentTask() !== task) return;
+    el("codeTabBtn")?.setAttribute("aria-busy", String(codeBusy(task)));
+    if (view.tab === "code") renderCodeTab(task);
+  };
+  const selectTab = (key) => {
+    if (draft.tab === key) return;
+    draft.tab = key;
+    redraw();
+    el("codeTab-" + key)?.focus();
+  };
+  tabs.forEach(([key], index) => {
+    const tab = el("codeTab-" + key);
+    tab.onclick = () => selectTab(key);
+    tab.onkeydown = (event) => {
+      let target;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const offset = event.key === "ArrowLeft" ? -1 : 1;
+        target = (index + offset + tabs.length) % tabs.length;
+      } else if (event.key === "Home") target = 0;
+      else if (event.key === "End") target = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      selectTab(tabs[target][0]);
+    };
+  });
+  if (save) save.onclick = async () => {
+    if (cannotSave()) return;
+    draft.busy = "Saving and checking code…";
+    draft.error = draft.message = "";
+    redraw();
+    try {
+      await saveTaskCode(task, draft.bundle);
+      draft.message = "Code saved. Start a new task session to use it.";
+    } catch (error) {
+      draft.error = errorText(error);
+    } finally {
+      draft.busy = "";
+      redraw();
+    }
+  };
+  if (draft.tab === "registration") {
+    if (bundle) wireCodeRegistration(draft, update, redraw);
+    return;
+  }
+  const wirePicker = (buttonId, inputId, fromFolder) => {
+    const pick = el(inputId);
+    const upload = el(buttonId);
+    if (upload) upload.onclick = () => pick.click();
+    pick.onchange = (event) => {
+      const files = event.target.files;
+      if (!files?.length || codeEditingLocked() || draft.busy) return;
+      const folder = fromFolder ? codeFolderName(files) : bundle?.folder || "Code files";
+      draft.pending = { folder, files, fromFolder };
+      draft.error = draft.message = "";
+      redraw();
+      el("codeLoad")?.focus();
+    };
+  };
+  wirePicker("codeUpload", "codePick", true);
+  wirePicker("codeAddFiles", "codePickFiles", false);
+  if (pending) {
+    el("codeLoad").onclick = loadSelection;
+    el("codeCancel").onclick = () => {
+      draft.pending = null;
+      draft.error = "";
+      redraw();
+      el(pending.fromFolder ? "codeUpload" : "codeAddFiles")?.focus();
+    };
+  }
+  async function loadSelection() {
+    if (codeEditingLocked() || draft.busy || draft.pending !== pending) return;
+    draft.busy = "Reading code files…";
+    draft.error = draft.message = "";
+    redraw();
+    try {
+      // Give the browser a chance to paint the loading state before scanning paths.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const picked = await readCodeSelection(pending);
+      if (!pending.fromFolder && draft.bundle) {
+        for (const path of Object.keys(draft.bundle.files)) {
+          const [root] = path.split("/");
+          if (root !== path && Object.hasOwn(picked.bundle.files, root)) {
+            throw new Error("The code already has a folder named " + root + ".");
+          }
+        }
+        const files = { ...draft.bundle.files, ...picked.bundle.files };
+        const encoder = new TextEncoder();
+        const sources = Object.values(files);
+        const bytes = sources.reduce((total, source) => total + encoder.encode(source).length, 0);
+        if (sources.length > MAX_CODE_FILES || bytes > MAX_CODE_BYTES) {
+          throw new Error("A code folder can contain up to 128 files and 512 KiB of text.");
+        }
+        picked.bundle.files = files;
+      }
+      if (draft.bundle?.entrypoint && Object.hasOwn(picked.bundle.files, draft.bundle.entrypoint)) {
+        const { entrypoint, description, tools } = draft.bundle;
+        Object.assign(picked.bundle, { entrypoint, description, tools });
+      }
+      draft.bundle = picked.bundle;
+      draft.selected = picked.bundle.entrypoint || Object.keys(picked.bundle.files).sort()[0];
+      draft.pending = null;
+      if (picked.skipped) draft.message = "Skipped " + picked.skipped + " hidden or unsupported files.";
+    } catch (error) {
+      draft.error = errorText(error);
+    } finally {
+      draft.busy = "";
+      redraw();
+    }
+  }
+  if (!bundle) return;
+  const remove = el("codeRemove");
+  if (remove) remove.onclick = () => {
+    draft.bundle = null;
+    draft.selected = draft.error = draft.message = "";
+    redraw();
+  };
+  const editor = el("codeEditor");
+  editor.value = bundle.files[selected];
+  editor.oninput = () => { bundle.files[selected] = editor.value; update(); };
+  content.querySelectorAll("[data-code-file]").forEach((button) => {
+    button.onclick = () => { draft.selected = button.dataset.codeFile; redraw(); };
+  });
+}
+
 /* -- the Documents tab ----------------------------------------------------- */
 
 /** What the Documents tab is showing: one task's source folders, as root last
@@ -3452,10 +3881,10 @@ function validSourceName(name) {
   return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name);
 }
 
-/** The files of a picked folder that a source takes, and how many it leaves out.
+/** The selected files that a source takes, and how many it leaves out.
  *
- * `files` are a folder input's, each with the path the browser gives it:
- * the folder's own name first. A file is left out if it is not one of
+ * A folder selection comes with relative paths that start with the folder's
+ * name. A file selection comes with filenames. A file is left out if it is not one of
  * `suffixes`, is larger than `maxBytes`, or is in a folder or has a name that
  * starts with a dot.
  */
@@ -3846,7 +4275,7 @@ function renderSourcesTab(task) {
     });
   }
   const content = el("tabContent");
-  const note = '<div class="panel-note">Add a folder of Markdown or plain text documents for this task to read. ' +
+  const note = '<div class="panel-note">Add Markdown or plain text documents as individual files or a folder. ' +
     'Choose "Build index" to let the task search those documents.</div>';
   if (!session.conn) {
     content.innerHTML = note + '<div class="empty">Not connected to a server.</div>';
@@ -3861,6 +4290,7 @@ function renderSourcesTab(task) {
     return;
   }
   const models = listing.embedding_models || [];
+  const suffixes = listing.file_suffixes || [];
   const pending = sourcesView.pending;
   const busy = sourcesView.busy ? " disabled" : "";
   // The sources the task lists that have no file on disk, and the folders that are drawn as they are.
@@ -3883,34 +4313,42 @@ function renderSourcesTab(task) {
         (listing.sources.some((source) => source.name === pending.name) ? "Add to source" : "Upload") + "</button>" +
         '<button class="btn" type="button" id="srcCancel"' + busy + ">Cancel</button></div>" +
         '<div class="source-status">' + pending.files.length + (pending.files.length === 1 ? " file" : " files") +
-        " from " + esc(pending.folder || "the selection") +
+        (pending.folder ? " from " + esc(pending.folder) : " selected") +
         (pending.skipped ? " · " + pending.skipped + " left out (not Markdown or text, too large, or hidden)" : "") +
         "</div></div>"
-      : '<button class="btn success" id="addSource" type="button"' + busy + ">" + icon("plus") + " Add documents</button>") +
-    '<input type="file" id="srcPick" webkitdirectory multiple hidden>';
+      : '<div class="source-index">' +
+        '<button class="btn success" id="addSourceFolder" type="button"' + busy + ">" + icon("plus") + " Add document folder</button>" +
+        '<button class="btn success" id="addSourceFiles" type="button"' + busy + ">" + icon("plus") + " Add document files</button></div>") +
+    '<input type="file" id="srcPick" webkitdirectory multiple hidden' + busy + ">" +
+    '<input type="file" id="srcPickFiles" accept="' + esc(suffixes.join(",")) + '" multiple hidden' + busy + ">";
 
   present.forEach((source, number) => wireSourceCard(task, source, number, models));
-  const pick = el("srcPick");
-  const add = el("addSource");
-  const openPicker = (source) => {
+  const folderPicker = el("srcPick");
+  const filePicker = el("srcPickFiles");
+  const openPicker = (picker, source = "") => {
     sourcesView.pickFor = source;
-    pick.click();
+    picker.click();
   };
   needed.forEach((entry, number) => {
-    el("srcNeed" + number).onclick = () => openPicker(entry.name);
+    el("srcNeed" + number).onclick = () => openPicker(folderPicker, entry.name);
     el("srcForget" + number).onclick = () => forgetSource(task, entry.name);
   });
-  if (add) add.onclick = () => openPicker("");
-  pick.onchange = () => {
-    const picked = pickedSourceFiles([...pick.files], listing.file_suffixes || [], listing.max_file_bytes || 0);
+  const addFolder = el("addSourceFolder");
+  const addFiles = el("addSourceFiles");
+  if (addFolder) addFolder.onclick = () => openPicker(folderPicker);
+  if (addFiles) addFiles.onclick = () => openPicker(filePicker);
+  const stageSelection = (files, fallbackName, emptyMessage) => {
+    const picked = pickedSourceFiles(files, suffixes, listing.max_file_bytes || 0);
     const wanted = sourcesView.pickFor;
     sourcesView.pickFor = "";
-    sourcesView.error = picked.files.length ? "" : "That folder holds no Markdown or text files.";
+    sourcesView.error = picked.files.length ? "" : emptyMessage;
     sourcesView.pending = picked.files.length
-      ? { ...picked, name: wanted || sourceNameFromFolder(picked.folder), fixed: Boolean(wanted) }
+      ? { ...picked, name: wanted || sourceNameFromFolder(picked.folder || fallbackName), fixed: Boolean(wanted) }
       : null;
     redrawSources(task);
   };
+  folderPicker.onchange = () => stageSelection(folderPicker.files, "source", "That folder holds no Markdown or text files.");
+  filePicker.onchange = () => stageSelection(filePicker.files, "documents", "Select Markdown or plain text files.");
   if (pending) {
     const name = el("srcName");
     const upload = el("srcUpload");

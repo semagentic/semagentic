@@ -44,7 +44,7 @@ def test_init_from_a_file_makes_a_project_of_the_folder(tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
 
     assert load_workflow(root / "workflow.yaml").nodes["operator"].prompt == "You help."
-    assert (root / "sources" / "operator").is_dir()
+    assert (root / "docs" / "operator").is_dir()
     assert (root / ".semagentic" / ".gitignore").read_text(encoding="utf-8") == "*\n"
     assert project.is_project(root)
 
@@ -62,7 +62,7 @@ def test_the_command_line_init_is_the_same_act(tmp_path):
 
 def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
-    (root / "sources" / "operator" / "data.csv").write_text("1\n", encoding="utf-8")
+    (root / "docs" / "operator" / "data.csv").write_text("1\n", encoding="utf-8")
     (root / ".semagentic" / "mount").mkdir()
     (root / "system" / "settings.yaml").write_text("audit_mode: true\n", encoding="utf-8")
     other = _write_project_file(
@@ -73,8 +73,8 @@ def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
     assert project.init_project(root, other) == root
 
     assert set(load_workflow(root / "workflow.yaml").nodes) == {"scout"}
-    assert [entry.name for entry in (root / "sources").iterdir()] == ["scout"]
-    assert list((root / "sources" / "scout").iterdir()) == []
+    assert [entry.name for entry in (root / "docs").iterdir()] == ["scout"]
+    assert list((root / "docs" / "scout").iterdir()) == []
     assert not (root / ".semagentic" / "mount").exists()
     assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
 
@@ -183,7 +183,7 @@ def test_serve_opens_the_project_it_is_given(monkeypatch, tmp_path):
     })]
     assert home_mod.project_root() == root
     assert authored_graph_file() == root / "workflow.yaml"
-    assert node_source_dir("operator") == root / "sources" / "operator"
+    assert node_source_dir("operator") == root / "docs" / "operator"
 
 
 def test_serve_passes_the_unattended_options_on(monkeypatch, tmp_path):
@@ -292,7 +292,7 @@ def test_a_reset_leaves_the_project_as_init_makes_one_and_keeps_who_it_is(tmp_pa
     assert (root / ".semagentic" / "instance.json").read_text() == identity
     assert (root / ".semagentic" / ".gitignore").exists()
     assert load_workflow(root / "workflow.yaml").nodes == {}
-    assert list((root / "sources").iterdir()) == []
+    assert list((root / "docs").iterdir()) == []
     assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
 
 

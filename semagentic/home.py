@@ -1,10 +1,10 @@
 """Where this project keeps its files.
 
-A project is a folder the user chose. Its top holds what the user authored —
-``workflow.yaml`` and ``sources/`` — and ``.semagentic/`` inside it holds what
-running it produces: the job directories, the logs, channel state, the proxy's
-session file and the project's own settings. :func:`project_root` answers the
-first and :func:`semagentic_home` the second.
+A project is a folder the user chose. Its top holds ``workflow.yaml``,
+``docs/``, shared task ``code/`` and ``system/`` settings. ``.semagentic/``
+inside it holds runtime state such as job directories, logs, channel state and
+the proxy's session file. :func:`project_root` answers the first location and
+:func:`semagentic_home` the second.
 
 One module, of its own, because both halves of the system need it and they may
 not import each other. The supervisor resolves the workflow document, the
@@ -41,7 +41,7 @@ _project: Optional[Path] = None
 
 
 def project_root() -> Path:
-    """The project folder: ``workflow.yaml``, ``sources/`` and ``.semagentic/``."""
+    """The folder holding the authored workflow and its shared files."""
     if _project is None:
         raise RuntimeError("this process was not given a semagentic project")
     return _project

@@ -54,8 +54,8 @@
 <text x="362" y="356">workspace tools</text>
 <text x="582" y="342">loop · providers</text>
 <text x="582" y="356">workspace tools</text>
-<text x="362" y="430">mounts: /workspace, /src</text>
-<text x="582" y="430">mounts: /workspace, /src</text>
+<text x="362" y="430">mounts: /workspace, optional /code</text>
+<text x="582" y="430">mounts: /workspace, optional /code</text>
 </g>
 <g font-size="11.5" font-weight="bold" fill="#b4532a">
 <text x="272" y="292">SANDBOX · node A</text>

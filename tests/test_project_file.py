@@ -176,7 +176,7 @@ def test_a_project_file_carries_the_sources_a_task_needs_and_none_of_their_files
     needed = load_project_file(_file_with_sources(tmp_path)).graph.nodes["analyst"].sources
     assert [(source.name, source.indexed) for source in needed] == [("handbook", True), ("templates", False)]
     # The folders are made empty, so each listed source is one the workflow is still waiting for.
-    assert list((root / "sources" / "analyst").iterdir()) == []
+    assert list((root / "docs" / "analyst").iterdir()) == []
     assert [(problem.code, problem.params["source"]) for problem in source_problems(read_project().graph)] == [
         ("source_missing", "handbook"), ("source_missing", "templates"),
     ]
@@ -189,9 +189,9 @@ def test_the_command_line_names_each_source_a_task_needs_and_where_its_files_go(
 
     said = capsys.readouterr().err
     for source in ("handbook", "templates"):
-        assert str(root.resolve() / "sources" / "analyst" / source) in said
+        assert str(root.resolve() / "docs" / "analyst" / source) in said
     # A task with no sources is not mentioned as needing any.
-    assert str(root.resolve() / "sources" / "operator") not in said
+    assert str(root.resolve() / "docs" / "operator") not in said
 
 
 # -- MCP servers ------------------------------------------------------------

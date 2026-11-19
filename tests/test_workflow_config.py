@@ -41,34 +41,6 @@ def test_workflow_rejects_unknown_version(tmp_path):
         load_workflow(path)
 
 
-def test_legacy_document_search_grants_load_and_save_with_the_current_name(tmp_path):
-    path = tmp_path / "workflow.yaml"
-    path.write_text(
-        """\
-format: semagentic.workflow
-version: 0.1
-defaults:
-  disallowed_tools: [SourceSearch]
-nodes:
-  - name: analyst
-    prompt: Search the project documents.
-    config:
-      allowed_tools: [Emit, SourceSearch, WebSearch]
-    sources:
-      - name: docs
-        index: {}
-""",
-        encoding="utf-8",
-    )
-
-    graph = load_workflow(path)
-    assert graph.nodes["analyst"].config["allowed_tools"] == ["Emit", "DocumentSearch", "WebSearch"]
-    assert graph.defaults["disallowed_tools"] == ["DocumentSearch"]
-
-    write_workflow(graph, path)
-    assert "SourceSearch" not in path.read_text(encoding="utf-8")
-
-
 def test_workflow_rejects_unsafe_yaml(tmp_path):
     path = tmp_path / "workflow.yaml"
     path.write_text(

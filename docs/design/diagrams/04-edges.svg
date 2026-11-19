@@ -34,10 +34,10 @@
 <text x="231" y="236">inbox/answer/</text>
 <text x="488" y="236">inbox/ask/</text>
 <text x="613" y="236">outbox/answer/</text>
-<text x="540" y="294">/src — read-only · ledger.csv</text>
+<text x="540" y="294">DocumentSearch · ledger passages</text>
 </g>
 <g font-size="10.5" fill="#b4532a">
-<text x="48" y="286">× cannot read /src/ledger.csv</text>
+<text x="48" y="286">× cannot query the ledger index</text>
 <text x="48" y="304">× never gains the bookkeeper's grants</text>
 <text x="430" y="328">× never sees the concierge's chat</text>
 </g>

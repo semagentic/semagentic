@@ -75,6 +75,7 @@ from .models import remember_model
 from .channel_store import rendering_for_input
 from .media import MediaStore
 from .workspace import (
+    code_mount,
     media_root,
     node_queue,
     node_workspace,
@@ -82,7 +83,6 @@ from .workspace import (
     published_mount,
     publishing_dir,
     queue_root,
-    source_mount,
 )
 
 def clear_queue() -> None:
@@ -629,7 +629,7 @@ class GraphRunner:
         cfg = self.config_for(spec)
         remember_model(cfg.model)
         cfg.working_dir = str(workspace)
-        cfg.source_dir = str(source_mount(spec.name) or "")
+        cfg.code_dir = str(code_mount(spec) or "")
         cfg.published_dirs = {task: str(published_mount(task)) for task in spec.uses_files_from}
         cfg.publish_dir = ""
         if spec.name in self.publishers:

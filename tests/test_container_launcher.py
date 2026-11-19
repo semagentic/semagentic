@@ -117,6 +117,18 @@ def test_a_runtime_on_a_session_network_names_a_loopback_gateway_by_docker_host_
     assert inner.port == endpoint.port
 
 
+def test_the_runtime_mounts_the_shared_task_code_read_only(session, tmp_path):
+    cfg, endpoint, _, _ = session
+    code_dir = tmp_path / "code" / "task-1"
+    cfg.code_dir = str(code_dir)
+    launcher = ContainerLauncher()
+
+    assert f"{code_dir}:/code:ro" in launcher._argv(cfg, endpoint)
+    inner_cfg, _ = launcher.as_seen_by_runtime(cfg, endpoint)
+    assert inner_cfg.code_dir == "/code"
+    assert "code_dir" not in AgentConfig.settable_fields()
+
+
 def test_the_host_view_is_left_alone(session):
     """Translation returns a copy; the supervisor's own config is not rewritten."""
     cfg, endpoint, workspace, _ = session
@@ -369,54 +381,22 @@ def test_the_container_sees_the_workspace_it_was_given(session):
 
 
 @needs_image
-def test_the_container_reads_the_sources_it_was_given(session, tmp_path):
-    """The folder an author prepared, mounted where the node is told to look."""
+def test_the_container_cannot_read_host_documents(session, tmp_path):
     cfg, endpoint, _, _ = session
-    sources = tmp_path / "sources"
-    sources.mkdir()
-    (sources / "report.py").write_text("print('prepared')\n", encoding="utf-8")
-    argv = ContainerLauncher(image=IMAGE)._argv(
-        replace(cfg, source_dir=str(sources)), endpoint
-    )
-
-    probe = argv[: argv.index(IMAGE) + 1] + ["python", "/src/report.py"]
-    done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
-
-    assert done.returncode == 0, done.stderr
-    assert "prepared" in done.stdout
-
-
-@needs_image
-def test_the_sources_are_not_writable_from_inside(session, tmp_path):
-    """The `ro` on the mount, asserted against the kernel rather than the guard.
-
-    `WorkspacePath` refuses these writes too, but only for file tools. This is
-    what holds for `Bash` and for anything a node starts: one folder serves
-    every run of the node, so a run that could write it would change what every
-    later run reads.
-    """
-    cfg, endpoint, _, _ = session
-    sources = tmp_path / "sources"
-    sources.mkdir()
-    (sources / "report.py").write_text("print('prepared')\n", encoding="utf-8")
-    argv = ContainerLauncher(image=IMAGE)._argv(
-        replace(cfg, source_dir=str(sources)), endpoint
-    )
+    docs = tmp_path / "docs" / "solo"
+    docs.mkdir(parents=True)
+    document = docs / "guide.md"
+    document.write_text("Only the gateway may return indexed passages.\n", encoding="utf-8")
+    argv = ContainerLauncher(image=IMAGE)._argv(cfg, endpoint)
 
     probe = argv[: argv.index(IMAGE) + 1] + [
         "python", "-c",
-        "import pathlib\n"
-        "try:\n"
-        "    pathlib.Path('/src/planted.py').write_text('x')\n"
-        "    print('WRITABLE')\n"
-        "except OSError:\n"
-        "    print('REFUSED')\n",
+        f"from pathlib import Path; assert not Path({str(document)!r}).exists(); "
+        "assert not Path('/src/guide.md').exists()",
     ]
     done = subprocess.run(probe, capture_output=True, text=True, timeout=120)
 
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "REFUSED"
-    assert not (sources / "planted.py").exists()
 
 
 @needs_image

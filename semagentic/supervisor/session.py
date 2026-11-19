@@ -47,7 +47,7 @@ from .channel_store import rendering_for_input
 from .workspace import (
     node_workspace,
     prepare_node_workspace,
-    source_mount,
+    code_mount,
     read_graph,
 )
 
@@ -417,7 +417,7 @@ class Session:
         # have all been applied, so this is the id the session will run with.
         remember_model(cfg.model)
         cfg.working_dir = str(prepare_node_workspace(spec, settings))
-        cfg.source_dir = str(source_mount(spec.name) or "")
+        cfg.code_dir = str(code_mount(spec) or "")
         cfg.rendering = rendering_for_input(settings.input)
         self.node_name = spec.name
         self.node_spec = spec

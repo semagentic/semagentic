@@ -16,16 +16,15 @@ the tree belongs here first.
                                 edges, and every node's structure and prompt.
                                 The editor saves here.
 
-    sources/<name>/             AUTHOR-FILLED sources for node <name>: code it
-                                runs, data it reads, anything prepared before
-                                the run. Created empty when the graph is saved
-                                and filled by hand. Never copied anywhere: this
-                                one folder serves every run of the node.
+    docs/<name>/                AUTHOR-FILLED documents for node <name>, read
+                                by root when building search indexes. The
+                                gateway serves indexed passages to the node
+                                through DocumentSearch.
 
-                                Bind-mounted READ-ONLY into that node's sandbox,
-                                where it appears as /src, and only when it has
-                                something in it — an empty one is not mounted,
-                                so a node with no sources has no /src at all.
+    code/<name>/                Prepared from the task's saved Code bundle.
+                                Shared by every run of the task and mounted
+                                READ-ONLY at /code. The generated .tools.json
+                                and .fingerprint identify the prepared folder.
 
     system/settings.yaml        The project's server settings: history
                                 policy, egress proxy URL, log destination,
@@ -33,7 +32,7 @@ the tree belongs here first.
                                 node's config: these describe how the project is
                                 served, not any agent in it. Configuration, not
                                 runtime state. A reset deletes it, as it does
-                                workflow.yaml and sources/.
+                                workflow.yaml and docs/.
 
     system/last_models.json     NOTICED, not authored. The model ids this
                                 project has been asked to run, most recent
@@ -93,15 +92,10 @@ the tree belongs here first.
                                 each pass, root refills it in place with the
                                 current version.
 
-        mount/<name>/           <<< THE MOUNT. This folder, and nothing else in
-                                its run tree, is bind-mounted into node <name>'s
-                                sandbox, where it appears as /workspace. The
-                                only other host path a sandbox can reach is its
-                                own sources/<name>/ at /src, read-only. A node
-                                cannot see the project's other paths, cannot
-                                read the authored workflow, and cannot reach
-                                another node's mount point or another node's
-                                sources.
+        mount/<name>/           Bind-mounted as /workspace in node <name>'s
+                                sandbox. A configured Code bundle is mounted
+                                read-only at /code. Task documents stay on
+                                the host with the authored workflow.
 
             spec/               WRITTEN BY THE SUPERVISOR, READ BY THE NODE.
                                 node.json and prompt.md — the same pair as the
@@ -165,9 +159,8 @@ the tree belongs here first.
 ```
 
 **Who owns which half.** This module owns everything below
-`conv/<id>/mount/<name>/` and is handed that path. `sources/<name>/`
-is the author's and is resolved by the supervisor, which is what decides whether
-it is mounted at all. Root turns the
+`conv/<id>/mount/<name>/` and is handed that path. Root owns document indexing
+under `docs/<name>/` and turns the
 project into authored and execution roots; a child supervisor receives exactly
 one execution root. Nothing importable from a sandbox can work out where any
 other host path is.
@@ -200,18 +193,10 @@ link it left there. Everything the supervisor reads or writes below
 ``mount/<name>/`` goes through :mod:`semagentic.graph.confined`, which follows
 no symlink and opens only regular files.
 
-**``sources/<name>/`` gets a read-only mount of its own, at ``/src``.** The
-files there are the author's originals. Nothing rewrites them before a run, and
-every run of the node gets that same folder — two conversations can be running
-the node at once. A node that edited a script there would change what it runs
-next time, and what the other conversation is running now. Read-only stops that,
-and it takes a separate mount: anything inside ``mount/<name>/`` belongs to that
-folder's read-write mount. The kernel does the refusing, so ``Bash`` cannot get
-around it either.
-
-A node cannot reach another node's mount point or another node's sources. Those
-are other mounts, and it was never given them. ``spec/`` and ``inbox/`` could be
-protected the same way, each with a read-only mount of its own.
+**Document access goes through ``DocumentSearch``.** Root builds an index
+from the author's original files. The gateway searches the indexes granted
+to the task and returns passages. The document folders and index files stay
+outside the task's sandbox mounts.
 
 **A run's result is not stored.** The outputs no edge carries away are read out
 of the producing nodes' outboxes and returned to whoever asked for the run. There

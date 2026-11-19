@@ -1,6 +1,6 @@
 """A task's source folders as a client manages them: upload, index, and what a session is granted.
 
-A data source is a folder under ``sources/<task>/``, uploaded from the editor,
+A data source is a folder under ``docs/<task>/``, uploaded from the editor,
 that an author may have indexed. These tests hold what root guarantees:
 
 **A client names a task and a folder, never a path.** An upload lands below the

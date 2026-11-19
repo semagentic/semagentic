@@ -193,15 +193,15 @@ def test_native_indexes_use_the_same_passages_for_keywords_and_vectors(folder, t
         search_index(index, "money back", 1, struct.pack("<2f", 1, 2))
 
 
-def test_an_existing_index_without_strategy_metadata_can_still_be_searched(folder, tmp_path):
+def test_an_index_missing_its_strategy_requires_a_rebuild(folder, tmp_path):
     index = tmp_path / "docs.sqlite"
     build_index(folder, index, "test/model", _embed)
     with sqlite3.connect(index) as db:
-        db.execute("UPDATE meta SET value = '1' WHERE key = 'schema'")
-        db.execute("DELETE FROM meta WHERE key IN ('vector_strategy', 'build_id')")
+        db.execute("DELETE FROM meta WHERE key = 'vector_strategy'")
 
-    assert index_status(folder, index)["vector_strategy"] == "flat"
-    assert [hit.heading for hit in search_index(index, "money back", 1, _vector("money back"))] == ["Policy > Refunds"]
+    assert index_status(folder, index) is None
+    with pytest.raises(SourceIndexError, match="Build it again"):
+        search_index(index, "money back", 1, _vector("money back"))
 
 
 def test_a_query_uses_one_snapshot_even_if_the_native_index_is_rebuilt_while_embedding(folder, tmp_path, monkeypatch):

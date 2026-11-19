@@ -324,7 +324,7 @@ class LiveCall:
         has_tools = any(name != EMIT_TOOL for name in names)
         # Where its files are is of use only to a model with a tool that can open them.
         cfg = self.runtime.cfg
-        files = {"source_dir": cfg.source_dir, "published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
+        files = {"published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
         parts = [
             build_system_prompt(self.spec.prompt, names, **files),
             _call_instructions(self.spec, has_tools),

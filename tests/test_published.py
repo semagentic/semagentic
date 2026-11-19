@@ -284,7 +284,6 @@ def rooted(tmp_path, monkeypatch):
     publishing = tmp_path / "publish"
     publishing.mkdir()
     monkeypatch.setattr(WorkspacePath, "root", root.resolve())
-    monkeypatch.setattr(WorkspacePath, "source", None)
     WorkspacePath.set_published({"research": str(reading)})
     WorkspacePath.set_publish(str(publishing))
     yield reading.resolve(), publishing.resolve()
