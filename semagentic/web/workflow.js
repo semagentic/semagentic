@@ -1549,7 +1549,8 @@ function restoreFocus(held) {
 function renderDetail() {
   mcpApps.clear();
   const held = heldFocus();
-  drawDetail();
+  if (typeof preserveCodeEditor === "function") preserveCodeEditor(drawDetail);
+  else drawDetail();
   restoreFocus(held);
 }
 

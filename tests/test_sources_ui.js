@@ -81,6 +81,7 @@ function sourcesPage(answers = {}) {
         if (!elements.has(id)) elements.set(id, {
           id, value: "", files: [], click() { this.clicked = true; }, focus() {}, querySelectorAll: () => [],
           setAttribute(name, value) { this[name] = value; },
+          replaceChildren(child) { this.editor = child; },
         });
         return elements.get(id);
       },
@@ -112,6 +113,16 @@ function sourcesPage(answers = {}) {
     renderSidebar = () => { sidebarDraws += 1; };
     autoSave = async () => { saves.push(JSON.stringify(task.agent.sources)); };
     confirmByTyping = async () => true;
+    loadCodeEditor = async () => ({
+      createCodeEditor(parent, { path, source, readOnly, onChange }) {
+        const dom = { path, source, readOnly, onChange };
+        parent.replaceChildren(dom);
+        return {
+          view: { dom, requestMeasure() {}, destroy() { dom.destroyed = true; } },
+          setReadOnly(value) { dom.readOnly = value; },
+        };
+      },
+    });
     // The menu as it was last opened, and the cost mark: both in workflow.js.
     var menu = null;
     openDropdown = (anchor, choices, chosen) => { menu = {anchor, choices, chosen}; };
@@ -219,7 +230,7 @@ test("code folder uploads preserve relative Python and Markdown paths and omit h
 });
 
 test("the Code tab stages its folder before scanning or reading any files", async () => {
-  const { run, element, tick } = sourcesPage();
+  const { run, element, tick, settle } = sourcesPage();
   run('view.tab = "code"; currentTask = () => task; renderCodeTab(task);');
   let scans = 0;
   let finishRead;
@@ -255,10 +266,11 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   assert.equal(scans, 1);
   finishRead("def predict(): return 1\n");
   await uploading;
+  await settle();
   assert.equal(element("codeLoad"), null);
   assert.equal(element("codeEntrypoint"), null);
   assert.match(markup(), /id="codeSave" type="button">Save code/);
-  assert.equal(element("codeEditor").value, "def predict(): return 1\n");
+  assert.equal(element("codeEditor").editor.source, "def predict(): return 1\n");
   assert.equal(element("codeTabBtn")["aria-busy"], "false");
 });
 
@@ -299,7 +311,7 @@ test("the Code tab picks multiple Python and Markdown files and adds them at the
 });
 
 test("the Code tabs keep file and registration edits in the same draft", async () => {
-  const { run, element } = sourcesPage();
+  const { run, element, settle } = sourcesPage();
   run(`
     view.tab = "code";
     currentTask = () => task;
@@ -308,12 +320,15 @@ test("the Code tabs keep file and registration edits in the same draft", async (
     saveTaskCode = async (_task, bundle) => { globalThis.savedCode = copyCodeBundle(bundle); };
     renderCodeTab(task);
   `);
-  const editor = element("codeEditor");
+  await settle();
+  const editor = element("codeEditor").editor;
   const editedSource = "def predict(prompt): return str(prompt)\n";
-  editor.value = editedSource;
-  editor.oninput();
+  editor.onChange(editedSource);
+  run("renderCodeTab(task);");
+  assert.equal(element("codeEditor").editor, editor);
   assert.equal(element("codeEntrypoint"), null);
   element("codeTab-files").onkeydown({ key: "ArrowRight", preventDefault() {} });
+  assert.equal(editor.destroyed, true);
   assert.equal(element("codeEditor"), null);
   assert.equal(element("codeAddFiles"), null);
   assert.match(element("tabContent").innerHTML, /id="codeTab-registration"[^>]* aria-selected="true"/);
@@ -326,8 +341,9 @@ test("the Code tabs keep file and registration edits in the same draft", async (
   assert.equal(element("codeInputDescription0-0"), null);
   element("codeInputName0-0").oninput({ target: { value: "prompt" } });
   element("codeTab-files").onclick();
+  await settle();
   assert.equal(element("codeFunction0"), null);
-  assert.equal(element("codeEditor").value, editedSource);
+  assert.equal(element("codeEditor").editor.source, editedSource);
 
   const saving = element("codeSave").onclick();
   assert.equal(element("codeTabBtn")["aria-busy"], "true");
@@ -340,6 +356,9 @@ test("the Code tabs keep file and registration edits in the same draft", async (
   assert.equal(saved.files["predict.py"], editedSource);
   assert.deepEqual(plain(run("task.agent.code.tools")), []);
   run("session.workflowActive = true; renderCodeTab(task);");
+  assert.equal(element("codeEditor").editor.readOnly, true);
+  element("codeEditor").editor.onChange("unwanted edit");
+  assert.equal(run('codeDraft(task).bundle.files["predict.py"]'), editedSource);
   element("codeTab-registration").onclick();
   assert.match(element("tabContent").innerHTML, /id="codeEntrypoint" disabled/);
   assert.match(element("tabContent").innerHTML, /id="codeFunction0"[^>]* readonly/);

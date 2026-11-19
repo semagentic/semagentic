@@ -2396,6 +2396,11 @@ A server on this machine is reached directly, as a local model server is.
 
 ## Task code tools
 
+The browser loads its bundled CodeMirror editor when a file is shown in
+**Code → Files**. The editor updates the same draft that the tool registration
+form uses. The static bundle is rebuilt with `npm ci` and `npm run build`
+in `semagentic/web/code-editor`. It ships with the web assets in the Python package.
+
 The Code tab saves a task's `code` bundle in `workflow.yaml`. It carries the
 UTF-8 files, folder name, and tool registrations from the form. Each registration
 names a callable in the selected Python file and describes its parameters.

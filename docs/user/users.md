@@ -891,7 +891,8 @@ that start with a dot are excluded.
 Choose **Upload** on the selection card to read the files, or **Cancel** to
 discard the selection. The Code tab icon pulses while files are read and while
 your code is saved and checked. The task's code can contain up to 128 files and
-512 KiB of UTF-8 text. Select a file in the tree to edit it.
+512 KiB of UTF-8 text. Select a file in the tree to edit it with Python or
+Markdown syntax highlighting.
 
 The agent can call a function after you register it as a tool. In **Code →
 Tool registration**, choose a Python file and enter the **Function name** and

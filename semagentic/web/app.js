@@ -3459,6 +3459,7 @@ async function applyPermissions() {
 /* -- the Code tab ---------------------------------------------------------- */
 
 const codeDrafts = new WeakMap();
+let codeEditor = null;
 const MAX_CODE_FILES = 128;
 const MAX_CODE_BYTES = 512 * 1024;
 const MAX_CODE_TOOLS = 32;
@@ -3485,6 +3486,62 @@ function codeDraft(task) {
 
 function codeBusy(task) {
   return Boolean(codeDrafts.get(task)?.busy);
+}
+
+function loadCodeEditor() {
+  return import("./code-editor.js");
+}
+
+function destroyCodeEditor() {
+  codeEditor?.view.destroy();
+  codeEditor = null;
+}
+
+function preserveCodeEditor(draw) {
+  const view = codeEditor?.view;
+  const focused = view?.hasFocus;
+  try {
+    draw();
+  } finally {
+    if (codeEditor && !codeEditor.view.dom.isConnected) destroyCodeEditor();
+    else if (focused && codeEditor?.view === view) view.focus();
+  }
+}
+
+async function mountCodeEditor(draft, updateSave) {
+  const host = el("codeEditor");
+  const { bundle, selected } = draft;
+  const readOnly = () => Boolean(codeEditingLocked() || draft.busy);
+  if (codeEditor?.bundle === bundle && codeEditor.path === selected) {
+    codeEditor.updateSave = updateSave;
+    host.replaceChildren(codeEditor.view.dom);
+    codeEditor.setReadOnly(readOnly());
+    codeEditor.view.requestMeasure();
+    return;
+  }
+
+  destroyCodeEditor();
+  try {
+    const { createCodeEditor } = await loadCodeEditor();
+    if (el("codeEditor") !== host) return;
+    const editor = { bundle, path: selected, updateSave };
+    host.replaceChildren();
+    Object.assign(editor, createCodeEditor(host, {
+      path: selected,
+      source: bundle.files[selected],
+      readOnly: readOnly(),
+      onChange(source) {
+        if (codeEditor !== editor || readOnly()) return;
+        bundle.files[selected] = source;
+        editor.updateSave();
+      },
+    }));
+    codeEditor = editor;
+  } catch (error) {
+    if (el("codeEditor") !== host) return;
+    host.setAttribute("role", "alert");
+    host.textContent = "Could not load the code editor. " + errorText(error);
+  }
 }
 
 function codeTree(files, selected) {
@@ -3661,7 +3718,7 @@ function wireCodeRegistration(draft, update, redraw) {
   });
 }
 
-function codeFilesPanel(draft, locked, disabled, textState) {
+function codeFilesPanel(draft, locked, disabled) {
   const { bundle, selected, pending } = draft;
   return (locked ? "" : '<p class="panel-note">Upload Python and Markdown files or a folder of code.</p>') +
     (pending ? '<div class="panel-card source-card">' +
@@ -3686,8 +3743,8 @@ function codeFilesPanel(draft, locked, disabled, textState) {
     (bundle ? '<div class="code-wrap"><div class="code-tree"><div class="code-tree-item folder">' +
       icon("folder") + esc(bundle.folder) + '</div><div class="code-tree-branch">' +
       codeTree(bundle.files, selected) + '</div></div><div class="code-editor">' +
-      '<label for="codeEditor" class="code-filename">' + esc(selected) + "</label>" +
-      '<textarea class="code-content" id="codeEditor" spellcheck="false" wrap="off"' + textState + "></textarea></div></div>" : "");
+      '<div class="code-filename" id="codeFilename">' + esc(selected) + "</div>" +
+      '<div class="code-content" id="codeEditor"><p class="panel-note" role="status">Loading editor…</p></div></div></div>' : "");
 }
 
 function renderCodeTab(task) {
@@ -3715,7 +3772,7 @@ function renderCodeTab(task) {
     tabs.map(([key]) => {
       const active = key === draft.tab;
       let panel = "";
-      if (active && key === "files") panel = codeFilesPanel(draft, locked, disabled, textState);
+      if (active && key === "files") panel = codeFilesPanel(draft, locked, disabled);
       if (active && key === "registration") {
         const python = Object.keys(bundle?.files || {}).filter((path) => path.endsWith(".py")).sort();
         panel = codeRegistration(bundle, python, disabled, textState);
@@ -3767,6 +3824,7 @@ function renderCodeTab(task) {
       redraw();
     }
   };
+  if (draft.tab === "registration" || !bundle) destroyCodeEditor();
   if (draft.tab === "registration") {
     if (bundle) wireCodeRegistration(draft, update, redraw);
     return;
@@ -3843,9 +3901,7 @@ function renderCodeTab(task) {
     draft.selected = draft.error = draft.message = "";
     redraw();
   };
-  const editor = el("codeEditor");
-  editor.value = bundle.files[selected];
-  editor.oninput = () => { bundle.files[selected] = editor.value; update(); };
+  mountCodeEditor(draft, update);
   content.querySelectorAll("[data-code-file]").forEach((button) => {
     button.onclick = () => { draft.selected = button.dataset.codeFile; redraw(); };
   });
