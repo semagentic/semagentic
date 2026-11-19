@@ -118,7 +118,7 @@ Models route to a provider by name prefix:
 
 The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. Several projects can be served on one machine at once, each with its own proxy, port and keychain store. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
 
-Each node works in a folder of its own under the project's `.semagentic/`. Task documents live on the host under `docs/<name>/`, and agents retrieve indexed passages through `DocumentSearch`. See [Searching a source folder](docs/user/users.md#searching-a-source-folder). Mutating tools — `Write`, `Edit`, `Bash` — require approval under the default `ask` permission mode; `auto` approves automatically, and `plan` refuses mutations entirely.
+Each node works in a folder of its own under the project's `.semagentic/`. Task documents live on the host under `docs/<name>/`, and agents retrieve indexed passages through `DocumentSearch`. See [Searching a source folder](docs/user/users.md#searching-a-source-folder). Tools such as `Write`, `Edit`, `Bash`, and registered task code require approval in the default `ask` mode. In `auto`, tool calls run without prompting.
 
 ## Documentation
 

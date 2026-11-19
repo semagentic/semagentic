@@ -681,6 +681,48 @@ def _reply(tab, request_id):
     raise AssertionError(f"no answer to request {request_id}")
 
 
+def test_browser_can_answer_a_workflow_tool_approval(monkeypatch):
+    from support import declare_graph
+    from semagentic.root.conversations import ConversationSupervisors
+    from test_root_conversations import FakeProcess
+
+    declare_graph({"solo": {"can_interact": True}}, permissions="ask")
+    FakeProcess.instances = []
+    monkeypatch.setattr(server, "ConversationSupervisors",
+                        lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
+    srv = _Server(monkeypatch)
+    tab = srv.tab()
+    try:
+        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        assert _reply(tab, 1)["ok"]
+        tab.send_json({"id": 2, "method": "run_graph",
+                       "params": {"job_id": "chat", "inputs": {"solo:input": "multiply"}}})
+        assert _reply(tab, 2)["ok"]
+        child = FakeProcess.instances[0]
+        event = {"type": "approval_request", "approval_id": 42, "node": "solo",
+                 "tool_name": "CodeTool__multiply", "input": {"a": 2, "b": 3}}
+        child.on_event({"type": "workflow_approval", "rid": child.rids[0], "event": event})
+        pushed = tab.read_json()
+        assert pushed["job_id"] == "chat" and pushed["approval"] == event
+        tab.send_json({"id": 3, "method": "list_jobs", "params": {}})
+        assert _reply(tab, 3)["result"]["jobs"][0]["approval"] == event
+
+        params = {"job_id": "other-chat", "approval_id": 42, "approved": True}
+        tab.send_json({"id": 4, "method": "workflow_approval_decision", "params": params})
+        assert _reply(tab, 4)["code"] == "root.conversations.no_pending_approval"
+        assert child.approvals == []
+
+        tab.send_json({"id": 5, "method": "workflow_approval_decision", "params": {**params, "job_id": "chat"}})
+        assert tab.read_json()["approval"] is None
+        assert _reply(tab, 5)["result"] == {"accepted": True}
+        assert child.approvals == [(42, True)]
+        tab.send_json({"id": 6, "method": "workflow_approval_decision", "params": {**params, "job_id": "chat"}})
+        assert _reply(tab, 6)["code"] == "root.conversations.no_pending_approval"
+    finally:
+        _close(tab)
+        srv.stop()
+
+
 def test_time_zone_offsets_are_standard_and_do_not_activate_the_workflow(monkeypatch):
     srv = _Server(monkeypatch)
     tab = srv.tab()

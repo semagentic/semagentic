@@ -606,7 +606,7 @@ each node's `config`; workflow settings apply across the execution.
 | `name` | blank | Display name; blank appears as **Untitled workflow**. |
 | `max_parallel` | `4` | Tasks running concurrently within one execution, not a project-wide conversation limit. |
 | `input` | `local` | Browser chat, or `telegram`, `discord`, `slack`. |
-| `permissions` | `ask` | Conversation tool permissions: `ask`, `auto`, `plan`. Scheduled tasks use `auto`. |
+| `permissions` | `ask` | Conversation tool permissions are `ask` or `auto`. Scheduled tasks use `auto`. |
 | `idle_timeout_minutes` | `5` | Whole minutes before a quiet chat is suspended; 1-60. |
 | `suspended_timeout_minutes` | `90` | Whole minutes from suspension before a chat ends; 60-300. |
 | `max_saved_conversations` | `64` | Suspended and ended conversations retained together; whole number, 1-256. The least recently active is removed first. |
@@ -1081,8 +1081,8 @@ nodes:
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
   each appears in the chat.
 - **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under the default `permissions: ask`, that rules out `Bash`, `Write` and `Edit`. Under
-  `plan`, it also rules out MCP tools. Under `auto` the task has them all. If you turn one of these on
+  during one. Under `permissions: ask`, that rules out `Bash`, `Write`, `Edit`, and registered task code
+  tools. Under `auto` the task has all its granted tools. If you turn one of these on
   under **Actions allowed**, it is listed under **Errors**, and the workflow cannot start until you fix
   it. A task with no `allowed_tools` is not checked: it has every tool that can run.
 - **Anything else goes to a connected task**, which does it with its own tools. The voice
@@ -1535,8 +1535,7 @@ Tasks are offered only their granted MCP tools, named
 all approved tools. An explicit list keeps only its named tools when a server
 is re-approved with more; tick new tools deliberately.
 
-**Approval also approves use:** `ask` and `auto` do not ask again for an MCP
-call. `plan` refuses every MCP tool because its mutation behavior is unknown.
+Approval on the server's page covers that tool's calls in both `ask` and `auto`.
 Untick tools that book, pay, or delete from tasks that should not do that.
 
 Results retain text (up to 100 KiB per text block) and supported images.
@@ -1813,11 +1812,13 @@ node. There is no automatic snapshot/rollback of workspace writes.
 
 | Mode | Tool behavior |
 | --- | --- |
-| `ask` (default) | `Write`, `Edit`, and every `Bash` call require approval; suspicious shell commands are flagged. Approved MCP tools run without another prompt. |
+| `ask` (default) | `Write`, `Edit`, `Bash`, and registered task code tools ask for approval. Suspicious shell commands are flagged. Approved external MCP tools run without another prompt. |
 | `auto` | Tool calls run without approval. |
-| `plan` | Refuses `Write`, `Edit`, `Bash`, and all MCP tools; read tools and `Emit` remain available when granted. |
 
-Approval without an attached browser is denied, not silently approved.
+In a browser conversation, the approval card shows the task, tool, and
+arguments while the call waits for **Approve** or **Deny**. When the browser
+disconnects, pending approvals are denied. Calls that need approval in an
+external chat channel are denied.
 Permission modes gate agent tools, not the execution of a function node's
 Python entrypoint. They do not replace sandbox isolation.
 
@@ -1888,7 +1889,7 @@ Credentials are never read from this configuration.
 | `model` | `gpt-5.6-luna` | Model id; prefix selects the provider. |
 | `base_url` | unset | Node's OpenAI-compatible/Ollama endpoint; unset uses the provider default. |
 | `max_tokens` | `32768` | Per-response output budget, including reasoning where the provider counts it. |
-| `permissions` | `ask` | `ask`, `auto`, or `plan`; a run override can supersede it. |
+| `permissions` | `ask` | `ask` or `auto`. A run override can supersede it. |
 | `thinking_budget` | unset | Provider default when unset, zero for off where supported, positive for a budget; see [Thinking](#thinking). |
 | `thinking_level` | unset | Named thinking depth, such as `high` or `xhigh`, for a model that takes levels; unset uses the model's default. See [Thinking](#thinking). UI: **Level**. |
 | `temperature` | unset | Sampling temperature, subject to provider support. |

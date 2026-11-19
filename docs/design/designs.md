@@ -544,13 +544,21 @@ name. The check that a workflow has an interactive task applies only to its
 conversation part, so a workflow that is nothing but a chain is valid.
 
 **Every task in a chain runs in `auto`.** Nobody is attached when a schedule
-comes due, so `ask` would refuse every gated tool call (§5.2 of the architecture),
-and `plan` would leave the run unable to act. Root passes `auto` as the run's
+comes due, so `ask` would refuse every gated tool call (§5.2 of the architecture).
+Root passes `auto` as the run's
 `config`, whatever `WorkflowSettings.permissions` says. That setting is the
 conversations' mode, and a chain's existence does not change it. Chains are
 allowed on any channel, because nothing they do reaches a chat directly: an
 event starts a pass in each chat's own conversation, which runs in that
 conversation's mode.
+
+A conversation supervisor applies the permission mode from its workflow
+snapshot before any explicit run override. In `ask` mode, a child sends a
+tool approval request to root. Root exposes it as live state on the browser
+conversation's job and routes a decision back to that child. A decision must
+match the job and the pending approval identifier. Without an attached
+browser, root denies the request. Prompts are cleared when the conversation
+ends or the browser disconnects.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its due times have been dealt with, its
@@ -2295,13 +2303,9 @@ call. The gateway holds it as a `SessionGrant`.
 
 Every MCP tool is described with `requires_approval` and `preapproved` both
 true. Nothing in the protocol says reliably whether a tool changes anything; a
-server's own annotations are its claim. So `plan` refuses every MCP tool, as it
-refuses any tool that requires approval. `preapproved` says the operator
-approved the tool on its server's page before any session was offered it, so
-`ask` runs it without asking again. A session with nobody attached is then
-not refused an MCP call it could never get approved, which is every channel
-conversation. What limits a task's MCP calls under `ask` is the list of tools
-ticked for it.
+server's own annotations are its claim. `preapproved` records the operator's
+approval on the server's page, so an `ask` session can call its granted MCP
+tools without another prompt. The task's tool grants limit which calls it can make.
 
 ### Approval, and the fingerprint
 
@@ -3451,7 +3455,7 @@ chat bubble and nothing else.
 **A voice model has the task's tools on a call, except any that cannot run with nobody there to ask.**
 `approve` reads stdin for its one answer, and on a call stdin carries the audio, so reaching it would
 discard the audio and any hang-up. `LiveCall._offered` leaves out each tool `Agent.can_run_unattended`
-rules out: one that `asks_approval` says would stop to ask, or that `plan` would refuse. `_run_tool` refuses
+rules out because `asks_approval` says it would stop to ask. `_run_tool` refuses
 one that would ask if a model names it anyway, and `_dispatch` uses the same `asks_approval`, so the two
 cannot disagree. A task with `permissions: auto` therefore has all its tools, and one on `ask` has those
 that need no approval, such as `WebSearch` and `Read`. For a voice task, `RuntimeServer.status` reports the
@@ -3460,8 +3464,8 @@ same list as `tool_names`.
 **A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool
 the model does not have. `NodeSpec.tools_a_call_cannot_run` finds these from `allowed_tools` and the workflow's
 `permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow being started
-like any other problem. It is decided without the gateway: a built-in tool says whether it asks, and only `plan`
-refuses an MCP tool, because its server's page already approved it. A test in `test_voice_runtime.py` holds this
+like any other problem. A built-in tool says whether it asks, task code tools require approval, and
+external MCP tools are approved on their server's page. A test in `test_voice_runtime.py` holds this
 to what `Agent.can_run_unattended` does. A task with no `allowed_tools` is given every tool and has named none,
 so it is not reported.
 

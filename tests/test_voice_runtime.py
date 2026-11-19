@@ -814,7 +814,6 @@ def _catalog():
 @pytest.mark.parametrize("permissions, unavailable", [
     ("auto", set()),
     ("ask", {"Write", "Edit", "Bash"}),
-    ("plan", {"Write", "Edit", "Bash", "mcp__s__t"}),
 ])
 def test_a_tool_that_cannot_run_unattended_is_not_offered_and_the_check_agrees(tmp_path, permissions, unavailable):
     agent = _real_agent(permissions, _catalog())

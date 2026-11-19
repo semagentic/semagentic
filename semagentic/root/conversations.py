@@ -136,11 +136,12 @@ class ConversationSupervisors:
     """Start, freeze, thaw and route one isolated workflow supervisor per conversation."""
 
     def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None, mint_rid=None,
-                 on_scheduled_outcome=None, on_events=None):
+                 on_scheduled_outcome=None, on_events=None, browser_attached=None):
         self.service = service
         self.relay = relay
         self.process_factory = process_factory
         self.on_job_event = on_job_event
+        self.browser_attached = browser_attached or (lambda: False)
         # Told what became of each scheduled run, by schedule name, outcome and detail.
         self.on_scheduled_outcome = on_scheduled_outcome
         # Given the events raised by what a pass did, such as a task's
@@ -331,6 +332,7 @@ class ConversationSupervisors:
                 job["status"] = "running"
             elif event.get("type") == "pass_complete":
                 job["status"] = "running" if self._queues[key] else "waiting_for_input"
+                job.pop("approval", None)
             if status is not None:
                 job["status"] = status
             job["last_active"] = time.time()
@@ -348,6 +350,7 @@ class ConversationSupervisors:
             if job is None:
                 return
             job["status"] = "ended"
+            job.pop("approval", None)
             job["ended"] = time.time()
             job["last_active"] = job["ended"]
             self._publish(job)
@@ -365,7 +368,8 @@ class ConversationSupervisors:
                 "type": "job", "job_id": job["job_id"], "seq": job["seq"], "revision": job["revision"],
                 "channel": job["channel"], "sender_label": job["sender_label"],
                 "conversation_label": job["conversation_label"], "status": job["status"],
-                "started": job["started"], "ended": job["ended"], "last_active": job["last_active"], **fields,
+                "started": job["started"], "ended": job["ended"], "last_active": job["last_active"],
+                "approval": job.get("approval"), **fields,
             })
 
     def _remove(self, job_id: str) -> None:
@@ -444,6 +448,7 @@ class ConversationSupervisors:
                         job = self._jobs.get(self._job_of[key])
                         if job is not None:
                             job["suspended"] = None
+                            job.pop("approval", None)
         pending = _Pending(message, endpoint, rid, wake=tuple(wake), call=call)
         if call:
             self._job_event(message, {"type": "call_requested"}, status="running")
@@ -678,6 +683,7 @@ class ConversationSupervisors:
                 folder = None
                 if job is not None:
                     job["status"] = "frozen"
+                    job.pop("approval", None)
                     job["suspended"] = time.time()
                     self._publish(job)
                     folder = self._folders.get(job["job_id"])
@@ -900,7 +906,52 @@ class ConversationSupervisors:
             return candidate
         raise EigenError("could not allocate a unique execution root", code="root.conversations.could_not_allocate_unique")
 
+    def _workflow_approval(self, child: SupervisorProcess, frame: dict) -> None:
+        approval = frame["event"]
+        with self._jobs_lock:
+            pending = self._pending.get(child)
+            if pending is not None and pending.rid == frame["rid"] and pending.message.channel == BROWSER_CHANNEL:
+                key = (BROWSER_CHANNEL, pending.message.conversation)
+                job = self._jobs.get(self._job_of.get(key, ""))
+                if job is not None and self._children.get(key) is child and self.browser_attached():
+                    job["approval"] = approval
+                    self._publish(job)
+                    if self.browser_attached():
+                        return
+                    # Publishing can discover that the connection has gone.
+                    del job["approval"]
+                    self._publish(job)
+        child.answer_approval(approval["approval_id"], False)
+
+    def answer_approval(self, job_id: str, approval_id: int, approved: bool) -> None:
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            approval = job.get("approval") if job is not None else None
+            child = self._children.get((BROWSER_CHANNEL, job_id))
+            if child is None or approval is None or approval["approval_id"] != approval_id:
+                raise EigenError("this approval is no longer pending", code="root.conversations.no_pending_approval")
+            if not child.answer_approval(approval_id, approved):
+                raise EigenError("could not send the approval decision to the workflow",
+                                 code="root.conversations.approval_send_failed")
+            del job["approval"]
+            self._publish(job)
+
+    def deny_unattended_approvals(self) -> None:
+        with self._jobs_lock:
+            if self.browser_attached():
+                return
+            for job_id, job in self._jobs.items():
+                approval = job.pop("approval", None)
+                if approval is not None:
+                    child = self._children.get((BROWSER_CHANNEL, job_id))
+                    if child is not None:
+                        child.answer_approval(approval["approval_id"], False)
+                    self._publish(job)
+
     def _event(self, child: SupervisorProcess, frame: dict) -> None:
+        if frame.get("type") == "workflow_approval":
+            self._workflow_approval(child, frame)
+            return
         if frame.get("type") == "call_audio":
             self._call_audio_out(child, frame)
             return

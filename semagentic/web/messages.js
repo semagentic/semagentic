@@ -26,7 +26,6 @@ function problemTaskName(node) {
 function problemToolActions(names) {
   const actions = names.split(",").map((name) => {
     if (typeof toolLabel !== "function") return name;
-    if (isMcpTool(name)) return "use " + mcpRemoteName(name);
     const label = toolLabel(name);
     return label.charAt(0).toLowerCase() + label.slice(1);
   });
@@ -88,10 +87,7 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} takes voice calls, so it can send to one task through one connection. It connects to ` +
     `${p.workers.split(",").map(problemTaskName).join(", ")}. Connect it to one task, which can pass the work on.`,
   voice_tools_need_auto: (p) =>
-    `${problemTaskName(p.task)} cannot ${problemToolActions(p.tools)} on a voice call, because ` +
-    (p.permissions === "plan"
-      ? "Tool's permission is Plan, which allows no changes. "
-      : "nobody can approve them during a call. ") +
+    `${problemTaskName(p.task)} cannot ${problemToolActions(p.tools)} on a voice call because nobody can approve them. ` +
     "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
     `${problemTaskName(p.task)} is on a voice model, which works only on calls from a chat on the Direct chat channel. ` +

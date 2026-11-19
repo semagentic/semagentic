@@ -81,6 +81,7 @@ def main() -> int:
             }))
             session = Session(build_backend("container"), gateway=root, backend_factory=lambda: build_backend("container"), proxy=_RootProxy(root))
             dispatcher = Dispatcher(session)
+            dispatcher.workflow_approval_sink = emit
             dispatcher.add_workflow_sink(
                 # Whatever pass the event belongs to, or nothing. A default
                 # would be indistinguishable from a real pass id and would hide
@@ -92,6 +93,9 @@ def main() -> int:
             continue
         if kind == "call_frame" and dispatcher is not None:
             session.call_frame(frame.get("frame") or {})
+            continue
+        if kind == "approval_decision" and dispatcher is not None:
+            dispatcher.submit({"method": "approval_decision", "params": frame.get("params") or {}})
             continue
         if kind == "run_graph" and dispatcher is not None:
             # The rid root gave the message this pass is for. Every frame the

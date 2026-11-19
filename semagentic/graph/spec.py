@@ -33,7 +33,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
-from ..config import PERMISSION_AUTO, PERMISSION_PLAN
+from ..config import PERMISSION_AUTO
 from ..runtime.errors import GraphError
 from ..runtime.live_providers import live_provider_class
 from ..runtime.tools import ToolRegistry
@@ -41,10 +41,6 @@ from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
 from .problems import Problem, problem_details
 from .task_code import CODE_TOOL, TaskCode
 from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
-
-# What an MCP tool's name starts with. This module runs in the runtime's image, which
-# has no ``semagentic.mcp`` package, so it cannot import ``mcp.spec.TOOL_PREFIX``.
-_MCP_TOOL_PREFIX = "mcp__"
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -515,10 +511,9 @@ class NodeSpec:
     def tools_a_call_cannot_run(self, permissions: str) -> List[str]:
         """The tools this task names that cannot run on a voice call under ``permissions``.
 
-        A call has nobody to ask for an approval, so a tool that would ask cannot run,
-        and neither can one that ``plan`` refuses. An MCP tool was approved on its
-        server's page, so only ``plan`` refuses it. A task with no ``allowed_tools``
-        names none: it is given every tool, and has those that can run.
+        A call has nobody to ask for an approval, so a tool that would ask cannot run.
+        External MCP tools are approved on their server's page. A task with no
+        ``allowed_tools`` is given the tools that can run on a call.
         """
         allowed = self.config.get("allowed_tools")
         if permissions == PERMISSION_AUTO or not isinstance(allowed, list):
@@ -528,9 +523,7 @@ class NodeSpec:
         found = []
         for name in allowed:
             tool = registry.get(name)
-            refused = tool.requires_approval({}) if tool is not None else (
-                name == CODE_TOOL or (permissions == PERMISSION_PLAN and name.startswith(_MCP_TOOL_PREFIX))
-            )
+            refused = tool.requires_approval({}) if tool is not None else name == CODE_TOOL
             if refused and name not in disallowed:
                 found.append(name)
         return found

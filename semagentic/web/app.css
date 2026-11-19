@@ -1981,6 +1981,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .approval .buttons { display: flex; gap: 8px; }
 .approval .verdict { color: var(--text-secondary); }
+.job-approval:not(:empty) { margin: 8px 0; }
 
 .btn {
   padding: 4px 12px;

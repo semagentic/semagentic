@@ -208,11 +208,6 @@ def test_task_code_is_registered_without_execution_and_runs_only_after_approval(
         assert not marker.exists()
 
         call = ToolUse(id="add", name="CodeTool__add", input={"a": 2, "b": 3})
-        runtime.update_config(replace(cfg, permissions="plan"))
-        denied, failed = runtime.node.agent._dispatch(1, call)
-        assert failed and "plan mode" in denied.to_text()
-        assert not marker.exists()
-        runtime.update_config(cfg)
         denied, failed = runtime.node.agent._dispatch(1, call)
         assert failed and "User denied" in denied.to_text()
         assert not marker.exists()
@@ -220,6 +215,10 @@ def test_task_code_is_registered_without_execution_and_runs_only_after_approval(
         result, failed = runtime.node.agent._dispatch(1, call)
         assert not failed and result.to_text() == '{"sum": 6}'
         assert marker.is_file()
+        assert approvals == ["CodeTool__add", "CodeTool__add"]
+        runtime.update_config(replace(cfg, permissions="auto"))
+        result, failed = runtime.node.agent._dispatch(1, call)
+        assert not failed and result.to_text() == '{"sum": 6}'
         assert approvals == ["CodeTool__add", "CodeTool__add"]
 
         # Workspace updates do not publish code. The next start reads the shared folder.

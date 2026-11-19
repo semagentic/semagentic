@@ -37,6 +37,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from .runtime.errors import GraphError
+
 # What is done with a conversation that outgrows the model's context window.
 # ``compaction`` summarises the oldest turns and keeps the recent ones, and is
 # also what lets an overflow be retried instead of ending the turn;
@@ -55,10 +57,14 @@ def context_mode(value) -> str:
     return _CONTEXT_ALIASES.get(text, text) or CONTEXT_COMPACTION
 
 
-# Permission modes, mirroring the original ``permissions`` string field.
-PERMISSION_ASK = "ask"          # approve each mutating tool call
-PERMISSION_AUTO = "auto"        # auto-approve everything
-PERMISSION_PLAN = "plan"        # read-only; refuse mutations (simplified)
+PERMISSION_ASK = "ask"
+PERMISSION_AUTO = "auto"
+PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO)
+
+
+def validate_permissions(value) -> None:
+    if value not in PERMISSION_MODES:
+        raise GraphError("tool permissions must be ask or auto", code="config.invalid_permissions")
 
 # The fields nobody outside the supervisor may set. Everything else in
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
@@ -134,6 +140,9 @@ class AgentConfig:
 
     # -- loading --------------------------------------------------------
 
+    def __post_init__(self) -> None:
+        validate_permissions(self.permissions)
+
     @classmethod
     def settable_fields(cls) -> frozenset:
         """The fields a settings file or a client payload may set.
@@ -150,10 +159,7 @@ class AgentConfig:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
-        settable = self.settable_fields()
-        for k, v in data.items():
-            if k in settable:
-                setattr(self, k, v)
+        self.apply_overrides(data)
 
     @classmethod
     def from_dict(cls, data: dict) -> "AgentConfig":
@@ -168,6 +174,7 @@ class AgentConfig:
         for key, value in (data or {}).items():
             if hasattr(cfg, key):
                 setattr(cfg, key, value)
+        validate_permissions(cfg.permissions)
         return cfg
 
     def apply_overrides(self, overrides: dict) -> None:
@@ -176,6 +183,8 @@ class AgentConfig:
         Only settable fields, so this is safe to hand a payload that arrived
         from another process.
         """
+        if overrides and "permissions" in overrides:
+            validate_permissions(overrides["permissions"])
         settable = self.settable_fields()
         for k, v in (overrides or {}).items():
             if k in settable:

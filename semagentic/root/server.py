@@ -335,6 +335,7 @@ def _new_served_session(
     workflow_saved: Optional[Callable[[], None]] = None,
     call_handler: Optional[Callable[[dict], None]] = None,
     call_audio: Optional[Callable[[dict], None]] = None,
+    on_detach: Optional[Callable[[], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -363,6 +364,7 @@ def _new_served_session(
         call_handler=call_handler,
         call_audio=call_audio,
     )
+    session.dispatcher.on_detach = on_detach
     session.start()
     return session
 
@@ -547,7 +549,7 @@ class Root:
         if request.get("method") == "end_workflow":
             self._handle_end_workflow(request)
             return
-        if request.get("method") == "run_graph" and self.workflow_handler is not None:
+        if request.get("method") in {"run_graph", "workflow_approval_decision"} and self.workflow_handler is not None:
             self.workflow_handler(request)
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
@@ -1138,7 +1140,8 @@ def serve_clients(
     # channels' messages, so a rid names one request wherever it is logged.
     request_ids = RequestIds(semagentic_home() / REQUEST_ID_FILE)
     conversations = ConversationSupervisors(
-        service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next
+        service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next,
+        browser_attached=lambda: session is not None and session.dispatcher.attached,
     )
     # Before the relay starts, so a message from a chat frozen by the last run
     # of the server thaws it rather than starting a conversation beside it.
@@ -1272,6 +1275,21 @@ def serve_clients(
 
     def route_browser_workflow(request: dict) -> None:
         if session is None:
+            return
+        if request.get("method") == "workflow_approval_decision":
+            rid = request.get("rid")
+            params = request.get("params")
+            if (not isinstance(params, dict) or not isinstance(params.get("job_id"), str)
+                    or type(params.get("approval_id")) is not int or type(params.get("approved")) is not bool):
+                session.dispatcher.send_error(rid, "an approval decision needs a conversation, request and decision",
+                                              code="root.server.invalid_workflow_approval")
+                return
+            try:
+                conversations.answer_approval(params["job_id"], params["approval_id"], params["approved"])
+            except EigenError as e:
+                session.dispatcher.send_error(rid, str(e), code=error_code(e))
+                return
+            session.dispatcher.send_result(rid, {"accepted": params["approved"]})
             return
         if not workflow_active:
             session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat",
@@ -1429,6 +1447,7 @@ def serve_clients(
                     workflow_saved=workflow_saved,
                     call_handler=handle_call,
                     call_audio=call_audio,
+                    on_detach=conversations.deny_unattended_approvals,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1638,6 +1657,7 @@ def serve_clients(
                             workflow_saved=workflow_saved,
                             call_handler=handle_call,
                             call_audio=call_audio,
+                            on_detach=conversations.deny_unattended_approvals,
                         )
                         signals.serving(session)
                     configure_channels()

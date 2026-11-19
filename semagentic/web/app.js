@@ -605,6 +605,8 @@ function updateJob(frame) {
   job.ended = frame.ended;
   job.lastActive = frame.last_active;
   job.run.status = frame.status;
+  const approvalChanged = job.approval?.approval_id !== frame.approval?.approval_id;
+  job.approval = frame.approval || null;
   // Root sends no `call_ended` for a conversation it stops, and the microphone is still open.
   if (statusChanged && (frame.status === "ended" || frame.status === "frozen") &&
       typeof endCallFor === "function") endCallFor(frame.job_id);
@@ -625,9 +627,10 @@ function updateJob(frame) {
   // swallow a click that is half done.
   if (watching) {
     if (ev && session.workflowView) session.workflowView.handle(ev);
+    if (approvalChanged) paintJobApproval(job);
     // Ending turns the chat read-only: the prompt box and End this chat go.
     if (statusChanged && frame.status === "ended") renderDetail();
-    else if (statusChanged) paintJobState(job);
+    else if (statusChanged || approvalChanged) paintJobState(job);
   } else if (view.panel === "jobs") {
     refreshJobRow(job);
   }
@@ -653,7 +656,7 @@ function restoreJobs(snapshot) {
     return { jobId: entry.job_id, channel: jobChannel(entry.channel), senderLabel: entry.sender_label,
       conversationLabel: entry.conversation_label,
       seq: entry.seq, revision: entry.revision, started: entry.started, ended: entry.ended,
-      lastActive: entry.last_active, run };
+      lastActive: entry.last_active, approval: entry.approval || null, run };
   }).filter(Boolean);
   const kept = session.jobs.filter((job) => !present.has(job.jobId) &&
     (!job.run || job.revision > (snapshot.revision || 0)));
@@ -1461,47 +1464,60 @@ class TurnView {
    */
   _approval(ev) {
     this._reset();
-    const card = document.createElement("div");
-    card.className = "approval";
-    if (this.nodeName) {
-      const label = document.createElement("div");
-      label.className = "msg-label";
-      label.textContent = this.nodeName;
-      card.append(label);
-    }
-
-    const head = document.createElement("div");
-    head.className = "head";
-    head.append(iconEl("alert-triangle"), document.createTextNode(`approve ${ev.tool_name || "tool"}?`));
-
-    const detail = document.createElement("pre");
-    const input = ev.input && typeof ev.input === "object" ? ev.input : {};
-    detail.textContent = input.command || input.path || JSON.stringify(input, null, 2);
-
-    const buttons = document.createElement("div");
-    buttons.className = "buttons";
-    const approve = document.createElement("button");
-    approve.className = "btn primary";
-    approve.textContent = "Approve";
-    const deny = document.createElement("button");
-    deny.className = "btn";
-    deny.textContent = "Deny";
-    buttons.append(approve, deny);
-
-    card.append(head, detail, buttons);
-    append(card);
-
-    const answer = (approved) => {
-      buttons.remove();
-      const verdict = document.createElement("div");
-      verdict.className = "verdict";
-      verdict.textContent = approved ? "approved" : "denied";
-      card.append(verdict);
-      session.conn.sendApproval(Number(ev.approval_id || 0), approved);
-    };
-    approve.onclick = () => answer(true);
-    deny.onclick = () => answer(false);
+    append(approvalCard(ev, this.nodeName, (approved) => session.conn.sendApproval(ev.approval_id, approved)));
   }
+}
+
+function approvalCard(ev, node, answer) {
+  const card = document.createElement("div");
+  card.className = "approval";
+  if (node) {
+    const label = document.createElement("div");
+    label.className = "msg-label";
+    label.textContent = node;
+    card.append(label);
+  }
+
+  const head = document.createElement("div");
+  head.className = "head";
+  head.append(iconEl("alert-triangle"), document.createTextNode(`Approve ${ev.tool_name || "tool"}?`));
+
+  const detail = document.createElement("pre");
+  const input = ev.input && typeof ev.input === "object" ? ev.input : {};
+  detail.textContent = ev.tool_name === "Bash" && typeof input.command === "string"
+    ? input.command : JSON.stringify(input, null, 2);
+
+  const buttons = document.createElement("div");
+  buttons.className = "buttons";
+  const approve = document.createElement("button");
+  approve.type = "button";
+  approve.className = "btn primary";
+  approve.textContent = "Approve";
+  const deny = document.createElement("button");
+  deny.type = "button";
+  deny.className = "btn";
+  deny.textContent = "Deny";
+  buttons.append(approve, deny);
+  const verdict = document.createElement("div");
+  verdict.className = "verdict";
+  verdict.setAttribute("role", "status");
+  card.append(head, detail, buttons, verdict);
+
+  const decide = async (approved) => {
+    approve.disabled = deny.disabled = true;
+    verdict.textContent = "";
+    try {
+      await answer(approved);
+      buttons.remove();
+      verdict.textContent = approved ? "Approved" : "Denied";
+    } catch (error) {
+      verdict.textContent = errorText(error);
+      approve.disabled = deny.disabled = false;
+    }
+  };
+  approve.onclick = () => decide(true);
+  deny.onclick = () => decide(false);
+  return card;
 }
 
 /** Draw the events of a graph run in one continuous, node-labeled transcript. */
@@ -2992,6 +3008,7 @@ const NEW_JOB_STATUS = { text: "new", tone: "success" };
 
 /** What a job's status is called and how its dot looks: one answer for the list and the chat. */
 function jobStatus(job) {
+  if (job?.approval) return { text: "Needs approval", tone: "running" };
   const run = job ? job.run : null;
   return run ? JOB_STATUS[run.status] || JOB_STATUS.running : NEW_JOB_STATUS;
 }
@@ -3016,6 +3033,18 @@ function paintJobState(job) {
   const shown = el("jobState");
   if (!shown || !job || view.panel !== "run" || view.jobId !== job.jobId) return;
   paintStatus(shown, jobStatus(job), "");
+}
+
+function paintJobApproval(job) {
+  const host = el("jobApproval");
+  if (!host) return;
+  host.replaceChildren();
+  const approval = job?.approval;
+  if (approval) {
+    host.append(approvalCard(approval, approval.node, (approved) => session.conn.request("workflow_approval_decision", {
+      job_id: job.jobId, approval_id: approval.approval_id, approved,
+    })));
+  }
 }
 
 /** What a channel job's conversation is called.
@@ -3203,11 +3232,13 @@ function renderWorkflowRun(panel, jobId) {
     header +
     '<div class="dt-body">' +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
+    '<div id="jobApproval" class="job-approval" aria-live="polite"></div>' +
     promptInput +
     footer + '</div></div>';
 
   chat.msgs = el("chatMsgs");
   if (clean) chat.msgs.classList.add("conversation-only");
+  paintJobApproval(job);
 
   // Replay the client mirror of the server transcript after rebuilding the panel.
   session.workflowView = new WorkflowView(job?.channel || "");

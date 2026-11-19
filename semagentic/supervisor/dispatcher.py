@@ -181,6 +181,8 @@ class Dispatcher:
         # Which approval is outstanding, so a decision for an older one — from
         # a client that has since been displaced — is not taken for this one.
         self._pending_approval: Optional[int] = None
+        self.workflow_approval_sink: Optional[Callable[[dict], None]] = None
+        self.on_detach: Optional[Callable[[], None]] = None
         # Workflow run state, kept server-side so a reconnecting client sees the
         # current state. When a workflow run is active, these hold the run's data.
         self._workflow_run_id: Optional[str] = None
@@ -284,8 +286,11 @@ class Dispatcher:
                 pass
 
     def submit(self, request: dict) -> None:
-        """Put one non-client request onto the same worker queue clients use."""
-        self._requests.put(request)
+        """Accept a request from root, including decisions for a blocked turn."""
+        if request.get("method") == "approval_decision":
+            self._deliver_approval(request)
+        else:
+            self._requests.put(request)
 
     def add_workflow_sink(self, sink: Callable[[dict], None]) -> None:
         """Subscribe a process-local consumer to workflow events."""
@@ -467,6 +472,9 @@ class Dispatcher:
     def _ask_approval(
         self, rid: int, tool_name: str, input_dict: dict, node: Optional[str]
     ) -> bool:
+        sink = self.workflow_approval_sink if node else None
+        if sink is not None and self._stopping:
+            return False
         approval_id = int.from_bytes(os.urandom(4), "big")
         event = {
             "type": "approval_request",
@@ -482,20 +490,16 @@ class Dispatcher:
         self._pending_approval = approval_id
         self._approval_reply = None
         self._approval_ready.clear()
-        self._send({"rid": rid, "type": "event", "event": event})
-
         try:
+            if sink is not None:
+                sink({"type": "workflow_approval", "rid": rid, "event": event})
+            else:
+                self._send({"rid": rid, "type": "event", "event": event})
             while True:
-                if self._attachment is None:
-                    # Nobody is watching, so nobody can approve. A mutation
-                    # gated on a person is refused rather than assumed when
-                    # there is no person there — the turn carries on with the
-                    # call denied, which is what it would do if they said no.
+                if (self._stopping if sink is not None else not self.attached):
                     return False
                 if not self._approval_ready.wait(APPROVAL_POLL):
-                    # Nothing yet. The wait is bounded so that an attachment
-                    # going away is noticed here rather than only when the
-                    # client that left answers, which it never will.
+                    # Check for a detached client or a child being stopped.
                     continue
                 reply = self._approval_reply or {}
                 self._approval_reply = None
@@ -612,6 +616,10 @@ class Dispatcher:
         """Whether the session served here is over rather than merely unattached."""
         return self._ended
 
+    @property
+    def attached(self) -> bool:
+        return self._attachment is not None
+
     def cancel(self) -> None:
         """Cut short the pass the worker is running, so :meth:`finish` need not wait for it.
 
@@ -619,6 +627,7 @@ class Dispatcher:
         Without it, ``finish`` waits for the pass to run to its end, however
         long the model takes.
         """
+        self._stopping = True
         self.session.cancel_workflow()
 
     def finish(self, *, forget: bool = True, rid: Optional[int] = None) -> int:
@@ -654,6 +663,9 @@ class Dispatcher:
         with self._send_lock:
             if self._attachment is transport:
                 self._attachment = None
+            detached = self._attachment is None
+        if detached and self.on_detach is not None:
+            self.on_detach()
 
     def _read_from(self, transport: Transport) -> None:
         """Take what one connection says, for as long as it says anything.

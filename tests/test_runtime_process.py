@@ -394,10 +394,10 @@ def test_config_crosses_as_data_and_is_not_re_read(tmp_path):
     declare_workspace(tmp_path)
     cfg = AgentConfig(working_dir=str(tmp_path))
     cfg.max_iterations = 7
-    cfg.permissions = "plan"
+    cfg.permissions = "auto"
 
     rebuilt = AgentConfig.from_dict(asdict(cfg))
 
     assert rebuilt.max_iterations == 7
-    assert rebuilt.permissions == "plan"
+    assert rebuilt.permissions == "auto"
     assert rebuilt.working_dir == cfg.working_dir

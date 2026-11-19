@@ -3091,7 +3091,6 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
     '<option value="ask">Ask — approval required</option>' +
     '<option value="auto">Auto — automatically approve</option>' +
-    '<option value="plan">Plan — no change allowed</option>' +
     "</select></span></div>" +
     (workflow.schedules.length
       ? '<div class="panel-note">' + icon("clock") +

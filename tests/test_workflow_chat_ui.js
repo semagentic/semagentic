@@ -56,6 +56,35 @@ function conversations(p, voice) {
   return p.run("panel.innerHTML");
 }
 
+test("a workflow approval card sends the request identifier and the decision for this conversation", async () => {
+  const p = page();
+  p.run(`
+    function element(tag) {
+      return {
+        tag, children: [], append(...children) { this.children.push(...children); },
+        replaceChildren() { this.children = []; }, setAttribute() {}, remove() {},
+      };
+    }
+    const approvalHost = element("div");
+    document.createElement = element;
+    document.createTextNode = (text) => text;
+    document.getElementById = (id) => id === "jobApproval" ? approvalHost : null;
+    globalThis.iconEl = () => "";
+    const decisions = [];
+    session.conn.request = async (method, params) => { decisions.push({method, params}); };
+    const pendingApproval = {approval_id: 42, node: "task-1", tool_name: "CodeTool__multiply", input: {a: 2, b: 3}};
+    updateJob({job_id: "job-1", seq: 1, status: "running", approval: pendingApproval});
+  `);
+  assert.equal(p.run('jobStatus(jobById("job-1")).text'), "Needs approval");
+  assert.match(p.run("approvalHost.children[0].children[1].children[1]"), /CodeTool__multiply/);
+  await p.run("approvalHost.children[0].children[3].children[0].onclick()");
+  assert.equal(p.run("JSON.stringify(decisions)"), JSON.stringify([{
+    method: "workflow_approval_decision", params: { job_id: "job-1", approval_id: 42, approved: true },
+  }]));
+  p.run('updateJob({job_id: "job-1", seq: 2, status: "running", approval: null});');
+  assert.equal(p.run("approvalHost.children.length"), 0);
+});
+
 test("Conversations offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
   const onVoice = conversations(page(), true);
   assert.match(onVoice, /id="beginCall"/);
