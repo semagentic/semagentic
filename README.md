@@ -63,7 +63,7 @@ for source keychain setup and platform details.
 A workflow lives in a project folder. Make one, then serve it:
 
 ```bash
-semagentic init ~/bots/gameday       # or add: --from some-project-file.yaml
+semagentic init ~/bots/gameday       # or add: --from some-project-file.zip
 semagentic serve ~/bots/gameday
 ```
 
@@ -76,6 +76,9 @@ supervisor listening on 127.0.0.1:8080
 The page is the client: a workflow editor. Add a task, give it a prompt and a
 model, and test it — a task marked interactive is a graph of one agent node, run
 the same way any other is. See [The workflow editor](docs/user/users.md#the-workflow-editor).
+
+Export with `semagentic export ~/bots/gameday --to gameday.zip`. For a light
+export, use `semagentic export ~/bots/gameday --to gameday.yaml -l`.
 
 A task on a voice model takes [voice calls](docs/user/users.md#voice-calls) from a chat on the Direct chat channel.
 

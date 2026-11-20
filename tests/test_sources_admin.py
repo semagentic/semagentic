@@ -180,6 +180,36 @@ def test_only_folders_are_listed_as_sources(admin):
     assert list(_listed(admin)) == ["docs"]
 
 
+def test_document_listing_and_reads_use_paths_relative_to_the_source(admin):
+    guide = "# Guide\n\n**Markdown** and café.\n"
+    _upload(admin, path="handbook/guide.md", text=guide)
+    _upload(admin, path="FAQ.txt", text="A plain answer.\n")
+    folder = node_source_dir(NODE) / "docs"
+    (folder / ".private.md").write_text("hidden", encoding="utf-8")
+    (folder / "example.py").write_text("pass", encoding="utf-8")
+
+    assert _listed(admin)["docs"]["file_paths"] == ["FAQ.txt", "handbook/guide.md"]
+    assert admin.handle("read_source_file", {
+        "node": NODE, "source": "docs", "path": "handbook/guide.md",
+    }, 1) == {"text": guide}
+
+
+def test_document_reads_refuse_links_invalid_paths_and_oversized_files(admin, tmp_path):
+    _upload(admin)
+    folder = node_source_dir(NODE) / "docs"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "guide.md").write_text("outside", encoding="utf-8")
+    (folder / "linked.md").symlink_to(outside / "guide.md")
+    (folder / "linked-folder").symlink_to(outside, target_is_directory=True)
+    (folder / "large.md").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+
+    assert _listed(admin)["docs"]["file_paths"] == ["guide.md"]
+    for path in ("linked.md", "linked-folder/guide.md", "large.md", "../guide.md", "missing.md"):
+        with pytest.raises(EigenError):
+            admin.handle("read_source_file", {"node": NODE, "source": "docs", "path": path}, 1)
+
+
 # -- indexing -----------------------------------------------------------------
 
 def test_a_folder_is_not_indexed_until_it_is_built(admin):

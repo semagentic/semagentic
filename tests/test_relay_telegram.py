@@ -270,6 +270,19 @@ def test_locked_relay_never_prompts_for_a_keychain_password(monkeypatch):
     assert "unlock it in the browser" in emitted[0]["detail"]
 
 
+def test_relay_reads_the_named_bot_token_for_the_channel(monkeypatch):
+    read = []
+    monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
+    monkeypatch.setattr(relay_mod, "get_secret", lambda name: read.append(name) or "the work bot token")
+    plugin = RecordingPlugin()
+    relay = Relay(RecordingRegistry(plugin), lambda _event: None, lambda _line: None)
+
+    relay.configure([ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN_WORK")])
+
+    assert read == ["custom_telegram_bot_token_work"]
+    assert plugin.ctx.credential == "the work bot token"
+
+
 def test_relay_send_delegates_to_configured_plugin(monkeypatch):
     plugin = RecordingPlugin()
     emitted = []

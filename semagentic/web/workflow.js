@@ -297,6 +297,8 @@ const STATUS = {
 
 /* -- the workflow -------------------------------------------------------- */
 
+const DEFAULT_WORKFLOW_PERMISSIONS = "auto";
+
 const workflow = {
   // Blank until someone names it. Saved blank rather than as the placeholder,
   // so "Untitled workflow" is only ever what the page shows.
@@ -304,7 +306,7 @@ const workflow = {
   // Applied to every task's session in a conversation. A permission mode is a
   // property of the run rather than of one node's prompt, which is why it is
   // here and not on the Agent tab. Tasks a schedule starts always run in auto.
-  permissions: "ask",
+  permissions: DEFAULT_WORKFLOW_PERMISSIONS,
   // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
   // "discord".
   input: LOCAL_INPUT,
@@ -998,25 +1000,27 @@ function sourceProblems(task) {
 
 /** What a task's sources are marked with, or null for nothing to mark.
  *
- * A mark shows while a source the task needs waits for files or an index, and
- * blinks while one of its indexes is being built. `buildingIndex` is in
- * `app.js`, which polls root during a build.
+ * A missing folder gets a steady mark. An unbuilt or building index pulses.
  */
 function sourcesMark(task) {
   const building = buildingIndex(task);
-  const waiting = sourceProblems(task).length;
-  if (!waiting && !building) return null;
-  const title = building ? "Building an index"
-    : waiting === 1 ? "1 source needs files or an index" : waiting + " sources need files or an index";
-  return { building, title };
+  if (building) return { pulse: true, title: "Building an index" };
+  const problems = sourceProblems(task);
+  const missing = new Set(problems.filter((problem) => problem.code === "source_missing").map((problem) => problem.params.source));
+  const unbuilt = typeof unbuiltSourceIndexes === "function" ? unbuiltSourceIndexes(task) : [];
+  const waiting = new Set([...unbuilt, ...problems.filter((problem) => problem.code === "source_index_not_built")
+    .map((problem) => problem.params.source)].filter((source) => !missing.has(source)));
+  if (waiting.size) return { pulse: true, title: waiting.size === 1 ? "1 source needs an index" : waiting.size + " sources need an index" };
+  if (missing.size) return { pulse: false, title: missing.size === 1 ? "1 source needs files" : missing.size + " sources need files" };
+  return null;
 }
 
 /** The mark on a task's sidebar row, or "". The Documents tab colours its own icon instead. */
 function sourcesFlag(task) {
   const mark = sourcesMark(task);
   if (!mark) return "";
-  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" data-task-tab="sources" title="' +
-    mark.title + '">' + icon("file-text") + "</span>";
+  return '<span class="sb-flag' + (mark.pulse ? " pulsing" : "") + '" data-task-tab="sources" title="' +
+    mark.title + '">' + icon(mark.pulse ? "database" : "file-text") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1199,7 +1203,7 @@ function graphIntoWorkflow(graph) {
   workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
-  workflow.permissions = graph.permissions || workflow.permissions;
+  workflow.permissions = graph.permissions || DEFAULT_WORKFLOW_PERMISSIONS;
   workflow.schedules = (graph.nodes || []).flatMap((node) =>
     ((node.spec || {}).schedules || []).map((schedule) => ({
       enabled: true, every: 1, on: null, at: "", starting: "", ...schedule, task: node.name,
@@ -1301,15 +1305,17 @@ const MENU_MIN_HEIGHT = 160;
  * change what another shows.
  *
  * `wide` gives the menu a larger least width, for one whose rows are long
- * names that should each stay on a line.
+ * names that should each stay on a line. `alignEnd` aligns the menu's right
+ * edge with a control on the right side of the panel.
  */
-function openDropdown(anchor, choices, chosen, remove, wide) {
+function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
   closeDropdown();
   if (!choices.length) return;
   const box = anchor.getBoundingClientRect();
   const menu = document.createElement("div");
   menu.className = "dropdown" + (wide ? " wide" : "");
-  menu.style.left = box.left + "px";
+  if (alignEnd) menu.style.right = Math.max(0, window.innerWidth - box.right) + "px";
+  else menu.style.left = box.left + "px";
   menu.style.top = box.bottom + 4 + "px";
   // As tall as the room under the anchor, and no taller. The menu opens
   // downward and does not flip, so anything past the bottom of the window is a
@@ -1674,7 +1680,7 @@ function drawDetail() {
       if (typeof codeRegistrationMark === "function") setCodeRegistrationMark(button, codeRegistrationMark(task));
     }
     const mark = tab.key === "sources" ? sourcesMark(task) : null;
-    button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.building ? " building" : "") : "") + esc(tab.label);
+    button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.pulse ? " pulsing" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
     button.onclick = () => {
       view.tab = tab.key;
@@ -2035,7 +2041,8 @@ function renderAgentTab(task) {
   const showsUrl = splitModelId(task.agent.model).engine !== NO_ENGINE || Boolean(task.agent.baseUrl);
 
   document.getElementById("tabContent").innerHTML =
-    '<div class="prop-grid">' +
+    '<div class="agent-tab"><div class="agent-layout">' +
+    '<div class="prop-grid agent-primary">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
     '<button class="prop-input prop-picker" id="modelBtn" type="button" title="' +
     esc(task.agent.model) + '">' +
@@ -2064,21 +2071,23 @@ function renderAgentTab(task) {
       'and nobody is there to reply to"'
       : isVoiceModel(task.agent.model) ? ' disabled title="A voice model takes calls from people"' : "") + ">" +
     '<option value="yes"' + (task.agent.canInteract ? " selected" : "") +
-    ">Yes — this agent responds to user messages</option>" +
+    ">Yes — agent responds to user messages</option>" +
     '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
-    ">No — this agent responds only to internal messages</option>" +
+    ">No — agent responds to internal messages</option>" +
     "</select></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("folder") + " Publishes files</div>" +
     '<select class="prop-input" id="publishesSelect">' +
-    '<option value="no"' + (!publishes(task) ? " selected" : "") + ">No — this agent publishes no files</option>" +
+    '<option value="no"' + (!publishes(task) ? " selected" : "") + ">No — agent doesn't publishes any file</option>" +
     '<option value="yes"' + (publishes(task) ? " selected" : "") +
-    ">Yes — this agent publishes files other tasks may read</option>" +
+    ">Yes — agent publishes files</option>" +
     "</select></div>" +
     "</div>" +
 
-    '<div class="sect-hdr" id="moreToggle" style="cursor:pointer;user-select:none">' +
-    '<span id="moreIcon">▶</span> More options</div>' +
-    '<div class="prop-grid" id="moreSection" hidden>' +
+    '<aside class="agent-more" aria-label="More options">' +
+    '<button class="sect-hdr agent-more-toggle" type="button" id="moreToggle" ' +
+    'aria-expanded="false" aria-controls="moreSection" aria-label="More options">' +
+    '<span aria-hidden="true">▶</span><span class="agent-more-label">More options</span></button>' +
+    '<div class="prop-grid agent-more-options" id="moreSection">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Default output tokens</div>" +
     '<input class="prop-input" id="maxTokensInput" type="text" inputmode="numeric" ' +
     'value="' + esc(formatCount(task.agent.maxTokens)) + '"></div>' +
@@ -2101,13 +2110,14 @@ function renderAgentTab(task) {
     '<input class="prop-input" id="responseTimeoutInput" type="text" inputmode="numeric" ' +
     'placeholder="' + formatCount(DEFAULT_RESPONSE_TIMEOUT_SECS) + '" value="' +
     esc(formatCount(task.agent.responseTimeout)) + '"></div>' +
-    "</div>" +
+    "</div></aside>" +
 
-    '<div class="field"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
+    '<div class="agent-prompt"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
     '<textarea class="field-textarea auto-textarea" id="promptInput" spellcheck="false" ' +
     'placeholder="Describe what the task is and what role the agent plays. This is the agent\'s system prompt, ' +
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
 
+    '<div class="agent-fields">' +
     '<div class="field"><div class="field-label">' + icon("arrow-left") + " Depends on</div>" +
     '<div class="tool-list" id="depList">' + depTags + pendingRow +
     (task.deps.length || pending ? "" : '<span class="empty">nothing — this is a workflow entry point</span>') +
@@ -2132,7 +2142,7 @@ function renderAgentTab(task) {
     mcpField +
 
     filesField(task) +
-    listensField(task);
+    listensField(task) + "</div></div></div>";
 
   const modelBtn = document.getElementById("modelBtn");
   const custom = document.getElementById("modelCustom");
@@ -2413,12 +2423,9 @@ function renderAgentTab(task) {
   };
   resizeFieldTextarea(promptInput);
 
-  // More options toggle
-  document.getElementById("moreToggle").onclick = () => {
-    const section = document.getElementById("moreSection");
-    const icon = document.getElementById("moreIcon");
-    section.hidden = !section.hidden;
-    icon.textContent = section.hidden ? "▶" : "▼";
+  const moreToggle = document.getElementById("moreToggle");
+  moreToggle.onclick = () => {
+    moreToggle.setAttribute("aria-expanded", String(moreToggle.getAttribute("aria-expanded") !== "true"));
   };
 
   const removeTool = (e) => {
@@ -3897,7 +3904,9 @@ function renderChannelPanel(panel, channel) {
     '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
     "<ol><li>" + about.create + "</li>" +
     '<li>Use <strong>Manage secrets</strong> below to store ' + (about.secrets.length > 1 ? "them" : "it") +
-      " as " + about.secrets.map((name) => "<code>" + name + "</code>").join(" and ") + ".</li>" +
+      " as " + about.secrets.map((name) => "<code>" + name + "</code>").join(" and ") +
+      ". For a separate bot, add a named token such as <code>" + about.secrets[0] +
+      "_WORK</code> and enter its name below.</li>" +
     '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow\'s channel.</li>' +
     (settings && settings.admission === "anyone"
       ? '<li>Anyone who can message your bot can now use the workflow. To limit it to people you invite, ' +
@@ -3923,7 +3932,14 @@ function renderChannelSettings(channel) {
     ' Status</span><span class="settings-val">' + esc(channelStatus(channel)) +
     ' <button class="icon-btn" id="channelRefresh" type="button" title="Refresh channel and allowed users">' +
     icon("refresh") + "</button></span></div>" +
-    '<div class="settings-row"><span class="settings-key">Bot token</span>' +
+    about.secrets.map((role) =>
+      '<label class="settings-row"><span class="settings-key">' +
+      (role === "SLACK_APP_TOKEN" ? "App token name" : "Bot token name") + '</span><span class="settings-val">' +
+      '<input class="settings-input mono" data-channel-credential="' + role + '" value="' +
+      esc(settings?.credentials?.[role] || role) + '" maxlength="48" spellcheck="false"' +
+      (!settings || settings.running ? " disabled" : "") + '></span></label>'
+    ).join("") +
+    '<div class="settings-row"><span class="settings-key">Shared keychain</span>' +
     '<span class="settings-val"><button class="btn" id="channelSecrets" type="button" ' +
     'title="Set ' + about.secrets.join(" and ") + '. Connection is checked when the ' + about.label + ' workflow runs.">' +
     'Manage secrets</button></span></div>' +
@@ -3994,6 +4010,19 @@ function wireChannelSettings(channel) {
     await manageSecrets();
     await loadChannelSettings(channel);
   };
+  document.querySelectorAll("[data-channel-credential]").forEach((input) => {
+    input.onchange = async () => {
+      try {
+        info.settings = await session.conn.request("set_channel_credential", {
+          channel, role: input.dataset.channelCredential, name: input.value,
+        });
+        info.error = "";
+      } catch (error) {
+        info.error = errorText(error);
+      }
+      render();
+    };
+  });
   document.getElementById("channelAdmission").onchange = async (event) => {
     try {
       info.settings = await session.conn.request("set_channel_admission", { channel, admission: event.target.value });

@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import sys
 
-from ..keychain_flag import keychain_from_argv
 from ..logger import child_output, log_fatal, log_message
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, TransportError
 from .message import OutboundMessage
 from .protocol import decode_frame, encode_frame
 from .registry import default_registry
-from .relay import Relay, use_project_keychain
+from .relay import Relay
 from .spec import ChannelSpec
 
 
@@ -73,12 +72,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     child_output(sys.argv[1:])
-    # The project's own store, named on the command line by root. Chosen here
-    # rather than in ``main`` so a test driving ``main`` keeps the store it
-    # set up.
-    _instance = keychain_from_argv()
-    if _instance:
-        use_project_keychain(_instance)
     try:
         raise SystemExit(main())
     except SystemExit:

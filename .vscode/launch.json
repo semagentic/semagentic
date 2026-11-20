@@ -40,7 +40,7 @@
       "justMyCode": true
     },
     {
-      "name": "Root: init project from current project file",
+      "name": "Root: import project from ZIP or YAML",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
@@ -49,7 +49,7 @@
         "init",
         "${input:projectDir}",
         "--from",
-        "${file}"
+        "${input:projectImportFile}"
       ],
       "cwd": "${workspaceFolder}",
       "env": {
@@ -60,7 +60,7 @@
       "justMyCode": true
     },
     {
-      "name": "Root: export project to a project file",
+      "name": "Root: export project as ZIP",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
@@ -69,7 +69,28 @@
         "export",
         "${input:projectDir}",
         "--to",
-        "${input:projectFile}"
+        "${input:projectZipFile}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Root: export project as light YAML",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic",
+      "args": [
+        "export",
+        "${input:projectDir}",
+        "--to",
+        "${input:projectYamlFile}",
+        "-l"
       ],
       "cwd": "${workspaceFolder}",
       "env": {
@@ -169,9 +190,21 @@
       "default": "~/semagentic-projects/gameday"
     },
     {
-      "id": "projectFile",
+      "id": "projectImportFile",
       "type": "promptString",
-      "description": "Project file to write; replaced if it exists",
+      "description": "Project ZIP or light YAML file to import",
+      "default": "playbook/gameday.zip"
+    },
+    {
+      "id": "projectZipFile",
+      "type": "promptString",
+      "description": "ZIP export path (replaces an existing file)",
+      "default": "playbook/gameday.zip"
+    },
+    {
+      "id": "projectYamlFile",
+      "type": "promptString",
+      "description": "Light YAML export path (replaces an existing file)",
       "default": "playbook/gameday.yaml"
     }
   ]

@@ -25,7 +25,7 @@ from typing import Optional
 from .constants import HOME_DIR_NAME
 
 # What identifies one project to everything outside its folder — Docker names
-# and labels, the keychain store — written into ``.semagentic/`` when the
+# and labels — written into ``.semagentic/`` when the
 # project is created.
 INSTANCE_FILE = "instance.json"
 
@@ -66,9 +66,8 @@ def set_project(path) -> None:
 def instance_id() -> str:
     """This project's instance id, as written when it was created.
 
-    The name Docker objects and the keychain store are scoped by, so two
-    projects on one machine — or two users on one Docker daemon — never share
-    a proxy, a network or a store.
+    Docker objects are scoped by this name, so projects on the same Docker
+    daemon each have their own proxy and networks.
     """
     path = semagentic_home() / INSTANCE_FILE
     try:

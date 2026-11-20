@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date as date_type
 from typing import List, Optional, Tuple, Union
 
-from ..config import PERMISSION_ASK, PERMISSION_MODES
+from ..config import PERMISSION_AUTO, PERMISSION_MODES
 from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
@@ -241,7 +241,7 @@ class WorkflowSettings:
     # ``ask`` or ``auto``. A task that runs on a schedule, and every
     # task connected to it, runs in ``auto`` whatever this says, because nobody
     # is there to approve a tool call.
-    permissions: str = PERMISSION_ASK
+    permissions: str = PERMISSION_AUTO
 
     @classmethod
     def from_data(cls, data: dict, where: str) -> "WorkflowSettings":
@@ -262,7 +262,7 @@ class WorkflowSettings:
                 data.get("max_saved_conversations", DEFAULT_MAX_SAVED_CONVERSATIONS), where
             ),
             egress_allowlist=_egress_allowlist(data.get("egress_allowlist"), where),
-            permissions=_permissions(data.get("permissions", PERMISSION_ASK), where),
+            permissions=_permissions(data.get("permissions", PERMISSION_AUTO), where),
         )
 
     def to_dict(self) -> dict:

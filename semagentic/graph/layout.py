@@ -45,8 +45,8 @@ the tree belongs here first.
                                 it apart from the three files below.
 
     instance.json               The project's instance id, which scopes its
-                                Docker names and labels and names its keychain
-                                store, and the port it last served on.
+                                Docker names and labels, and the port it last
+                                served on.
     serve.lock                  Held by the one server running the project.
     .gitignore                  Ignores this folder.
 

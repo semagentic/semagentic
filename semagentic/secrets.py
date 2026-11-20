@@ -23,8 +23,10 @@ import json
 import os
 import re
 import sys
+import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 from .runtime.errors import SecretStoreError
@@ -46,6 +48,7 @@ except ImportError as e:  # pragma: no cover - dependency missing is a setup bug
 
 
 SERVICE_NAME = "semagentic"
+USER_STORE_FILE = "semagentic.cfg"
 
 # ``keyring``'s own variable, read by the library at import time. This module
 # never sets it; it only checks whether the user did, in which case
@@ -348,7 +351,7 @@ class CryptFileKeyringSecret(KeyringSecret):
     failed read is a passphrase that did not decrypt it, not a backend that is
     missing. The missing-backend case raises with the hint at resolution.
 
-    ``file_name`` gives one project a file of its own (:func:`instance_secret_backend`).
+    ``file_name`` identifies the application store in the OS user's data folder.
     """
 
     def __init__(
@@ -359,11 +362,59 @@ class CryptFileKeyringSecret(KeyringSecret):
     ):
         super().__init__(service_name, keyring_backend)
         self.file_name = file_name
+        self._revision = None
+
+    @staticmethod
+    def _file_revision(backend: Any) -> Optional[tuple]:
+        try:
+            info = os.stat(backend.file_path)
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_mtime_ns
 
     def _resolve_keyring(self) -> Any:
         if self._keyring_backend is None:
             self._keyring_backend = _load_crypt_file_keyring(self.file_name)
-        return self._keyring_backend
+        backend = self._keyring_backend
+        if self._revision is not None and backend._keyring_key:
+            revision = self._file_revision(backend)
+            if self._revision != revision:
+                # Another project may have rotated the shared passphrase.
+                try:
+                    if revision is None:
+                        backend._keyring_key = None
+                    else:
+                        backend.keyring_key = backend._keyring_key
+                except (OSError, ValueError):
+                    backend._keyring_key = None
+                self._revision = revision
+        return backend
+
+    def get(self, secret_name: str) -> Optional[str]:
+        backend = self._resolve_keyring()
+        if not backend._keyring_key and os.path.isfile(backend.file_path):
+            raise SecretStoreError("the keychain is locked", code="secrets.keychain_locked")
+        return super().get(secret_name)
+
+    def replace_values(self, values: dict[str, str], passphrase: str) -> None:
+        """Write a complete encrypted snapshot and publish it in one operation."""
+        backend = self._resolve_keyring()
+        destination = Path(backend.file_path)
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".semagentic-keychain-") as staging:
+                pending = _load_crypt_file_keyring()
+                pending.file_path = str(Path(staging) / destination.name)
+                pending.keyring_key = passphrase
+                for name, value in values.items():
+                    pending.set_password(self.service_name, name, value)
+                revision = self._file_revision(pending)
+                os.replace(pending.file_path, destination)
+            backend._keyring_key = passphrase
+            self._revision = revision
+        except (OSError, KeyringError, ValueError) as e:
+            raise SecretStoreError(f"could not replace the encrypted keychain file: {e}",
+                                   code="secrets.could_not_replace_encrypted") from e
 
 
 def _encrypted_file_keyring() -> Optional[Any]:
@@ -448,6 +499,8 @@ def unlock_secret_store(passphrase: str) -> None:
         raise SecretStoreError("the active secret store does not take a passphrase", code="secrets.active_secret_store_does")
     try:
         backend.keyring_key = passphrase
+        if isinstance(_secret_backend, CryptFileKeyringSecret):
+            _secret_backend._revision = _secret_backend._file_revision(backend)
     except SecretStoreError:
         raise
     except Exception as e:  # scoped to the keyring call — see KeyringSecret.get()
@@ -456,6 +509,7 @@ def unlock_secret_store(passphrase: str) -> None:
         # corrupt file is indistinguishable from a mistyped passphrase, since
         # both are a decryption that did not verify. Say what is known, and
         # keep the backend's own words for the case where it was not a typo.
+        backend._keyring_key = None
         raise SecretStoreError(f"the keychain did not open with that passphrase ({e})", code="secrets.keychain_did_not_open")
 
 
@@ -470,26 +524,8 @@ def default_secret_backend() -> Secret:
     if sys.platform == "win32":
         return WindowsKeyringSecret()
     if sys.platform.startswith("linux"):
-        return CryptFileKeyringSecret()
+        return CryptFileKeyringSecret(file_name=USER_STORE_FILE)
     return KeyringSecret()
-
-
-def instance_secret_backend(instance: str) -> Secret:
-    """The store of the project whose instance id is ``instance``.
-
-    Each project keeps its keys apart from every other's, so rotating a
-    passphrase or clearing the keys in one leaves the others as they were.
-    On Linux that is a file of its own, beside the library's default one and
-    outside the project folder: the folder is the user's to copy, zip and push,
-    and the keys should not travel with it. Elsewhere the platform has one
-    store per user, so the project gets a service name of its own in it.
-    """
-    service = f"{SERVICE_NAME}:{instance}"
-    if sys.platform == "win32":
-        return WindowsKeyringSecret(service)
-    if sys.platform.startswith("linux"):
-        return CryptFileKeyringSecret(service, file_name=f"{SERVICE_NAME}-{instance}.cfg")
-    return KeyringSecret(service)
 
 
 _secret_backend: Secret = default_secret_backend()
@@ -663,6 +699,17 @@ def set_secrets(values: dict, passphrase: str) -> bool:
     not what "starting fresh" means here.
     """
     custom = _custom_values(values)
+    if isinstance(_secret_backend, CryptFileKeyringSecret):
+        if not passphrase:
+            raise SecretStoreError("a passphrase is required to store secrets in the OS keychain", code="secrets.passphrase_required_store_secrets")
+        entries = {secret_name: str(values.get(env_name) or "").strip()
+                   for env_name, secret_name in SECRET_NAMES.items()}
+        entries = {name: value for name, value in entries.items() if value}
+        if custom:
+            entries.update({custom_stored_name(name): value for name, value in custom.items()})
+            entries[CUSTOM_INDEX_NAME] = json.dumps(list(custom))
+        _secret_backend.replace_values(entries, passphrase)
+        return bool(entries)
     if secret_store_takes_passphrase():
         if not passphrase:
             raise SecretStoreError("a passphrase is required to store secrets in the OS keychain", code="secrets.passphrase_required_store_secrets")

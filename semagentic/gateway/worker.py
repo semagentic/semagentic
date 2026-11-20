@@ -48,15 +48,12 @@ from ..runtime.errors import (
     error_code,
 )
 from ..runtime.types import ToolResultContent
-from ..keychain_flag import keychain_from_argv
 from ..secrets import (
     SECRET_NAMES,
-    configure_secret_backend,
     custom_stored_name,
     get_secret,
     get_secrets,
     has_secret,
-    instance_secret_backend,
     known_secret_groups,
     secret_name_from_env,
     secret_store_needs_passphrase,
@@ -1003,10 +1000,6 @@ def main() -> int:
 if __name__ == "__main__":
     # Here rather than in ``main``: reached only when this module is a real
     # child process, so the tests that drive ``main`` in-process keep their own
-    # output mode instead of inheriting a child's. The keychain is chosen here
-    # for the same reason: a test driving ``main`` keeps the store it set up.
+    # output mode instead of inheriting a child's.
     force_stream_output()
-    _instance = keychain_from_argv()
-    if _instance:
-        configure_secret_backend(instance_secret_backend(_instance))
     main()
