@@ -86,6 +86,7 @@ function sourcesPage(answers = {}) {
         if (id !== "tabContent" && id !== "codeTabBtn" && !drawn.includes('id="' + id + '"')) return null;
         if (!elements.has(id)) elements.set(id, {
           id, value: "", files: [], click() { this.clicked = true; }, focus() {}, querySelectorAll: () => [],
+          classList: { toggle() {} },
           setAttribute(name, value) { this[name] = value; },
           toggleAttribute(name, present) { if (present) this[name] = ""; else delete this[name]; },
           replaceChildren(child) { this.editor = child; },
@@ -220,21 +221,26 @@ test("the Code tab saves the task bundle with an internal tool grant outside the
   assert.deepEqual(plain(run("nodeSpec(workflow.tasks[0]).config.allowed_tools")), ["Emit", "Read"]);
 });
 
-test("code folder uploads preserve relative Python and Markdown paths and omit hidden or unsupported files", async () => {
+test("code folder uploads preserve relative Python paths and skip Markdown, hidden and unsupported files", async () => {
   const page = sourcesPage();
   page.run(`var codeFiles = [
     {webkitRelativePath: "math/tools.py", size: 10, text: async () => "pass\\r\\n"},
-    {webkitRelativePath: "math/docs/guide.md", size: 5, text: async () => "Usage"},
+    {webkitRelativePath: "math/helpers/extra.py", size: 4, text: async () => "pass"},
+    {webkitRelativePath: "math/docs/guide.md", size: 5},
     {webkitRelativePath: "math/docs/.hidden/foo.py", size: 2},
     {webkitRelativePath: "math/deps.txt", size: 2}
   ];`);
   const result = plain(await page.run('readCodeSelection({files: codeFiles, folder: "math", fromFolder: true})'));
 
   assert.deepEqual(result, {
-    bundle: { folder: "math", files: { "tools.py": "pass\n", "docs/guide.md": "Usage" },
+    bundle: { folder: "math", files: { "tools.py": "pass\n", "helpers/extra.py": "pass" },
       entrypoint: "", description: "", tools: [] },
-    skipped: 2,
+    skipped: 3,
   });
+  await assert.rejects(
+    page.run('readCodeSelection({files: [codeFiles[2]], folder: "math", fromFolder: true})'),
+    /no visible Python \(\.py\) files/,
+  );
   await assert.rejects(page.run('readCodeSelection({files: [], folder: ".math", fromFolder: true})'), /does not start with a dot/);
 });
 
@@ -257,7 +263,7 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   assert.equal(element("codeSave"), null);
   assert.equal(element("codeRemove"), null);
   assert.equal(element("codeTab-registration"), null);
-  assert.match(markup(), /Upload Python and Markdown files or a folder of code/);
+  assert.match(markup(), /Upload Python files or a folder of Python code/);
   select();
   assert.match(markup(), /class="panel-card source-card"/);
   assert.match(markup(), /id="codeFolderName" value="kiwi"/);
@@ -287,7 +293,7 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   assert.equal(element("codeSave"), null);
   assert.ok(element("codeRemove"));
   assert.ok(element("codeTab-registration"));
-  assert.doesNotMatch(markup(), /Upload Python and Markdown files or a folder of code/);
+  assert.doesNotMatch(markup(), /Upload Python files or a folder of Python code/);
   assert.equal(run("codeRegistrationMark(task)"), "No tool registered");
   assert.equal(run("sidebarDraws"), 1);
   assert.equal(element("codeEditor").editor.source, "def predict(): return 1\n");
@@ -297,7 +303,7 @@ test("the Code tab stages its folder before scanning or reading any files", asyn
   assert.equal(requests[0].params.nodes[0].spec.code.files["predict.py"], "def predict(): return 1\n");
 });
 
-test("the Code tab picks multiple Python and Markdown files and adds them at the top level", async () => {
+test("the Code tab adds Python files at the top level and hides existing Markdown", async () => {
   const { run, element, tick } = sourcesPage();
   run(`
     view.tab = "code";
@@ -307,17 +313,19 @@ test("the Code tab picks multiple Python and Markdown files and adds them at the
     renderCodeTab(task);
   `);
   const markup = () => element("tabContent").innerHTML;
-  assert.match(markup(), /id="codePickFiles" accept="\.py,\.md" multiple hidden/);
+  assert.match(markup(), /id="codePickFiles" accept="\.py" multiple hidden/);
+  assert.doesNotMatch(markup(), /docs\/guide\.md|guide\.md/);
   element("codeAddFiles").onclick();
   const picker = element("codePickFiles");
   assert.equal(picker.clicked, true);
   let reads = 0;
   picker.onchange({ target: { files: [
     { name: "main.py", size: 8, text: async () => { reads++; return "# Main"; } },
-    { name: "README.md", size: 8, text: async () => { reads++; return "Read me"; } },
+    { name: "extra.py", size: 4, text: async () => { reads++; return "pass"; } },
+    { name: "README.md", size: 8 },
     { name: "notes.txt", size: 8 },
   ] } });
-  assert.match(markup(), /3 files selected/);
+  assert.match(markup(), /4 files selected/);
   assert.match(markup(), /Matching files at the top level will be replaced/);
   assert.equal(reads, 0);
   const uploading = element("codeLoad").onclick();
@@ -325,12 +333,29 @@ test("the Code tab picks multiple Python and Markdown files and adds them at the
   await uploading;
 
   assert.equal(reads, 2);
-  assert.match(markup(), /Skipped 1 hidden or unsupported files/);
+  assert.match(markup(), /Skipped 2 hidden or unsupported files/);
   assert.deepEqual(plain(run("codeDraft(task).bundle")), {
-    folder: "kiwi", files: { "main.py": "# Main", "docs/guide.md": "Usage", "README.md": "Read me" },
+    folder: "kiwi", files: { "main.py": "# Main", "docs/guide.md": "Usage", "extra.py": "pass" },
     entrypoint: "main.py", description: "",
     tools: [{ function: "", description: "", callStyle: "keywords", inputs: [] }],
   });
+});
+
+test("a saved Markdown-only bundle opens without a code editor or an autosave", async () => {
+  const { run, element, requests } = sourcesPage();
+  run(`
+    view.tab = "code";
+    currentTask = () => task;
+    task.agent.code = {folder: "kiwi", files: {"README.md": "Usage"}, entrypoint: "", description: "", tools: []};
+    renderCodeTab(task);
+  `);
+  enableCodeAutosave(run);
+  assert.equal(element("codeEditor"), null);
+  assert.equal(element("codeTab-registration"), null);
+  assert.match(element("tabContent").innerHTML, /Upload Python files or a folder of Python code/);
+  await run("autoSave()");
+  assert.deepEqual(requests, []);
+  assert.equal(run('task.agent.code.files["README.md"]'), "Usage");
 });
 
 function enableCodeAutosave(run) {
@@ -483,14 +508,14 @@ test("the trash button inside Files clears the code and registrations until anot
   assert.equal(element("codeTab-registration")["data-needs-registration"], undefined);
   const markup = () => element("tabContent").innerHTML;
   assert.match(markup(), /id="codePanel-files"[^>]*><div class="code-actions">.*<button class="icon-btn" id="codeRemove"[^>]* aria-label="Remove code files and tool registrations"[^>]*><svg[^>]*><use href="#i-trash"/);
-  assert.doesNotMatch(markup(), /Upload Python and Markdown files or a folder of code/);
+  assert.doesNotMatch(markup(), /Upload Python files or a folder of Python code/);
   element("codeRemove").onclick();
   assert.equal(element("codeSave"), null);
   assert.equal(element("codeRemove"), null);
   assert.equal(element("codeEditor"), null);
   assert.equal(element("codeTab-registration"), null);
   assert.equal(element("codePanel-registration"), null);
-  assert.match(markup(), /Upload Python and Markdown files or a folder of code/);
+  assert.match(markup(), /Upload Python files or a folder of Python code/);
   await run("autoSave()");
   assert.equal(run("task.agent.code"), null);
   assert.deepEqual(requests.map(({ method }) => method), ["save_graph"]);
@@ -526,11 +551,11 @@ test("a task whose sources wait for files or an index is marked on its sidebar r
   assert.equal(run(`sourceProblems(taskByNode("analyst")).length`), 2);
   assert.equal(run(`sourceProblems(taskByNode("reviewer")).length`), 0);
   const rows = element("sbList").children.map((row) => row.innerHTML);
-  assert.match(rows[0], /class="sb-flag"[^>]*><svg[^>]*><use href="#i-file-text"/);
+  assert.match(rows[0], /class="sb-flag pulsing"[^>]*><svg[^>]*><use href="#i-file-text"/);
   assert.doesNotMatch(rows[1], /class="sb-flag"/);
   // The Documents tab colours its own icon rather than adding a second one.
   const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Documents"));
-  assert.match(tab.innerHTML, /class="ic tab-mark"/);
+  assert.match(tab.innerHTML, /class="ic tab-mark pulsing"/);
   assert.match(tab.innerHTML, /<use href="#i-file-text"/);
   assert.doesNotMatch(tab.innerHTML, /sb-flag/);
 
@@ -549,17 +574,30 @@ test("the mark blinks on the task whose index is being built, with nothing waiti
   run("renderSidebar(); drawDetail();");
 
   const rows = element("sbList").children.map((row) => row.innerHTML);
-  assert.match(rows[0], /class="sb-flag building"/);
+  assert.match(rows[0], /class="sb-flag pulsing"[^>]*title="Building an index"/);
   assert.doesNotMatch(rows[1], /class="sb-flag/);
   const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Documents"));
-  assert.match(tab.innerHTML, /class="ic tab-mark building"/);
+  assert.match(tab.innerHTML, /class="ic tab-mark pulsing"/);
   assert.doesNotMatch(tab.innerHTML, /sb-flag/);
 
   // When the build ends, the mark is the plain one while a source still waits, and gone otherwise.
   context.buildingNode = "";
-  context.graphProblems.push(...NEEDS);
+  context.graphProblems.push(NEEDS[0]);
   run("renderSidebar();");
   assert.match(element("sbList").children.slice(-2)[0].innerHTML, /class="sb-flag"/);
+});
+
+test("an uploaded source needs its first index even when it is not required by the workflow", () => {
+  const { run } = workflowEditor({ withApp: true });
+  run(`
+    const task = taskFromNode({name: "analyst", spec: {sources: [{name: "docs"}]}});
+    workflow.tasks = [task];
+    sourcesView.node = task.node;
+  `);
+  assert.equal(run("sourceProblems(task).length"), 0);
+  assert.deepEqual(plain(run("sourcesMark(task)")), { pulse: true, title: "1 source needs an index" });
+  run('setSourcesListing(task, {sources: [{name: "docs", files: 1, index: {chunks: 1}}]});');
+  assert.equal(run("sourcesMark(task)"), null);
 });
 
 test("clicking the mark on a task's row opens that task on its Documents tab", () => {
@@ -789,6 +827,72 @@ const LISTING = {
 };
 const OPEN = `currentTask = () => task; renderDetail = () => { draws += 1; renderSourcesTab(task); }; var draws = 0;
               renderSourcesTab(task);`;
+const OPEN_INDEX = OPEN + ' el("sourceTab-index").onclick();';
+
+test("Documents opens on Files with a nested raw preview and separate Index controls", async () => {
+  const listing = { ...LISTING, sources: [{ ...LISTING.sources[0], file_paths: ["policies/guide.md", "plain.txt"] }] };
+  const page = sourcesPage({ list_sources: listing, read_source_file: [{text: "# Guide\n**Policy**"}, {text: "plain"}] });
+  page.run(`renderMarkdown = (text) => ({ markdown: text });` + OPEN);
+  await page.settle();
+
+  const markup = () => page.element("tabContent").innerHTML;
+  assert.match(markup(), /id="sourceTab-files"[^>]* aria-selected="true"/);
+  assert.match(markup(), /id="sourceTab-index"[^>]*><svg[^>]*><use href="#i-database"/);
+  assert.match(markup(), /class="source-index document-actions">.*id="srcDelete"/);
+  assert.match(markup(), /<summary[^>]*>.*policies<\/summary>.*data-file-path="policies\/guide.md"/);
+  assert.equal(page.element("srcDocumentBody").textContent, "# Guide\n**Policy**");
+  assert.equal(page.element("srcMarkdown").hidden, false);
+  assert.equal(page.element("srcBuild0"), null);
+  assert.deepEqual(plain(page.requests[1]), {
+    method: "read_source_file", params: { node: "analyst", source: "docs", path: "policies/guide.md" }, unlogged: true,
+  });
+  page.element("srcMarkdown").onclick();
+  assert.equal(page.element("srcMarkdown")["aria-pressed"], "true");
+  assert.deepEqual(plain(page.element("srcDocumentBody").editor), { markdown: "# Guide\n**Policy**" });
+  assert.equal(page.requests.length, 2);
+
+  page.element("sourceTab-files").onkeydown({ key: "ArrowRight", preventDefault() {} });
+  assert.match(markup(), /id="sourceTab-index"[^>]* aria-selected="true"/);
+  assert.ok(page.element("srcBuild0"));
+  assert.equal(page.element("addSourceFiles"), null);
+  assert.equal(page.element("srcDelete"), null);
+  assert.equal(page.element("srcDocumentBody"), null);
+  page.element("sourceTab-files").onclick();
+  assert.equal(page.element("srcMarkdown")["aria-pressed"], "true");
+  await page.run('openSourceDocument(task, "docs", "plain.txt")');
+  assert.equal(page.element("srcMarkdown").hidden, true);
+  assert.equal(page.element("srcDocumentBody").textContent, "plain");
+});
+
+test("the Files trash button lets the user choose a source before confirmation", async () => {
+  const page = sourcesPage({ list_sources: LISTING });
+  page.run(OPEN + ' let confirmation; confirmByTyping = async (options) => { confirmation = options; return false; };');
+  await page.settle();
+  page.element("srcDelete").onclick({ stopPropagation() {} });
+  assert.deepEqual(plain(page.run("menu.choices")), [{ value: "docs", label: "docs" }, { value: "faq", label: "faq" }]);
+  page.run('menu.chosen("faq");');
+  await page.settle();
+  assert.equal(page.run("confirmation.word"), "faq");
+  assert.deepEqual(page.requests.map(({ method }) => method), ["list_sources"]);
+});
+
+test("a slow document read cannot overwrite a more recent selection", async () => {
+  const listing = { ...LISTING, sources: [{ ...LISTING.sources[0], file_paths: ["first.md", "next.md"] }] };
+  const page = sourcesPage({ list_sources: listing });
+  page.run(`
+    let finishFirst;
+    session.conn.request = (method, params) => method === "read_source_file"
+      ? params.path === "first.md" ? new Promise(resolve => { finishFirst = resolve; }) : Promise.resolve({text: "Next"})
+      : request(method, params);
+  ` + OPEN);
+  await page.settle();
+  assert.equal(page.element("srcDocumentBody").textContent, "Loading document…");
+  await page.run('openSourceDocument(task, "docs", "next.md")');
+  page.run('finishFirst({text: "First"});');
+  await page.settle();
+  assert.equal(page.element("srcDocumentPath").textContent, "docs/next.md");
+  assert.equal(page.element("srcDocumentBody").textContent, "Next");
+});
 
 test("deleting a task waits for a save and drops the Documents listing for that name", async () => {
   const page = sourcesPage();
@@ -809,9 +913,9 @@ test("deleting a task waits for a save and drops the Documents listing for that 
   assert.equal(page.run("sourcesView.node"), "");
 });
 
-test("the tab asks for the task's sources when it is first opened, and draws one card for each", async () => {
+test("the Index tab draws one card for each source", async () => {
   const page = sourcesPage({ list_sources: LISTING });
-  page.run(`task.agent.sources = [{name: "docs", indexed: true, embedding: "${MODEL}"}, {name: "faq", indexed: false, embedding: ""}];` + OPEN);
+  page.run(`task.agent.sources = [{name: "docs", indexed: true, embedding: "${MODEL}"}, {name: "faq", indexed: false, embedding: ""}];` + OPEN_INDEX);
   await page.settle();
 
   assert.deepEqual(page.requests.map((sent) => [sent.method, sent.params.node]), [["list_sources", "analyst"]]);
@@ -828,7 +932,7 @@ test("the tab asks for the task's sources when it is first opened, and draws one
 
 test("Build index sends the search chosen beside it", async () => {
   const page = sourcesPage({ list_sources: LISTING, build_source_index: LISTING });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   page.element("srcSearch1").value = "vector";
@@ -843,7 +947,7 @@ test("Build index sends the search chosen beside it", async () => {
 
 test("a model picked beside keyword search is not sent", async () => {
   const page = sourcesPage({ list_sources: LISTING, build_source_index: LISTING });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   page.element("srcSearch1").value = "";
@@ -855,7 +959,7 @@ test("a model picked beside keyword search is not sent", async () => {
 
 test("the model is asked for only with vector search, and a choice not built yet is kept when the tab is drawn again", async () => {
   const page = sourcesPage({ list_sources: LISTING });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
   const model = () => new RegExp('id="srcModel1"( hidden)?>').exec(page.element("tabContent").innerHTML)[1];
 
@@ -886,7 +990,7 @@ const NO_KEY = { ...LISTING, embedding_models: LISTING.embedding_models.map((mod
 
 test("the model menu has a section for each provider and each model's cost, and the model picked is the one built with", async () => {
   const page = sourcesPage({ list_sources: LISTING, build_source_index: LISTING });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   page.element("srcSearch1").value = "vector";
@@ -909,7 +1013,7 @@ test("the model menu has a section for each provider and each model's cost, and 
 
 test("vector search cannot be chosen when the project's list offers no embedding model", async () => {
   const page = sourcesPage({ list_sources: { ...LISTING, embedding_models: [] } });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   assert.match(page.element("tabContent").innerHTML, /<option value="vector" disabled/);
@@ -917,7 +1021,7 @@ test("vector search cannot be chosen when the project's list offers no embedding
 
 test("a model whose key is not stored cannot be built with until Manage secrets has stored it", async () => {
   const page = sourcesPage({ list_sources: [NO_KEY, LISTING] });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   // It starts on vector search, which needs the key.
@@ -943,7 +1047,7 @@ test("a model whose key is not stored cannot be built with until Manage secrets 
 
 test("a source built with a model whose key has gone says so where it is drawn", async () => {
   const page = sourcesPage({ list_sources: NO_KEY });
-  page.run(`task.agent.sources = [{name: "docs", indexed: true, embedding: "${MODEL}"}];` + OPEN);
+  page.run(`task.agent.sources = [{name: "docs", indexed: true, embedding: "${MODEL}"}];` + OPEN_INDEX);
   await page.settle();
 
   assert.match(page.element("tabContent").innerHTML, /id="srcBuild0" disabled/);
@@ -1028,8 +1132,10 @@ test("a source the task lists that has no files is shown with a way to upload th
   // One card each for the source with no folder and the one whose folder is empty. The one with files is drawn as it is.
   assert.ok(page.element("srcNeed0") && page.element("srcNeed1"));
   assert.equal(page.element("srcNeed2"), null);
+  page.element("sourceTab-index").onclick();
   assert.ok(page.element("srcBuild0"));
   assert.equal(page.element("srcBuild1"), null);
+  page.element("sourceTab-files").onclick();
 
   // The upload goes into the source that was asked for, whatever the picked folder is called.
   page.element("srcNeed0").onclick();
@@ -1080,7 +1186,7 @@ const BUILT = building({ index: { chunks: 2, embedding: "", stale: false }, buil
 
 test("a build is recorded on the task as soon as root has started it, and the tab asks again until it ends", async () => {
   const page = sourcesPage({ list_sources: [LISTING, BUILDING, BUILT], build_source_index: BUILDING });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   page.element("srcBuild1").onclick();
@@ -1152,7 +1258,7 @@ test("another task's sources are not taken to be building", async () => {
 test("a build that failed is said as a server error with its code, beside the index that is still there", async () => {
   const failed = building({ build: { state: "failed", error: "HTTP 500 from the provider", code: "test.provider_failed" } });
   const page = sourcesPage({ list_sources: [failed] });
-  page.run(OPEN);
+  page.run(OPEN_INDEX);
   await page.settle();
 
   const said = page.run(`errorText(ProtocolError.fromReply({error: "HTTP 500 from the provider", code: "test.provider_failed"}, ""))`);

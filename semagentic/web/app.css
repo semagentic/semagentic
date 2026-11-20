@@ -311,6 +311,7 @@ body {
 .sb-settings .sb-flag { margin-left: auto; display: flex; color: var(--text-success); }
 /* A task row marks the tabs that need attention. */
 .sb-item .sb-flag, .tab .sb-flag { display: inline-flex; margin-left: 6px; color: var(--text-success); }
+.sb-item .sb-flag + .sb-flag { margin-left: 0; }
 /* How many errors the row's page lists. */
 .sb-settings .sb-count {
   margin-left: auto;
@@ -1084,6 +1085,15 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .code-tree-item.folder { color: var(--text-muted); font-weight: 500; font-family: var(--font-sans); cursor: default; }
 .code-tree-item.folder:is(summary) { cursor: pointer; }
 .code-tree-item .ic { font-size: 16px; }
+
+.document-browser { flex: none; height: clamp(260px, 52vh, 520px); margin-top: 12px; }
+.document-actions > .icon-btn { margin-inline-start: auto; }
+.document-filename { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
+.document-filename > .icon-btn { flex: none; }
+.document-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; line-height: 1.6; }
+.document-body.document-raw { font-family: var(--font-mono); font-size: 14px; white-space: pre; }
+.document-body.markdown { overflow-wrap: anywhere; }
+.document-body[role="alert"] { color: var(--text-danger); }
 
 .code-content {
   --code-keyword: #c8a7ed;
@@ -2164,11 +2174,11 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .source-status { margin: 6px 0 10px; }
 .source-status.stale { color: var(--text-warning, var(--text-secondary)); }
 .source-status.failed { color: var(--text-danger); }
-/* Slow pulse for work in progress or a registration that needs attention. */
-.source-status.building, .sb-flag.building, .sb-flag[data-task-tab="code"] .ic, .tab-mark.building,
+/* Slow pulse for work in progress or an item that needs attention. */
+.source-status.building, .sb-flag.pulsing .ic, .sb-flag[data-task-tab="code"] .ic, .tab-mark.pulsing,
 .tab[aria-busy="true"] .ic, .tab[data-needs-registration] .ic { animation: pulse 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .source-status.building, .sb-flag.building, .sb-flag[data-task-tab="code"] .ic, .tab-mark.building,
+  .source-status.building, .sb-flag.pulsing .ic, .sb-flag[data-task-tab="code"] .ic, .tab-mark.pulsing,
   .tab[aria-busy="true"] .ic, .tab[data-needs-registration] .ic { animation: none; }
 }
 .source-index { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

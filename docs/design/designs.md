@@ -2405,8 +2405,10 @@ A server on this machine is reached directly, as a local model server is.
 ## Task code tools
 
 The browser loads its bundled CodeMirror editor when a file is shown in
-**Code → Files**. The editor updates the same draft that the tool registration
-form uses. The static bundle is rebuilt with `npm ci` and `npm run build`
+**Code → Files**. The browser imports and displays Python files there. It
+preserves Markdown entries in existing bundles when saving edits to those
+bundles. The editor updates the same draft that the tool registration form uses.
+The static bundle is rebuilt with `npm ci` and `npm run build`
 in `semagentic/web/code-editor`. It ships with the web assets in the Python package.
 
 Workflow autosave includes pending Code edits while the workflow is stopped.
@@ -2509,9 +2511,9 @@ entry when a source is uploaded.
   file carries the list and none of the files. An index that is only out of
   date stops nothing: searches use it as it is.
 - **The editor marks the task**, on its sidebar row and its Documents tab, from
-  the problems with those two codes. This is the mark an MCP server waiting
-  for review has, for the same reason: something the workflow names needs the
-  operator before it can be used.
+  the problems with those two codes. The same indicators and the Index tab
+  icon also pulse for a source without an index or one being built. The page
+  remembers the last list of unindexed sources for each task it has opened.
 
 The index file records the model it was built with and a hash of each file it
 read. `index_status` compares those hashes with the folder, and the editor
@@ -2565,6 +2567,10 @@ thread, and answers.
   changed, so a name being typed is not thrown away. There is no pushed event,
   because root builds a new `Root` when its channels change and a thread
   holding the old one would push to nobody.
+- **`list_sources` also reports viewable file paths.** The Documents Files tab
+  uses those paths to draw the source tree. It reads one document on demand
+  with `read_source_file`, using the upload path rules, the same byte limit, and
+  a confined read below the project. The reply carrying the text is unlogged.
 - **The record of builds is module-level**, for the same reason, and is keyed
   by the index file.
 - **One build of an index at a time.** A second is refused, and so are removing

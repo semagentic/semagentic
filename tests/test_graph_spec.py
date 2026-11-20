@@ -247,11 +247,12 @@ def test_each_problem_carries_the_code_of_its_kind_and_the_values_in_it():
     assert [d["code"] for d in graph.describe()["problem_details"]] == [p.code for p in problems]
 
 
-def test_a_graph_without_schedules_has_none_and_asks_for_permission():
+def test_a_graph_defaults_to_auto_permissions_and_preserves_explicit_ask():
     graph = GraphSpec.from_authored({"nodes": []})
 
     assert graph.schedules() == []
-    assert graph.settings.permissions == "ask"
+    assert graph.settings.permissions == "auto"
+    assert GraphSpec.from_authored({"nodes": [], "permissions": "ask"}).settings.permissions == "ask"
 
 
 def test_a_schedule_round_trips_through_the_authored_form_and_names_its_task():

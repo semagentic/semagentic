@@ -297,6 +297,8 @@ const STATUS = {
 
 /* -- the workflow -------------------------------------------------------- */
 
+const DEFAULT_WORKFLOW_PERMISSIONS = "auto";
+
 const workflow = {
   // Blank until someone names it. Saved blank rather than as the placeholder,
   // so "Untitled workflow" is only ever what the page shows.
@@ -304,7 +306,7 @@ const workflow = {
   // Applied to every task's session in a conversation. A permission mode is a
   // property of the run rather than of one node's prompt, which is why it is
   // here and not on the Agent tab. Tasks a schedule starts always run in auto.
-  permissions: "ask",
+  permissions: DEFAULT_WORKFLOW_PERMISSIONS,
   // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
   // "discord".
   input: LOCAL_INPUT,
@@ -998,24 +1000,26 @@ function sourceProblems(task) {
 
 /** What a task's sources are marked with, or null for nothing to mark.
  *
- * A mark shows while a source the task needs waits for files or an index, and
- * blinks while one of its indexes is being built. `buildingIndex` is in
- * `app.js`, which polls root during a build.
+ * A missing folder gets a steady mark. An unbuilt or building index pulses.
  */
 function sourcesMark(task) {
   const building = buildingIndex(task);
-  const waiting = sourceProblems(task).length;
-  if (!waiting && !building) return null;
-  const title = building ? "Building an index"
-    : waiting === 1 ? "1 source needs files or an index" : waiting + " sources need files or an index";
-  return { building, title };
+  if (building) return { pulse: true, title: "Building an index" };
+  const problems = sourceProblems(task);
+  const missing = new Set(problems.filter((problem) => problem.code === "source_missing").map((problem) => problem.params.source));
+  const unbuilt = typeof unbuiltSourceIndexes === "function" ? unbuiltSourceIndexes(task) : [];
+  const waiting = new Set([...unbuilt, ...problems.filter((problem) => problem.code === "source_index_not_built")
+    .map((problem) => problem.params.source)].filter((source) => !missing.has(source)));
+  if (waiting.size) return { pulse: true, title: waiting.size === 1 ? "1 source needs an index" : waiting.size + " sources need an index" };
+  if (missing.size) return { pulse: false, title: missing.size === 1 ? "1 source needs files" : missing.size + " sources need files" };
+  return null;
 }
 
 /** The mark on a task's sidebar row, or "". The Documents tab colours its own icon instead. */
 function sourcesFlag(task) {
   const mark = sourcesMark(task);
   if (!mark) return "";
-  return '<span class="sb-flag' + (mark.building ? " building" : "") + '" data-task-tab="sources" title="' +
+  return '<span class="sb-flag' + (mark.pulse ? " pulsing" : "") + '" data-task-tab="sources" title="' +
     mark.title + '">' + icon("file-text") + "</span>";
 }
 
@@ -1199,7 +1203,7 @@ function graphIntoWorkflow(graph) {
   workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
-  workflow.permissions = graph.permissions || workflow.permissions;
+  workflow.permissions = graph.permissions || DEFAULT_WORKFLOW_PERMISSIONS;
   workflow.schedules = (graph.nodes || []).flatMap((node) =>
     ((node.spec || {}).schedules || []).map((schedule) => ({
       enabled: true, every: 1, on: null, at: "", starting: "", ...schedule, task: node.name,
@@ -1301,15 +1305,17 @@ const MENU_MIN_HEIGHT = 160;
  * change what another shows.
  *
  * `wide` gives the menu a larger least width, for one whose rows are long
- * names that should each stay on a line.
+ * names that should each stay on a line. `alignEnd` aligns the menu's right
+ * edge with a control on the right side of the panel.
  */
-function openDropdown(anchor, choices, chosen, remove, wide) {
+function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
   closeDropdown();
   if (!choices.length) return;
   const box = anchor.getBoundingClientRect();
   const menu = document.createElement("div");
   menu.className = "dropdown" + (wide ? " wide" : "");
-  menu.style.left = box.left + "px";
+  if (alignEnd) menu.style.right = Math.max(0, window.innerWidth - box.right) + "px";
+  else menu.style.left = box.left + "px";
   menu.style.top = box.bottom + 4 + "px";
   // As tall as the room under the anchor, and no taller. The menu opens
   // downward and does not flip, so anything past the bottom of the window is a
@@ -1674,7 +1680,7 @@ function drawDetail() {
       if (typeof codeRegistrationMark === "function") setCodeRegistrationMark(button, codeRegistrationMark(task));
     }
     const mark = tab.key === "sources" ? sourcesMark(task) : null;
-    button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.building ? " building" : "") : "") + esc(tab.label);
+    button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.pulse ? " pulsing" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
     button.onclick = () => {
       view.tab = tab.key;

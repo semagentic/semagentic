@@ -357,7 +357,7 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "suspended_timeout_minutes": 90,
         "max_saved_conversations": 64,
         "egress_allowlist": [],
-        "permissions": "ask",
+        "permissions": "auto",
     }
 
 

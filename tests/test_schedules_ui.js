@@ -533,6 +533,7 @@ test("a task's Schedules tab shows only the schedules that start it", () => {
 
 test("the permission mode can be changed while the workflow has schedules", () => {
   const { run, element } = editor();
+  assert.equal(run("workflow.permissions"), "auto");
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        renderSettingsPanel(document.getElementById("detailPanel"));`);
 
@@ -540,6 +541,9 @@ test("the permission mode can be changed while the workflow has schedules", () =
   assert.doesNotMatch(html, /id="wfPermissions"[^>]* disabled/);
   const [, permissions] = html.match(/<select[^>]* id="wfPermissions"[^>]*>(.*?)<\/select>/);
   assert.deepEqual([...permissions.matchAll(/<option value="([^"]+)"/g)].map(([, value]) => value), ["ask", "auto"]);
+  assert.equal(element("wfPermissions").value, "ask");
+  run('graphIntoWorkflow({nodes: [], edges: []}); renderSettingsPanel(document.getElementById("detailPanel"));');
+  assert.equal(element("wfPermissions").value, "auto");
 });
 
 function agentTabEditor() {

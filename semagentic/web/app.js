@@ -3489,12 +3489,16 @@ function copyCodeBundle(code) {
   return code ? JSON.parse(JSON.stringify(code)) : null;
 }
 
+function pythonCodePaths(bundle) {
+  return Object.keys(bundle?.files || {}).filter((path) => path.endsWith(".py")).sort();
+}
+
 function codeDraft(task) {
   if (!codeDrafts.has(task)) {
     const code = task.agent.code;
     codeDrafts.set(task, {
       bundle: copyCodeBundle(code),
-      selected: code?.entrypoint || Object.keys(code?.files || {}).sort()[0] || "",
+      selected: code?.entrypoint || pythonCodePaths(code)[0] || "",
       tab: "files", pending: null, busy: "", message: "", error: "",
     });
   }
@@ -3559,9 +3563,9 @@ async function mountCodeEditor(draft) {
   }
 }
 
-function codeTree(files, selected) {
+function fileTree(paths, selected) {
   const root = { folders: new Map(), files: [] };
-  for (const path of Object.keys(files).sort()) {
+  for (const path of paths) {
     const parts = path.split("/");
     const name = parts.pop();
     let branch = root;
@@ -3576,12 +3580,46 @@ function codeTree(files, selected) {
       '<details open><summary class="code-tree-item folder">' + icon("folder") + esc(name) +
       '</summary><div class="code-tree-branch">' + draw(child) + "</div></details>"
     ).join("") + branch.files.map(({ name, path }) =>
-      '<button class="code-tree-item' + (selected === path ? " active" : "") + '" type="button" data-code-file="' +
+      '<button class="code-tree-item' + (selected === path ? " active" : "") + '" type="button" data-file-path="' +
       esc(path) + '"' + (selected === path ? ' aria-current="true"' : "") + ">" +
       icon("file-text") + esc(name) + "</button>"
     ).join("");
   }
   return draw(root);
+}
+
+function fileTabBar(prefix, label, tabs, selected) {
+  return '<div class="tabs code-tabs" role="tablist" aria-label="' + label + '">' +
+    tabs.map(([key, name, symbol, mark]) => {
+      const active = key === selected;
+      return '<button type="button" role="tab" class="tab' + (active ? " active" : "") + '" id="' + prefix + 'Tab-' + key +
+        '" aria-controls="' + prefix + 'Panel-' + key + '" aria-selected="' + active + '" tabindex="' +
+        (active ? "0" : "-1") + '"' + (mark ? ' title="' + esc(mark) + '"' : "") + '>' +
+        icon(symbol, mark ? "tab-mark pulsing" : "") + name + "</button>";
+    }).join("") + "</div>";
+}
+
+function fileTabPanel(prefix, key, active, panel) {
+  return '<div class="code-tabpanel" role="tabpanel" id="' + prefix + 'Panel-' + key +
+    '" aria-labelledby="' + prefix + 'Tab-' + key + '"' + (active ? ' tabindex="0"' : " hidden") + ">" + panel + "</div>";
+}
+
+function wireFileTabs(prefix, tabs, select) {
+  tabs.forEach(([key], index) => {
+    const tab = el(prefix + "Tab-" + key);
+    tab.onclick = () => select(key);
+    tab.onkeydown = (event) => {
+      let target;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const offset = event.key === "ArrowLeft" ? -1 : 1;
+        target = (index + offset + tabs.length) % tabs.length;
+      } else if (event.key === "Home") target = 0;
+      else if (event.key === "End") target = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      select(tabs[target][0]);
+    };
+  });
 }
 
 function codeFolderName(files) {
@@ -3596,7 +3634,7 @@ async function readCodeSelection({ files, folder, fromFolder }) {
   for (const file of files) {
     const [parent, ...parts] = fromFolder ? file.webkitRelativePath.split("/") : [folder, file.name];
     const path = parts.join("/");
-    if (parent !== folder || !/\.(py|md)$/.test(path) || parts.some((part) => !part || part.startsWith("."))) {
+    if (parent !== folder || !path.endsWith(".py") || parts.some((part) => !part || part.startsWith("."))) {
       skipped++;
       continue;
     }
@@ -3604,7 +3642,7 @@ async function readCodeSelection({ files, folder, fromFolder }) {
     accepted.set(path, file);
     bytes += file.size;
   }
-  if (!accepted.size) throw new Error("The selection has no visible .py or .md files.");
+  if (!accepted.size) throw new Error("The selection has no visible Python (.py) files.");
   if (accepted.size > MAX_CODE_FILES || bytes > MAX_CODE_BYTES) {
     throw new Error("A code folder can contain up to 128 files and 512 KiB of text.");
   }
@@ -3650,7 +3688,6 @@ function newCodeRegistration() {
 }
 
 function codeRegistration(bundle, python, disabled, textState) {
-  if (!python.length) return '<p class="panel-note">Add a Python file on the Files tab to register a tool.</p>';
   const options = (choices, selected) => choices.map(([value, label]) =>
     '<option value="' + esc(value) + '"' + (value === selected ? " selected" : "") + ">" + esc(label) + "</option>"
   ).join("");
@@ -3745,9 +3782,9 @@ function wireCodeRegistration(draft, redraw, refreshRegistrationMark) {
   });
 }
 
-function codeFilesPanel(draft, locked, disabled) {
+function codeFilesPanel(draft, python, locked, disabled) {
   const { bundle, selected, pending } = draft;
-  return (!bundle && !locked ? '<p class="panel-note">Upload Python and Markdown files or a folder of code.</p>' : "") +
+  return (!python.length && !locked ? '<p class="panel-note">Upload Python files or a folder of Python code.</p>' : "") +
     (pending ? '<div class="panel-card source-card">' +
       (pending.fromFolder ? '<label class="schedule-label" for="codeFolderName">Name</label>' : "") +
       '<div class="source-index">' +
@@ -3767,10 +3804,10 @@ function codeFilesPanel(draft, locked, disabled) {
         ' title="Remove code files and tool registrations" aria-label="Remove code files and tool registrations"' +
         disabled + ">" + icon("trash") + "</button>" : "") + "</div>") +
     '<input type="file" id="codePick" webkitdirectory multiple hidden' + disabled + ">" +
-    '<input type="file" id="codePickFiles" accept=".py,.md" multiple hidden' + disabled + ">" +
-    (bundle ? '<div class="code-wrap"><div class="code-tree"><div class="code-tree-item folder">' +
+    '<input type="file" id="codePickFiles" accept=".py" multiple hidden' + disabled + ">" +
+    (python.length ? '<div class="code-wrap"><div class="code-tree"><div class="code-tree-item folder">' +
       icon("folder") + esc(bundle.folder) + '</div><div class="code-tree-branch">' +
-      codeTree(bundle.files, selected) + '</div></div><div class="code-editor">' +
+      fileTree(python, selected) + '</div></div><div class="code-editor">' +
       '<div class="code-filename" id="codeFilename">' + esc(selected) + "</div>" +
       '<div class="code-content" id="codeEditor"><p class="panel-note" role="status">Loading editor…</p></div></div></div>' : "");
 }
@@ -3782,16 +3819,11 @@ function renderCodeTab(task) {
   const disabled = locked || draft.busy ? " disabled" : "";
   const textState = (draft.busy ? " disabled" : "") + (locked ? " readonly" : "");
   const content = el("tabContent");
+  const python = pythonCodePaths(bundle);
   const tabs = [["files", "Files", "folder"]];
-  if (bundle) tabs.push(["registration", "Tool registration", "tool"]);
+  if (python.length) tabs.push(["registration", "Tool registration", "tool"]);
   else draft.tab = "files";
-  content.innerHTML = '<div class="tabs code-tabs" role="tablist" aria-label="Code">' +
-    tabs.map(([key, label, symbol]) => {
-      const active = key === draft.tab;
-      return '<button type="button" role="tab" class="tab' + (active ? " active" : "") + '" id="codeTab-' + key +
-        '" aria-controls="codePanel-' + key + '" aria-selected="' + active + '" tabindex="' +
-        (active ? "0" : "-1") + '">' + icon(symbol) + label + "</button>";
-    }).join("") + "</div>" +
+  content.innerHTML = fileTabBar("code", "Code", tabs, draft.tab) +
     (locked ? '<p class="panel-note" role="status">Stop the workflow to edit task code.</p>' : "") +
     (draft.busy ? '<p class="panel-note" role="status">' + esc(draft.busy) + "</p>" :
       draft.error ? '<p class="code-error" role="alert">' + esc(draft.error) + "</p>" :
@@ -3799,13 +3831,9 @@ function renderCodeTab(task) {
     tabs.map(([key]) => {
       const active = key === draft.tab;
       let panel = "";
-      if (active && key === "files") panel = codeFilesPanel(draft, locked, disabled);
-      if (active && key === "registration") {
-        const python = Object.keys(bundle.files).filter((path) => path.endsWith(".py")).sort();
-        panel = codeRegistration(bundle, python, disabled, textState);
-      }
-      return '<div class="code-tabpanel" role="tabpanel" id="codePanel-' + key +
-        '" aria-labelledby="codeTab-' + key + '"' + (active ? ' tabindex="0"' : " hidden") + ">" + panel + "</div>";
+      if (active && key === "files") panel = codeFilesPanel(draft, python, locked, disabled);
+      if (active && key === "registration") panel = codeRegistration(bundle, python, disabled, textState);
+      return fileTabPanel("code", key, active, panel);
     }).join("");
 
   let registrationMark = codeRegistrationMark(task);
@@ -3823,28 +3851,13 @@ function renderCodeTab(task) {
     el("codeTabBtn")?.setAttribute("aria-busy", String(codeBusy(task)));
     if (view.tab === "code") renderCodeTab(task);
   };
-  const selectTab = (key) => {
+  wireFileTabs("code", tabs, (key) => {
     if (draft.tab === key) return;
     draft.tab = key;
     redraw();
     el("codeTab-" + key)?.focus();
-  };
-  tabs.forEach(([key], index) => {
-    const tab = el("codeTab-" + key);
-    tab.onclick = () => selectTab(key);
-    tab.onkeydown = (event) => {
-      let target;
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        const offset = event.key === "ArrowLeft" ? -1 : 1;
-        target = (index + offset + tabs.length) % tabs.length;
-      } else if (event.key === "Home") target = 0;
-      else if (event.key === "End") target = tabs.length - 1;
-      else return;
-      event.preventDefault();
-      selectTab(tabs[target][0]);
-    };
   });
-  if (draft.tab === "registration" || !bundle) destroyCodeEditor();
+  if (draft.tab === "registration" || !python.length) destroyCodeEditor();
   if (draft.tab === "registration") {
     wireCodeRegistration(draft, redraw, refreshRegistrationMark);
     return;
@@ -3904,7 +3917,7 @@ function renderCodeTab(task) {
         Object.assign(picked.bundle, { entrypoint, description, tools });
       }
       draft.bundle = picked.bundle;
-      draft.selected = picked.bundle.entrypoint || Object.keys(picked.bundle.files).sort()[0];
+      draft.selected = picked.bundle.entrypoint || pythonCodePaths(picked.bundle)[0];
       draft.pending = null;
       if (picked.skipped) draft.message = "Skipped " + picked.skipped + " hidden or unsupported files.";
     } catch (error) {
@@ -3922,9 +3935,9 @@ function renderCodeTab(task) {
     redraw();
     el("codeUpload")?.focus();
   };
-  mountCodeEditor(draft);
-  content.querySelectorAll("[data-code-file]").forEach((button) => {
-    button.onclick = () => { draft.selected = button.dataset.codeFile; redraw(); };
+  if (python.length) mountCodeEditor(draft);
+  content.querySelectorAll("[data-file-path]").forEach((button) => {
+    button.onclick = () => { draft.selected = button.dataset.filePath; redraw(); };
   });
 }
 
@@ -3939,11 +3952,13 @@ function renderCodeTab(task) {
  */
 const sourcesView = {
   node: "", listing: null, loading: false, pending: null, busy: "", error: "", poll: null,
+  tab: "files", document: null,
   // The source the folder picker was opened for, when it was opened to bring back a source the task needs.
   pickFor: "",
   // The embedding model picked for a source and not built with yet, by source name. "" is keyword search.
   choices: {},
 };
+const sourceIndexesWaiting = new WeakMap();
 
 // How often the tab asks root again while an index is being built.
 const SOURCES_POLL_MS = 1500;
@@ -4021,6 +4036,14 @@ function sourceBuilding(source) {
   return Boolean(source.build && source.build.state === "building");
 }
 
+function sourceNeedsIndex(source) {
+  return source.files > 0 && !source.index;
+}
+
+function unbuiltSourceIndexes(task) {
+  return sourceIndexesWaiting.get(task) ?? task.agent.sources.filter((source) => !source.indexed).map((source) => source.name);
+}
+
 /** Whether root is building one of `task`'s indexes, as the Documents tab last heard.
  *
  * A build is started from its task's Documents tab, which keeps asking about
@@ -4037,11 +4060,22 @@ function buildingIndex(task) {
  * this page has to ask about.
  */
 function setSourcesListing(task, listing) {
+  if (sourcesView.node !== task.node) return;
+  const previous = typeof sourcesMark === "function" ? sourcesMark(task) : null;
   sourcesView.listing = listing;
+  const sources = listing.sources || [];
+  sourceIndexesWaiting.set(task, sources.filter(sourceNeedsIndex).map((source) => source.name));
+  const selected = sourcesView.document;
+  if (selected && !sources.some((source) =>
+    source.name === selected.source && source.file_paths?.includes(selected.path))) {
+    sourcesView.document = null;
+  }
   clearTimeout(sourcesView.poll);
-  sourcesView.poll = (listing.sources || []).some(sourceBuilding)
+  sourcesView.poll = sources.some(sourceBuilding)
     ? setTimeout(() => pollSources(task), SOURCES_POLL_MS)
     : null;
+  const mark = typeof sourcesMark === "function" ? sourcesMark(task) : null;
+  if (previous?.title !== mark?.title || previous?.pulse !== mark?.pulse) renderSidebar();
 }
 
 async function pollSources(task) {
@@ -4088,16 +4122,18 @@ function redrawSources(task) {
 
 async function loadSources(task) {
   if (!session.conn) return;
-  sourcesView.loading = true;
+  const loading = {};
+  sourcesView.loading = loading;
   sourcesView.error = "";
   try {
     // A task's sources are a folder made when it is saved.
     if (!task.saved) await autoSave();
-    setSourcesListing(task, await session.conn.request("list_sources", { node: task.node }));
+    const listing = await session.conn.request("list_sources", { node: task.node });
+    if (sourcesView.loading === loading) setSourcesListing(task, listing);
   } catch (e) {
-    sourcesView.error = errorText(e);
+    if (sourcesView.loading === loading) sourcesView.error = errorText(e);
   } finally {
-    sourcesView.loading = false;
+    if (sourcesView.loading === loading) sourcesView.loading = false;
   }
   redrawSources(task);
 }
@@ -4136,7 +4172,13 @@ async function uploadSource(task, pending) {
     // Listed on the task, so the workflow says which sources it needs.
     setSourceEntry(task, pending.name, {});
     await autoSave();
-    return session.conn.request("list_sources", { node: task.node });
+    const listing = await session.conn.request("list_sources", { node: task.node });
+    const selected = sourcesView.document;
+    if (sourcesView.node === task.node && selected?.source === pending.name &&
+        pending.files.some(({ path }) => path === selected.path)) {
+      openSourceDocument(task, selected.source, selected.path, selected.preview);
+    }
+    return listing;
   });
 }
 
@@ -4247,15 +4289,13 @@ function sourceCard(task, source, number, models) {
   const keyNote = sourceKeyNote(models.find((model) => model.id === chosen));
   const building = sourceBuilding(source);
   const failed = source.build && source.build.state === "failed";
-  const firstBuild = source.files > 0 && !source.index;
+  const firstBuild = sourceNeedsIndex(source);
   // A source whose index is being built is left alone until the build is over.
   const busy = sourcesView.busy || building ? " disabled" : "";
   return '<div class="panel-card source-card">' +
     '<div class="source-header"><div class="source-title">' + icon("folder") + "<b>" + esc(source.name) + "</b>" +
     '<span class="source-size">' + source.files + (source.files === 1 ? " file" : " files") + " · " +
-    esc(bytesText(source.bytes)) + "</span></div>" +
-    '<button class="icon-btn" type="button" id="srcDelete' + number + '" aria-label="Delete source ' +
-    esc(source.name) + '" title="Delete this source"' + busy + ">" + icon("trash") + "</button></div>" +
+    esc(bytesText(source.bytes)) + "</span></div></div>" +
     (building
       ? '<div class="source-status building" role="status">Building…</div>'
       : '<div class="source-status' + (summary.stale ? " stale" : "") + '">' + esc(summary.text) + "</div>") +
@@ -4320,7 +4360,6 @@ function wireSourceCard(task, source, number, models) {
     // Root says again which keys are stored.
     await loadSources(task);
   };
-  el("srcDelete" + number).onclick = () => deleteSource(task, source.name);
   build.onclick = () => buildSourceIndex(task, source.name, embedding());
   const unindex = el("srcUnindex" + number);
   if (unindex) unindex.onclick = () => removeSourceIndex(task, source.name);
@@ -4343,43 +4382,134 @@ function neededSourceCard(entry, number) {
     '<button class="btn" type="button" id="srcForget' + number + '"' + busy + ">Remove from task</button></div></div>";
 }
 
+function sourceBrowser(sources) {
+  const selected = sourcesView.document;
+  return '<div class="code-wrap document-browser" id="srcBrowser"><div class="code-tree" aria-label="Source folders">' +
+    sources.map((source) =>
+      '<details data-source-folder="' + esc(source.name) + '" open>' +
+        '<summary class="code-tree-item folder">' + icon("folder") + esc(source.name) + '</summary>' +
+        '<div class="code-tree-branch">' + fileTree(source.file_paths || [], selected?.source === source.name ? selected.path : "") +
+        '</div></details>'
+    ).join("") + '</div><div class="code-editor"><div class="code-filename document-filename">' +
+    '<span id="srcDocumentPath"></span>' +
+    '<button class="icon-btn" type="button" id="srcMarkdown" aria-label="Markdown preview" aria-pressed="false" hidden>' +
+    icon("markdown") + '</button></div><div class="document-body" id="srcDocumentBody" tabindex="0" aria-labelledby="srcDocumentPath"></div></div></div>';
+}
+
+function paintSourceDocument() {
+  const browser = el("srcBrowser");
+  if (!browser) return;
+  const selected = sourcesView.document;
+  for (const button of browser.querySelectorAll("[data-file-path]")) {
+    const active = selected?.path === button.dataset.filePath &&
+      selected.source === button.closest("[data-source-folder]").dataset.sourceFolder;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  }
+  const body = el("srcDocumentBody");
+  const toggle = el("srcMarkdown");
+  const ready = Boolean(selected && selected.text !== null && !selected.error);
+  const preview = ready && selected.preview;
+  toggle.hidden = !ready || !/\.(md|markdown)$/i.test(selected.path);
+  toggle.classList.toggle("on", preview);
+  toggle.setAttribute("aria-pressed", String(preview));
+  toggle.title = preview ? "Show raw text" : "Show Markdown preview";
+  el("srcDocumentPath").textContent = selected ? selected.source + "/" + selected.path : "Preview";
+  body.className = "document-body" + (preview ? " msg markdown" : ready ? " document-raw" : "");
+  if (preview) body.replaceChildren(renderMarkdown(selected.text));
+  else body.textContent = selected ? selected.error || (ready ? selected.text : "Loading document…") : "No documents to preview.";
+  body.setAttribute("role", selected?.error ? "alert" : ready ? "region" : "status");
+  body.scrollTop = body.scrollLeft = 0;
+}
+
+async function openSourceDocument(task, source, path, preview = false) {
+  const selected = { source, path, preview, text: null, error: "" };
+  sourcesView.document = selected;
+  const paint = () => {
+    if (sourcesView.document === selected && currentTask() === task && view.tab === "sources") paintSourceDocument();
+  };
+  paint();
+  try {
+    selected.text = (await session.conn.request("read_source_file", { node: task.node, source, path }, true)).text;
+  } catch (error) {
+    selected.error = errorText(error);
+  }
+  paint();
+}
+
+function wireSourceBrowser(task, sources) {
+  const browser = el("srcBrowser");
+  if (!browser) return;
+  for (const button of browser.querySelectorAll("[data-file-path]")) {
+    button.onclick = () => {
+      const path = button.dataset.filePath;
+      const source = button.closest("[data-source-folder]").dataset.sourceFolder;
+      const selected = sourcesView.document;
+      if (selected?.source !== source || selected.path !== path || selected.error) openSourceDocument(task, source, path);
+    };
+  }
+  el("srcMarkdown").onclick = () => {
+    sourcesView.document.preview = !sourcesView.document.preview;
+    paintSourceDocument();
+  };
+  const first = sources.find((source) => source.file_paths?.length);
+  if (!sourcesView.document && first) openSourceDocument(task, first.name, first.file_paths[0]);
+  else paintSourceDocument();
+}
+
 function renderSourcesTab(task) {
   if (sourcesView.node !== task.node) {
     clearTimeout(sourcesView.poll);
     Object.assign(sourcesView, {
       node: task.node, listing: null, loading: false, pending: null, busy: "", error: "", poll: null, pickFor: "",
-      choices: {},
+      choices: {}, tab: "files", document: null,
     });
   }
   const content = el("tabContent");
-  const note = '<div class="panel-note">Add Markdown or plain text documents as individual files or a folder. ' +
-    'Choose "Build index" to let the task search those documents.</div>';
+  const mark = typeof sourcesMark === "function" ? sourcesMark(task) : null;
+  const tabs = [["files", "Files", "folder"], ["index", "Index", "database", mark?.pulse ? mark.title : ""]];
+  const selected = sourcesView.tab;
+  const draw = (panel) => {
+    content.innerHTML = fileTabBar("source", "Documents", tabs, selected) +
+      tabs.map(([key]) => fileTabPanel("source", key, key === selected, key === selected ? panel : "")).join("");
+    wireFileTabs("source", tabs, (key) => {
+      if (sourcesView.tab === key) return;
+      sourcesView.tab = key;
+      redrawSources(task);
+      el("sourceTab-" + key)?.focus();
+    });
+  };
   if (!session.conn) {
-    content.innerHTML = note + '<div class="empty">Not connected to a server.</div>';
+    draw('<div class="empty">Not connected to a server.</div>');
     return;
   }
+  const error = sourcesView.error ? '<div class="panel-card run-problem">' + esc(sourcesView.error) + "</div>" : "";
   const listing = sourcesView.listing;
   if (!listing) {
-    content.innerHTML = note + (sourcesView.error
-      ? '<div class="panel-card run-problem">' + esc(sourcesView.error) + "</div>"
-      : '<div class="empty">Loading…</div>');
+    draw(error || '<div class="empty" role="status">Loading…</div>');
     if (!sourcesView.loading && !sourcesView.error) loadSources(task);
     return;
   }
-  const models = listing.embedding_models || [];
-  const suffixes = listing.file_suffixes || [];
-  const pending = sourcesView.pending;
-  const busy = sourcesView.busy ? " disabled" : "";
   // The sources the task lists that have no file on disk, and the folders that are drawn as they are.
   const filesOf = (name) => (listing.sources.find((source) => source.name === name) || { files: 0 }).files;
   const needed = task.agent.sources.filter((entry) => !filesOf(entry.name));
   const present = listing.sources.filter((source) => !needed.some((entry) => entry.name === source.name));
-  content.innerHTML = note +
-    (sourcesView.error ? '<div class="panel-card run-problem">' + esc(sourcesView.error) + "</div>" : "") +
-    (sourcesView.busy ? '<div class="panel-note source-busy">' + esc(sourcesView.busy) + "</div>" : "") +
-    needed.map(neededSourceCard).join("") +
-    present.map((source, number) => sourceCard(task, source, number, models)).join("") +
-    (present.length || needed.length || pending ? "" : '<div class="empty" style="padding:6px 0">No documents yet.</div>') +
+  const status = error + (sourcesView.busy ? '<div class="panel-note source-busy" role="status">' + esc(sourcesView.busy) + "</div>" : "");
+  if (selected === "index") {
+    const models = listing.embedding_models || [];
+    draw(status + (present.length
+      ? present.map((source, number) => sourceCard(task, source, number, models)).join("")
+      : '<div class="empty">Add documents on the Files tab to build an index.</div>'));
+    present.forEach((source, number) => wireSourceCard(task, source, number, models));
+    return;
+  }
+
+  const suffixes = listing.file_suffixes || [];
+  const pending = sourcesView.pending;
+  const busy = sourcesView.busy ? " disabled" : "";
+  const deletable = present.filter((source) => !sourceBuilding(source));
+  draw(status +
     (pending
       ? '<div class="panel-card source-card">' +
         '<label class="schedule-label" for="srcName">Name</label>' +
@@ -4393,13 +4523,25 @@ function renderSourcesTab(task) {
         (pending.folder ? " from " + esc(pending.folder) : " selected") +
         (pending.skipped ? " · " + pending.skipped + " left out (not Markdown or text, too large, or hidden)" : "") +
         "</div></div>"
-      : '<div class="source-index">' +
+      : '<div class="source-index document-actions">' +
         '<button class="btn success" id="addSourceFolder" type="button"' + busy + ">" + icon("plus") + " Add document folder</button>" +
-        '<button class="btn success" id="addSourceFiles" type="button"' + busy + ">" + icon("plus") + " Add document files</button></div>") +
+        '<button class="btn success" id="addSourceFiles" type="button"' + busy + ">" + icon("plus") + " Add document files</button>" +
+        (present.length ? '<button class="icon-btn" id="srcDelete" type="button" aria-label="Delete source" title="Delete source"' +
+          (busy || (deletable.length ? "" : " disabled")) + ">" + icon("trash") + "</button>" : "") + "</div>") +
+    needed.map(neededSourceCard).join("") +
+    (present.length || needed.length || pending ? "" : '<div class="empty" style="padding:6px 0">No documents yet.</div>') +
     '<input type="file" id="srcPick" webkitdirectory multiple hidden' + busy + ">" +
-    '<input type="file" id="srcPickFiles" accept="' + esc(suffixes.join(",")) + '" multiple hidden' + busy + ">";
+    '<input type="file" id="srcPickFiles" accept="' + esc(suffixes.join(",")) + '" multiple hidden' + busy + ">" +
+    (present.length ? sourceBrowser(present) : ""));
 
-  present.forEach((source, number) => wireSourceCard(task, source, number, models));
+  wireSourceBrowser(task, present);
+  const trash = el("srcDelete");
+  if (trash) trash.onclick = (event) => {
+    if (deletable.length === 1) return deleteSource(task, deletable[0].name);
+    event.stopPropagation();
+    const choices = deletable.map(({ name }) => ({ value: name, label: name }));
+    openDropdown(trash, choices, (name) => deleteSource(task, name), null, false, true);
+  };
   const folderPicker = el("srcPick");
   const filePicker = el("srcPickFiles");
   const openPicker = (picker, source = "") => {

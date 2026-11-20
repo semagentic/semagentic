@@ -689,10 +689,10 @@ class Root:
             return
         # Not recorded: a listing is what is on disk now, and a page asks for
         # it again while an index is being built. Unlogged when the request
-        # was, which is an upload or one of those repeated questions.
+        # was, and for every reply carrying a document's contents.
         self.dispatcher._send({
             "rid": rid, "type": "result", "ok": True, "result": result,
-            **({"unlogged": True} if request.get("unlogged") is True else {}),
+            **({"unlogged": True} if request.get("unlogged") is True or request.get("method") == "read_source_file" else {}),
         }, record=False)
 
     def _handle_delete_node(self, request: dict) -> None:

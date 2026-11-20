@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 
 from ..graph import confined
 from ..graph.spec import valid_node_name
+from ..home import project_root
 from ..index.chunk import INDEXED_SUFFIXES, is_indexed
 from ..index.embed import EmbeddingModel, embedding_model
 from ..index.store import MAX_FILE_BYTES, build_index, index_path, index_root, index_status
@@ -45,6 +46,7 @@ from ..supervisor.workspace import node_source_dir, read_graph, remove_node
 
 METHODS = frozenset({
     "list_sources",
+    "read_source_file",
     "add_source_file",
     "delete_source",
     "build_source_index",
@@ -85,8 +87,16 @@ _MAX_PATH_PARTS = 16
 _MAX_PART_CHARS = 128
 
 
+def _plain_file_parts(parts) -> bool:
+    return len(parts) <= _MAX_PATH_PARTS and all(
+        part and not part.startswith(".") and part == part.strip() and len(part) <= _MAX_PART_CHARS
+        and not any(char in part for char in (":", "\\", "\0"))
+        for part in parts
+    )
+
+
 def _file_parts(path) -> List[str]:
-    """The parts of an uploaded file's path below its source folder, checked.
+    """The parts of a document's path below its source folder, checked.
 
     The path comes from a browser. Each part is a plain name: none is empty,
     ``.`` or ``..``, none starts with a dot or holds a separator, and the file
@@ -95,10 +105,7 @@ def _file_parts(path) -> List[str]:
     if not isinstance(path, str) or not path or "\\" in path or "\0" in path:
         raise SourceIndexError("a source file is named by its path below its folder", code="root.sources.file_path_missing")
     parts = path.split("/")
-    if len(parts) > _MAX_PATH_PARTS or any(
-        not part or part.startswith(".") or part != part.strip() or len(part) > _MAX_PART_CHARS or ":" in part
-        for part in parts
-    ):
+    if not _plain_file_parts(parts):
         raise SourceIndexError(f"{path!r} is not a path a source file can have", code="root.sources.file_path_invalid")
     if not is_indexed(parts[-1]):
         raise SourceIndexError(
@@ -148,6 +155,8 @@ class SourcesAdmin:
             )
         if method == "add_source_file":
             return self._add_file(node, source, params.get("path"), params.get("text"))
+        if method == "read_source_file":
+            return self._read_file(node, source, params.get("path"))
         folder = node_source_dir(node) / source
         if not confined.is_dir(node_source_dir(node), folder):
             raise SourceIndexError(f"task {node} has no source called {source}", code="root.sources.no_such_source")
@@ -182,20 +191,26 @@ class SourcesAdmin:
         """The task's source folders as they are on disk, and what an index may be built with."""
         base = node_source_dir(node)
         sources = []
-        try:
-            names = sorted(
-                entry.name for entry in base.iterdir()
-                if valid_node_name(entry.name) and entry.is_dir() and not entry.is_symlink()
-            )
-        except OSError:
-            names = []
+        names = []
+        if confined.is_dir(project_root(), base):
+            try:
+                names = sorted(
+                    entry.name for entry in base.iterdir()
+                    if valid_node_name(entry.name) and entry.is_dir() and not entry.is_symlink()
+                )
+            except OSError:
+                pass
         for name in names:
-            files = [path for path in (base / name).rglob("*") if path.is_file() and not path.is_symlink()]
+            folder = base / name
+            files = [(path.relative_to(folder), path.stat().st_size) for path in folder.rglob("*")
+                     if path.is_file() and not path.is_symlink()]
             sources.append({
                 "name": name,
                 "files": len(files),
-                "bytes": sum(path.stat().st_size for path in files),
-                "index": index_status(base / name, index_path(node, name)),
+                "bytes": sum(size for _, size in files),
+                "file_paths": sorted(path.as_posix() for path, size in files
+                                     if size <= MAX_FILE_BYTES and is_indexed(path.name) and _plain_file_parts(path.parts)),
+                "index": index_status(folder, index_path(node, name)),
                 # A build that is running, or the last one if it failed.
                 "build": self._build_state(index_path(node, name)),
             })
@@ -212,6 +227,15 @@ class SourcesAdmin:
             "file_suffixes": list(INDEXED_SUFFIXES),
             "max_file_bytes": MAX_FILE_BYTES,
         }
+
+    def _read_file(self, node: str, source: str, path) -> dict:
+        parts = _file_parts(path)
+        try:
+            data = confined.read_bytes(project_root(), node_source_dir(node).joinpath(source, *parts), limit=MAX_FILE_BYTES)
+        except OSError as e:
+            raise SourceIndexError(f"could not open {path} in the source {source}: {e}",
+                                   code="root.sources.could_not_read") from e
+        return {"text": data.decode("utf-8", errors="replace")}
 
     def _add_file(self, node: str, source: str, path, text) -> dict:
         parts = _file_parts(path)
