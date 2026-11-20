@@ -31,6 +31,7 @@ function editor() {
           style: {},
           listeners: {},
           addEventListener(name, callback) { this.listeners[name] = callback; },
+          getAttribute(name) { return this[name] ?? null; },
           setAttribute(name, value) { this[name] = value; },
           removeAttribute(name) { delete this[name]; },
           querySelectorAll: () => [],
@@ -630,6 +631,23 @@ test("Publishes files may be chosen on any task, and is saved true or false", ()
   element("publishesSelect").onchange({ target: { value: "no" } });
   assert.equal(run(`nodeSpec(taskByNode("operator")).publishes`), false);
   assert.equal(JSON.parse(run(`JSON.stringify(nodeSpec(taskByNode("operator")))`)).raises, undefined);
+});
+
+test("More options groups the advanced settings and exposes the disclosure state", () => {
+  const { run, element } = agentTabEditor();
+  run(`renderAgentTab(taskByNode("operator"));`);
+  const markup = element("tabContent").innerHTML;
+  assert.match(markup, /<aside class="agent-more"[^>]*>.*id="moreToggle" aria-expanded="false" aria-controls="moreSection".*id="responseTimeoutInput".*<\/aside>/);
+  assert.doesNotMatch(markup, /<h2[^>]*>More options<\/h2>/);
+  assert.match(markup, /aria-controls="moreSection" aria-label="More options"/);
+  assert.match(markup, /<\/aside><div class="agent-prompt">.*id="promptInput".*<\/textarea><\/div><div class="agent-fields">/);
+
+  const toggle = element("moreToggle");
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.onclick();
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  toggle.onclick();
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
 });
 
 test("adding a task under Uses files from grants Read and Ls once, whether by + or by listening to its publish", () => {

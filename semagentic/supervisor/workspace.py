@@ -689,8 +689,7 @@ def _remove_node_files(name: str, commit: Callable[[], Path]) -> List[dict]:
 
 # What a reset leaves in the state folder: the project's identity, the lock the
 # running server holds, and the file that keeps the folder out of git. The
-# instance id names the project's keychain store, so a reset that dropped it
-# would orphan every key the user stored.
+# instance id names the running server's Docker resources.
 _KEPT_BY_RESET = frozenset({INSTANCE_FILE, LOCK_FILE, ".gitignore"})
 
 
@@ -751,7 +750,7 @@ def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str
 
 
 def reset_project() -> dict:
-    """Return the project to what ``semagentic init`` makes: an empty workflow and no state.
+    """Clear managed project files while the server continues running.
 
     Everything :func:`delete_project_files` names goes: under ``.semagentic/``
     each node's mount point and what it wrote there, the job directories, the
@@ -762,8 +761,7 @@ def reset_project() -> dict:
     then written back, as ``init`` writes them.
     A caller that only wants one node gone has :func:`remove_node`.
 
-    The project's identity stays, because its keychain store is named by it;
-    the store itself is outside the folder and is not touched. The state folder
+    The runtime instance id stays for the running server. The state folder
     stays, because every state path in this module is resolved against it. The
     logs go with the state folder and not from wherever a setting points away
     from it.

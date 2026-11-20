@@ -43,6 +43,7 @@ import signal
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
@@ -78,7 +79,7 @@ from ..supervisor.backends import (
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
     create_invite, ensure_channel, read_channel_config, read_channel_configs, read_channel_state,
-    read_chats, set_channel_admission, set_channel_rendering, write_channel_state,
+    read_chats, set_channel_admission, set_channel_credential, set_channel_rendering, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.launcher import pull_published_images
@@ -105,7 +106,7 @@ from .events import EventDelivery
 from .scheduler import Scheduler
 from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
 from .sources import METHODS as SOURCE_METHODS, SourcesAdmin
-from .project_file import ProjectFile, load_project_file, read_project, write_project_file
+from .project_file import open_project_import, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
 from .unattended import (
@@ -119,14 +120,14 @@ from .unattended import (
     was_running,
 )
 from ..relay.message import InboundMessage
-from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, channel_secret_keys, default_channel_spec
+from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
 )
 from .project import (
     claim_first_attach,
-    init_project,
+    init_project_from_import,
     is_project,
     listen_address,
     lock_project,
@@ -522,6 +523,7 @@ class Root:
             return
         if request.get("method") in {
             "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
+            "set_channel_credential",
         }:
             self._handle_channel(request)
             return
@@ -619,6 +621,7 @@ class Root:
             if not isinstance(channel, str) or channel not in DEFAULT_SECRET_KEYS:
                 raise EigenError(f"unknown channel: {channel}", code="root.server.unknown_channel")
             spec = read_channel_config(channel)
+            running = self.channel_running(channel) if getattr(self, "channel_running", None) else False
             if method == "create_channel_invite":
                 label = params.get("label", "")
                 if not isinstance(label, str) or len(label) > 120:
@@ -640,16 +643,27 @@ class Root:
                 if not isinstance(rendering, str):
                     raise EigenError("rendering must be a string", code="root.server.rendering_must_string")
                 spec = set_channel_rendering(channel, rendering)
+            if method == "set_channel_credential":
+                role, name = params.get("role"), params.get("name")
+                if not isinstance(role, str) or not isinstance(name, str):
+                    raise EigenError("a credential needs a token role and name", code="root.server.channel_credential_name")
+                if running:
+                    raise EigenError("stop the workflow before changing its channel credentials",
+                                     code="root.server.channel_credential_running")
+                spec = set_channel_credential(channel, role, name.strip() or role)
             state = read_channel_state(channel)
+            channel_spec = spec or default_channel_spec(channel)
+            credentials = channel_spec.credential_names()
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
                 "token_present": all(
-                    self.gateway.secret_present(rid, name) for name in channel_secret_keys(channel)
+                    self.gateway.secret_present(rid, name) for name in credentials.values()
                 ),
-                "admission": (spec or default_channel_spec(channel)).admission,
-                "rendering": (spec or default_channel_spec(channel)).rendering,
+                "credentials": credentials,
+                "admission": channel_spec.admission,
+                "rendering": channel_spec.rendering,
                 "allow_from": list(spec.allow_from) if spec else [],
-                "running": self.channel_running(channel) if getattr(self, "channel_running", None) else False,
+                "running": running,
                 "state": state.get("last_state", ""),
                 "detail": state.get("detail", ""),
             })
@@ -1727,6 +1741,31 @@ def _attach(session: "Root", transport: Transport) -> None:
         print(f"attachment ended: {e!r}", file=sys.stderr)
 
 
+@contextmanager
+def _zip_progress():
+    """Print archive progress on stderr, updating one line on a terminal."""
+    terminal = sys.stderr.isatty()
+    last_update = None
+
+    def update(written: int, total: int) -> None:
+        nonlocal last_update
+        finished = written == total
+        now = time.monotonic()
+        if 0 < written < total and (not terminal or (last_update is not None and now - last_update < 0.1)):
+            return
+        filled = 24 * written // total
+        bar = "#" * filled + "-" * (24 - filled)
+        print(f"Creating ZIP [{bar}] {100 * written // total:3}% ({written}/{total} files)",
+              end="\r" if terminal and not finished else "\n", file=sys.stderr, flush=True)
+        last_update = now if terminal and not finished else None
+
+    try:
+        yield update
+    finally:
+        if last_update is not None:
+            print(file=sys.stderr)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="semagentic",
@@ -1743,8 +1782,10 @@ def main(argv=None) -> int:
             "folder for what each node runs, and a .semagentic/ folder for what "
             "running it produces. A DIR that is already a project is cleared "
             "first: its workflow, sources, settings and state are deleted, and "
-            "its stored secrets are kept. A project file is what semagentic "
-            "export writes: the workflow and each channel's settings."
+            "its stored secrets are kept. Without --from, every file and folder "
+            "inside an existing project is deleted. A project file is what semagentic "
+            "export writes. A ZIP restores code and documents. A light YAML "
+            "export needs its source files uploaded after import."
         ),
     )
     init.add_argument("directory", metavar="DIR", help="the project folder; created if it does not exist")
@@ -1753,17 +1794,18 @@ def main(argv=None) -> int:
         dest="source",
         metavar="FILE",
         default=None,
-        help="start from the project file in FILE instead of an empty workflow",
+        help="import a full .zip or light .yaml project export",
     )
 
     export = commands.add_parser(
         "export",
-        help="write a project's configuration to a project file",
+        help="write a project export",
         description=(
-            "Write the project file of the project in DIR (default: the current "
-            "folder) to FILE: its workflow and each channel's settings, as "
-            "semagentic init --from reads them. FILE is replaced if it exists. "
-            "No secret is written, and nobody a channel has admitted."
+            "Export the project in DIR (default: the current folder) as a ZIP "
+            "with code and documents. Use --light to export only the YAML "
+            "configuration. Missing destination folders are created. "
+            "The output file is replaced if it exists. "
+            "Secret values, admitted senders, and generated indexes are excluded."
         ),
     )
     export.add_argument(
@@ -1778,7 +1820,13 @@ def main(argv=None) -> int:
         dest="target",
         metavar="FILE",
         required=True,
-        help="where to write the project file",
+        help="where to write the export (adds .zip, or .yaml with --light, if needed)",
+    )
+    export.add_argument(
+        "-l",
+        "--light",
+        action="store_true",
+        help="export YAML without code bundles or document files",
     )
 
     serve = commands.add_parser(
@@ -1849,40 +1897,43 @@ def main(argv=None) -> int:
     try:
         if args.command == "init":
             existing = is_project(os.path.expanduser(args.directory))
-            root = init_project(args.directory, args.source)
-            made = "cleared and re-created the" if existing else "created a"
-            print(f"{made} semagentic project in {root}", file=sys.stderr)
-            # Said for every channel the file configured: admission decides who
-            # may drive the workflow, and it came from a file, not from a
-            # choice made on this install.
-            imported = load_project_file(os.path.expanduser(args.source)) if args.source else ProjectFile()
-            channels = imported.channels
-            for channel in sorted(channels):
-                anyone = channels[channel].admission == ADMIT_ANYONE
-                who = "anyone who can message the bot" if anyone else "invited senders only"
-                print(f"  channel {channel} admits {who}", file=sys.stderr)
-            # Said for every server the file configured, for the same reason:
-            # the address and the secret it names came from the file.
-            for server in imported.mcp_servers:
-                sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"
-                print(f"  MCP server {server.name} at {server.url} {sends}", file=sys.stderr)
-                print("    review it under System → MCP servers before a task can use it", file=sys.stderr)
-            # Said for every source a task needs: the file lists them and
-            # carries none of their files, and the workflow does not start
-            # until they are in the project.
-            for name in sorted(imported.graph.nodes):
-                for needed in imported.graph.nodes[name].sources:
-                    folder = root / DOCS_DIR / name / needed.name
-                    then = ", then build its index on that tab" if needed.indexed else ""
-                    print(f"  task {name} needs its source {needed.name}, whose files are not in the file", file=sys.stderr)
-                    print(f"    copy them to {folder}, or upload them on the task's Documents tab{then}", file=sys.stderr)
+            with open_project_import(args.source) as (imported, documents):
+                root = init_project_from_import(
+                    args.directory, imported, documents, empty=args.source is None,
+                )
+                made = "cleared and re-created the" if existing else "created a"
+                print(f"{made} semagentic project in {root}", file=sys.stderr)
+                for channel, settings in sorted(imported.channels.items()):
+                    anyone = settings.admission == ADMIT_ANYONE
+                    who = "anyone who can message the bot" if anyone else "invited senders only"
+                    print(f"  channel {channel} admits {who}", file=sys.stderr)
+                for server in imported.mcp_servers:
+                    sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"
+                    print(f"  MCP server {server.name} at {server.url} {sends}", file=sys.stderr)
+                    print("    review it under System → MCP servers before a task can use it", file=sys.stderr)
+                for name in sorted(imported.graph.nodes):
+                    for needed in imported.graph.nodes[name].sources:
+                        if documents is not None and (documents / name / needed.name).is_dir():
+                            if needed.indexed:
+                                print(f"  build the index for task {name}'s source {needed.name} on Documents → Index",
+                                      file=sys.stderr)
+                            continue
+                        folder = root / DOCS_DIR / name / needed.name
+                        then = ", then build its index on Documents → Index" if needed.indexed else ""
+                        print(f"  task {name} needs its source {needed.name}, whose files are not in the export", file=sys.stderr)
+                        print(f"    copy them to {folder}, or upload them on Documents → Files{then}", file=sys.stderr)
             print(f"  serve it with: semagentic serve {root}", file=sys.stderr)
             return EXIT_OK
 
         if args.command == "export":
             root = open_project(args.directory)
-            target = write_project_file(read_project(), args.target)
-            print(f"exported the project in {root} to {target}", file=sys.stderr)
+            project = read_project()
+            if args.light:
+                target = write_project_file(project, args.target, light=True)
+            else:
+                with _zip_progress() as progress:
+                    target = write_project_file(project, args.target, progress=progress)
+            print(f"exported the project in {root} to {target.absolute()}", file=sys.stderr)
             return EXIT_OK
 
         # In this order, and before anything resolves a path or an interval.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Tuple
 
@@ -66,10 +67,19 @@ class ChannelSpec:
     # until the operator chooses, because a chat service displays images and
     # not HTML.
     rendering: str = RENDER_STATIC
+    app_secret_key: str = ""
 
     @property
     def key(self) -> str:
         return self.channel
+
+    def credential_names(self) -> dict[str, str]:
+        """Map the channel's credential roles to names in the user's keychain."""
+        roles = channel_secret_keys(self.channel)
+        names = {roles[0]: self.secret_key}
+        if self.channel == "slack":
+            names["SLACK_APP_TOKEN"] = self.app_secret_key or "SLACK_APP_TOKEN"
+        return names
 
     @classmethod
     def from_dict(cls, data: dict) -> "ChannelSpec":
@@ -93,6 +103,15 @@ class ChannelSpec:
         rendering = data.get("rendering") or RENDER_STATIC
         if rendering not in RENDERINGS:
             raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="relay.spec.channel_rendering_must")
+        app_secret_key = data.get("app_secret_key", "")
+        if channel in DEFAULT_SECRET_KEYS:
+            check_channel_credential(DEFAULT_SECRET_KEYS[channel], secret_key)
+        if not isinstance(app_secret_key, str):
+            raise EigenError("the Slack app token name must be text", code="relay.spec.channel_app_token_type")
+        if app_secret_key:
+            if channel != "slack":
+                raise EigenError("only Slack takes an app token", code="relay.spec.channel_app_token")
+            check_channel_credential("SLACK_APP_TOKEN", app_secret_key)
         return cls(
             channel=channel,
             secret_key=secret_key,
@@ -100,6 +119,7 @@ class ChannelSpec:
             provider_hosts=tuple(str(v).strip().lower() for v in hosts if str(v).strip()),
             admission=admission,
             rendering=rendering,
+            app_secret_key=app_secret_key,
         )
 
     def to_dict(self) -> dict:
@@ -110,6 +130,7 @@ class ChannelSpec:
             "provider_hosts": list(self.provider_hosts),
             "admission": self.admission,
             "rendering": self.rendering,
+            **({"app_secret_key": self.app_secret_key} if self.app_secret_key else {}),
         }
 
 
@@ -120,6 +141,15 @@ def channel_key(channel: str) -> str:
 def channel_secret_keys(channel: str) -> Tuple[str, ...]:
     """Every keychain entry a built-in channel spends: its credential first, then the others."""
     return (DEFAULT_SECRET_KEYS[channel],) + EXTRA_SECRET_KEYS.get(channel, ())
+
+
+def check_channel_credential(role: str, name: str) -> None:
+    """Accept the standard token for a role or a named variant of that token."""
+    if role not in (*DEFAULT_SECRET_KEYS.values(), *EXTRA_SECRET_KEYS["slack"]):
+        raise EigenError(f"{role} is not a channel token role", code="relay.spec.channel_token_role")
+    if not isinstance(name, str) or len(name) > 48 or not re.fullmatch(role + r"(?:_[A-Z0-9_]+)?", name):
+        raise EigenError(f"use {role} or a name starting with {role}_ (up to 48 characters)",
+                         code="relay.spec.channel_token_name")
 
 
 def default_channel_spec(channel: str) -> ChannelSpec:

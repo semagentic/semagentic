@@ -27,8 +27,6 @@ from contextlib import contextmanager
 from typing import Callable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from ..gateway.bind import DEFAULT_BIND_HOST, bind_host_argv
-from ..home import current_instance_id
-from ..keychain_flag import keychain_argv
 
 from ..conversation_log import audited, current_tag
 from ..graph.spec import valid_node_name
@@ -99,12 +97,7 @@ class GatewayProcess:
     """
 
     def __init__(self, command: Optional[List[str]] = None):
-        # The project's own keychain store, named by its instance id
-        # (:mod:`semagentic.keychain_flag`).
-        self.command = command or (
-            [sys.executable, "-m", "semagentic.gateway.worker"]
-            + keychain_argv(current_instance_id())
-        )
+        self.command = command or [sys.executable, "-m", "semagentic.gateway.worker"]
         self._proc: Optional[subprocess.Popen] = None
         # Every session registered here and not yet ended. Several at a time,
         # because a graph run schedules independent nodes at the same time and
@@ -260,7 +253,7 @@ class GatewayProcess:
 
         ``allowed_tools`` and ``disallowed_tools`` are the node's own lists.
         The approved tools of each MCP server the node may use are added here,
-        from the project's store: every path that registers a session ends in
+        from the user's store: every path that registers a session ends in
         this call, in root, which is the process that keeps that store.
 
         ``indexes`` names the source folders of ``node`` that are indexed. The

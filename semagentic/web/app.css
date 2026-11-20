@@ -534,15 +534,10 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 .icon-btn:hover { color: var(--text-danger); background: var(--fill-ghost-hover); }
 .icon-btn.history-back:hover { color: var(--text-accent); }
 
-/* Capped, because these are forms. A prompt box or a settings row stretched
-   across a wide monitor is a line nobody can track back to its label — the
-   design is drawn at this width and reads at it. The header above spans the
-   panel, as it does in a narrow window. */
 .dt-body {
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 980px;
   padding: 14px 18px 18px;
   overflow-y: auto;
   display: flex;
@@ -583,7 +578,7 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   background: var(--bg-accent);
 }
 
-/* The tab body is what grows: the chat and the code browser fill the panel
+/* The tab body is what grows: chat and file browsers fill the panel
    rather than standing in a box of their own height. */
 #tabContent {
   flex: 1;
@@ -627,15 +622,60 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
 /* A line of room under the last line, so the text does not
    end against the border. */
 .auto-textarea { min-height: 110px; padding-bottom: 1.5em; }
+#promptInput { min-height: 170px; overflow-y: auto; }
 
 /* -- property cards ------------------------------------------------------ */
 
 .prop-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 14px;
-  flex: none;
+}
+
+.agent-tab { container: agent-tab / inline-size; }
+.agent-layout { display: grid; align-items: start; gap: 14px; }
+.agent-prompt { display: flex; flex-direction: column; }
+.agent-fields { min-width: 0; }
+.agent-more > .sect-hdr { margin: 0 0 6px; }
+.agent-more-toggle {
+  width: 100%;
+  border: 0;
+  border-bottom: 0.5px solid var(--border);
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+.agent-more-toggle[aria-expanded="true"] > span:first-child { transform: rotate(90deg); }
+.agent-more-toggle[aria-expanded="true"] > .agent-more-label { display: none; }
+.agent-more-toggle[aria-expanded="false"] + .agent-more-options { display: none; }
+
+@container agent-tab (width < 480px) {
+  .prop-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container agent-tab (min-width: 760px) {
+  .agent-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(220px, 27%, 310px);
+    grid-template-rows: auto 1fr auto;
+    column-gap: 16px;
+  }
+  .agent-more {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+  }
+  .agent-prompt, .agent-fields { grid-column: 1; }
+  .agent-prompt { align-self: stretch; }
+  #promptInput { flex: 1 1 0px; min-height: 72px; }
+  .agent-more > .agent-more-toggle { display: none; }
+  .agent-more-toggle[aria-expanded="false"] + .agent-more-options { display: grid; }
+  .agent-more-options {
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1;
+    align-content: space-between;
+  }
 }
 
 .prop-card {
@@ -1057,11 +1097,23 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .code-tree-branch { padding-left: 10px; }
 
 .code-tree {
-  width: clamp(105px, 29%, 230px);
+  width: clamp(15%, var(--file-tree-width, clamp(105px, 29%, 230px)), 75%);
   flex: none;
-  border-right: 0.5px solid var(--border);
   overflow-y: auto;
   padding: 8px 0;
+}
+
+.file-tree-divider {
+  flex: 0 0 8px;
+  cursor: col-resize;
+  touch-action: none;
+  background: linear-gradient(var(--border), var(--border)) center / 1px 100% no-repeat;
+}
+
+.file-tree-divider:is(:hover, :focus-visible, :active) {
+  outline: none;
+  background-color: var(--bg-accent);
+  background-image: linear-gradient(var(--fill-accent), var(--fill-accent));
 }
 
 .code-tree-item {
@@ -1077,7 +1129,13 @@ option { background: var(--surface-2); color: var(--text-primary); }
   border: none;
   background: none;
   text-align: left;
-  overflow-wrap: anywhere;
+}
+
+.code-tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .code-tree-item:hover { background: var(--fill-ghost-hover); color: var(--text-primary); }
@@ -1086,7 +1144,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .code-tree-item.folder:is(summary) { cursor: pointer; }
 .code-tree-item .ic { font-size: 16px; }
 
-.document-browser { flex: none; height: clamp(260px, 52vh, 520px); margin-top: 12px; }
+.document-browser { margin-top: 12px; }
 .document-actions > .icon-btn { margin-inline-start: auto; }
 .document-filename { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
 .document-filename > .icon-btn { flex: none; }

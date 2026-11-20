@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Import API keys from a .secrets.local file into a project's keychain store.
+"""Import API keys from a .secrets.local file into the user's Semagentic store.
 
 This script reads known Semagentic API key env vars and stores them using
-the keychain service/name mapping defined in semagentic.secrets. Each project
-has a store of its own, named by its instance id, so the project is named on
-the command line.
+the keychain service/name mapping defined in semagentic.secrets.
 """
 
 from __future__ import annotations
 
 import argparse
+from getpass import getpass
 from pathlib import Path
 import sys
 
@@ -17,16 +16,18 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from semagentic.home import instance_id, set_project
 from semagentic.startup_env import parse_env_file
 from semagentic.secrets import (
     SECRET_NAMES,
     SecretStoreError,
     active_secret_backend,
-    configure_secret_backend,
-    instance_secret_backend,
+    get_secrets,
     secret_name_from_env,
+    secret_store_needs_passphrase,
+    secret_store_takes_passphrase,
     set_secret,
+    set_secrets,
+    unlock_secret_store,
 )
 
 
@@ -54,13 +55,7 @@ def format_secret_store_error(error: SecretStoreError, service: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Import Semagentic API keys from .secrets.local into a project's keychain store."
-    )
-    parser.add_argument(
-        "--project",
-        required=True,
-        metavar="DIR",
-        help="the project folder whose keychain store receives the keys",
+        description="Import Semagentic API keys from .secrets.local into the user's keychain store."
     )
     parser.add_argument(
         "--file",
@@ -74,14 +69,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    set_project(args.project)
-    try:
-        instance = instance_id()
-    except RuntimeError as e:
-        print(f"{e}\nCreate the project first with: semagentic init {args.project}")
-        return 1
-    backend = instance_secret_backend(instance)
-    configure_secret_backend(backend)
+    backend = active_secret_backend()
 
     env_path = Path(args.file).expanduser()
     if not env_path.is_absolute():
@@ -93,18 +81,18 @@ def main() -> int:
 
     values = parse_env_file(env_path)
 
-    imported = []
-    missing = []
+    imported = {name: value for name in SECRET_NAMES if (value := values.get(name))}
+    missing = [name for name in SECRET_NAMES if name not in imported]
     try:
-        for env_name in SECRET_NAMES:
-            secret_name = secret_name_from_env(env_name)
-            value = values.get(env_name)
-            if value:
-                if not args.dry_run:
-                    set_secret(secret_name, value)
-                imported.append((env_name, secret_name, value))
+        if imported and not args.dry_run:
+            if secret_store_takes_passphrase():
+                passphrase = getpass("Semagentic keychain passphrase: ")
+                if secret_store_needs_passphrase():
+                    unlock_secret_store(passphrase)
+                set_secrets({**get_secrets(), **imported}, passphrase)
             else:
-                missing.append(env_name)
+                for name, value in imported.items():
+                    set_secret(secret_name_from_env(name), value)
     except SecretStoreError as e:
         print(format_secret_store_error(e, backend.service_name))
         return 2
@@ -113,8 +101,8 @@ def main() -> int:
         mode = "Would import" if args.dry_run else "Imported"
         backend = type(active_secret_backend()).__name__
         print(f"{mode} {len(imported)} key(s) from {env_path} via {backend}:")
-        for env_name, secret_name, value in imported:
-            print(f"  {env_name} -> {secret_name} = {value}")
+        for name in imported:
+            print(f"  {name} -> {secret_name_from_env(name)}")
     else:
         print(f"No recognized API keys found in {env_path}.")
 

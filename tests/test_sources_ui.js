@@ -314,6 +314,8 @@ test("the Code tab adds Python files at the top level and hides existing Markdow
   `);
   const markup = () => element("tabContent").innerHTML;
   assert.match(markup(), /id="codePickFiles" accept="\.py" multiple hidden/);
+  assert.match(markup(), /id="codeTreeDivider" role="separator"[^>]*aria-controls="codeTree"/);
+  assert.match(markup(), /<span class="code-tree-name" title="main.py">main.py<\/span>/);
   assert.doesNotMatch(markup(), /docs\/guide\.md|guide\.md/);
   element("codeAddFiles").onclick();
   const picker = element("codePickFiles");
@@ -551,7 +553,7 @@ test("a task whose sources wait for files or an index is marked on its sidebar r
   assert.equal(run(`sourceProblems(taskByNode("analyst")).length`), 2);
   assert.equal(run(`sourceProblems(taskByNode("reviewer")).length`), 0);
   const rows = element("sbList").children.map((row) => row.innerHTML);
-  assert.match(rows[0], /class="sb-flag pulsing"[^>]*><svg[^>]*><use href="#i-file-text"/);
+  assert.match(rows[0], /class="sb-flag pulsing"[^>]*><svg[^>]*><use href="#i-database"/);
   assert.doesNotMatch(rows[1], /class="sb-flag"/);
   // The Documents tab colours its own icon rather than adding a second one.
   const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Documents"));
@@ -574,10 +576,11 @@ test("the mark blinks on the task whose index is being built, with nothing waiti
   run("renderSidebar(); drawDetail();");
 
   const rows = element("sbList").children.map((row) => row.innerHTML);
-  assert.match(rows[0], /class="sb-flag pulsing"[^>]*title="Building an index"/);
+  assert.match(rows[0], /class="sb-flag pulsing"[^>]*title="Building an index"[^>]*><svg[^>]*><use href="#i-database"/);
   assert.doesNotMatch(rows[1], /class="sb-flag/);
   const tab = element("tabBar").children.find((button) => button.innerHTML.includes("Documents"));
   assert.match(tab.innerHTML, /class="ic tab-mark pulsing"/);
+  assert.match(tab.innerHTML, /<use href="#i-file-text"/);
   assert.doesNotMatch(tab.innerHTML, /sb-flag/);
 
   // When the build ends, the mark is the plain one while a source still waits, and gone otherwise.
@@ -839,7 +842,8 @@ test("Documents opens on Files with a nested raw preview and separate Index cont
   assert.match(markup(), /id="sourceTab-files"[^>]* aria-selected="true"/);
   assert.match(markup(), /id="sourceTab-index"[^>]*><svg[^>]*><use href="#i-database"/);
   assert.match(markup(), /class="source-index document-actions">.*id="srcDelete"/);
-  assert.match(markup(), /<summary[^>]*>.*policies<\/summary>.*data-file-path="policies\/guide.md"/);
+  assert.match(markup(), /<summary[^>]*>.*title="policies">policies<\/span><\/summary>.*data-file-path="policies\/guide.md"/);
+  assert.match(markup(), /id="srcTreeDivider" role="separator"[^>]*aria-controls="srcTree"/);
   assert.equal(page.element("srcDocumentBody").textContent, "# Guide\n**Policy**");
   assert.equal(page.element("srcMarkdown").hidden, false);
   assert.equal(page.element("srcBuild0"), null);

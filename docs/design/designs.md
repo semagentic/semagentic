@@ -1032,15 +1032,12 @@ folder. Under `<project>/.semagentic` that is each node's workspace and what it
 wrote there, the conversation directories, the logs and channel state. At the
 top of the project it is `workflow.yaml`, `docs/`, prepared task folders
 under `code/`, and `system/` with the project's settings and model ids. It then
-writes an empty `workflow.yaml` and recreates `docs/`, so the project is as `semagentic init`
-makes one.
+writes an empty `workflow.yaml` and recreates `docs/` and the default model list.
 
 Three things in the state folder survive it: `instance.json`, `serve.lock` and
-the `.gitignore`. The instance id names the project's keychain store, so a reset
-that dropped it would orphan every key the user stored, and the lock is held by
-the server doing the reset. The state folder itself survives, because every
-state path is resolved against it. The keychain store is outside the project
-folder and is not touched.
+the `.gitignore`. The instance id scopes the Docker resources of the server
+doing the reset. The state folder itself survives because runtime paths
+resolve against it. Credentials live in the OS user's shared store.
 
 A file semagentic did not create also survives. `init` accepts a folder that
 already holds a git repository or the user's own files, so the reset deletes by
@@ -1807,24 +1804,19 @@ specific lives behind it. `configure_secret_backend(...)` swaps the active
 implementation, which is how tests substitute an in-memory store and how an
 embedder could substitute its own.
 
-Secrets are stored per project, keyed by the names in
+Secrets are stored per OS user, keyed by the names in
 `SECRET_NAMES` — `anthropic_api_key`, `openai_api_key`, `parallel_api_key`, `tavily_api_key`,
 `brave_search_api_key`. `secret_name_from_env` and
 `env_name_from_secret` map between those and the environment-style names used in
 `.secrets.local`, which exists only as input to the import script.
 
-**One store per project.** `instance_secret_backend(instance)` is the store of
-the project with that instance id: a file of its own on Linux,
-`semagentic-<instance>.cfg` beside `keyrings.cryptfile`'s default file, and the
-service name `semagentic:<instance>` where the platform has one store per user.
-Root does not import this module, so it passes the instance id to the gateway
-and relay as `--keychain <instance>` (`semagentic/keychain_flag.py`), and each
-selects the store in its `__main__` guard. A flag rather than a variable, for the
-reason the bind address is one: nothing outside the project may choose which
-store its keys are read from. The guard rather than `main` because a test that
-drives `main` in-process keeps the store it set up. The file sits outside the
-project folder on purpose: a project is the user's to copy, zip and push, and its
-keys should not travel with it.
+**One store per OS user.** The gateway and relay each resolve the same default
+backend under their OS account. Linux uses `semagentic.cfg` in the user's keyring
+data directory. Other platforms use the service name `semagentic`. Linux
+publishes a complete encrypted snapshot by atomic replacement, and workers
+recheck their unlock when the file changes. Root never opens the store.
+Channel settings can select named bot and app tokens with the role name as
+their prefix. Exports omit those local selections.
 
 ### How the store is recognized
 
@@ -1973,9 +1965,9 @@ file that is present describes a server that is running.
 
 ### Writing secrets from the client
 
-`tools/import_secrets_to_os_keychain.py --project DIR` is how a fresh project
-gets its first keys; the **Manage secrets** dialog in the editor (System → Danger Zone) is how a
-running one reads and changes them, without a shell on the install's own host.
+`tools/import_secrets_to_os_keychain.py` imports keys into the user's store.
+The **Manage secrets** dialog in the editor (System → Danger Zone) reads and
+changes the same store from any running project.
 Five verbs carry the whole of it — `secrets_status`, `needs_unlock`, `unlock`,
 `get_secrets`, `set_secrets` — and none of them leaves a value or a passphrase behind in the
 client or the supervisor: each is forwarded to the gateway exactly like `unlock`
@@ -2003,10 +1995,8 @@ answered before it drew anything.
 **An install with nothing stored yet** opens blank fields without an upfront
 prompt, provided there is no encrypted store file still requiring an unlock.
 
-**A new project's first client opens the dialog itself.** A new project's store
-is empty, so nothing asks for a passphrase at the door, and a page that waited
-for the user to find the dialog would run a workflow whose model calls fail for
-want of a key. Root records the first attach in the project's `instance.json`
+**A new project's first client checks the shared store.** Root records the
+first attach in the project's `instance.json`
 (`claim_first_attach`) and reports it once, as `first_attach` in the `attach`
 reply. The page then asks `secrets_status` and opens **Manage secrets** only if
 nothing is stored. The mark is the project's rather than the browser's, because
@@ -2507,9 +2497,9 @@ entry when a source is uploaded.
   with the workflow's other errors.
 - **`start_workflow` refuses while there is one.** A task without its files
   would run without what its author gave it, and nothing in its answers would
-  say so. A project made from a project file is in this state, because the
-  file carries the list and none of the files. An index that is only out of
-  date stops nothing: searches use it as it is.
+  say so. A project imported from standalone YAML is in this state until
+  its source files are restored. A project ZIP also carries the documents.
+  Searches can use an out-of-date index.
 - **The editor marks the task**, on its sidebar row and its Documents tab, from
   the problems with those two codes. The same indicators and the Index tab
   icon also pulse for a source without an index or one being built. The page
@@ -3728,40 +3718,45 @@ the product; the test suite is the other, giving every test a temporary project
 of its own.
 
 **One server per project.** `semagentic serve` holds an exclusive `flock` on
-`.semagentic/serve.lock` for the life of the process. Two servers on one project
+the project directory for the life of the process. Two servers on one project
 would share its instance id and with it every Docker name, so the second would
 remove the first one's proxy and networks. The lock is released when the
 process exits, however it exits.
 
-**The instance id names the project outside its folder.** It is written into
-`.semagentic/instance.json` once, by `init`: a slug of the folder name plus six
+**The instance id scopes the project's Docker resources.** Empty `init` writes
+it into `.semagentic/instance.json`: a slug of the folder name plus six
 random hex digits, because a folder name alone is not unique — two projects
 called `work`, or two users on one Docker daemon who both called theirs
 `gameday`. Moving the folder keeps it.
 
 **`init` on a folder that is already a project clears it and makes it again.**
-`init_project` deletes what a reset deletes, through the same
-`workspace.delete_project_files`, and then writes the new workflow and its
-source folders. It keeps `instance.json` and writes no new id: the keychain
-store is named by the id, so a new one would orphan every key stored for the
-project. Three constraints hold. The `--from` file is loaded before anything is
-deleted, so a file that does not load leaves the project as it was. A project
-whose `serve.lock` is held is refused, because that server is reading and
-writing the files `init` would delete; `init` tests the lock by taking it
-without blocking and releasing it at once. And `delete_project_files` takes
-the folder as an argument, because the `init` process is never pointed at a
-project the way `serve` is. A folder that is not a project and holds a
-`workflow.yaml` is still refused: nothing says semagentic wrote that file.
+Empty `init` clears all files and subdirectories in an existing project and
+creates a fresh instance id. An import clears the managed project files
+through `workspace.delete_project_files` and keeps unrelated files and the
+instance id. The `--from` file is loaded before cleanup. Initialization holds
+the directory lock throughout the operation, so a running server is refused.
+A folder that is not a project and holds a `workflow.yaml` is refused.
 
 **The project file is a format, not a file the project keeps.**
-`root/project_file.py` reads and writes it. It has one section for each kind of
-authored configuration: `workflow`, which is the workflow document unchanged,
-`channels`, and `mcp_servers`. `init --from` stores each section where the
-project already keeps it, `workflow.yaml`,
+`root/project_file.py` reads and writes it. The ZIP holds a `project.yaml`
+manifest with `workflow`, `channels`, and `mcp_servers` sections and separate
+editable files under `code/<task>/` and `docs/<task>/<source>/`. The manifest's
+`code.files` names paths within the task's archived code folder. `init --from`
+restores those files to the workflow bundle and stores the configuration in
+`workflow.yaml`,
 `.semagentic/channels/<channel>/config.json` and
 `.semagentic/mcp/<server>/config.json`, and
-`semagentic export` builds the file back from those. The layout of the project
-folder does not change. Six constraints hold:
+`semagentic export` builds the file back from those. Export defaults to ZIP and
+reports progress by archive member. Light export (`-l`) writes standalone YAML
+with document source references and omits task code bundles and their generated
+tool grants. `init --from` selects the importer by extension and also accepts
+standalone YAML project files with inline code.
+
+An archive is validated and its documents staged before `init` can clear an
+existing project. Code entries must match the manifest's code paths and document
+entries must belong to a source folder within a task in the workflow. Archive
+members are read by name and documents are restored through confined writes.
+Search indexes are derived state and are rebuilt after import.
 
 - **A channel section carries only `admission`**, the one setting an operator
   makes in the editor. `init` builds the stored spec from
@@ -3795,10 +3790,9 @@ channel's admission for that reason.
 **Export is a command, not a client request.** The file is written on the
 machine that holds the project, at a path given on that machine's command line.
 No client request names a path on the server, so there is none for writing this
-file either. The command only reads `workflow.yaml` and the channel files, so it
-takes no lock and runs whether or not the project is being served. It reads
-what is on disk: an edit an open editor has not yet autosaved is not in the
-file.
+file either. It reads the saved configuration and source files, so it takes no
+lock and can run while the project is served. A ZIP is written to a temporary
+file and replaces the destination after the archive closes successfully.
 
 **The listening port is remembered.** `instance.json` also records the port the
 project last served on, and `serve` uses it again while it is free, choosing and
@@ -4153,7 +4147,6 @@ semagentic/
   egress.py         the host matcher used by the managed egress proxy
   websocket.py      the WebSocket frame codec, for the server end and the client end
   home.py           the project folder and its .semagentic state folder, standard library only
-  keychain_flag.py  the --keychain flag naming which project's store a worker opens
   secrets.py        the Secret contract, the per-platform stores, one per project
   config.py         AgentConfig and layered settings resolution
   logger.py         JSONL entries, redaction, per-process output mode

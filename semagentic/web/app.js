@@ -2033,11 +2033,8 @@ async function resetProject() {
  */
 /** Open **Manage secrets** for the first page ever to attach to a new project.
  *
- * Each project has a keychain store of its own, and a new one holds nothing.
- * Nothing prompts for a passphrase then — there is no store to unlock — so a
- * page that waited for the user to find the dialog would run a workflow whose
- * model calls fail for want of a key. Only when the store is empty: a project
- * whose keys were imported before the first attach has nothing to ask for.
+ * An empty user keychain needs no unlock prompt, so offer to fill it on the
+ * first attach. Projects with credentials already configured skip the dialog.
  * The server reports the first attach once, so a user who closes the dialog is
  * not asked again; the Danger Zone button is still there.
  */
@@ -2271,7 +2268,7 @@ function openSecretsDialog(groups, values, takesPassphrase) {
       '<div class="confirm-card secrets-card" role="dialog" aria-modal="true">' +
       '<div class="confirm-title">Manage secrets</div>' +
       '<p class="confirm-body">Secrets are stored only in the OS keychain. ' +
-      "Clearing all fields still requires a confirmation as it may result in loss of credentials.</p>" +
+      "Changes apply to every project run by this OS user.</p>" +
       rows +
       '<div class="secrets-group">Custom</div>' +
       '<div id="secretsCustom"></div>' +
@@ -3563,6 +3560,11 @@ async function mountCodeEditor(draft) {
   }
 }
 
+function fileTreeName(name) {
+  const label = esc(name);
+  return '<span class="code-tree-name" title="' + label + '">' + label + "</span>";
+}
+
 function fileTree(paths, selected) {
   const root = { folders: new Map(), files: [] };
   for (const path of paths) {
@@ -3577,15 +3579,65 @@ function fileTree(paths, selected) {
   }
   function draw(branch) {
     return Array.from(branch.folders, ([name, child]) =>
-      '<details open><summary class="code-tree-item folder">' + icon("folder") + esc(name) +
+      '<details open><summary class="code-tree-item folder">' + icon("folder") + fileTreeName(name) +
       '</summary><div class="code-tree-branch">' + draw(child) + "</div></details>"
     ).join("") + branch.files.map(({ name, path }) =>
       '<button class="code-tree-item' + (selected === path ? " active" : "") + '" type="button" data-file-path="' +
       esc(path) + '"' + (selected === path ? ' aria-current="true"' : "") + ">" +
-      icon("file-text") + esc(name) + "</button>"
+      icon("file-text") + fileTreeName(name) + "</button>"
     ).join("");
   }
   return draw(root);
+}
+
+const fileTreeWidths = new Map();
+const FILE_TREE_MIN = 15;
+const FILE_TREE_MAX = 75;
+
+function fileTreeDivider(prefix) {
+  return '<div class="file-tree-divider" id="' + prefix + 'TreeDivider" role="separator" tabindex="0"' +
+    ' aria-label="File tree width" aria-controls="' + prefix + 'Tree" aria-orientation="vertical"' +
+    ' aria-valuemin="' + FILE_TREE_MIN + '" aria-valuemax="' + FILE_TREE_MAX + '"></div>';
+}
+
+function wireFileTreeDivider(prefix) {
+  const divider = el(prefix + "TreeDivider");
+  const browser = el(prefix + "Browser");
+  const tree = el(prefix + "Tree");
+  const width = () => browser.clientWidth ? 100 * tree.offsetWidth / browser.clientWidth : 29;
+  const announceWidth = () => divider.setAttribute("aria-valuenow", String(Math.round(width())));
+  const resize = (percent) => {
+    const bounded = Math.max(FILE_TREE_MIN, Math.min(percent, FILE_TREE_MAX));
+    fileTreeWidths.set(prefix, bounded);
+    browser.style.setProperty("--file-tree-width", bounded + "%");
+    divider.setAttribute("aria-valuenow", String(Math.round(bounded)));
+  };
+  if (fileTreeWidths.has(prefix)) resize(fileTreeWidths.get(prefix));
+  else announceWidth();
+  divider.onfocus = announceWidth;
+
+  let drag = null;
+  divider.onpointerdown = (event) => {
+    const available = browser.clientWidth;
+    if (event.button !== 0 || drag || !available) return;
+    drag = { id: event.pointerId, x: event.clientX, width: width(), available };
+    divider.setPointerCapture(event.pointerId);
+    divider.focus({ preventScroll: true });
+    event.preventDefault();
+  };
+  divider.onpointermove = (event) => {
+    if (drag?.id !== event.pointerId) return;
+    resize(drag.width + 100 * (event.clientX - drag.x) / drag.available);
+  };
+  divider.onlostpointercapture = () => { drag = null; };
+  divider.onkeydown = (event) => {
+    if (event.key === "ArrowLeft") resize(width() - 4);
+    else if (event.key === "ArrowRight") resize(width() + 4);
+    else if (event.key === "Home") resize(FILE_TREE_MIN);
+    else if (event.key === "End") resize(FILE_TREE_MAX);
+    else return;
+    event.preventDefault();
+  };
 }
 
 function fileTabBar(prefix, label, tabs, selected) {
@@ -3805,9 +3857,10 @@ function codeFilesPanel(draft, python, locked, disabled) {
         disabled + ">" + icon("trash") + "</button>" : "") + "</div>") +
     '<input type="file" id="codePick" webkitdirectory multiple hidden' + disabled + ">" +
     '<input type="file" id="codePickFiles" accept=".py" multiple hidden' + disabled + ">" +
-    (python.length ? '<div class="code-wrap"><div class="code-tree"><div class="code-tree-item folder">' +
-      icon("folder") + esc(bundle.folder) + '</div><div class="code-tree-branch">' +
-      fileTree(python, selected) + '</div></div><div class="code-editor">' +
+    (python.length ? '<div class="code-wrap" id="codeBrowser"><div class="code-tree" id="codeTree">' +
+      '<div class="code-tree-item folder">' + icon("folder") + fileTreeName(bundle.folder) +
+      '</div><div class="code-tree-branch">' + fileTree(python, selected) + '</div></div>' +
+      fileTreeDivider("code") + '<div class="code-editor">' +
       '<div class="code-filename" id="codeFilename">' + esc(selected) + "</div>" +
       '<div class="code-content" id="codeEditor"><p class="panel-note" role="status">Loading editor…</p></div></div></div>' : "");
 }
@@ -3935,7 +3988,10 @@ function renderCodeTab(task) {
     redraw();
     el("codeUpload")?.focus();
   };
-  if (python.length) mountCodeEditor(draft);
+  if (python.length) {
+    wireFileTreeDivider("code");
+    mountCodeEditor(draft);
+  }
   content.querySelectorAll("[data-file-path]").forEach((button) => {
     button.onclick = () => { draft.selected = button.dataset.filePath; redraw(); };
   });
@@ -4384,13 +4440,13 @@ function neededSourceCard(entry, number) {
 
 function sourceBrowser(sources) {
   const selected = sourcesView.document;
-  return '<div class="code-wrap document-browser" id="srcBrowser"><div class="code-tree" aria-label="Source folders">' +
+  return '<div class="code-wrap document-browser" id="srcBrowser"><div class="code-tree" id="srcTree" aria-label="Source folders">' +
     sources.map((source) =>
       '<details data-source-folder="' + esc(source.name) + '" open>' +
-        '<summary class="code-tree-item folder">' + icon("folder") + esc(source.name) + '</summary>' +
+        '<summary class="code-tree-item folder">' + icon("folder") + fileTreeName(source.name) + '</summary>' +
         '<div class="code-tree-branch">' + fileTree(source.file_paths || [], selected?.source === source.name ? selected.path : "") +
         '</div></details>'
-    ).join("") + '</div><div class="code-editor"><div class="code-filename document-filename">' +
+    ).join("") + "</div>" + fileTreeDivider("src") + '<div class="code-editor"><div class="code-filename document-filename">' +
     '<span id="srcDocumentPath"></span>' +
     '<button class="icon-btn" type="button" id="srcMarkdown" aria-label="Markdown preview" aria-pressed="false" hidden>' +
     icon("markdown") + '</button></div><div class="document-body" id="srcDocumentBody" tabindex="0" aria-labelledby="srcDocumentPath"></div></div></div>';
@@ -4441,6 +4497,7 @@ async function openSourceDocument(task, source, path, preview = false) {
 function wireSourceBrowser(task, sources) {
   const browser = el("srcBrowser");
   if (!browser) return;
+  wireFileTreeDivider("src");
   for (const button of browser.querySelectorAll("[data-file-path]")) {
     button.onclick = () => {
       const path = button.dataset.filePath;

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import stat
 import sys
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -21,6 +26,7 @@ from semagentic.relay.spec import (  # noqa: E402
 )
 from semagentic.root import project, server  # noqa: E402
 from semagentic.root.project_file import (  # noqa: E402
+    ARCHIVE_VERSION,
     ChannelSettings,
     ProjectFile,
     dump_project_file,
@@ -288,8 +294,8 @@ def _declare_workflow_fed_by(channel: str) -> str:
 
 
 def _export(target: Path) -> str:
-    """Run ``semagentic export`` on this test's project and return what it wrote."""
-    assert server.main(["export", str(project_root()), "--to", str(target)]) == 0
+    """Export just the configuration of this test's project."""
+    assert server.main(["export", "-l", str(project_root()), "--to", str(target)]) == 0
     return target.read_text(encoding="utf-8")
 
 
@@ -316,10 +322,27 @@ def test_an_export_of_a_folder_that_is_not_a_project_writes_nothing(tmp_path, ca
     assert not (tmp_path / "out.yaml").exists()
 
 
-def test_an_export_to_a_path_that_cannot_be_written_says_so(tmp_path, capsys):
-    assert server.main(["export", str(project_root()), "--to", str(tmp_path / "missing" / "out.yaml")]) == 1
+@pytest.mark.parametrize("extension, flags", [(".zip", []), (".yaml", ["-l"])])
+def test_an_export_creates_missing_destination_folders(tmp_path, extension, flags):
+    target = tmp_path / "exports" / "backups" / f"project{extension}"
 
-    assert "could not write the project file" in capsys.readouterr().err
+    assert server.main(["export", *flags, str(project_root()), "--to", str(target)]) == 0
+
+    assert target.is_file()
+    if extension == ".zip":
+        assert zipfile.is_zipfile(target)
+    else:
+        assert load_project_file(target).channels == {}
+
+
+def test_an_export_to_a_path_that_cannot_be_written_says_so(tmp_path, capsys):
+    parent = tmp_path / "blocked"
+    parent.write_text("existing file", encoding="utf-8")
+
+    assert server.main(["export", "-l", str(project_root()), "--to", str(parent / "out.yaml")]) == 1
+
+    assert "could not create the project export folder" in capsys.readouterr().err
+    assert parent.read_text(encoding="utf-8") == "existing file"
 
 
 def test_an_export_holds_the_workflow_and_its_input_channels_admission():
@@ -382,3 +405,160 @@ def test_an_export_makes_a_project_like_the_one_it_came_from(tmp_path):
     assert _stored_channel(root, "discord")["admission"] == "invited"
     assert _stored_channel(root, "discord")["allow_from"] == []
     assert not (semagentic_home() / "channels" / "telegram").exists()
+
+
+def test_light_export_and_init_leave_source_files_to_upload(tmp_path, capsys):
+    source = project_root()
+    code = {
+        "folder": "math",
+        "files": {"tools.py": "def add():\n    return 42\n"},
+        "entrypoint": "tools.py",
+        "tools": [{"function": "add", "description": "Add numbers"}],
+    }
+    declare_graph({"analyst": {"can_interact": True, "code": code, "sources": [
+        {"name": "handbook", "index": {}},
+    ], "config": {"allowed_tools": ["Emit", "DocumentSearch"]}}})
+    guide = source / "docs/analyst/handbook/guide.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# Guide\n\nOriginal document.\n", encoding="utf-8")
+
+    assert server.main(["export", "-l", str(source), "--to", str(tmp_path / "project")]) == 0
+    assert "Creating ZIP" not in capsys.readouterr().err
+    target = tmp_path / "project.yaml"
+    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    assert "code" not in raw["workflow"]["nodes"][0]
+    assert "Original document." not in target.read_text(encoding="utf-8")
+
+    restored = tmp_path / "restored"
+    assert server.main(["init", str(restored), "--from", str(target)]) == 0
+    node = load_workflow(restored / "workflow.yaml").nodes["analyst"]
+    assert node.code is None
+    assert node.config["allowed_tools"] == ["Emit", "DocumentSearch"]
+    assert [(source.name, source.indexed) for source in node.sources] == [("handbook", True)]
+    assert not (restored / "docs/analyst/handbook").exists()
+    assert str(restored / "docs/analyst/handbook") in capsys.readouterr().err
+
+    legacy = tmp_path / "legacy.yaml"
+    legacy.write_text(dump_project_file(ProjectFile(graph=load_workflow(source / "workflow.yaml"))), encoding="utf-8")
+    legacy_root = project.init_project(tmp_path / "legacy", legacy)
+    assert load_workflow(legacy_root / "workflow.yaml").nodes["analyst"].code.files == code["files"]
+
+
+def test_zip_export_and_init_round_trip_code_and_documents(tmp_path, capsys, monkeypatch):
+    source = project_root()
+    code = {
+        "folder": "math",
+        "files": {"tools.py": "def add(a, b):\n    return a + b\n", "helpers/extra.py": "OFFSET = 1\n"},
+        "entrypoint": "tools.py",
+        "tools": [{"function": "add", "description": "Add numbers", "inputs": [
+            {"name": "a", "type": "number"}, {"name": "b", "type": "number"},
+        ]}],
+    }
+    declare_graph({"analyst": {"can_interact": True, "code": code, "sources": [
+        {"name": "handbook", "index": {}}, {"name": "missing"},
+    ]}})
+    guide = b"# Guide\r\n\r\nOriginal line endings.\r\n"
+    for path, data in {
+        "docs/analyst/handbook/nested/guide.md": guide,
+        "docs/analyst/notes/notes.txt": b"Other documents\n",
+        "docs/analyst/notes/ignored.png": b"image",
+        "docs/analyst/notes/.hidden.md": b"hidden",
+        ".semagentic/index/analyst/handbook.sqlite": b"generated index",
+    }.items():
+        destination = source / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+
+    target = tmp_path / "project.zip"
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=itertools.count().__next__))
+    assert server.main(["export", str(source), "--to", str(target.with_suffix(""))]) == 0
+    status = capsys.readouterr().err
+    assert "  0% (0/5 files)\r" in status
+    assert " 40% (2/5 files)\r" in status
+    assert "100% (5/5 files)\n" in status
+    with zipfile.ZipFile(target) as archive:
+        assert set(archive.namelist()) == {
+            "project.yaml", "code/analyst/tools.py", "code/analyst/helpers/extra.py",
+            "docs/analyst/handbook/nested/guide.md", "docs/analyst/notes/notes.txt",
+        }
+        manifest = yaml.safe_load(archive.read("project.yaml"))
+        assert manifest["workflow"]["nodes"][0]["code"]["files"] == ["helpers/extra.py", "tools.py"]
+        assert archive.read("code/analyst/tools.py") == code["files"]["tools.py"].encode()
+        assert archive.read("docs/analyst/handbook/nested/guide.md") == guide
+    with zipfile.ZipFile(target, "a") as archive:
+        archive.writestr("code/analyst/", "")
+        archive.writestr("docs/analyst/handbook/", "")
+
+    restored = tmp_path / "restored"
+    assert server.main(["init", str(restored), "--from", str(target)]) == 0
+    node = load_workflow(restored / "workflow.yaml").nodes["analyst"]
+    assert node.code.files == code["files"]
+    assert node.code.tools == code["tools"]
+    assert [(source.name, source.indexed) for source in node.sources] == [("handbook", True), ("missing", False)]
+    assert (restored / "docs/analyst/handbook/nested/guide.md").read_bytes() == guide
+    assert (restored / "docs/analyst/notes/notes.txt").read_bytes() == b"Other documents\n"
+    assert not (restored / ".semagentic/index").exists()
+    said = capsys.readouterr().err
+    assert "build the index for task analyst's source handbook" in said
+    assert str(restored / "docs/analyst/missing") in said
+    assert str(restored / "docs/analyst/handbook") not in said
+
+
+@pytest.mark.parametrize("entry", ["docs/analyst/handbook/../wrong.md", "docs/unknown/handbook/file.md", ".semagentic/index.sqlite"])
+def test_invalid_archive_entries_leave_an_existing_project_intact(tmp_path, entry):
+    original = project.init_project(tmp_path / "original", _file_with_sources(tmp_path))
+    saved = (original / "workflow.yaml").read_bytes()
+    path = tmp_path / "invalid.zip"
+    manifest = yaml.safe_load(_file_with_sources(tmp_path).read_bytes())
+    manifest["version"] = ARCHIVE_VERSION
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.yaml", yaml.safe_dump(manifest))
+        archive.writestr(entry, "unexpected")
+    with pytest.raises(EigenError, match="archive entry"):
+        project.init_project(original, path)
+    assert (original / "workflow.yaml").read_bytes() == saved
+
+
+def test_zip_import_refuses_a_symlink_entry(tmp_path):
+    path = tmp_path / "invalid.zip"
+    manifest = yaml.safe_load(_file_with_sources(tmp_path).read_bytes())
+    manifest["version"] = ARCHIVE_VERSION
+    member = zipfile.ZipInfo("docs/analyst/handbook/link.md")
+    member.create_system = 3
+    member.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.yaml", yaml.safe_dump(manifest))
+        archive.writestr(member, "elsewhere.md")
+    with pytest.raises(EigenError, match="archive entry"):
+        project.init_project(tmp_path / "copy", path)
+    assert not (tmp_path / "copy").exists()
+
+
+def test_zip_import_requires_every_code_file_named_in_the_manifest(tmp_path):
+    path = tmp_path / "missing-code.zip"
+    manifest = yaml.safe_load(_file_with_sources(tmp_path).read_bytes())
+    manifest["version"] = ARCHIVE_VERSION
+    manifest["workflow"]["nodes"][0]["code"] = {"folder": "math", "files": ["tools.py"]}
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.yaml", yaml.safe_dump(manifest))
+    with pytest.raises(EigenError, match="missing or repeated code file"):
+        project.init_project(tmp_path / "copy", path)
+    assert not (tmp_path / "copy").exists()
+
+
+def test_failed_zip_export_preserves_the_destination(tmp_path, monkeypatch):
+    from semagentic.root import project_file
+
+    declare_one_node()
+    target = tmp_path / "project.zip"
+    assert server.main(["export", str(project_root()), "--to", str(target)]) == 0
+    previous = target.read_bytes()
+
+    def unreadable_file(*args):
+        raise OSError("document became unavailable")
+
+    monkeypatch.setattr(project_file, "_document_paths", unreadable_file)
+    assert server.main(["export", str(project_root()), "--to", str(target)]) == 1
+    assert target.read_bytes() == previous
+    assert list(tmp_path.glob(".project.zip.*")) == []

@@ -706,6 +706,29 @@ def test_an_index_that_does_not_parse_lists_no_custom_secret():
         secrets_mod.configure_secret_backend(old)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux encrypted keyring backend")
+def test_linux_shared_store_can_be_opened_by_a_second_worker_after_rotation(tmp_path, monkeypatch):
+    def worker():
+        keyring_backend = secrets_mod._load_crypt_file_keyring()
+        keyring_backend.file_path = str(tmp_path / secrets_mod.USER_STORE_FILE)
+        return secrets_mod.CryptFileKeyringSecret(keyring_backend=keyring_backend)
+
+    writer, reader = worker(), worker()
+    monkeypatch.setattr(secrets_mod, "_secret_backend", writer)
+    assert secrets_mod.set_secrets({"OPENAI_API_KEY": "first"}, "one")
+    monkeypatch.setattr(secrets_mod, "_secret_backend", reader)
+    assert secrets_mod.secret_store_needs_passphrase()
+    secrets_mod.unlock_secret_store("one")
+    assert secrets_mod.get_secret("openai_api_key") == "first"
+
+    monkeypatch.setattr(secrets_mod, "_secret_backend", writer)
+    assert secrets_mod.set_secrets({"OPENAI_API_KEY": "second"}, "two")
+    monkeypatch.setattr(secrets_mod, "_secret_backend", reader)
+    assert secrets_mod.secret_store_needs_passphrase()
+    secrets_mod.unlock_secret_store("two")
+    assert secrets_mod.get_secret("openai_api_key") == "second"
+
+
 if __name__ == "__main__":
     test_provider_kind_credential_flags()
     test_appconfig_does_not_load_dotenv_secrets()

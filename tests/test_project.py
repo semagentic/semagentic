@@ -50,9 +50,14 @@ def test_init_from_a_file_makes_a_project_of_the_folder(tmp_path):
 
 
 def test_init_with_no_file_starts_an_empty_workflow(tmp_path):
-    root = project.init_project(tmp_path / "blank")
+    root = tmp_path / "blank"
+    root.mkdir()
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+
+    assert project.init_project(root) == root
 
     assert load_workflow(root / "workflow.yaml").nodes == {}
+    assert (root / "README.md").read_text(encoding="utf-8") == "hello\n"
 
 
 def test_the_command_line_init_is_the_same_act(tmp_path):
@@ -79,23 +84,54 @@ def test_init_on_a_project_clears_it_and_makes_it_again(tmp_path):
     assert [entry.name for entry in (root / "system").iterdir()] == ["known_models.yaml"]
 
 
-def test_init_on_a_project_keeps_who_it_is(tmp_path):
-    """The instance id names the keychain store, so a new one would orphan the keys."""
+def test_empty_init_replaces_the_instance_and_its_runtime_state(tmp_path):
     root = project.init_project(tmp_path / "gameday")
-    identity = (root / ".semagentic" / "instance.json").read_text()
+    state = root / ".semagentic"
+    instance = state / "instance.json"
+    original = json.loads(instance.read_bytes())
+    instance.write_text(json.dumps({**original, "port": 9000, "attached": True}), encoding="utf-8")
+    (state / "old-cache").mkdir()
 
     project.init_project(root)
 
-    assert (root / ".semagentic" / "instance.json").read_text() == identity
+    rebuilt = json.loads(instance.read_bytes())
+    assert rebuilt["id"] != original["id"]
+    assert rebuilt == {"id": rebuilt["id"], "port": None}
+    assert not (state / "old-cache").exists()
 
 
-def test_init_on_a_project_leaves_files_semagentic_did_not_create(tmp_path):
+def test_empty_init_on_a_project_clears_all_contents(tmp_path):
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+    (root / ".env").write_text("LOCAL=yes\n", encoding="utf-8")
+    (root / "sources").mkdir()
+    (root / "sources" / "note.md").write_text("old note\n", encoding="utf-8")
+    outside = tmp_path / "external"
+    outside.mkdir()
+    (outside / "note.md").write_text("keep this\n", encoding="utf-8")
+    (root / "source-link").symlink_to(outside, target_is_directory=True)
+
+    project.init_project(root)
+
+    assert not (root / "README.md").exists()
+    assert not (root / ".env").exists()
+    assert not (root / "source-link").is_symlink()
+    assert not (root / "sources").exists()
+    assert (outside / "note.md").read_text(encoding="utf-8") == "keep this\n"
+    assert {entry.name for entry in root.iterdir()} == {".semagentic", "docs", "system", "workflow.yaml"}
+    assert list((root / "docs").iterdir()) == []
+    assert load_workflow(root / "workflow.yaml").nodes == {}
+
+
+def test_init_from_a_file_keeps_loose_files_in_an_existing_project(tmp_path):
     root = project.init_project(tmp_path / "gameday")
     (root / "README.md").write_text("hello\n", encoding="utf-8")
+    source = _project_file(root)
 
-    project.init_project(root)
+    project.init_project(root, source)
 
     assert (root / "README.md").read_text(encoding="utf-8") == "hello\n"
+    assert source.is_file()
 
 
 def test_init_on_a_project_reads_the_new_workflow_before_deleting_the_old(tmp_path):
@@ -127,8 +163,15 @@ def test_the_command_line_says_when_it_cleared_a_project(tmp_path, capsys):
     assert server.main(["init", str(root)]) == 0
     assert "created a semagentic project" in capsys.readouterr().err
 
+    archive = root / "test.zip"
+    assert server.main(["export", str(root), "--to", str(archive)]) == 0
+    assert server.main(["init", str(root), "--from", str(archive)]) == 0
+    assert archive.is_file()
+    capsys.readouterr()
+
     assert server.main(["init", str(root)]) == 0
     assert "cleared and re-created the semagentic project" in capsys.readouterr().err
+    assert not archive.exists()
 
 
 def test_init_refuses_to_write_over_a_workflow_somebody_wrote(tmp_path):
@@ -278,7 +321,7 @@ def test_an_address_asked_for_wins_and_is_not_remembered(tmp_path):
 
 # -- reset ------------------------------------------------------------------
 
-def test_a_reset_leaves_the_project_as_init_makes_one_and_keeps_who_it_is(tmp_path):
+def test_editor_reset_clears_managed_files_and_keeps_the_running_instance(tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     project.open_project(root)
     identity = (root / ".semagentic" / "instance.json").read_text()

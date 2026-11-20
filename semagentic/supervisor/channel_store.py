@@ -14,7 +14,7 @@ import re
 from typing import Optional
 
 from ..graph.rendering import RENDER_HTML, RENDERINGS
-from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, ChannelSpec, default_channel_spec
+from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, ChannelSpec, channel_secret_keys, check_channel_credential, default_channel_spec
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
 
@@ -130,6 +130,26 @@ def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
         raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}", code="supervisor.channel_store.rendering_must")
     updated = replace(ensure_channel(channel), rendering=rendering)
     write_channel_config(updated)
+    return updated
+
+
+def set_channel_credential(channel: str, role: str, name: str) -> ChannelSpec:
+    """Set the keychain name for a channel token."""
+    roles = channel_secret_keys(channel)
+    if role not in roles:
+        raise EigenError(f"{role} is not a token role for {channel}", code="supervisor.channel_store.channel_token_role")
+    check_channel_credential(role, name)
+    spec = ensure_channel(channel)
+    field = "secret_key" if role == roles[0] else "app_secret_key"
+    updated = replace(spec, **{field: name})
+    if updated != spec:
+        # A provider cursor from a different bot can skip its first messages.
+        try:
+            channel_state_path(channel).unlink(missing_ok=True)
+        except OSError as e:
+            raise EigenError(f"could not clear the {channel} channel state: {e}",
+                             code="supervisor.channel_store.could_not_clear_state") from e
+        write_channel_config(updated)
     return updated
 
 

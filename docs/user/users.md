@@ -248,14 +248,15 @@ Manager.
 
 ## API keys
 
-Credentials come from the project's keychain store, never from environment
+Credentials come from the OS user's Semagentic keychain store, never from environment
 variables or workflow/settings files.
 
 Open **System > Settings > Danger Zone > Manage secrets**. Built-in fields are
 grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
 are under **Custom**.
 
-- **OK** writes the whole set. A blank built-in field removes that key.
+- **OK** writes the whole set for the OS user. Changes apply to every project
+  using that account. A blank built-in field removes that key.
 - **Clear** blanks the fields and removes custom rows on screen; nothing is
   written until you press **OK**.
 - **Add secret** adds a custom key. Names use uppercase letters, digits and
@@ -268,7 +269,7 @@ are under **Custom**.
   a different one to rotate it. A fresh store needs only the write prompt.
   macOS does not use this encrypted-file passphrase dialog.
 
-On a project's first browser attachment, an empty store opens **Manage
+On a project's first browser attachment, an empty shared store opens **Manage
 secrets** automatically. Dismissing it does not prevent running a local model,
 and it is not offered again for that project; the Danger Zone button remains
 available.
@@ -288,40 +289,40 @@ available.
 | `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack bot token (`xoxb-...`) |
 | `SLACK_APP_TOKEN` | `slack_app_token` | Slack app-level token (`xapp-...`) |
 
-Custom secrets supply [MCP servers](#mcp-servers). A custom name such as
-`ACME_API_KEY` is stored as `custom_acme_api_key`.
+Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
+tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
+enter that name under **System → Channels → Telegram → Bot token name**. Use
+the same naming rule for Discord and Slack, including Slack's separate app
+token. Channel token selections are set locally in each project. Restart a
+running workflow to pick up changes to its channel's token.
 
 ### Importing keys from a file
 
 This tool is in the [source checkout](#from-a-source-checkout), not in a release
-install. For a project already created with `semagentic init`, copy
+install. Copy
 `.secrets.local.example` to `.secrets.local` in the source checkout and fill in
 the built-in keys you need:
 
 ```bash
-python tools/import_secrets_to_os_keychain.py --project ~/bots/gameday --dry-run
-python tools/import_secrets_to_os_keychain.py --project ~/bots/gameday
+python tools/import_secrets_to_os_keychain.py --dry-run
+python tools/import_secrets_to_os_keychain.py
 ```
 
 `--file PATH` selects another input file; a relative path is resolved from the
 source checkout, not the target project. The script imports only non-blank
 built-in keys and leaves other stored keys alone. Add custom keys in the editor.
 
-**The script prints the key values, including in a dry run.** Do not share its
-output or capture it in public logs. Remove the plaintext file or its values
-after import. It is git-ignored, but is not the credential store.
+Remove the plaintext file or its values after import.
 
 ## Where secrets are stored
 
-Each project has its own store, identified by the `id` in
-`<project>/.semagentic/instance.json`. Moving the project or resetting it keeps
-that identity; importing an exported project creates a different store.
-Rotating or clearing one project's keys does not change another's.
+All projects run by the same OS user share one Semagentic credential store.
+Project initialization and import leave the shared store in place.
 
 | Platform | Store |
 | --- | --- |
-| Linux, including WSL2 | `keyrings.cryptfile`: a passphrase-encrypted file, normally `~/.local/share/python_keyring/semagentic-<instance-id>.cfg`. It works without a desktop keyring daemon. |
-| macOS | The backend selected by `keyring`, normally the login Keychain, under service `semagentic:<instance-id>`. |
+| Linux, including WSL2 | `keyrings.cryptfile`: a passphrase-encrypted file, normally `~/.local/share/python_keyring/semagentic.cfg`. It works without a desktop keyring daemon. |
+| macOS | The backend selected by `keyring`, normally the login Keychain, under service `semagentic`. |
 
 The store is outside the project folder, so exporting or copying that folder
 does not carry credentials. Platform selection is built in; there is no
@@ -358,9 +359,9 @@ same commands.
 
 | Command | Meaning |
 | --- | --- |
-| `semagentic init DIR` | Create an empty project, making `DIR` if needed. Unrelated files remain. A non-project directory containing `workflow.yaml` is refused. **An existing project is reset without confirmation.** |
-| `semagentic init DIR --from FILE` | Initialize from an exported [project file](#the-project-file). The file is read before an existing project is cleared. |
-| `semagentic export [DIR] --to FILE` | Export saved configuration from `DIR`, or the current directory. Replaces `FILE` if it exists; works while the project is served. |
+| `semagentic init DIR` | Create an empty project, making `DIR` if needed. A non-project directory containing `workflow.yaml` is refused. **All files and subdirectories inside an existing project are deleted without confirmation.** |
+| `semagentic init DIR --from FILE` | Initialize from a [project ZIP or YAML export](#the-project-file). The export is read before an existing project is cleared. |
+| `semagentic export [DIR] --to FILE [-l]` | Export from `DIR`, or the current directory. The default is a ZIP with code and documents. Use `-l` for YAML without source files. Replaces the export file if it exists and works while the project is served. |
 | `semagentic serve [DIR]` | Serve `DIR`, or the current directory. |
 | `semagentic serve [DIR] --listen ADDRESS` | Override the listen address, such as `127.0.0.1:8081`. Only loopback addresses are accepted. |
 | `semagentic serve [DIR] --allow-origin ORIGIN` | Also accept the editor from a page at `ORIGIN`, such as `https://app.example.com`. Repeatable. See [Running with nobody at the editor](#running-with-nobody-at-the-editor). |
@@ -369,10 +370,12 @@ same commands.
 | `semagentic serve [DIR] --start` | Start the workflow at startup if it was running when the server last stopped. |
 | `semagentic serve [DIR] --status-file FILE` | Keep `FILE` up to date with what the server is doing. |
 
-`init` on an existing project deletes its workflow, sources, system settings,
-and runtime state, but keeps its identity, remembered port, keychain, and
-unrelated files. See [Project reset](#project-reset). A project being served
-cannot be initialized again: stop its server first.
+On an existing project, empty `init` clears the entire working directory,
+including exports and runtime state. It writes a fresh `workflow.yaml`, an
+empty `docs/` folder, the default model list, and a fresh runtime ID.
+`init --from FILE` clears managed project files and keeps unrelated files,
+including an export stored inside the project. Stop the project's server
+before initializing it again.
 
 Only one server may serve a given project. Several projects may run on one
 machine, each with its own port, gateway, relay, proxy, and credential store.
@@ -440,7 +443,7 @@ to start when either file is missing, empty, or readable by others.
 - **The token** is at least 32 characters, each a letter, a digit, or one of
   `. _ ~ -`. Make one with `python3 -c "import secrets; print(secrets.token_hex(32))"`.
   It stays the same across restarts, so the editor's address does too.
-- **The passphrase** is the one the project's store was created with. It is
+- **The passphrase** is the one for the user's shared store. It is
   read at startup, and again when a browser connects after the gateway or the
   relay restarted with its store locked. It is not kept in memory. A
   passphrase that does not open the store stops the server before it listens.
@@ -479,12 +482,42 @@ and other users may read it.
 
 ### The project file
 
-`export` writes a portable YAML document. `init --from` reads this format,
-not a standalone `workflow.yaml`:
+By default, export writes a ZIP containing the workflow and its source files
+and shows a progress bar as it adds files. Use `-l` or `--light` to export a
+single YAML file with the workflow configuration. `--to` creates missing
+destination folders and adds the extension for the chosen mode if needed.
+Relative output paths are based on the current directory, and export prints
+the full path when it finishes.
+
+```bash
+semagentic export ~/bots/gameday --to gameday
+semagentic init ~/bots/gameday-copy --from gameday.zip
+
+semagentic export ~/bots/gameday --to gameday-light -l
+semagentic init ~/bots/gameday-light-copy --from gameday-light.yaml
+```
+
+`init --from` uses the extension to select the ZIP or YAML import. A ZIP
+restores the code bundles, tool registrations, and documents.
+
+```text
+project.yaml
+code/<task>/<relative-path>.py
+docs/<task>/<source>/<relative-path>.md
+```
+
+`project.yaml` holds the workflow and tool registrations. Each task's
+`code.files` lists paths relative to its `code/<task>/` folder in the ZIP.
+The archive includes Markdown and text files accepted by **Documents** and
+preserves their paths relative to the source folder. Import restores those
+files under `docs/` and restores the code bundle in `workflow.yaml`.
+Build the required search indexes under **Documents → Index** after import.
+
+The YAML manifest inside the ZIP has this structure:
 
 ```yaml
 format: semagentic.project
-version: 0.1
+version: 0.2
 workflow:
   format: semagentic.workflow
   version: 0.1
@@ -513,17 +546,23 @@ The export contains the workflow, the currently selected external channel's
 `secret`, `header`, or `query`. The Direct chat channel exports no channel settings. Omitted channel
 rendering defaults to `static`.
 
-It does **not** include secret values, allowed senders or invites, system
-settings, the known/recent models lists, MCP approvals, source files, or
-conversation state. Copy source files separately, store credentials in the
-new project, and review its MCP servers. The workflow names each
-[source a task needs](#searching-a-source-folder), and the editor marks the
-tasks whose sources are missing until you upload them.
+Secret values, allowed senders, invites, system settings, known and recent
+models lists, MCP approvals, generated search indexes, and conversation state
+stay in the original project. Store credentials in the new project and review
+its MCP servers.
+
+Light YAML exports keep references to the document sources. After importing,
+upload the source files under **Documents → Files**, build any required
+indexes under **Documents → Index**, and upload the Python files and register
+their tools under **Code**. Older YAML exports with embedded code still restore
+those bundles and their registrations. A project's own `workflow.yaml` is the
+editor's working file.
 
 An imported channel may declare `admission: anyone`. Check the admission and
 MCP destination summaries `init` prints before running a file from someone
-else. `init` also prints each source a task needs and the folder its files go
-in. Unknown top-level keys and unsupported versions are refused.
+else. `init` reports which restored sources need an index and where to put any
+required source files missing from the export. Unknown top-level keys and
+unsupported versions are refused.
 
 Export reads disk, not unsaved browser edits. Wait for the editor's **saved**
 status before exporting.
@@ -714,9 +753,11 @@ Build an index to give the node access to its passages through `DocumentSearch`.
 The document files stay outside the runtime container.
 
 A task's **Documents** tab opens on **Files**. Expand the source folders and
-select a file to read it. The viewer shows raw text by default. Use the Markdown
+select a file to read it. The viewer fills the available pane and shows raw
+text by default. Use the Markdown
 icon at the top right of a `.md` or `.markdown` file to switch between formatted
-preview and raw text. `.txt` files open as plain text.
+preview and raw text. `.txt` files open as plain text. Drag the divider to
+widen the file tree, or focus it and use the left and right arrow keys.
 
 - **Add document folder** selects a folder and preserves its relative paths.
   **Add document files** selects multiple files and puts them at the top level
@@ -742,9 +783,9 @@ Open **Index** to make a source searchable and see its index status.
   marks as the **Agent** tab's model menu.
   The build runs in the background, and you can keep working in the editor.
   The source shows **Building…** until it is done, then **Index complete**.
-  The icons on the task's sidebar row, **Documents** tab, and **Index** tab
-  pulse slowly when a source needs an index or a build is in progress. Opening
-  another task's **Documents** tab stops polling the first task's build.
+  The sidebar shows a pulsing database icon when a source needs an index or a
+  build is in progress. The **Documents** and **Index** tab icons pulse too.
+  Opening another task's **Documents** tab stops polling the first task's build.
 - **Remove index** deletes the index and keeps the files.
 
 For vector search, **Build index** and **Rebuild index** choose a strategy
@@ -809,9 +850,9 @@ sidebar, and its **Documents** tab's icon turns green. Click the mark to open
 source or **Build index** under **Index** to make it searchable. An index that
 is only out of date does not stop a start.
 
-This is what you see after `init --from` a [project file](#the-project-file):
-the file carries each task's list of sources. Add their files on the Documents
-tab or under `docs/<node-name>/` and build the indexes before running.
+After `init --from` a [project ZIP](#the-project-file), the restored files are
+ready to index. If a required source is missing, add its files on the Documents
+tab or under `docs/<node-name>/` before running.
 
 Indexes are kept in `.semagentic/index/`. They are not versioned with the
 project, and a reset deletes them. Build them again in a project you cloned.
@@ -884,7 +925,7 @@ workflow starts its task numbering at **Task 1**.
 | Tab | Purpose |
 | --- | --- |
 | **Agent** | Model, thinking, limits, prompt, tools, dependencies, file publishing and event subscriptions. |
-| **Graph** | Read-only drawing; click a node to select it. Dependencies are edited under **Depends on**, not by drawing. |
+| **Graph** | Read-only drawing that uses the available task pane. Click a node to select it. Edit dependencies under **Depends on**. |
 | **Documents** | Browse and preview [source files](#searching-a-source-folder) under **Files**. Build search indexes under **Index**. |
 | **Code** | Upload and edit Python for [task-specific tools](#task-code-tools). |
 | **Schedule** | A task's background schedule and status. |
@@ -913,7 +954,8 @@ Python in an older code bundle preserves any Markdown stored in that bundle.
 Choose **Upload** on the selection card to read the files, or **Cancel** to
 discard the selection. The Code tab icon pulses while files are read. The task's
 code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
-tree to edit it with Python syntax highlighting.
+tree to edit it with Python syntax highlighting. Drag the divider to widen
+the file tree, or focus it and use the left and right arrow keys.
 
 #### Register and test a tool
 
@@ -982,7 +1024,11 @@ its own `base_url`, so changing one does not move another. Picking a model under
 a different engine replaces the task's address with that engine's, and picking a
 hosted model clears it.
 
-**More options** contains **Default output tokens** (`max_tokens`),
+On wider panes, advanced settings appear in a column beside the main agent
+settings. The **System prompt** aligns with the bottom of that column and
+scrolls for longer prompts. On narrower panes, the prompt grows with its
+contents and **More options** expands below the main settings.
+These settings include **Default output tokens** (`max_tokens`),
 **Max output tokens**, **Context window**, **History budget (characters)**,
 and **Response timeout (seconds)**. Hosted limits come from the known models
 file; vLLM limits are discovered from the server's `/models` response, and
@@ -1062,7 +1108,8 @@ the full record.
 
 **Chat** on **Test** saves the workflow and starts that task with its actual
 prompt and ports, without running the other tasks. A missing agent prompt is
-reported when you try to start.
+reported when you try to start. The setup card and chat use the full width
+of the task pane.
 
 - An interactive task opens a chat.
 - A worker with an input port accepts one seed message on its first input,
@@ -1994,12 +2041,12 @@ generated files, channel state, approvals, and logs. It recreates an empty
 workflow and sources folder and restores the shipped known models list and
 default settings.
 
-It keeps the project identity/remembered port, the external keychain store,
+It keeps the runtime ID and remembered port, the shared user keychain,
 and unrelated project files, such as a git repository or your own notes.
 The managed proxy restarts, so its fresh config and proxy logs reappear.
 An external proxy already selected remains in use until the server restarts.
-`semagentic init` on an existing, unserved project performs the same clearing
-without the browser confirmation.
+Empty `semagentic init` on an existing, unserved project wipes the entire
+working directory and rebuilds it without the browser confirmation.
 
 ### Environment variables
 
@@ -2066,7 +2113,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | `graph.task_code.python_syntax` | Open **Errors** for the file, line, and column. Fix the source in **Code → Files**, then let it autosave. |
 | `keyring is not installed for /path/to/python` | Install dependencies into the interpreter named in the error, not another virtual environment. |
 | Encrypted-keyring backend unavailable | Install the declared Linux dependency with the interpreter running Semagentic. |
-| `the keychain did not open with that passphrase` / `keychain access failed` | Retry the passphrase. A corrupt file can look like a wrong passphrase. If it is lost, back up the encrypted file, then remove **this project's** `semagentic-<instance-id>.cfg` and re-import all needed keys. Do not delete the library's unrelated `cryptfile_pass.cfg`. |
+| `the keychain did not open with that passphrase` / `keychain access failed` | Retry the passphrase. A corrupt file can look like a wrong passphrase. If it is lost, back up the encrypted `semagentic.cfg` file, remove it, and re-enter the keys shared by your projects. |
 | No startup passphrase prompt | Normal for an absent/cleared store or one already unlocked. The prompt belongs to the browser, not server stdin. |
 | `voice calls on this model need ...` | Add the named key under **Manage secrets**, then call again. |
 | `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
@@ -2079,7 +2126,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |
-| `--passphrase-file ...: the keychain did not open with that passphrase` | The file does not hold the passphrase the project's store was created with. The server did not start. |
+| `--passphrase-file ...: the keychain did not open with that passphrase` | The file does not hold the passphrase for the shared store. The server did not start. |
 | `not starting the workflow: ...` at startup | `--start` found the store locked or the workflow unable to run. Open the editor, fix what it names, and press **Start workflow**. |
 | Editor refuses to connect through a front end | Name the page's origin with `--allow-origin`, and check that the URL carries the token. |
 | `semagentic: command not found` | Open a new terminal after installing uv and Semagentic. In a source checkout, activate the environment with `source .venv/bin/activate`. |
