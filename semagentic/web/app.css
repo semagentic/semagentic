@@ -1241,7 +1241,8 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .settings-input.mono { font-family: var(--font-mono); font-size: 14px; }
 .settings-input:focus { outline: none; border-color: var(--text-accent); }
 
-.input-channel-picker { position: relative; width: min(100%, 280px); }
+.input-channel-controls { display: flex; align-items: center; gap: 8px; }
+.input-channel-picker { position: relative; width: min(100%, 280px); min-width: 0; }
 .input-channel-picker summary { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; }
 .input-channel-picker summary::-webkit-details-marker { display: none; }
 .input-channel-picker summary .ic { transform: rotate(90deg); }

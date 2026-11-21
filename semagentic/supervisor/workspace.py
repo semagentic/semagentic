@@ -415,7 +415,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: b
         "path": str(write_workflow(graph, path)),
         "nodes": names,
         "sources": sources,
-        # What would stop it running, by the same check Start workflow makes, so
+        # What would stop it running, by the same check Start server makes, so
         # an editor saving as it goes can say so while the author is editing.
         "problems": problems,
         "problem_details": problem_details(problems),
@@ -466,7 +466,7 @@ def _make_source_dirs(names: List[str]) -> List[str]:
 
 
 def _code_read_only() -> GraphError:
-    return GraphError("Stop the workflow before changing task code.", code="supervisor.workspace.code_read_only")
+    return GraphError("Stop the server before changing task code.", code="supervisor.workspace.code_read_only")
 
 
 def rename_node(params: dict, graph_path: Optional[str] = None, *, code_locked: bool = False) -> dict:

@@ -8,8 +8,8 @@ option is given:
   may read.
 * ``--passphrase-file`` unlocks the gateway's and the relay's stores without
   the editor's prompt (:func:`unlock_with_file`).
-* ``--start`` starts the workflow at startup when it was running when the
-  server last stopped. The editor's Start workflow and Stop workflow record
+* ``--start`` starts the server at launch if it was active at the last
+  shutdown. The editor's Start server and Stop server record
   that in the project's state folder (:func:`remember_running`).
 * ``--status-file`` keeps a small JSON file describing the server up to date,
   for a program that decides whether the machine may be stopped
@@ -38,7 +38,7 @@ from ..runtime.errors import EigenError, error_code
 TOKEN_OPTION = "--token-file"
 PASSPHRASE_OPTION = "--passphrase-file"
 
-# Whether the workflow was running, in the project's state folder.
+# Whether the server was active, in the project's state folder.
 RUNNING_FILE = "running.json"
 # How often the status file is rewritten, in seconds.
 STATUS_INTERVAL_SECONDS = 5.0
@@ -120,20 +120,20 @@ def unlock_with_file(path: str, gateway, relay, rid: int) -> bool:
 
 
 def remember_running(running: bool) -> None:
-    """Record whether the workflow is running, for the next ``serve --start``.
+    """Record whether the server is running, for the next ``serve --start``.
 
-    A record that cannot be written is reported and does not stop the workflow
+    A record that cannot be written is reported and does not prevent the server from
     starting or stopping: what it costs is that the next ``serve --start``
     acts on the record before it.
     """
     try:
         _write_json(semagentic_home() / RUNNING_FILE, {"running": bool(running)})
     except OSError as e:
-        print(f"could not record whether the workflow is running: {e}", file=sys.stderr)
+        print(f"could not record whether the server is running: {e}", file=sys.stderr)
 
 
 def was_running() -> bool:
-    """Whether the workflow was running when the server last stopped."""
+    """Whether the server was active when the project last shut down."""
     try:
         data = json.loads((semagentic_home() / RUNNING_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -146,8 +146,7 @@ class StatusWriter:
 
     The file says what the server is doing, for a program outside it that has
     to decide whether the machine may be stopped. Its ``updated`` time tells
-    that program whether the server is still writing it. Closing removes it, so
-    a file that is present describes a server that is running.
+    that program whether root is still writing it. Root removes it at shutdown.
     """
 
     def __init__(self, path: str, snapshot: Callable[[], dict], interval: float = STATUS_INTERVAL_SECONDS):

@@ -41,7 +41,7 @@ def main() -> int:
         try:
             if dispatcher is not None:
                 # Cancelled first: a conversation is stopped because its user,
-                # or the workflow, wants it stopped, and the teardown would
+                # or the server, wants it stopped, and the teardown would
                 # otherwise wait for a running pass to finish.
                 dispatcher.cancel()
                 dispatcher.finish(forget=forget, rid=rid)

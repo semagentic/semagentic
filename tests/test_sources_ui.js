@@ -454,7 +454,7 @@ test("the Code tabs show icons and autosave file and registration edits together
   element("codeTab-files").onclick();
   await settle();
 
-  run("session.workflowActive = true; renderCodeTab(task);");
+  run("session.serverActive = true; renderCodeTab(task);");
   assert.equal(element("codeEditor").editor.readOnly, true);
   assert.match(element("tabContent").innerHTML, /id="codeRemove"[^>]* disabled/);
   element("codeEditor").editor.onChange("unwanted edit");

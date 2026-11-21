@@ -266,7 +266,7 @@ async function runTestCall(task) {
 
 /** Test a task on a voice model: the microphone, then its session, then the call. */
 async function startTestCall(task) {
-  if (!session.conn || session.starting || session.workflowTransition || callStarting) return;
+  if (!session.conn || session.starting || session.serverTransition || callStarting) return;
   if (activeCall !== null) {
     testProblem("End the call that is open first.");
     return;

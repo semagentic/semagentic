@@ -2,9 +2,9 @@
 
 A conversation with no child supervisor behind it is *saved*, and is one of two
 kinds. A *frozen* one carries on when its user next writes: a conversation
-that waited too long for its user, or one running when the workflow or the
-server stopped. An *ended* one takes no more messages: a browser conversation
-its user ended, or a frozen one whose user did not come back within the
+that waited too long for its user, or one running when the server stopped
+or the project shut down. An *ended* one takes no more messages: a browser
+conversation its user ended, or a frozen one whose user did not come back within the
 workflow's ``suspended_timeout_minutes``. A channel user's next message after
 that starts a new conversation. Both keep their whole
 folder under ``conv/``, because what a conversation is includes whatever its
@@ -109,7 +109,7 @@ class _Pending:
     # A scheduled pass's: the task its schedule starts. Empty for a conversation's.
     chain: str = ""
     # A pass an event started: the tasks it wakes, given the message's text as
-    # their turn. Empty for a pass a message to the workflow started.
+    # their turn. Empty for a pass started by a chat prompt.
     wake: tuple = ()
     # A pass that is a voice call: the task it is on. It stays open until the call ends.
     call: str = ""
@@ -393,7 +393,7 @@ class ConversationSupervisors:
                                             reply_to=message.reply_to))
 
     def freeze_all(self, rid: Optional[int] = None) -> None:
-        """Freeze every running conversation, including active passes, for the workflow stopping.
+        """Freeze every running conversation, including active passes, when the server stops.
 
         A scheduled run is ended rather than frozen: the next run starts afresh
         from its schedule, so there is nothing for it to carry on. ``rid`` is
@@ -401,7 +401,7 @@ class ConversationSupervisors:
         """
         for key in list(self._children):
             if key in self._scheduled:
-                self._finish_scheduled(key, OUTCOME_STOPPED, "the workflow stopped during the run", rid)
+                self._finish_scheduled(key, OUTCOME_STOPPED, "the server stopped during the run", rid)
             else:
                 self._freeze(key, rid)
 
@@ -410,7 +410,7 @@ class ConversationSupervisors:
 
         ``rid`` is the one the message was given when it arrived, if it has
         one yet; a message without one is given one here. ``wake`` makes it an
-        event's message rather than one to the workflow: it goes to those
+        event's message rather than a chat prompt: it goes to those
         tasks as a turn of their own, and ``endpoint`` is not used. ``call`` makes
         it a voice call on that task, and its text and ``endpoint`` are not used.
 
@@ -931,7 +931,7 @@ class ConversationSupervisors:
             if child is None or approval is None or approval["approval_id"] != approval_id:
                 raise EigenError("this approval is no longer pending", code="root.conversations.no_pending_approval")
             if not child.answer_approval(approval_id, approved):
-                raise EigenError("could not send the approval decision to the workflow",
+                raise EigenError("could not send the approval decision to the conversation",
                                  code="root.conversations.approval_send_failed")
             del job["approval"]
             self._publish(job)

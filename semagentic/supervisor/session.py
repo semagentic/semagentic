@@ -147,7 +147,7 @@ class Session:
         # in-memory conversations do too.
         self._graph_runner: Optional[GraphRunner] = None
         # Set by :meth:`cancel_workflow`. Never cleared: the session of a
-        # stopped workflow runs no further pass.
+        # stopped conversation runs no further pass.
         self._cancelled = False
         # The spec this session is on. Held because a typed turn is a message on
         # one of its ports, and which port that is is a fact about the node.
@@ -593,7 +593,7 @@ class Session:
     def cancel_workflow(self) -> None:
         """Stop the running pass, and any pass after it, from another thread.
 
-        For a workflow being stopped. The flag is set before the runner is read,
+        For a conversation being stopped. The flag is set before the runner is read,
         and :meth:`run_graph` reads the flag after it makes a runner, so a pass
         whose runner is made at the same moment is cancelled by one or the
         other.

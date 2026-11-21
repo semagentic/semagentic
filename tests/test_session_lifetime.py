@@ -43,7 +43,8 @@ from test_websocket_transport import BrowserLikeClient  # noqa: E402
 class _Server:
     """The supervisor's serving loop, on a listener this can reach."""
 
-    def __init__(self, monkeypatch):
+    def __init__(self, monkeypatch, **serve_options):
+        self.serve_options = serve_options
         self.backends: list = []
         self.listeners: list = []
         self.served: dict = {}
@@ -76,7 +77,7 @@ class _Server:
         assert self.listeners, "the listener was never bound"
 
     def _run(self) -> None:
-        self.served["code"] = server.serve_clients("127.0.0.1:0")
+        self.served["code"] = server.serve_clients("127.0.0.1:0", **self.serve_options)
 
     @property
     def listener(self):
@@ -321,12 +322,12 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
     try:
         # The relay runs from server startup, but a configured channel is not
         # enough on its own: it is given no channel until the operator has
-        # started the workflow.
+        # started the server.
         tab = srv.tab()
         relay = FakeRelayProcess.instances[0]
         assert relay.started is True
         assert all(specs == [] for specs, _cursors, _proxies in relay.configured)
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
 
         specs, cursors, proxies = relay.configured[-1]
@@ -341,14 +342,51 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
     assert FakeRelayProcess.instances[0].closed is True
 
 
-def test_prompt_workflow_does_not_start_configured_telegram_channel(monkeypatch):
+def test_unattended_start_and_stop_are_reflected_in_the_status_file(monkeypatch, tmp_path):
+    from semagentic.root.unattended import remember_running
+    from support import declare_graph
+
+    declare_graph({"solo": {"can_interact": True}}, input="local")
+    remember_running(True)
+    path = tmp_path / "status.json"
+    writers = []
+    status_writer = server.StatusWriter
+
+    def record_writer(path, snapshot):
+        writer = status_writer(path, snapshot)
+        writers.append(writer)
+        return writer
+
+    monkeypatch.setattr(server, "StatusWriter", record_writer)
+    srv = _Server(monkeypatch, start=True, status_file=str(path))
+    tab = srv.tab()
+    try:
+        tab.send_json({"id": 1, "method": "list_jobs", "params": {}})
+        assert _reply(tab, 1)["result"]["active"] is True
+        status = json.loads(path.read_text(encoding="utf-8"))
+        assert status["server_running"] is status["workflow_running"] is True
+        assert status["input"] == "local"
+
+        tab.send_json({"id": 2, "method": "stop_server", "params": {}})
+        assert _reply(tab, 2)["result"]["active"] is False
+        writers[0].write()
+        status = json.loads(path.read_text(encoding="utf-8"))
+        assert status["server_running"] is status["workflow_running"] is False
+        assert status["input"] == ""
+    finally:
+        _close(tab)
+        srv.stop()
+    assert not path.exists()
+
+
+def test_direct_chat_server_does_not_start_configured_telegram_channel(monkeypatch):
     FakeRelayProcess.instances = []
     monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
     write_channel_config(ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}))
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
         assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
         tab.send_json({"id": 2, "method": "get_channel", "params": {"channel": "telegram"}})
@@ -369,7 +407,7 @@ def test_a_workflow_is_not_started_until_the_sources_its_tasks_need_are_here(mon
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         refused = tab.read_json()
         assert refused["ok"] is False
         assert [(detail["code"], detail["params"]) for detail in refused["problem_details"]] == [
@@ -379,7 +417,7 @@ def test_a_workflow_is_not_started_until_the_sources_its_tasks_need_are_here(mon
         folder = node_source_dir("solo") / "docs"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "guide.md").write_text("The guide.\n", encoding="utf-8")
-        tab.send_json({"id": 2, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 2, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
         _close(tab)
     finally:
@@ -395,7 +433,11 @@ class LockedRelayProcess(FakeRelayProcess):
         super().start()
 
 
-def test_one_unlock_at_attach_opens_gateway_and_relay(monkeypatch):
+@pytest.mark.parametrize("start_method, stop_method", [
+    ("start_server", "stop_server"),
+    ("start_workflow", "stop_workflow"),
+])
+def test_one_unlock_at_attach_opens_gateway_and_relay(monkeypatch, start_method, stop_method):
     from support import declare_graph
 
     declare_graph({"solo": {"can_interact": True}}, input="telegram")
@@ -422,13 +464,13 @@ def test_one_unlock_at_attach_opens_gateway_and_relay(monkeypatch):
 
         # Starting, stopping and starting again reconfigures the same relay
         # and asks for nothing more.
-        tab.send_json({"id": 4, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 4, "method": start_method, "params": {}})
         assert tab.read_json()["result"] == {"active": True}
         assert relay.configured[-1][0][0].channel == "telegram"
-        tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 5, "method": stop_method, "params": {}})
         assert tab.read_json()["result"]["active"] is False
         assert relay.configured[-1][0] == []
-        tab.send_json({"id": 6, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 6, "method": start_method, "params": {}})
         assert tab.read_json()["result"] == {"active": True}
         assert relay.closed is False
         assert relay.unlocks == ["test-passphrase"]
@@ -468,7 +510,7 @@ def test_workflow_does_not_start_on_a_locked_keychain(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         reply = tab.read_json()
         assert reply["ok"] is False
         assert "unlock the keychain" in reply["error"]
@@ -509,7 +551,7 @@ def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypat
         tab.send_json({"id": 0, "method": "get_channel", "params": {"channel": "telegram"}})
         assert tab.read_json()["result"]["running"] is False
         assert read_channel_config("telegram") is None
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
         assert read_channel_config("telegram").secret_key == "TELEGRAM_BOT_TOKEN"
         assert FakeRelayProcess.instances[0].configured[-1][0][0].channel == "telegram"
@@ -523,7 +565,7 @@ def test_telegram_workflow_creates_channel_and_receives_private_invite(monkeypat
         tab.send_json({"id": 4, "method": "attach", "params": {}})
         assert invite["result"]["code"] not in json.dumps(tab.read_json()["result"])
 
-        tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 5, "method": "stop_server", "params": {}})
         assert tab.read_json()["result"]["active"] is False
         assert FakeRelayProcess.instances[0].configured[-1][0] == []
         tab.send_json({"id": 6, "method": "get_channel", "params": {"channel": "telegram"}})
@@ -551,13 +593,13 @@ def test_stop_telegram_workflow_ends_running_chat(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
         relay = FakeRelayProcess.instances[0]
         relay.on_event(InboundMessage("telegram", "chat", "123", "message-1", "hello").to_wire())
         assert len(FakeProcess.instances) == 1
 
-        tab.send_json({"id": 2, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 2, "method": "stop_server", "params": {}})
         reply = tab.read_json()
         while reply.get("type") == "job":
             reply = tab.read_json()
@@ -586,7 +628,7 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
         FakeRelayProcess.instances[0].on_event(
             InboundMessage("telegram", "chat", "123", "message-1", "hello", "@ada").to_wire()
@@ -612,9 +654,9 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         reattached = srv.tab()
         reattached.send_json({"id": 3, "method": "list_jobs", "params": {}})
         assert reattached.read_json()["result"]["jobs"][0]["job_id"] == job["job_id"]
-        reattached.send_json({"id": 4, "method": "stop_workflow", "params": {}})
+        reattached.send_json({"id": 4, "method": "stop_server", "params": {}})
         frames = [reattached.read_json(), reattached.read_json()]
-        # Stopping the workflow freezes a channel conversation rather than ending it.
+        # Stopping the server suspends the channel conversation.
         assert any(frame.get("type") == "job" and frame.get("status") == "frozen" for frame in frames)
         assert any(frame.get("type") == "result" and frame.get("result", {}).get("active") is False for frame in frames)
         _close(reattached)
@@ -637,7 +679,7 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
         tab.send_json({"id": 2, "method": "run_graph",
                        "params": {"job_id": "job-a", "inputs": {"solo:input": "hello"}}})
@@ -693,7 +735,7 @@ def test_browser_can_answer_a_workflow_tool_approval(monkeypatch):
     srv = _Server(monkeypatch)
     tab = srv.tab()
     try:
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert _reply(tab, 1)["ok"]
         tab.send_json({"id": 2, "method": "run_graph",
                        "params": {"job_id": "chat", "inputs": {"solo:input": "multiply"}}})
@@ -775,7 +817,7 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert _reply(tab, 1)["ok"] is True
 
         tab.send_json({"id": 2, "method": "list_schedules", "params": {}})
@@ -796,7 +838,7 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
         assert len(FakeProcess.instances) == 2
         assert FakeProcess.instances[1].execution_root != FakeProcess.instances[0].execution_root
 
-        tab.send_json({"id": 5, "method": "stop_workflow", "params": {}})
+        tab.send_json({"id": 5, "method": "stop_server", "params": {}})
         assert _reply(tab, 5)["ok"] is True
         tab.send_json({"id": 6, "method": "list_schedules", "params": {}})
         assert [row["armed"] for row in _reply(tab, 6)["result"]["schedules"]] == [False]
@@ -814,7 +856,7 @@ def test_a_workflow_whose_scheduled_task_cannot_run_on_its_own_is_not_started(mo
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
-        tab.send_json({"id": 1, "method": "start_workflow", "params": {}})
+        tab.send_json({"id": 1, "method": "start_server", "params": {}})
         reply = _reply(tab, 1)
         assert reply["ok"] is False
         # Each problem on its own, for the page to list, and with its code for the page to say its own way.

@@ -116,7 +116,7 @@ def add_allowed_sender(channel: str, sender: str) -> ChannelSpec:
 
 
 def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
-    """Store who may drive a workflow through a built-in channel."""
+    """Store who may use a server through a built-in channel."""
     if admission not in ADMISSIONS:
         raise EigenError(f"admission must be one of {', '.join(ADMISSIONS)}", code="supervisor.channel_store.admission_must")
     updated = replace(ensure_channel(channel), admission=admission)
@@ -125,7 +125,7 @@ def set_channel_admission(channel: str, admission: str) -> ChannelSpec:
 
 
 def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
-    """Store how a workflow driven through a built-in channel is told to show visuals."""
+    """Store how tasks show visuals on a built-in channel."""
     if rendering not in RENDERINGS:
         raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}", code="supervisor.channel_store.rendering_must")
     updated = replace(ensure_channel(channel), rendering=rendering)

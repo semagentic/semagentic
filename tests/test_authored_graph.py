@@ -98,13 +98,13 @@ def test_code_edits_are_read_only_until_the_workflow_stops():
     prompt_edit = _graph({**node, "prompt": "An edit while running."})
     transport = ScriptedTransport([
         {"rid": 1, "method": "save_graph", "params": original},
-        {"rid": 2, "method": "start_workflow", "params": {}},
+        {"rid": 2, "method": "start_server", "params": {}},
         {"rid": 3, "method": "save_graph", "params": edited},
         {"rid": 4, "method": "delete_node", "params": {"name": "drafter"}},
         {"rid": 5, "method": "rename_node", "params": {"from": "drafter", "to": "writer"}},
         {"rid": 6, "method": "save_graph", "params": prompt_edit},
         {"rid": 7, "method": "load_graph", "params": {}},
-        {"rid": 8, "method": "stop_workflow", "params": {}},
+        {"rid": 8, "method": "stop_server", "params": {}},
         {"rid": 9, "method": "save_graph", "params": edited},
         {"rid": 10, "method": "shutdown", "params": {}},
     ])
@@ -140,7 +140,7 @@ def test_a_save_reports_what_would_stop_the_graph_it_wrote_from_running():
     interactive = {"kind": "agent", "can_interact": True, "config": {}}
 
     assert save_graph(_graph(_node(spec=interactive)))["problems"] == []
-    # The same check Start workflow makes: an agent with no prompt is one problem.
+    # The same check Start server makes: an agent with no prompt is one problem.
     saved = save_graph(_graph(_node(spec=interactive, prompt="")))
     assert len(saved["problems"]) == 1
     assert [detail["code"] for detail in saved["problem_details"]] == ["prompt_missing"]

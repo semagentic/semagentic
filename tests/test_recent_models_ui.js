@@ -26,7 +26,7 @@ function editor() {
   };
   vm.runInContext(`
     session.conn = {request};
-    showWorkflowState = () => {};
+    showServerState = () => {};
     persistJobHistory = () => {};
     setState = () => {};
     // Defined by workflow.js, which this harness does not load.
@@ -63,9 +63,9 @@ test("removing a job refreshes recent models", async () => {
   assert.deepEqual(ui.requests, ["recent_models"]);
 });
 
-test("stopping a workflow refreshes models before returning to the editor", async () => {
+test("stopping the server refreshes models before returning to the editor", async () => {
   const ui = editor();
-  await ui.run("stopWorkflow()");
-  assert.deepEqual(ui.requests, ["stop_workflow", "recent_models", "list_schedules"]);
+  await ui.run("stopServer()");
+  assert.deepEqual(ui.requests, ["stop_server", "recent_models", "list_schedules"]);
   assert.equal(ui.run("workflow.recentModels[0]"), MODEL);
 });

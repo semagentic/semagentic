@@ -183,7 +183,7 @@ class Relay:
 
 def _channel_secret(credential: str, role: Optional[str] = None) -> str:
     if secret_store_needs_passphrase():
-        raise ReportedError("channel keychain is locked; unlock it in the browser before starting the workflow", code="relay.relay.channel_keychain_locked_unlock")
+        raise ReportedError("channel keychain is locked; unlock it in the browser before starting the server", code="relay.relay.channel_keychain_locked_unlock")
     if role is None and not any(credential in channel_secret_keys(channel) for channel in DEFAULT_SECRET_KEYS):
         raise ReportedError(f"{credential} is not a channel token", code="relay.relay.not_channel_token")
     try:
