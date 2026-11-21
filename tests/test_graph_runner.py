@@ -571,7 +571,7 @@ def test_a_cancel_stops_the_node_in_its_turn_and_no_node_takes_one_after_it():
     assert recorder.started == ["operator"]
     assert [n["node"] for n in outcome["nodes"]] == ["operator"]
     assert outcome["nodes"][0]["status"] == "failed"
-    assert outcome["nodes"][0]["detail"] == "the workflow was stopped"
+    assert outcome["nodes"][0]["detail"] == "the run was stopped"
     assert ("", {"type": "pass_complete", "result": outcome}) in events
     assert gateway.live == set()
 

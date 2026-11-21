@@ -59,7 +59,7 @@ const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 // The workflow input that is this page's own chat. Every other input is a
 // chat channel, a key of CHANNELS.
 const LOCAL_INPUT = "local";
-const LOCAL_INPUT_LABEL = "Direct chat";
+const LOCAL_INPUT_LABEL = "Chat";
 
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
@@ -1074,12 +1074,12 @@ function dropVoiceSchedules(task) {
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== task.node);
 }
 
-/** Whether a chat on the Direct chat channel in this workflow can start a voice call. */
+/** Whether the editor's Chat channel can start a voice call for this workflow. */
 function voiceTaskExists() {
   return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
 }
 
-/** Whether what is typed in a chat on the Direct chat channel would reach a task that works only during a call. */
+/** Whether a message from the editor's Chat channel would reach a voice-only task. */
 function promptReachesVoiceTask() {
   const open = workflowOpenInputs()[0];
   const task = open && taskByNode(open.endpoint.split(":")[0]);
@@ -1388,24 +1388,12 @@ function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
 // The icon of the workflow's allowed hosts: on its sidebar row, its page and each host.
 const ALLOWLIST_ICON = "world-search";
 
-// What is written into the workflow document. Allowed hosts has a page of its
-// own, apart from Settings, because the list may be long.
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
   { panel: "allowlist", label: "Allowed hosts", icon: ALLOWLIST_ICON },
+  { panel: "channels", subpanel: "channel", label: "Channels", icon: "message-chatbot" },
+  { panel: "mcp", subpanel: "mcpServer", label: "MCP servers", icon: MCP_ICON },
 ];
-
-// What belongs to the install rather than to the workflow open in this tab.
-// A section of its own because these outlive every workflow opened here, and a
-// workflow authored elsewhere carries none of them in.
-const SYSTEM_PANELS = [
-  { panel: "system", label: "Settings", icon: "adjustments" },
-  { panel: "channels", label: "Channels", icon: "message-chatbot" },
-  { panel: "mcp", label: "MCP servers", icon: MCP_ICON },
-];
-
-// The page that opens from each of these, which keeps its sidebar row lit.
-const SYSTEM_SUBPANELS = { channels: "channel", mcp: "mcpServer" };
 
 function renderSidebar() {
   const list = document.getElementById("sbList");
@@ -1446,15 +1434,15 @@ function renderSidebar() {
 
   for (const entry of WORKFLOW_PANELS) {
     const row = document.createElement("div");
-    row.className = "sb-settings" + (view.panel === entry.panel ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label);
+    const active = view.panel === entry.panel || view.panel === entry.subpanel;
+    row.className = "sb-settings" + (active ? " active" : "");
+    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
     row.onclick = () => selectPanel(entry.panel);
     panels.append(row);
   }
 
-  // Shown whether or not the workflow is active: ended jobs are there to be
-  // read either way. What the workflow being inactive takes away is Begin
-  // chat, which the queue panel itself withholds.
+  // Saved conversations stay visible when the server stops. The conversation
+  // panel offers Begin chat only while the server is active.
   const jobsRow = document.createElement("div");
   const jobsActive = view.panel === "jobs" || view.panel === "run";
   jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
@@ -1475,30 +1463,27 @@ function renderSidebar() {
 
   const systemPanels = document.getElementById("sbSystem");
   systemPanels.innerHTML = "";
-  for (const entry of SYSTEM_PANELS) {
-    const row = document.createElement("div");
-    row.className = "sb-settings" +
-      (view.panel === entry.panel || view.panel === SYSTEM_SUBPANELS[entry.panel] ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
-    row.onclick = () => selectPanel(entry.panel);
-    systemPanels.append(row);
-  }
+  const settingsRow = document.createElement("div");
+  settingsRow.className = "sb-settings" + (view.panel === "system" ? " active" : "");
+  settingsRow.innerHTML = icon("adjustments") + "Settings";
+  settingsRow.onclick = () => selectPanel("system");
+  systemPanels.append(settingsRow);
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
-    const stopping = session.workflowActive;
+    const stopping = session.serverActive;
     // Stopping is always allowed: root suspends every running conversation,
     // and each carries on when its user next writes.
-    runBtn.disabled = Boolean(session.workflowTransition || (!stopping && (!workflow.tasks.length || !session.conn)));
+    runBtn.disabled = Boolean(session.serverTransition || (!stopping && (!workflow.tasks.length || !session.conn)));
     runBtn.innerHTML = stopping
-      ? icon("player-stop") + " Stop workflow"
-      : icon("player-play") + " Start workflow";
+      ? icon("player-stop") + " Stop server"
+      : icon("player-play") + " Start server";
     runBtn.onclick = () => {
       if (runBtn.disabled) return;
-      if (session.workflowActive) {
-        stopWorkflow();
+      if (session.serverActive) {
+        stopServer();
       } else {
-        startWorkflow();
+        startServer();
       }
     };
   }
@@ -1580,12 +1565,12 @@ function drawDetail() {
   if (!task) return renderNoTaskPanel(panel);
 
   const status = STATUS[task.status] || STATUS.ready;
-  const codeLocked = Boolean(task.agent.code && (session.workflowActive || session.workflowTransition));
+  const codeLocked = Boolean(task.agent.code && (session.serverActive || session.serverTransition));
   panel.innerHTML =
     '<div class="dt-hdr">' +
     taskBadge(task, 28) +
     '<input class="dt-title" id="taskName" spellcheck="false" value="' + esc(task.name) + '"' +
-    (codeLocked ? ' readonly title="Stop the workflow to rename a task with code"' : "") + ">" +
+    (codeLocked ? ' readonly title="Stop the server to rename a task with code"' : "") + ">" +
     '<span class="dt-node" title="' + esc(task.saved
       ? "The node this task is. Its spec, its prompt and its workspace are found by this name, " +
         "so it stays as it is now that those exist."
@@ -1596,7 +1581,7 @@ function drawDetail() {
     'style="border:none;cursor:pointer;font-family:var(--font-sans);background:' + status.bg + ";color:" + status.fg + '">' +
     esc(status.label) + "</button>" +
     '<button class="icon-btn" id="deleteTaskBtn"' + (codeLocked ? " disabled" : "") + ' title="' + esc(codeLocked
-      ? "Stop the workflow to delete a task with code" : task.saved
+      ? "Stop the server to delete a task with code" : task.saved
       ? "Delete this task and its source files"
       : "Delete this task. Nothing has been saved for it yet.") + '">' + icon("trash") + "</button>" +
     "</div>" +
@@ -3059,12 +3044,7 @@ function panelHeader(iconName, title) {
   );
 }
 
-/** What the whole workflow runs with, as opposed to what one task is.
- *
- * Every row here is written into the workflow document, so a workflow opened on
- * another install runs with the same answers. What belongs to the machine
- * instead is in the System panel.
- */
+/** Edit the workflow settings and open the selected channel's configuration. */
 function renderSettingsPanel(panel) {
   panel.innerHTML =
     panelHeader("adjustments", "Workflow settings") +
@@ -3074,12 +3054,13 @@ function renderSettingsPanel(panel) {
     'placeholder="Untitled workflow" value="' +
     esc(workflow.name) + '"></span></div>' +
     '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-right") + " Channel</span>" +
-    '<span class="settings-val"><details class="input-channel-picker" id="wfInput">' +
+    '<span class="settings-val input-channel-controls"><details class="input-channel-picker" id="wfInput">' +
     '<summary class="settings-input">' + esc(inputLabel(workflow.input)) +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
     '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">' + LOCAL_INPUT_LABEL + "</button>" +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
-    "</div></details></span></div>" +
+    '</div></details><button class="btn" type="button" id="wfChannelConfigure" aria-label="Configure channel">' +
+    "Configure</button></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
     'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
@@ -3122,6 +3103,10 @@ function renderSettingsPanel(panel) {
   document.querySelectorAll("[data-channel-setup]").forEach((button) => {
     button.onclick = () => selectChannel(button.dataset.channelSetup);
   });
+  document.getElementById("wfChannelConfigure").onclick = () => {
+    if (CHANNELS[workflow.input]) selectChannel(workflow.input);
+    else selectPanel("channels");
+  };
   const inputPicker = document.getElementById("wfInput");
   inputPicker.onkeydown = (event) => {
     if (event.key === "Escape") inputPicker.open = false;
@@ -3415,8 +3400,8 @@ function scheduleCard(schedule, index) {
     '<span class="schedule-toggle-action">' + (schedule.enabled ? "Pause" : "Enable") +
     "</span></span></button>" +
     '<button class="btn" type="button" id="schRun' + index + '"' +
-    (session.workflowActive ? ' title="Run this schedule\'s task now without changing scheduled times"' :
-      ' disabled title="First start the workflow using Start workflow in the sidebar; that makes it ready without starting a run"') + ">" +
+    (session.serverActive ? ' title="Run this schedule\'s task now without changing scheduled times"' :
+      ' disabled title="Start the server to run this schedule"') + ">" +
     icon("player-play") + " Start now</button></div></div>" +
     '<button class="icon-btn" type="button" id="schDelete' + index + '" ' +
     'aria-label="Delete schedule ' + esc(schedule.name) + '" title="Delete this schedule">' +
@@ -3848,24 +3833,24 @@ function forgetChannelSettings() {
 
 /** One channel in the workflow's input picker: selectable once its bot token is stored.
  *
- * Its icon is there either way, as the way to its settings in System > Channels.
+ * Its icon opens settings for that channel.
  */
 function inputChannelOption(channel) {
   const about = CHANNELS[channel];
   const settings = channelInfo(channel).settings;
   if (settings && settings.token_present) {
-    const hint = "Configure " + about.label + " in System > Channels > " + about.label;
+    const hint = "Configure " + about.label + " in Workflow > Channels > " + about.label;
     return '<div class="input-channel-ready">' +
       '<button type="button" data-workflow-input="' + channel + '">' + about.label + "</button>" +
       '<button type="button" data-channel-setup="' + channel + '" title="' + hint + '" ' +
-      'aria-label="Configure ' + about.label + ' in System Channels">' + icon(about.icon) + "</button></div>";
+      'aria-label="Configure ' + about.label + ' in Workflow Channels">' + icon(about.icon) + "</button></div>";
   }
   const hint = "Set the " + about.label + (about.secrets.length > 1 ? " tokens" : " bot token") +
-    " in System > Channels > " + about.label;
+    " in Workflow > Channels > " + about.label;
   return '<div class="input-channel-unavailable" title="' + hint + '">' +
     '<span aria-disabled="true">' + about.label + '</span><button type="button" ' +
     'data-channel-setup="' + channel + '" title="' + hint + '" ' +
-    'aria-label="Set up ' + about.label + ' in System Channels">' + icon(about.icon) + "</button></div>";
+    'aria-label="Set up ' + about.label + ' in Workflow Channels">' + icon(about.icon) + "</button></div>";
 }
 
 function channelStatus(channel) {
@@ -3882,8 +3867,8 @@ function channelStatus(channel) {
 function renderChannelsPanel(panel) {
   panel.innerHTML = panelHeader("message-chatbot", "Channels") +
     '<div class="dt-body">' +
-    '<p class="panel-note">Channels are where the workflow receives its input from and produces its output to. ' +
-    "A chat service needs its bot token before a workflow can use it. Each channel also sets how tasks show maps and other visuals.</p>" +
+    '<p class="panel-note">The server receives messages and sends replies through its channel. ' +
+    "Set up the bot credentials to make a chat service available in Workflow Settings. Each channel also sets how tasks show maps and other visuals.</p>" +
     Object.keys(CHANNELS).map((channel) =>
       '<button class="channel-row" data-open-channel="' + channel + '" type="button">' +
       icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + '</span><span class="channel-state">' +
@@ -3909,11 +3894,11 @@ function renderChannelPanel(panel, channel) {
       "_WORK</code> and enter its name below.</li>" +
     '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow\'s channel.</li>' +
     (settings && settings.admission === "anyone"
-      ? '<li>Anyone who can message your bot can now use the workflow. To limit it to people you invite, ' +
+      ? '<li>Anyone who can message your bot can use the server while it is running. To limit it to people you invite, ' +
         'change <strong>Who can use this bot</strong> below.</li>'
       : '<li>Create an invite for each participant and have them send the <code>/start</code> command ' +
         'with the invite code to your bot.' + (about.start ? " " + about.start : "") + "</li>") + "</ol>" +
-    '<p>The relay connects when the ' + about.label + ' workflow runs. The token stays in the OS keychain, not in the workflow.</p></div>' +
+    '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>' +
     '<div class="panel-hdr">Channel settings</div>' +
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + '</div></div>';
   document.getElementById("backToChannels").onclick = () => selectPanel("channels");
@@ -3941,14 +3926,14 @@ function renderChannelSettings(channel) {
     ).join("") +
     '<div class="settings-row"><span class="settings-key">Shared keychain</span>' +
     '<span class="settings-val"><button class="btn" id="channelSecrets" type="button" ' +
-    'title="Set ' + about.secrets.join(" and ") + '. Connection is checked when the ' + about.label + ' workflow runs.">' +
+    'title="Set ' + about.secrets.join(" and ") + '. Starting the server checks the connection for the selected channel.">' +
     'Manage secrets</button></span></div>' +
     '<div class="settings-row"><span class="settings-key">Who can use this bot</span>' +
     '<span class="settings-val"><select class="settings-input" id="channelAdmission" style="max-width:250px"' +
     (settings ? "" : " disabled") + ">" +
     '<option value="invited"' + (open ? "" : " selected") + ">Invited users only</option>" +
     '<option value="anyone"' + (open ? " selected" : "") + ">Anyone who can message it</option></select>" +
-    (open ? '<span class="panel-note">Every message from anyone runs the workflow.</span>' : "") +
+    (open ? '<span class="panel-note">The server accepts messages from anyone who can reach this bot.</span>' : "") +
     "</span></div>" +
     (open ? "" :
     '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
@@ -4291,7 +4276,7 @@ function renderMcpPanel(panel) {
     '<span class="panel-note" style="margin:0 0 0 8px">Letters, digits and -. Saved in lowercase.</span></span></div>' +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
     '<button class="btn success" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
-    icon("plus") + " Add server</button>" +
+    icon("plus") + " Add MCP server</button>" +
     "</span></div>" +
     (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div></div>";

@@ -31,7 +31,7 @@ function page({ refuse = false } = {}) {
     renderSidebar = () => {};
     renderDetail = () => {};
     setState = () => {};
-    showWorkflowState = () => {};
+    showServerState = () => {};
     paintJobState = () => {};
     const realSaveWorkflow = saveWorkflow;
     saveWorkflow = async () => {};
@@ -51,7 +51,7 @@ function conversations(p, voice) {
     jobWhen = () => "";
     jobStatusHtml = () => "";
     session.jobs = [];
-    session.workflowActive = true;
+    session.serverActive = true;
     globalThis.panel = { querySelectorAll: () => [] };
     renderJobQueue(panel);
   `);
@@ -192,7 +192,7 @@ test("Conversations shows why a call did not start", () => {
 test("a prompt sent while the chat is working is sent to root, which queues it", async () => {
   const p = page();
 
-  await p.run(`runWorkflow("job-1")`);
+  await p.run(`sendChatPrompt("job-1")`);
 
   assert.equal(p.sent.length, 1);
   assert.equal(p.sent[0].job_id, "job-1");
@@ -202,7 +202,7 @@ test("a prompt sent while the chat is working is sent to root, which queues it",
 test("a refused prompt leaves a working chat working", async () => {
   const p = page({ refuse: true });
 
-  await p.run(`runWorkflow("job-1")`);
+  await p.run(`sendChatPrompt("job-1")`);
 
   assert.equal(p.run(`jobById("job-1").run.status`), "running");
   assert.equal(p.run(`jobById("job-1").run.error`), null);
@@ -212,18 +212,18 @@ test("an ended chat takes no prompt", async () => {
   const p = page();
   p.run(`jobById("job-1").run.status = "ended"`);
 
-  await p.run(`runWorkflow("job-1")`);
+  await p.run(`sendChatPrompt("job-1")`);
 
   assert.equal(p.sent.length, 0);
 });
 
 for (const started of [true, false]) {
-  test(`starting a scheduled run reports ${started ? "started" : "busy"} without reactivating the workflow`, async () => {
+  test(`starting a scheduled run reports ${started ? "started" : "busy"} without restarting the server`, async () => {
     const p = page();
     p.run(`
       globalThis.scheduleRequests = [];
       globalThis.scheduleStates = [];
-      session.workflowActive = true;
+      session.serverActive = true;
       session.conn.request = async (method, params) => {
         scheduleRequests.push({method, params});
         return {started: ${started}};
@@ -237,7 +237,7 @@ for (const started of [true, false]) {
       [{ method: "run_schedule_now", params: { name: "daily" } }]);
     assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleStates.at(-1))")),
       ["idle", started ? "scheduled run started" : "this task's last run is still going, so another was not started"]);
-    assert.equal(p.run("session.workflowActive"), true);
+    assert.equal(p.run("session.serverActive"), true);
     assert.equal(p.run("view.panel"), started ? "jobs" : "run");
   });
 }
@@ -263,7 +263,7 @@ for (const enabled of [true, false]) {
     const p = page();
     p.run(`
       workflow.schedules = [{name: "daily", repeat: "day", at: "07:00", timezone: "UTC", enabled: ${enabled}}];
-      session.workflowActive = true;
+      session.serverActive = true;
       session.conn.request = async () => ({started: true});
       globalThis.paintScheduleStatus = () => {};
     `);
@@ -307,24 +307,24 @@ test("starting waits for autosave and flushes the current graph and Code draft",
     const saving = autoSave();
     draft.bundle.files["tools.py"] = "def predict(): return 'result'";
     prompt = "Latest prompt";
-    const starting = startWorkflow();
+    const starting = startServer();
   `);
 
-  assert.equal(p.run("session.workflowTransition"), true);
+  assert.equal(p.run("session.serverTransition"), true);
   assert.equal(p.run("requests.length"), 1);
   p.run("completeAutosave({nodes: [task.node]});");
   await p.run("saving");
   await p.run("starting");
 
   const requests = JSON.parse(p.run("JSON.stringify(requests)"));
-  assert.deepEqual(requests.map(({ method }) => method), ["save_graph", "save_graph", "needs_unlock", "start_workflow"]);
+  assert.deepEqual(requests.map(({ method }) => method), ["save_graph", "save_graph", "needs_unlock", "start_server"]);
   assert.equal(requests[0].params.nodes[0].spec.code.files["tools.py"], "def predict(): return 'previous'");
   assert.equal(requests[1].params.nodes[0].prompt, "Latest prompt");
   assert.equal(requests[1].params.nodes[0].spec.code.files["tools.py"], "def predict(): return 'result'");
   assert.equal(requests[1].params.nodes[0].spec.code.tools[0].function, "predict");
   assert.equal(p.run("codeChanged(task, draft)"), false);
-  assert.equal(p.run("session.workflowActive"), true);
-  assert.equal(p.run("session.workflowTransition"), false);
+  assert.equal(p.run("session.serverActive"), true);
+  assert.equal(p.run("session.serverTransition"), false);
 
   await p.run(`
     draft.bundle.files["tools.py"] = "def predict(): return 'unwanted'";
@@ -335,11 +335,11 @@ test("starting waits for autosave and flushes the current graph and Code draft",
   assert.equal(p.run("requests.at(-1).params.nodes[0].prompt"), "An edit while running");
   assert.equal(p.run('requests.at(-1).params.nodes[0].spec.code.files["tools.py"]'), "def predict(): return 'result'");
 
-  await p.run("stopWorkflow()");
-  assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
+  await p.run("stopServer()");
+  assert.equal(p.run("session.serverActive || session.serverTransition"), false);
 });
 
-test("a refused final save keeps the workflow stopped and releases the editor", async () => {
+test("a refused final save keeps the server stopped and releases the editor", async () => {
   const p = page();
   p.run(`
     const requests = [];
@@ -348,10 +348,10 @@ test("a refused final save keeps the workflow stopped and releases the editor", 
     writeWorkflow = async () => { throw new Error("Invalid Python syntax"); };
   `);
 
-  await p.run("startWorkflow()");
+  await p.run("startServer()");
 
   assert.equal(p.run("requests.length"), 0);
-  assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
+  assert.equal(p.run("session.serverActive || session.serverTransition"), false);
   assert.equal(p.run("view.panel"), "problems");
   assert.equal(p.run("workflowErrors()[0].problem"), "Invalid Python syntax.");
 });
@@ -369,25 +369,25 @@ test("a refused start is listed in Errors and clears after a successful start", 
     esc = (text) => String(text);
     panelHeader = () => "";
     session.conn.request = async (method) => {
-      if (method === "start_workflow" && refuseStart) {
+      if (method === "start_server" && refuseStart) {
         throw new ProtocolError("this workflow cannot run", false, ${JSON.stringify(problems)});
       }
       return method === "needs_unlock" ? {needed: false} : {};
     };
   `);
 
-  await p.run(`startWorkflow()`);
-  assert.equal(p.run("session.workflowActive || session.workflowTransition"), false);
+  await p.run(`startServer()`);
+  assert.equal(p.run("session.serverActive || session.serverTransition"), false);
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
   const html = p.run("problemsPanel.innerHTML");
-  assert.match(html, /Could not start the workflow/);
+  assert.match(html, /Could not start the server/);
   for (const problem of problems) assert.ok(html.includes(p.run(`friendlyError(${JSON.stringify(problem)})`)));
 
   p.run(`refuseStart = false;`);
-  await p.run(`startWorkflow()`);
+  await p.run(`startServer()`);
   assert.equal(p.run("workflowErrors().length"), 0);
-  assert.equal(p.run("session.workflowActive"), true);
+  assert.equal(p.run("session.serverActive"), true);
 });
 
 test("an autosave failure appears in Errors with its server code and clears after a successful save", async () => {
@@ -479,7 +479,7 @@ test("time-zone metadata requests preserve IANA names and do not activate the wo
   const p = page();
   p.run(`
     globalThis.zoneRequests = [];
-    session.workflowActive = false;
+    session.serverActive = false;
     session.conn.request = async (method, params) => {
       zoneRequests.push({method, params});
       return {offsets: {"America/Los_Angeles": -480}, problems: {}};
@@ -491,5 +491,5 @@ test("time-zone metadata requests preserve IANA names and do not activate the wo
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { offsets: { "America/Los_Angeles": -480 }, problems: {} });
   assert.deepEqual(JSON.parse(p.run("JSON.stringify(zoneRequests)")),
     [{ method: "time_zone_offsets", params: { timezones: ["America/Los_Angeles"] } }]);
-  assert.equal(p.run("session.workflowActive"), false);
+  assert.equal(p.run("session.serverActive"), false);
 });

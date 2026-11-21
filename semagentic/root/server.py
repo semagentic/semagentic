@@ -1,37 +1,15 @@
-"""Root's own served connection: what belongs to the process rather than to a session.
+"""Serve a project editor and manage its server, the running instance of its workflow.
 
-- A client talks to this process over a transport; today that is the browser.
-  :class:`~semagentic.supervisor.dispatcher.Dispatcher` is this end of that seam:
-  it reads the frames, routes each verb to whatever it is about, and keeps the
-  record a later client is caught up from.
-- :class:`Root` owns the tool gateway, which outlives every session.
-- A session is a :class:`~semagentic.supervisor.session.Session` — one node's
-  runtime and what it runs with — and outlives the connections watching it.
+``serve_clients`` owns the editor listener and the project's shared services.
+It also starts and stops the server, which handles channel input, conversations
+and scheduled runs according to the authored workflow. The shared services
+remain available to the editor across server starts.
 
-This module keeps the dispatcher separate from the transport, so the same session
-contract serves whatever connected — a browser over a WebSocket, a line client
-over a socket. Nothing here can tell which it is answering.
-
-Three lifetimes meet here, and keeping them apart is the design (architecture
-§3.4). The **gateway** is install-lifetime: started once when this process
-starts serving, shared by every session, stopped when this process exits. A
-**session** lasts until someone ends it: it mints its identity, registers it
-with the gateway *before* the runtime can make a single call, and revokes it on
-the way out. Registering first is not tidiness — a runtime whose first tool call
-reaches a gateway that has never heard of its session gets a correct refusal,
-which presents as a permissions bug.
-
-An **attachment** is the shortest of the three, and the one nothing else
-depends on. It is one connection watching a session, and it comes and goes
-freely: a session runs whether or not anything is attached, keeps what it
-produces for whoever attaches next, and is never ended by a client leaving.
-Only the session's own transcript travels between them, which is why a session
-holds one rather than writing straight to a socket.
-
-``Root`` is not a per-conversation supervisor -- that is
-:class:`~semagentic.root.supervisor_process.SupervisorProcess`, a real child
-process root spawns per conversation. This class is root's own handle on the
-one connection served directly here: the browser, in ``serve_clients`` below.
+Each active conversation has its own child
+:class:`~semagentic.root.supervisor_process.SupervisorProcess` and outlives
+the editor connection. :class:`Root` handles editor requests through a
+transport-independent dispatcher. It keeps the task Test session across
+editor reconnects.
 """
 
 from __future__ import annotations
@@ -199,9 +177,9 @@ def start_proxy(
     is gone.
 
     ``allowlist`` is the running workflow's, when there is one. The proxy comes
-    up before any workflow does, so it starts on semagentic's own hosts and
+    up with the editor, so it starts on Semagentic's own hosts and
     :func:`~semagentic.supervisor.proxy_process.apply_workflow_allowlist` sets
-    the workflow's policy when a run begins.
+    the workflow's policy.
     """
     if proxy is None or not proxy.managed:
         return
@@ -269,10 +247,9 @@ def _remember_relay_event(event: dict) -> None:
 
 
 def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool) -> list:
-    # The relay process is the server's, like the gateway, so the keychain it
-    # unlocked at attach stays open across workflow runs. Its channels and the
-    # per-channel proxy grants they reach a provider through are the
-    # workflow's: inactive drops both rather than leaving them idle.
+    # The relay and gateway live as long as the project is served, so their
+    # keychains stay unlocked across server starts. Channel connections and
+    # their proxy grants belong to the active server.
     channel = read_graph().settings.input if active else ""
     if channel in DEFAULT_SECRET_KEYS:
         ensure_channel(channel)
@@ -319,10 +296,10 @@ class _RelayKeychain:
 def _new_served_session(
     gateway: GatewayProcess,
     proxy: Optional[EgressProxy],
-    workflow_handler: Optional[Callable[[dict], None]] = None,
-    workflow_ender: Optional[Callable[[str, Optional[int]], None]] = None,
-    workflow_starter: Optional[Callable[[], Optional[str]]] = None,
-    workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
+    conversation_handler: Optional[Callable[[dict], None]] = None,
+    conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
+    server_starter: Optional[Callable[[], Optional[str]]] = None,
+    server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
     project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[str], bool]] = None,
     relay_keychain: Optional["_RelayKeychain"] = None,
@@ -332,7 +309,7 @@ def _new_served_session(
     media: Optional[Callable[[str, str], dict]] = None,
     app: Optional[Callable[[str, str, str], dict]] = None,
     schedule_handler: Optional[Callable[[dict], None]] = None,
-    workflow_running: Optional[Callable[[], bool]] = None,
+    server_running: Optional[Callable[[], bool]] = None,
     workflow_saved: Optional[Callable[[], None]] = None,
     call_handler: Optional[Callable[[dict], None]] = None,
     call_audio: Optional[Callable[[dict], None]] = None,
@@ -347,10 +324,10 @@ def _new_served_session(
         # the means to make them rather than the one above, which serves this
         # session itself.
         backend_factory=lambda: build_backend(CONTAINER),
-        workflow_handler=workflow_handler,
-        workflow_ender=workflow_ender,
-        workflow_starter=workflow_starter,
-        workflow_stopper=workflow_stopper,
+        conversation_handler=conversation_handler,
+        conversation_ender=conversation_ender,
+        server_starter=server_starter,
+        server_stopper=server_stopper,
         project_reset_guard=project_reset_guard,
         channel_running=channel_running,
         relay_keychain=relay_keychain,
@@ -360,7 +337,7 @@ def _new_served_session(
         media=media,
         app=app,
         schedule_handler=schedule_handler,
-        workflow_running=workflow_running,
+        server_running=server_running,
         workflow_saved=workflow_saved,
         call_handler=call_handler,
         call_audio=call_audio,
@@ -400,10 +377,10 @@ class Root:
         backend_factory: Optional[Callable[[], SandboxBackend]] = None,
         graph_path: Optional[str] = None,
         proxy: Optional[EgressProxy] = None,
-        workflow_handler: Optional[Callable[[dict], None]] = None,
-        workflow_ender: Optional[Callable[[str, Optional[int]], None]] = None,
-        workflow_starter: Optional[Callable[[], Optional[str]]] = None,
-        workflow_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
+        conversation_handler: Optional[Callable[[dict], None]] = None,
+        conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
+        server_starter: Optional[Callable[[], Optional[str]]] = None,
+        server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
         project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[str], bool]] = None,
         relay_keychain: Optional["_RelayKeychain"] = None,
@@ -413,7 +390,7 @@ class Root:
         media: Optional[Callable[[str, str], dict]] = None,
         app: Optional[Callable[[str, str, str], dict]] = None,
         schedule_handler: Optional[Callable[[dict], None]] = None,
-        workflow_running: Optional[Callable[[], bool]] = None,
+        server_running: Optional[Callable[[], bool]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
         call_handler: Optional[Callable[[dict], None]] = None,
         call_audio: Optional[Callable[[dict], None]] = None,
@@ -440,13 +417,13 @@ class Root:
         # covers the run of the process that writes it, and on a server that
         # run is the server's rather than one session's.
         self.owns_gateway = owns_gateway
-        self.workflow_handler = workflow_handler
-        self.workflow_ender = workflow_ender
+        self.conversation_handler = conversation_handler
+        self.conversation_ender = conversation_ender
         # Each returns an error string to refuse the request with, or ``None``
         # to say it went through -- the same shape a client's own verbs answer
         # with, just decided outside this class.
-        self.workflow_starter = workflow_starter
-        self.workflow_stopper = workflow_stopper
+        self.server_starter = server_starter
+        self.server_stopper = server_stopper
         self.project_reset_guard = project_reset_guard
         self.channel_running = channel_running
         # Answers the conversations as they stand: running, frozen and ended.
@@ -457,8 +434,8 @@ class Root:
         # Answers the requests in SCHEDULE_METHODS, which are about the
         # schedules root runs rather than about any session.
         self.schedule_handler = schedule_handler
-        self._workflow_active = False
-        self.workflow_running = workflow_running or (lambda: self._workflow_active)
+        self._server_active = False
+        self.server_running = server_running or (lambda: self._server_active)
         # Root rearms schedules when their saved definitions change.
         self.workflow_saved = workflow_saved
         # Answers the requests that start and end a voice call.
@@ -510,9 +487,9 @@ class Root:
         self.dispatcher.request_stop()
 
     def handle_request(self, request: dict) -> None:
-        """Route one client request with access to supervisor-owned resources."""
+        """Route editor requests for the project and its server."""
         if request.get("method") == "list_jobs":
-            listing = self.jobs() if self.jobs else {"active": self.workflow_running(), "jobs": []}
+            listing = self.jobs() if self.jobs else {"active": self.server_running(), "jobs": []}
             self.dispatcher.send_result(request.get("rid"), listing)
             return
         if request.get("method") == "get_media":
@@ -542,17 +519,17 @@ class Root:
         if request.get("method") == "reset_project":
             self._handle_reset_project(request)
             return
-        if request.get("method") == "start_workflow":
-            self._handle_start_workflow(request)
+        if request.get("method") in {"start_server", "start_workflow"}:
+            self._handle_start_server(request)
             return
-        if request.get("method") == "stop_workflow":
-            self._handle_stop_workflow(request)
+        if request.get("method") in {"stop_server", "stop_workflow"}:
+            self._handle_stop_server(request)
             return
         if request.get("method") == "end_workflow":
-            self._handle_end_workflow(request)
+            self._handle_end_conversation(request)
             return
-        if request.get("method") in {"run_graph", "workflow_approval_decision"} and self.workflow_handler is not None:
-            self.workflow_handler(request)
+        if request.get("method") in {"run_graph", "workflow_approval_decision"} and self.conversation_handler is not None:
+            self.conversation_handler(request)
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
             self.schedule_handler(request)
@@ -560,7 +537,7 @@ class Root:
         if request.get("method") in CALL_METHODS and self.call_handler is not None:
             self.call_handler(request)
             return
-        self.dispatcher.dispatch_request(request, code_locked=self.workflow_running())
+        self.dispatcher.dispatch_request(request, code_locked=self.server_running())
         if request.get("method") == "save_graph" and self.workflow_saved is not None:
             self.workflow_saved()
 
@@ -648,7 +625,7 @@ class Root:
                 if not isinstance(role, str) or not isinstance(name, str):
                     raise EigenError("a credential needs a token role and name", code="root.server.channel_credential_name")
                 if running:
-                    raise EigenError("stop the workflow before changing its channel credentials",
+                    raise EigenError("stop the server before changing its channel credentials",
                                      code="root.server.channel_credential_running")
                 spec = set_channel_credential(channel, role, name.strip() or role)
             state = read_channel_state(channel)
@@ -713,7 +690,7 @@ class Root:
         rid = request.get("rid")
         try:
             result = self.sources.delete_node(request.get("params") or {}, self.dispatcher.graph_path,
-                                              code_locked=self.workflow_running())
+                                              code_locked=self.server_running())
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
@@ -741,16 +718,16 @@ class Root:
             self.project_reset_done()
         self.dispatcher.send_result(rid, result)
 
-    def _handle_end_workflow(self, request: dict) -> None:
+    def _handle_end_conversation(self, request: dict) -> None:
         job_id = str((request.get("params") or {}).get("job_id") or "operator")
-        if self.workflow_ender is not None:
-            self.workflow_ender(job_id, request.get("rid"))
+        if self.conversation_ender is not None:
+            self.conversation_ender(job_id, request.get("rid"))
         self.dispatcher.close_workflow(job_id)
         self.dispatcher.send_result(request.get("rid"), {"closed": True})
 
-    def _handle_start_workflow(self, request: dict) -> None:
+    def _handle_start_server(self, request: dict) -> None:
         rid = request.get("rid")
-        if self.workflow_running():
+        if self.server_running():
             self.dispatcher.send_result(rid, {"active": True})
             return
         # The page asks ``needs_unlock`` and unlocks before it sends this.
@@ -762,13 +739,13 @@ class Root:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
             return
         if locked:
-            self.dispatcher.send_error(rid, "unlock the keychain before starting the workflow",
+            self.dispatcher.send_error(rid, "unlock the keychain before starting the server",
                                        code="root.server.keychain_locked")
             return
         try:
             error = None
-            if self.workflow_starter is not None:
-                error = self.workflow_starter()
+            if self.server_starter is not None:
+                error = self.server_starter()
             else:
                 prepare_workflow_code(read_graph(self.dispatcher.graph_path))
         except WorkflowRefused as refused:
@@ -780,15 +757,15 @@ class Root:
         if error:
             self.dispatcher.send_error(rid, error, code="root.server.start_refused")
             return
-        self._workflow_active = True
+        self._server_active = True
         self.dispatcher.send_result(rid, {"active": True})
 
-    def _handle_stop_workflow(self, request: dict) -> None:
-        error = self.workflow_stopper(request.get("rid")) if self.workflow_stopper is not None else None
+    def _handle_stop_server(self, request: dict) -> None:
+        error = self.server_stopper(request.get("rid")) if self.server_stopper is not None else None
         if error:
             self.dispatcher.send_error(request.get("rid"), error, code="root.server.stop_refused")
             return
-        self._workflow_active = False
+        self._server_active = False
         self.dispatcher.send_result(request.get("rid"), {"active": False})
 
     def reset_project(self) -> dict:
@@ -1061,70 +1038,24 @@ def serve_clients(
     start: bool = False,
     status_file: Optional[str] = None,
 ) -> int:
-    """Serve one session, to the clients that come and go against it.
+    """Serve the project editor and host its workflow server.
 
-    This is the supervisor as a server: it is started by whoever runs the host
-    — a service manager, or a shell in a WSL distribution — and clients arrive
-    on its socket. They do not each get a session. There is one, held here
-    across connections, and a client that connects attaches to it: its
-    identity, its agent, its history and the overrides it has accumulated are
-    the session's, and every client watching sees the same one.
+    While active, the server accepts messages on the configured channel,
+    runs schedules, and owns its conversations across editor reconnects.
+    Stopping the server suspends conversations and disconnects channels.
+    The gateway, relay, and any managed proxy are shared across server
+    starts, so starting the server can reuse the editor's keychain unlock.
 
-    One session, because one node has one session and this server serves one
-    node's. The gateway itself holds many at once — its registry is keyed by
-    session id, which is what a graph run's parallel nodes depend on — so what
-    limits this is the shape of the server rather than anything the gateway
-    refuses. What §1.5 defers is per-agent *grants*: which tools each caller may
-    use, as opposed to which caller it is.
-
-    **A client going away is a detach.** It is not the end of anything: the
-    runtime, the history and any turn still running belong to the session, and
-    the next client is caught up from its record. Whether a client is still
-    there is not reliably knowable — a closed tab, a dropped tunnel and a
-    sleeping laptop look alike from here — so nothing is torn down on the
-    strength of a guess about it. A session ends when a client asks it to, or
-    when this loop does on the way out. An ended one is collected at the next
-    ``accept``; if it ended fatally the server stops with it, because that says
-    this process is in a state nobody reasoned about and the next client would
-    be attaching to exactly that.
-
-    **Accepting never waits on a connection.** Each one is read on a thread of
-    its own, so this loop returns to ``accept`` at once. Reading a connection
-    lasts as long as that client cares to stay, and doing it here would put
-    every later client behind whoever is currently connected.
-
-    **The gateway is the server's, not the session's** (architecture §3.4). It
-    is started here, before the first client can connect, and stopped when this
-    loop is done — so it is one process behind every session rather than one
-    per client. That is what the gateway was always documented to be, and it
-    buys three things a per-client gateway cannot:
-
-    * **The keychain is unlocked once per server run.** The passphrase opens
-      the store inside the gateway process, so a gateway that outlives the
-      client outlives the unlock, and the second client is not asked again.
-      The relay is started alongside it for the same reason: it decrypts its
-      channel tokens from its own copy of the store, and the one passphrase
-      is forwarded to both.
-    * **Starting it is a startup failure.** A broken install says so before it
-      says it is listening, rather than once per client at their first tool
-      call.
-    * **A session costs a session.** Ending one no longer takes the egress
-      proxy and the secret store down with it.
-
-    Stopping is a signal, handled by ``_StopSignals``, or the ``q`` key when
-    there is a terminal to type it on (``_QuitKey``). Both reach the same
-    ``request_stop``, so there is one way to stop however it was asked for.
-    This loop ends when its listener says there are no more clients, which is
-    the same ending whether the listener was closed by a signal, a keystroke,
-    or the caller.
+    Each editor connection is read on its own thread. A signal, the terminal
+    quit key, or closing the listener ends the serving loop and shuts down the
+    project's processes.
 
     **Running with nobody at the editor** takes the options in
     :mod:`semagentic.root.unattended`. ``token`` and ``allowed_origins`` go to
     the listener. ``passphrase_file`` unlocks both stores at startup, and again
     when a client connects after the gateway or the relay restarted with its
-    store locked. ``start`` starts the workflow at startup when it was
-    running when the server last stopped. ``status_file`` is kept current while
-    the server runs. Without them the server behaves as it always has.
+    store locked. ``start`` starts the server if it was active when the project
+    last shut down. ``status_file`` is kept current while the project is served.
     """
     listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins)
     # Root does not retain a process-wide log. Conversation transport entries
@@ -1140,8 +1071,8 @@ def serve_clients(
     # client attaches to that rather than starting a second one.
     session: Optional[Root] = None
     relay_tokens: dict[str, str] = {}
-    # The channels the relay was last configured with. Empty whenever the
-    # workflow is inactive or its input is not a channel.
+    # The relay has a configured channel while the server is active and uses
+    # an external channel.
     relay_channels: list = []
     channel_driver: Optional[ChannelDriver] = None
 
@@ -1161,11 +1092,9 @@ def serve_clients(
     # of the server thaws it rather than starting a conversation beside it.
     conversations.restore()
     root_services.route_gateway_log()
-    # Whether the operator has clicked Start workflow. Everything a message could
-    # arrive through -- the relay, admission through a configured channel, and
-    # the schedules -- exists only while this is true, so nothing reaches the
-    # graph while the workflow is still being authored.
-    workflow_active = False
+    # The server is active after Start server or a successful --start. It
+    # accepts chat and channel input and runs schedules.
+    server_active = False
 
     def start_scheduled_run(schedule: Schedule, started_at: float) -> bool:
         # Read from the authored workflow at each run, the same document the
@@ -1185,7 +1114,7 @@ def serve_clients(
         )
 
     def event_targets(channel: str) -> list:
-        """The chats an event is delivered in, for a workflow whose input is ``channel``.
+        """The chats an event is delivered in, for a server using ``channel``.
 
         A chat service's are the chats it has admitted a message from, reached
         only while its relay runs. The browser's is its most recently active
@@ -1198,7 +1127,7 @@ def serve_clients(
         return []
 
     event_delivery = EventDelivery(conversations, graph=read_graph, targets=event_targets,
-                                    active=lambda: workflow_active)
+                                    active=lambda: server_active)
     conversations.on_events = event_delivery.deliver
 
     def schedule_listing() -> dict:
@@ -1206,7 +1135,7 @@ def serve_clients(
             schedules = read_graph().schedules()
         except EigenError:
             schedules = []
-        return {"active": workflow_active, "schedules": scheduler.status(schedules)}
+        return {"active": server_active, "schedules": scheduler.status(schedules)}
 
     def push_schedules() -> None:
         if session is not None:
@@ -1231,7 +1160,7 @@ def serve_clients(
         scheduler.arm(graph.schedules())
 
     def workflow_saved() -> None:
-        if workflow_active:
+        if server_active:
             try:
                 arm_schedules()
             except EigenError:
@@ -1271,8 +1200,8 @@ def serve_clients(
                     problem = str(e)
                 session.dispatcher.send_result(rid, {"problem": problem, "next": upcoming})
             elif method == "run_schedule_now":
-                if not workflow_active:
-                    raise EigenError("start the workflow before running a schedule", code="root.server.start_workflow_before_running")
+                if not server_active:
+                    raise EigenError("start the server before running a schedule", code="root.server.start_workflow_before_running")
                 name = str(params.get("name") or "")
                 schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
@@ -1287,7 +1216,7 @@ def serve_clients(
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
 
-    def route_browser_workflow(request: dict) -> None:
+    def route_browser_conversation(request: dict) -> None:
         if session is None:
             return
         if request.get("method") == "workflow_approval_decision":
@@ -1305,8 +1234,8 @@ def serve_clients(
                 return
             session.dispatcher.send_result(rid, {"accepted": params["approved"]})
             return
-        if not workflow_active:
-            session.dispatcher.send_error(request.get("rid"), "start the workflow before beginning a chat",
+        if not server_active:
+            session.dispatcher.send_error(request.get("rid"), "start the server before beginning a chat",
                                           code="root.server.workflow_not_running")
             return
         params = request.get("params") or {}
@@ -1317,7 +1246,7 @@ def serve_clients(
         inputs = params.get("inputs") or {}
         endpoints = list(inputs)
         if len(endpoints) > 1:
-            session.dispatcher.send_error(request.get("rid"), "a workflow conversation has one open input",
+            session.dispatcher.send_error(request.get("rid"), "a server conversation has one open input",
                                           code="root.server.not_one_open_input")
             return
         if endpoints:
@@ -1381,11 +1310,11 @@ def serve_clients(
             return
         node = str((request.get("params") or {}).get("node") or "")
         if request.get("method") == "call_info" and node:
-            # A call in a Test session, which needs no workflow running.
+            # A Test session can place a call with the server stopped.
             call_info(rid, read_graph(), node)
             return
-        if not workflow_active:
-            session.dispatcher.send_error(rid, "start the workflow before starting a call", code="root.server.workflow_not_running")
+        if not server_active:
+            session.dispatcher.send_error(rid, "start the server before starting a call", code="root.server.workflow_not_running")
             return
         graph = read_graph()
         voice = sorted(graph.voice_tasks() & graph.conversation_tasks())
@@ -1415,11 +1344,11 @@ def serve_clients(
     def call_audio(params: dict) -> None:
         conversations.call_audio(str(params.get("job_id") or ""), params.get("data"))
 
-    def end_workflow_job(job_id: str, rid: Optional[int]) -> None:
+    def end_conversation(job_id: str, rid: Optional[int]) -> None:
         conversations.end_job(job_id, rid)
 
     def job_snapshot() -> dict:
-        return {"active": workflow_active, "revision": conversations.revision, "jobs": conversations.jobs()}
+        return {"active": server_active, "revision": conversations.revision, "jobs": conversations.jobs()}
 
     def on_relay_event(event: dict) -> None:
         _remember_relay_event(event)
@@ -1435,7 +1364,7 @@ def serve_clients(
 
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
-        channel = read_graph().settings.input if workflow_active else ""
+        channel = read_graph().settings.input if server_active else ""
         if channel in DEFAULT_SECRET_KEYS:
             ensure_channel(channel)
         specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
@@ -1444,11 +1373,11 @@ def serve_clients(
                 session = _new_served_session(
                     gateway,
                     proxy,
-                    route_browser_workflow,
-                    end_workflow_job,
-                    start_workflow,
-                    stop_workflow,
-                    project_reset_guard=reset_workflow_guard,
+                    route_browser_conversation,
+                    end_conversation,
+                    start_server,
+                    stop_server,
+                    project_reset_guard=reset_server_guard,
                     channel_running=channel_running,
                     relay_keychain=relay_keychain,
                     jobs=job_snapshot,
@@ -1457,7 +1386,7 @@ def serve_clients(
                     media=conversations.media,
                     app=conversations.app,
                     schedule_handler=handle_schedule,
-                    workflow_running=lambda: workflow_active,
+                    server_running=lambda: server_active,
                     workflow_saved=workflow_saved,
                     call_handler=handle_call,
                     call_audio=call_audio,
@@ -1472,17 +1401,14 @@ def serve_clients(
             else:
                 channel_driver.specs = {spec.key: spec for spec in specs}
         elif channel_driver is not None:
-            # Cleared rather than left as it was when the workflow goes
-            # inactive: an empty map is what makes ``admit()`` refuse every
-            # message rather than judge them against a channel binding that is
-            # no longer armed.
+            # An empty map disables channel admission.
             channel_driver.specs = {}
-        relay_channels = _configure_relay(relay, proxy, relay_tokens, active=workflow_active)
+        relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active)
 
-    def start_workflow() -> Optional[str]:
-        nonlocal workflow_active
-        # A workflow that cannot run, or a schedule that cannot be armed, raises
-        # and leaves the workflow stopped.
+    def start_server() -> Optional[str]:
+        nonlocal server_active
+        # Workflow validation and schedule setup must succeed before the
+        # server can take input.
         graph = read_graph()
         missing = source_problems(graph)
         if missing:
@@ -1492,50 +1418,49 @@ def serve_clients(
         conversations.wait_for_ended()
         prepare_workflow_code(graph)
         arm_schedules()
-        workflow_active = True
+        server_active = True
         remember_running(True)
         configure_channels()
         return None
 
-    def stop_workflow(rid: Optional[int]) -> Optional[str]:
-        nonlocal workflow_active
-        workflow_active = False
+    def stop_server(rid: Optional[int]) -> Optional[str]:
+        nonlocal server_active
+        server_active = False
         remember_running(False)
-        # First, so nothing starts in a workflow being stopped.
+        # Disarm schedules before freezing conversations so no run starts
+        # during server shutdown.
         scheduler.disarm()
         if channel_driver is not None:
             channel_driver.specs = {}
         # Frozen rather than ended, browser and channel alike, so each carries
-        # on when its user next writes after the workflow runs again.
+        # on when its user next writes after the server restarts.
         conversations.freeze_all(rid)
         configure_channels()
         return None
 
-    def reset_workflow_guard() -> Optional[str]:
-        # A running workflow has its channels armed against the workflow the
-        # reset is about to delete.
-        if workflow_active:
-            return "stop the workflow before resetting the project"
+    def reset_server_guard() -> Optional[str]:
+        # Stop the server before deleting the workflow it serves.
+        if server_active:
+            return "stop the server before resetting the project"
         if conversations.active_count() > 0:
-            return "there are still running conversations; stop the workflow before resetting the project"
+            return "there are still running conversations; stop the server before resetting the project"
         # A saved conversation's child may still be stopping in the folder the
         # reset is about to delete.
         conversations.wait_for_ended()
         return None
 
-    def resume_workflow() -> None:
-        """Start the workflow at startup, as ``--start`` asks when it was running at the last stop.
+    def resume_server() -> None:
+        """Start the server at launch if requested by ``--start``.
 
-        Held to what Start workflow is held to: the stores must be open and the
-        workflow must be one that can run. When either is not so, the server
-        says why and carries on with the workflow stopped, for the editor to
-        put right. The caller configures the channels next.
+        If the keychain is locked or the workflow cannot run, report the
+        problem and keep the editor available. The caller configures the
+        relay after this check.
         """
-        nonlocal workflow_active
+        nonlocal server_active
         rid = request_ids.next()
         if gateway.needs_unlock(rid) or relay.locked():
             print(
-                "not starting the workflow: the keychain is locked. Unlock it in the editor, "
+                "not starting the server: the keychain is locked. Unlock it in the editor, "
                 f"or start with {PASSPHRASE_OPTION}", file=sys.stderr,
             )
             return
@@ -1543,15 +1468,15 @@ def serve_clients(
             prepare_workflow_code(read_graph())
             arm_schedules()
         except EigenError as e:
-            print(f"not starting the workflow: {e}", file=sys.stderr)
+            print(f"not starting the server: {e}", file=sys.stderr)
             return
-        workflow_active = True
-        print("started the workflow, as it was when the server last stopped", file=sys.stderr)
+        server_active = True
+        print("started the server because it was active at the last shutdown", file=sys.stderr)
 
     def status_snapshot() -> dict:
         """What ``--status-file`` holds: enough to tell whether stopping the machine would cost anything."""
         channel = ""
-        if workflow_active:
+        if server_active:
             try:
                 channel = read_graph().settings.input
             except (EigenError, OSError):
@@ -1559,7 +1484,8 @@ def serve_clients(
         return {
             "version": __version__,
             "updated": time.time(),
-            "workflow_running": workflow_active,
+            "server_running": server_active,
+            "workflow_running": server_active,  # Alias for existing status readers.
             "input": channel,
             "conversations_running": conversations.active_count(),
             "next_schedule": scheduler.next_due(),
@@ -1586,9 +1512,8 @@ def serve_clients(
             start_proxy(proxy, gateway)
             if proxy is not None:
                 proxy.require_gateway_reachable()
-            # Server-lifetime like the gateway, so the passphrase a client gives at
-            # attach opens both stores once, and a relay that cannot start is a
-            # startup failure here rather than a failed Start workflow later.
+            # Start the relay with the editor so one passphrase at attach
+            # opens both stores and relay startup errors surface at launch.
             relay.start()
             # After both are up, because each opens its own copy of the store.
             # A passphrase that does not open it stops the server here, before
@@ -1597,7 +1522,7 @@ def serve_clients(
                 require_passphrase_store(gateway, request_ids.next(), passphrase_file)
                 unlock_with_file(passphrase_file, gateway, relay, request_ids.next())
             if start and was_running():
-                resume_workflow()
+                resume_server()
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
                 if session is not None:
@@ -1654,11 +1579,11 @@ def serve_clients(
                         session = _new_served_session(
                             gateway,
                             proxy,
-                            route_browser_workflow,
-                            end_workflow_job,
-                            start_workflow,
-                            stop_workflow,
-                            reset_workflow_guard,
+                            route_browser_conversation,
+                            end_conversation,
+                            start_server,
+                            stop_server,
+                            reset_server_guard,
                             channel_running,
                             relay_keychain,
                             job_snapshot,
@@ -1667,7 +1592,7 @@ def serve_clients(
                             media=conversations.media,
                             app=conversations.app,
                             schedule_handler=handle_schedule,
-                            workflow_running=lambda: workflow_active,
+                            server_running=lambda: server_active,
                             workflow_saved=workflow_saved,
                             call_handler=handle_call,
                             call_audio=call_audio,
@@ -1686,21 +1611,16 @@ def serve_clients(
             # and owns the containers and networks most likely to outlive this
             # process, so a failure earlier must not skip it.
             _shut_down([
-                # First, so a reader stops being told the server is running
-                # while everything after this is being stopped.
+                # Remove the published status before shutting down the project.
                 ("status file", lambda: status_writer.close() if status_writer is not None else None),
-                # The session outlives its clients but not its server: nothing
-                # else is going to end one that is still running, and leaving it
-                # would leave a runtime and its grant behind.
+                # Finish any editor Test session and revoke its runtime grant.
                 ("session", lambda: session.finish() if session is not None else None),
                 # Before the conversations, so no run starts while they close.
                 ("scheduler", scheduler.disarm),
                 ("conversations", conversations.close),
                 ("relay", relay.close),
                 ("relay proxy grants", lambda: _end_relay_proxies(proxy, relay_tokens)),
-                # The gateway goes with the server that started it, after the last
-                # session it served has ended. The proxy with it, and after it: a
-                # session network still standing is one a sandbox could still be on.
+                # Close the gateway and proxy after the sessions they serve.
                 ("gateway", lambda: gateway.close(None)),
                 ("egress proxy", lambda: proxy.close() if proxy is not None else None),
                 ("listener", listener.close),
@@ -1831,7 +1751,7 @@ def main(argv=None) -> int:
 
     serve = commands.add_parser(
         "serve",
-        help="serve a project's editor and run its workflow",
+        help="serve a project's editor and host its workflow server",
         description="Serve the project in DIR (default: the current folder) and print the editor's URL.",
     )
     serve.add_argument(
@@ -1884,13 +1804,13 @@ def main(argv=None) -> int:
     serve.add_argument(
         "--start",
         action="store_true",
-        help="start the workflow at startup if it was running when the server last stopped",
+        help="start the server at launch if it was active at the last shutdown",
     )
     serve.add_argument(
         "--status-file",
         metavar="FILE",
         default=None,
-        help="keep FILE up to date with what the server is doing, and remove it when the server stops",
+        help="write the server status to FILE and remove it when serve exits",
     )
     args = parser.parse_args(argv)
 

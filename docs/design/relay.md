@@ -1,4 +1,4 @@
-# The relay: chat channels as a way into a workflow
+# The relay: chat channels as a way into a server
 
 How a message sent from a chat app — Telegram, Slack, and whatever comes after —
 becomes a workflow pass, and how the answer gets back.
@@ -130,7 +130,7 @@ conversation that goes quiet is frozen: its supervisor stops and
 ended browser conversation keeps its folder the same way. Only falling past the
 workflow's `max_saved_conversations` removes `conv/<instance-id>/`. No audit log
 is written unless `audit_mode: true`; that setting retains both the run and its
-audit log after the conversation is gone. Project reset is refused while the workflow
+audit log after the conversation is gone. Project reset is refused while the server
 is running, and otherwise deletes every `conv/<instance-id>/` with the rest of the
 project's state.
 
@@ -201,7 +201,7 @@ question:
 | Piece | Where it belongs | Why |
 | --- | --- | --- |
 | **Transport** — the poll loop, the HTTP calls, decoding provider JSON, reconnect and backoff | the relay | it is I/O with a third party and decides nothing |
-| **Driver** — admission, which workflow a message feeds, turning it into a pass, turning an output into a reply | the supervisor | it decides, and deciding is the supervisor's |
+| **Driver** — admission, which server a message reaches, turning it into a pass, turning an output into a reply | the supervisor | it decides, and deciding is the supervisor's |
 
 So the relay carries no workflow policy. What a message *does* stays where
 every other decision in the system is made. The relay does normalize and bound
@@ -360,7 +360,7 @@ class ChannelContext:
 ```
 
 A plugin knows how to connect, decode and send. It does not decide who may
-speak, which workflow a message feeds, whether a pass may start, or how a long
+speak, which server a message reaches, whether a pass may start, or how a long
 reply is split. Those are the same for every channel and belong to core, which
 is what keeps channel number two from being a second implementation of the
 first one's policy.
@@ -592,27 +592,20 @@ conversation. A browser prompt and a channel message call this same method.
 
 ### How a message becomes a pass
 
-**The workflow names the channel, not the other way round.**
-`WorkflowSettings.input` is the binding: `"local"` for the chat box, or a
-channel such as `"telegram"`. A `ChannelSpec` therefore says only how to reach a
-service and who may speak through it; where its messages go is a property of
-the workflow, set where a user is already authoring one.
-
-This is the direction that makes the exclusivity enforceable. A workflow has
-exactly one `input`, so it receives from exactly one channel, and the constraint
-is a single authored field rather than an agreement several config files have
-to keep.
+**The server uses the channel declared in the workflow.**
+`WorkflowSettings.input` names exactly one input: `"local"` for the editor's
+chat box, or a channel such as `"telegram"`. A `ChannelSpec` describes how to
+reach a chat service and who may use it. Root configures the relay for the
+selected chat service when the server starts.
 
 The endpoint itself is derived rather than configured. `GraphSpec.open_inputs()`
 already computes the open input a pass may seed, and the interactive node's open
 output is already what leaves — so naming either in a channel spec would be a
 second place that knows what a graph's own reader knows.
 
-Routing is then a lookup: a message arrives on a channel, the driver
-finds the workflow whose `input` names it, and seeds that workflow's open input.
-With one workflow per install that is reading one field. A message for a channel
-no workflow declares is refused and the sender told, rather than dropped into a
-silence they cannot interpret.
+The driver checks that the message arrived on the server's configured channel
+before submitting it to the workflow's open input. A message for an unbound
+channel receives a refusal.
 
 The driver submits a normalized message to root's conversation registry. Root
 builds the child request:
@@ -651,7 +644,7 @@ supervisor running it. So when `on_output` runs, the reply goes to the
 conversation whose message caused it rather than to whichever conversation spoke
 most recently.
 
-**What a browser does while a workflow is bound to a channel.** It watches. The
+**What the editor shows when the server uses an external channel.** It watches. The
 editor renders no prompt box when the input is not `"local"` and sends no
 seeds, so an attached client sees the pass in the transcript — both the inbound
 text and the answer — without being able to drive it. That is the existing
@@ -880,9 +873,8 @@ The relay's first frame is `{"type": "keychain", "locked": ...}`, and `start`
 reads it before returning. A relay restarted after the gateway was unlocked has
 its own copy of the store locked, and this is how root learns that without
 opening the store itself: `needs_unlock` answers yes, and the next client's
-passphrase is forwarded to both processes. Stopping a workflow sends `configure`
-with no channels rather than closing the process, so the store stays unlocked
-across runs.
+passphrase is forwarded to both processes. Stopping the server sends `configure` with no channels. The relay process
+and its unlocked store stay available while root serves the editor.
 
 Two failure classes, deliberately not treated alike:
 

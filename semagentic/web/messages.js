@@ -68,7 +68,7 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} is interactive, and also has a connection called "${p.port}", the name its chat ` +
     `${p.side === "input" ? "messages arrive on" : "replies leave on"}. Rename the connection, or turn off Interactive.`,
   no_interactive_task: () =>
-    "No task is interactive, so nobody can reach this workflow. Turn on Interactive for the task people should talk to.",
+    "Turn on Interactive for the task that should receive messages sent to the server.",
   input_not_open: (p) =>
     `This run was given "${p.endpoint}", which is not an input of this workflow.`,
   schedule_name_duplicate: (p) =>
@@ -90,8 +90,8 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} cannot ${problemToolActions(p.tools)} on a voice call because nobody can approve them. ` +
     "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
-    `${problemTaskName(p.task)} is on a voice model, which works only on calls from a chat on the Direct chat channel. ` +
-    "Choose another model, or set the workflow's channel to Direct chat.",
+    `${problemTaskName(p.task)} uses a voice model that takes calls through the editor's Chat channel. ` +
+    "Choose another model, or set the workflow's channel to Chat.",
   scheduled_interactive: (p) =>
     `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Turn off Interactive.`,
   interactive_in_scheduled_run: (p) =>
@@ -127,9 +127,9 @@ const PROBLEM_MESSAGES = {
 
 // What each server error the page has a message for says, by its code.
 const ERROR_MESSAGES = {
-  "root.server.keychain_locked": () => "Unlock the keychain before starting the workflow.",
-  "root.server.workflow_not_running": () => "Start the workflow before starting a chat.",
-  "supervisor.workspace.code_read_only": () => "Stop the workflow before changing task code.",
+  "root.server.keychain_locked": () => "Unlock the keychain before starting the server.",
+  "root.server.workflow_not_running": () => "Start the server to use chats or calls.",
+  "supervisor.workspace.code_read_only": () => "Stop the server before changing task code.",
 };
 
 /** An error sentence with a capital first letter and a full stop, which is all that can be done for one with no code. */

@@ -5,7 +5,7 @@
  * other half: the gate the user meets first, and the Test tab, where one task
  * becomes a running session.
  *
- * Starting a workflow flushes the authored graph with `save_graph`. While
+ * Starting the server flushes the authored graph with `save_graph`. While
  * stopped, testing a task also saves the graph before `start_session` names
  * the node to run. The supervisor builds the node's workspace from the saved
  * spec and prompt.
@@ -541,17 +541,11 @@ function lastActive(job) {
   return job.lastActive || job.ended || job.started || 0;
 }
 
-/** Say whether the active workflow has work in hand.
- *
- * "workflow running" while any job is working on a message, "workflow active"
- * while every open job is waiting for its user's next one. Read from the job
- * statuses root reports, because a channel's jobs run without this page
- * sending anything.
- */
-function showWorkflowState() {
-  if (!session.workflowActive) return;
+/** Show whether the server is processing a conversation or ready for input. */
+function showServerState() {
+  if (!session.serverActive) return;
   const running = session.jobs.some((job) => job.run && job.run.status === "running");
-  setState(running ? "working" : "idle", running ? "working" : "live");
+  setState(running ? "working" : "idle", running ? "server working" : "server running");
 }
 
 /* -- the job list ------------------------------------------------------ */
@@ -610,7 +604,7 @@ function updateJob(frame) {
   // Root sends no `call_ended` for a conversation it stops, and the microphone is still open.
   if (statusChanged && (frame.status === "ended" || frame.status === "frozen") &&
       typeof endCallFor === "function") endCallFor(frame.job_id);
-  if (statusChanged) showWorkflowState();
+  if (statusChanged) showServerState();
   const ev = frame.event;
   if (ev) {
     // A local job is labelled by the message that started it; later messages
@@ -661,7 +655,7 @@ function restoreJobs(snapshot) {
   const kept = session.jobs.filter((job) => !present.has(job.jobId) &&
     (!job.run || job.revision > (snapshot.revision || 0)));
   session.jobs = [...jobs, ...kept];
-  session.workflowActive = snapshot.active === true;
+  session.serverActive = snapshot.active === true;
 }
 
 const session = {
@@ -684,10 +678,10 @@ const session = {
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
-  // Whether Start workflow has been clicked. Gates Begin chat: no job can be
+  // Whether the server is active. Gates Begin chat: no job can be
   // begun while this is false, though the ended ones can still be read.
-  workflowActive: false,
-  workflowTransition: false,
+  serverActive: false,
+  serverTransition: false,
   // What root last said about each schedule: when it next comes due, and what
   // became of its last run. One row per schedule, by name.
   schedules: [],
@@ -762,7 +756,7 @@ function setState(state, text) {
 /** Show the connection's state, when there is somewhere it belongs.
  *
  * That is the chat, next to **End this chat**, and nowhere else: what this
- * reports — thinking, live, stopping — is about a conversation, and a page with
+ * reports — thinking, running, stopping — is about a conversation, and a page with
  * no conversation on it was reporting a dot that said "connected" and then
  * vanished the moment a session made it worth reading.
  *
@@ -876,7 +870,7 @@ async function enterApp() {
   dropStaleJobHistory();
   session.jobs = [];
   session.jobVersions.clear();
-  session.workflowActive = false;
+  session.serverActive = false;
   session.schedules = [];
   conn.onJob = updateJob;
   conn.onSchedules = updateSchedules;
@@ -967,7 +961,7 @@ async function enterApp() {
       setState("live", "session live");
     } else {
       setState("idle", "connected");
-      showWorkflowState();
+      showServerState();
     }
     closeGate();
     render();
@@ -1866,7 +1860,7 @@ async function forgetModel(id) {
 
 /** Delete a task and its sources. An unsaved task only needs a local edit. */
 async function deleteTask(task) {
-  if (session.workflowTransition || workflowEditInFlight) return;
+  if (session.serverTransition || workflowEditInFlight) return;
   workflowEditInFlight = true;
   try {
     // An earlier save can make a task persistent before the delete reaches root.
@@ -1992,7 +1986,7 @@ async function resetProject() {
     word: "yes",
     action: "Project reset",
   });
-  if (!sure || session.workflowTransition || workflowEditInFlight) return;
+  if (!sure || session.serverTransition || workflowEditInFlight) return;
 
   saveState("", "resetting…");
   // Held for the whole reset, so the autosave cannot write the workflow on
@@ -2495,12 +2489,12 @@ async function writeWorkflow(conn) {
   }
   if (pendingTaskRenames.size) await Promise.all(pendingTaskRenames);
   for (const task of workflow.tasks) {
-    if (!task.authored || !task.saved || (session.workflowActive && task.agent.code)) continue;
+    if (!task.authored || !task.saved || (session.serverActive && task.agent.code)) continue;
     await renameTask(task, task.name);
   }
   const graph = workflowIntoGraph();
   const codeChanges = new Map();
-  if (!session.workflowActive) {
+  if (!session.serverActive) {
     for (const node of graph.nodes) {
       const task = taskByNode(node.name);
       const draft = codeDrafts.get(task);
@@ -2536,8 +2530,7 @@ function saveState(kind, text) {
   line.hidden = !text;
 }
 
-// What the last check said would stop the workflow running: one per problem,
-// each with its code (`friendlyProblem`), `[]` when nothing would.
+// Workflow problems that would prevent the server from starting, with their codes.
 let graphProblems = [];
 // A failed operation stays visible until that operation succeeds or is no longer needed.
 const editorFailures = new Map();
@@ -2580,7 +2573,7 @@ function openWorkflowErrors() {
   selectPanel("problems");
 }
 
-/** Ask root what would stop the workflow on disk running. For a workflow just loaded, which no save has checked. */
+/** Validate the saved workflow after loading it. */
 async function checkGraphProblems(conn) {
   try {
     const checked = await conn.request("check_graph", {});
@@ -2589,11 +2582,11 @@ async function checkGraphProblems(conn) {
     console.warn("could not check the workflow:", e.message || e);
   }
 }
-/** Show why Start workflow or Stop workflow failed. */
-function showRunFailure(action, error) {
+/** Show why Start server or Stop server failed. */
+function showServerFailure(action, error) {
   const problems = error?.problems;
   view.panel = "problems";
-  setEditorFailure("run", problems?.length ? problems : [errorText(error)], `Could not ${action} the workflow`);
+  setEditorFailure("run", problems?.length ? problems : [errorText(error)], `Could not ${action} the server`);
 }
 
 function renderProblemsPanel(panel) {
@@ -2611,11 +2604,11 @@ function renderProblemsPanel(panel) {
 }
 
 async function autoSave() {
-  if (!session.conn || !workflow.loaded || session.workflowTransition ||
+  if (!session.conn || !workflow.loaded || session.serverTransition ||
       workflowSaveInFlight || workflowEditInFlight) return;
 
   const graphChanged = JSON.stringify(workflowIntoGraph()) !== lastSavedGraph;
-  const codeDirty = !session.workflowActive && workflow.tasks.some((task) => codeChanged(task));
+  const codeDirty = !session.serverActive && workflow.tasks.some((task) => codeChanged(task));
   if (!graphChanged && !codeDirty) {
     setEditorFailure("save");
     return;
@@ -2634,7 +2627,7 @@ function clockTime() {
 }
 
 async function startTest(task, seed = "") {
-  if (session.starting || session.workflowTransition || !session.conn) return;
+  if (session.starting || session.serverTransition || !session.conn) return;
 
   // Asked here as well as at the far end, and not to gate the button: the
   // supervisor's refusal names the file a prompt lives in, which is the right
@@ -2972,12 +2965,9 @@ function workflowPromptInputs() {
 
 /** Conversations: every conversation root knows of, and Begin chat.
  *
- * This is what Start workflow opens instead of a chat directly — the workflow is
- * now armed for input, and a chat is one conversation of possibly several,
- * same as a real channel conversation would be. Running ones come first.
- * Frozen and ended ones follow, most recently active first. A frozen one is
- * shown as "suspended" and carries on when its user next writes; an ended one
- * opens read-only.
+ * Start server opens this panel. Running chats come first. Suspended and
+ * ended chats follow, most recently active first. A suspended chat resumes
+ * on the next message. An ended chat opens read-only.
  */
 const JOB_STATUS = {
   running: { text: "working", tone: "running" },
@@ -3111,15 +3101,15 @@ function renderJobQueue(panel) {
   const empty = rows.length
     ? ""
     : '<div class="empty" style="padding:6px 14px">' +
-      (!session.workflowActive ? "No conversations yet. Run the workflow to take its first message." :
+      (!session.serverActive ? "Start the server to begin a conversation." :
         CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
-          takesCalls ? "No calls yet. Press Call to talk to this workflow." :
-            "No chats yet. Begin one to send the workflow its first message.") + '</div>';
+          takesCalls ? "No calls yet." :
+            "No chats yet.") + '</div>';
 
   panel.innerHTML =
     '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
     '<span class="dt-hdr-end">' +
-    (workflow.input === LOCAL_INPUT && session.workflowActive ?
+    (workflow.input === LOCAL_INPUT && session.serverActive ?
       (takesCalls
         ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
         : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
@@ -3162,9 +3152,9 @@ function renderWorkflowRun(panel, jobId) {
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
       '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
-      (needsCall ? "Press Call to talk to this task" : "Type a prompt for the workflow…") + '" spellcheck="false"' +
+      (needsCall ? "Press Call to talk to this task" : "Type a message…") + '" spellcheck="false"' +
       (needsCall ? " disabled" : "") + '></textarea>' +
-      '<button class="chat-send" id="chatSend" title="Run workflow with this prompt"' + (needsCall ? " disabled" : "") + '>' +
+      '<button class="chat-send" id="chatSend" title="Send message"' + (needsCall ? " disabled" : "") + '>' +
       icon("arrow-up") + '</button>' +
       '</div>'
     : "";
@@ -3239,12 +3229,12 @@ function renderWorkflowRun(panel, jobId) {
   chat.input = el("chatInput");
   chat.send = el("chatSend");
   if (chat.send && chat.input) {
-    chat.send.onclick = () => runWorkflow(jobId);
+    chat.send.onclick = () => sendChatPrompt(jobId);
     chat.input.oninput = () => resizeInput();
     chat.input.onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        runWorkflow(jobId);
+        sendChatPrompt(jobId);
       }
     };
     resizeInput();
@@ -3303,25 +3293,18 @@ function renderWorkflowRun(panel, jobId) {
   };
 }
 
-/** Arm the workflow for input, from Start workflow.
- *
- * What "input" means depends on `workflow.input`: for a channel it is the
- * channel root configures on the relay behind this; for local it is just Conversations opening
- * for **Begin chat** or **Call** to use. Either way nothing may reach the graph before
- * this, which is what keeps a workflow still being authored from taking a
- * message meant for whatever was saved last.
- */
-async function startWorkflow() {
+/** Save the workflow, then start its server on the configured channel. */
+async function startServer() {
   const conn = session.conn;
-  if (!conn || session.workflowActive || session.workflowTransition) return;
+  if (!conn || session.serverActive || session.serverTransition) return;
   if (workflowEditInFlight || session.starting ||
       (typeof callStarting !== "undefined" && callStarting) ||
       workflow.tasks.some((task) => codeDrafts.get(task)?.busy)) {
-    showRunFailure("start", new Error("Wait for the current operation to finish before starting the workflow."));
+    showServerFailure("start", new Error("Wait for the current operation to finish before starting the server."));
     return;
   }
   document.activeElement?.blur();
-  session.workflowTransition = true;
+  session.serverTransition = true;
   let saved = false;
   let started = false;
   try {
@@ -3333,63 +3316,59 @@ async function startWorkflow() {
     // Already unlocked at attach in the ordinary case. Asked again because a
     // relay that restarted since then has its own copy of the store locked.
     if ((await conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
-      setState("idle", "workflow not started");
+      setState("idle", "server not started");
       return;
     }
-    setState("working", "starting workflow");
-    await conn.request("start_workflow", {});
+    setState("working", "starting server");
+    await conn.request("start_server", {});
     started = true;
-    session.workflowActive = true;
+    session.serverActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "jobs";
     setEditorFailure("run");
-    showWorkflowState();
+    showServerState();
   } catch (e) {
     if (started) {
       try {
-        await conn.request("stop_workflow", {});
-        session.workflowActive = false;
+        await conn.request("stop_server", {});
+        session.serverActive = false;
       } catch (_error) { /* Preserve the startup error. */ }
     }
-    setState("error", "could not start workflow: " + errorText(e));
-    if (saved) showRunFailure("start", e);
+    setState("error", "could not start server: " + errorText(e));
+    if (saved) showServerFailure("start", e);
     else view.panel = "problems";
   } finally {
-    session.workflowTransition = false;
+    session.serverTransition = false;
     render();
   }
 }
 
-/** Disarm the workflow, from Stop workflow.
- *
- * Root suspends every running conversation, so each carries on when its user
- * next writes after the workflow is started again.
- */
-async function stopWorkflow() {
-  if (!session.conn || session.workflowTransition) return;
-  session.workflowTransition = true;
+/** Stop the server and let root suspend its running conversations. */
+async function stopServer() {
+  if (!session.conn || session.serverTransition) return;
+  session.serverTransition = true;
   try {
     render();
-    setState("working", "stopping workflow");
-    await session.conn.request("stop_workflow", {});
-    session.workflowActive = false;
+    setState("working", "stopping server");
+    await session.conn.request("stop_server", {});
+    session.serverActive = false;
     await refreshRecentModels(session.conn);
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
     view.panel = "task";
-    setState("idle", "workflow stopped");
+    setState("idle", "server stopped");
     setEditorFailure("run");
   } catch (e) {
-    setState("error", "could not stop workflow: " + errorText(e));
-    showRunFailure("stop", e);
+    setState("error", "could not stop server: " + errorText(e));
+    showServerFailure("stop", e);
   } finally {
-    session.workflowTransition = false;
+    session.serverTransition = false;
     render();
   }
 }
 
-async function runWorkflow(jobId) {
+async function sendChatPrompt(jobId) {
   const job = jobById(jobId);
   // A job takes a prompt in any state but ended. Root carries a suspended one
   // on, and queues a prompt for a running one until its current pass is done.
@@ -3400,7 +3379,7 @@ async function runWorkflow(jobId) {
   const runInputs = isPromptInput ? workflowPromptInputs() : {};
 
   if (isPromptInput && !Object.keys(runInputs).length) {
-    say("type a prompt for the workflow", "system bad");
+    say("type a message", "system bad");
     return;
   }
 
@@ -3424,7 +3403,7 @@ async function runWorkflow(jobId) {
       resizeInput();
     }
 
-    showWorkflowState();
+    showServerState();
     // Accepted is all this answers. The pass's events, and its end, arrive as
     // updates to the job (`updateJob`).
     const reply = await session.conn.runGraph(
@@ -3440,8 +3419,8 @@ async function runWorkflow(jobId) {
       job.run.error = errorText(e);
     }
     say(errorText(e), "system bad");
-    if (queued) showWorkflowState();
-    else setState("error", "workflow failed");
+    if (queued) showServerState();
+    else setState("error", "message failed");
   } finally {
     if (view.panel === "run" && view.jobId === jobId) {
       paintJobState(job);
@@ -3709,7 +3688,7 @@ function codeChanged(task, draft = codeDrafts.get(task)) {
 }
 
 function codeEditingLocked() {
-  return session.workflowActive || session.workflowTransition;
+  return session.serverActive || session.serverTransition;
 }
 
 function codeRegistrationMark(task) {
@@ -3877,7 +3856,7 @@ function renderCodeTab(task) {
   if (python.length) tabs.push(["registration", "Tool registration", "tool"]);
   else draft.tab = "files";
   content.innerHTML = fileTabBar("code", "Code", tabs, draft.tab) +
-    (locked ? '<p class="panel-note" role="status">Stop the workflow to edit task code.</p>' : "") +
+    (locked ? '<p class="panel-note" role="status">Stop the server to edit task code.</p>' : "") +
     (draft.busy ? '<p class="panel-note" role="status">' + esc(draft.busy) + "</p>" :
       draft.error ? '<p class="code-error" role="alert">' + esc(draft.error) + "</p>" :
       draft.message ? '<p class="panel-note" role="status">' + esc(draft.message) + "</p>" : "") +
@@ -4423,9 +4402,7 @@ function wireSourceCard(task, source, number, models) {
 
 /** The card for a source the task needs whose files are not here.
  *
- * A workflow brought in from a project file lists its sources and has none of
- * their files. This is where they are put back: the upload goes into the
- * source of this name, and the workflow cannot be started until it has.
+ * Upload the required files into the named source before starting the server.
  */
 function neededSourceCard(entry, number) {
   const busy = sourcesView.busy ? " disabled" : "";
@@ -4538,7 +4515,7 @@ function renderSourcesTab(task) {
     });
   };
   if (!session.conn) {
-    draw('<div class="empty">Not connected to a server.</div>');
+    draw('<div class="empty">The editor is disconnected.</div>');
     return;
   }
   const error = sourcesView.error ? '<div class="panel-card run-problem">' + esc(sourcesView.error) + "</div>" : "";

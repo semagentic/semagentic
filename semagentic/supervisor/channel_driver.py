@@ -1,4 +1,4 @@
-"""Root's admission of channel messages to the workflow."""
+"""Root's admission of channel messages to the server."""
 
 from __future__ import annotations
 
@@ -48,10 +48,10 @@ def admit(
     spec: ChannelSpec,
     seen: SeenMessages,
     *,
-    workflow_input: str,
+    server_input: str,
     channel_message_max_chars: int,
 ) -> AdmissionResult:
-    """Decide whether a normalized channel message may drive the workflow."""
+    """Decide whether a normalized channel message may reach the server."""
     if seen.seen(message):
         return AdmissionResult(Admission.IGNORE, "duplicate message")
     seen.mark(message)
@@ -59,13 +59,13 @@ def admit(
         return AdmissionResult(Admission.REFUSE, "sender is not allowed")
     if len(message.text) > channel_message_max_chars:
         return AdmissionResult(Admission.REFUSE, "message is too long")
-    if workflow_input != spec.key:
-        return AdmissionResult(Admission.REFUSE, "no workflow is bound to this channel")
+    if server_input != spec.key:
+        return AdmissionResult(Admission.REFUSE, "no server is bound to this channel")
     return AdmissionResult(Admission.ACCEPT)
 
 
 class ChannelDriver:
-    """Admit relay events and hand what is admitted to its conversation.
+    """Admit channel messages to the server and route them to conversations.
 
     Each admitted message goes to ``conversations``, which gives it its rid,
     runs it in its conversation, queues it behind a pass already running there,
@@ -89,7 +89,7 @@ class ChannelDriver:
             return
         spec = self.specs.get(channel_key(message.channel))
         if spec is None:
-            self._refuse(message, "This channel is not configured.")
+            self._refuse(message, "No server is accepting messages on this channel.")
             return
         # The stored spec, read for each message, so a change to who is
         # admitted applies to the next message without restarting the channel.
@@ -99,7 +99,7 @@ class ChannelDriver:
             message,
             spec,
             self.seen,
-            workflow_input=graph.settings.input,
+            server_input=graph.settings.input,
             channel_message_max_chars=system_settings().resolved_channel_message_max_chars(),
         )
         if result.decision is Admission.IGNORE:
@@ -109,7 +109,7 @@ class ChannelDriver:
             return
         inputs = graph.open_inputs()
         if len(inputs) != 1:
-            self._refuse(message, "This workflow does not have exactly one open input.")
+            self._refuse(message, "The server needs a workflow with exactly one open input.")
             return
         # Admitted, so the chat is one an event is delivered in. A
         # list that cannot be written costs that, not this message.
@@ -121,7 +121,7 @@ class ChannelDriver:
 
     def _refuse(self, message: InboundMessage, reason: str) -> None:
         if not reason:
-            reason = "This message cannot drive the workflow."
+            reason = "The server could not accept this message."
         self.relay.send(OutboundMessage(
             channel=message.channel,
             conversation=message.conversation,
@@ -132,9 +132,6 @@ class ChannelDriver:
     def _redeem_invite(self, message: InboundMessage, code: str) -> None:
         try:
             result = redeem_invite(message.channel, code, message.sender)
-            updated = read_channel_config(message.channel)
-            if updated is not None:
-                self.specs[updated.key] = updated
         except EigenError:
             result = None
         text = "You're connected." if result is not None and result.ok else "This invite is not valid."

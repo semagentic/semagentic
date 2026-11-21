@@ -25,7 +25,7 @@ ordinary: a reviewer sending work back to a drafter is an edge like any other,
 and the drafter takes another turn. Each turn takes one message per port and those
 messages are gone, which is what keeps a cycle from going round on work it has
 already done. Nothing else bounds a cycle: a loop whose condition is never met
-keeps taking turns until the workflow or the server is stopped.
+keeps taking turns until its conversation ends or the server stops.
 
 **The pass ends when no node can take a turn.** Not when every node has run: with a
 cycle there is no such moment, and without one the two agree anyway.
@@ -505,7 +505,7 @@ class GraphRunner:
         except EigenError as e:
             # A runtime stopped by a cancel reports only that its output ended,
             # which would read as a crash.
-            detail = "the workflow was stopped" if self._cancelled else str(e)
+            detail = "the run was stopped" if self._cancelled else str(e)
             code = "runner.workflow_stopped" if self._cancelled else error_code(e)
             self.outcomes[name] = NodeOutcome(name=name, status=FAILED, detail=detail, turns=turns)
             self.send(name, {"type": "agent_finished", "status": FAILED, "detail": detail, "code": code})
@@ -594,7 +594,7 @@ class GraphRunner:
             self.send(spec.name, {"type": "agent_started"})
         with self._cancel_lock:
             if self._cancelled:
-                raise GraphError("the workflow was stopped", code="supervisor.runner.workflow_stopped")
+                raise GraphError("the run was stopped", code="supervisor.runner.workflow_stopped")
             self._in_turn.add(spec.name)
         stop_reason = None
         try:

@@ -50,7 +50,7 @@ function editor() {
     esc: (text) => String(text),
     icon: () => "",
     systemSettings: () => ({}),
-    session: { workflowActive: true },
+    session: { serverActive: true },
     scheduleStatus: () => null,
     previewSchedule: async () => ({ problem: "", next: [] }),
     whenText: () => "",
@@ -1385,21 +1385,21 @@ test("an empty schedule preview reports the missing start time", () => {
   assert.doesNotMatch(html, /Invalid Date|Scheduled times start on:/);
 });
 
-test("a stopped workflow does not add an activation message to the schedule", () => {
+test("a stopped server does not add an activation message to the schedule", () => {
   const { run, element } = scheduleEditor();
-  run(`session.workflowActive = false;
+  run(`session.serverActive = false;
        renderSchedulesTab(taskByNode("research"));`);
 
   const html = element("tabContent").innerHTML;
-  assert.match(html, /id="schRun0" disabled title="First start the workflow using Start workflow in the sidebar/);
+  assert.match(html, /id="schRun0" disabled title="Start the server to run this schedule/);
   assert.doesNotMatch(html, /Waiting for workflow activation/);
-  assert.doesNotMatch(html, /Off until you click Start workflow/);
+  assert.doesNotMatch(html, /Off until you click Start server/);
   assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "");
 });
 
 test("removing the activation message leaves run failures visible", () => {
   const { run } = scheduleEditor();
-  run(`session.workflowActive = false;
+  run(`session.serverActive = false;
        scheduleStatus = () => ({outcome: "failed", detail: "model unavailable"});`);
 
   assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "Last run failed: model unavailable.");

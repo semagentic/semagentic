@@ -36,7 +36,7 @@ EXTRA_SECRET_KEYS = {
     "slack": ("SLACK_APP_TOKEN",),
 }
 
-# Who may drive a workflow through a channel: only senders on its
+# Who may use a server through a channel: only senders on its
 # ``allow_from`` list, or anyone who can message the bot.
 ADMIT_INVITED = "invited"
 ADMIT_ANYONE = "anyone"

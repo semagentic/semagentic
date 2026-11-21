@@ -1,8 +1,8 @@
-"""Running a workflow's schedules, from inside the running server.
+"""Run schedules declared in the server's workflow.
 
 Each schedule belongs to a task, and each one that comes due runs that task's chain. A
-schedule comes due only while root serves the project and the workflow is running.
-**Start workflow** arms the schedules and **Stop workflow** disarms them. When
+schedule comes due only while the server is running.
+**Start server** arms the schedules and **Stop server** disarms them. When
 each comes due is worked out in :mod:`semagentic.root.recurrence`; nothing here
 involves the system's cron daemon.
 
@@ -65,7 +65,7 @@ OUTCOME_PUBLISHED = "published"
 OUTCOME_UNCHANGED = "unchanged"
 OUTCOME_FAILED = "failed"
 OUTCOME_TIMED_OUT = "timed_out"
-# The workflow or the server stopped during the run, or someone ended it.
+# The server stopped during the run, or someone ended the run.
 OUTCOME_STOPPED = "stopped"
 # The previous run was still going.
 OUTCOME_SKIPPED = "skipped"
@@ -77,7 +77,7 @@ _SUCCESSES = frozenset({OUTCOME_PUBLISHED, OUTCOME_UNCHANGED})
 
 
 class Scheduler:
-    """Run the schedules of the running workflow, one run of each chain at a time."""
+    """Run the server's schedules, one run of each chain at a time."""
 
     def __init__(
         self,
@@ -187,7 +187,7 @@ class Scheduler:
                     state.update(last_started=now, outcome=OUTCOME_RUNNING, detail="", at=now)
                 else:
                     state.update(outcome=OUTCOME_MISSED, at=now,
-                                 detail=f"it was due at {_moment(at).isoformat()} while the workflow was not running")
+                                 detail=f"it was due at {_moment(at).isoformat()} while the server was stopped")
                 state["checked"] = now
                 self._next[name] = recurrence.next_after(rule, _moment(now)).timestamp()
             if changed:

@@ -12,7 +12,7 @@ performs the action reaches nobody.
 
 **Its listeners take a turn in every chat.** They are the conversation tasks
 whose ``listens_to`` names the event (``GraphSpec.listeners``). The chats are
-those of the workflow's input, chosen by ``targets``. Each is sent the event's
+those of the server's channel, chosen by ``targets``. Each is sent the event's
 message, which starts a pass that gives each listener a turn of its own. That
 pass thaws a frozen conversation, and starts one for a chat that has none, as
 a message would.
@@ -73,17 +73,17 @@ def event_message(channel: str, conversation: str, event: Event) -> InboundMessa
 
 
 class EventDelivery:
-    """Deliver raised events to their listeners, in every chat of the workflow's input."""
+    """Deliver raised events to their listeners, in every chat on the server's channel."""
 
     def __init__(self, conversations, *, graph: Callable[[], GraphSpec],
                  targets: Callable[[str], List[Tuple[str, str]]], active: Callable[[], bool]):
         self.conversations = conversations
         # The authored workflow, read for each delivery.
         self.graph = graph
-        # The (channel, conversation) of every chat a workflow whose input is
+        # The (channel, conversation) of every chat a server whose channel is
         # the one given should be reached in.
         self.targets = targets
-        # Whether the workflow is running. Nothing is delivered while it is not.
+        # Events are delivered only while the server is running.
         self.active = active
 
     def deliver(self, events: Iterable[Event]) -> None:

@@ -185,7 +185,7 @@ class Call(_CallLine):
             runtime = self._runtime()
             with self.runner._cancel_lock:
                 if self.runner._cancelled:
-                    raise GraphError("the workflow was stopped", code="supervisor.call.workflow_stopped")
+                    raise GraphError("the call was stopped", code="supervisor.call.workflow_stopped")
                 self.runner._in_turn.add(name)
             backend = runtime.backend
             events = backend.call(self.rid, self.runner.gateway.call_audio)
