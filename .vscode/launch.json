@@ -60,6 +60,26 @@
       "justMyCode": true
     },
     {
+      "name": "Root: import project from current YAML file",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "semagentic",
+      "args": [
+        "init",
+        "${input:projectDir}",
+        "--from",
+        "${file}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
       "name": "Root: export project as ZIP",
       "type": "debugpy",
       "request": "launch",

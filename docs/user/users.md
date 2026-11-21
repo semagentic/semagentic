@@ -577,6 +577,8 @@ Agents call a model and can expose Python functions as [task code tools](#task-c
 Function nodes run their Python entrypoint as a step in the graph. Each execution
 uses its own workflow snapshot and each node has its own sandbox.
 
+![Graph tab showing a Concierge task sending briefs to three planners and receiving a plan from each](images/graph.jpg)
+
 ```text
 <project>/
   workflow.yaml               authored workflow
@@ -762,6 +764,8 @@ icon at the top right of a `.md` or `.markdown` file to switch between formatted
 preview and raw text. `.txt` files open as plain text. Drag the divider to
 widen the file tree, or focus it and use the left and right arrow keys.
 
+![Documents tab with a source folder expanded and a plain-text essay selected in the file viewer](images/paulg_rag.jpg)
+
 - **Add document folder** selects a folder and preserves its relative paths.
   **Add document files** selects multiple files and puts them at the top level
   of the source. Both accept Markdown and plain text (`.md`, `.markdown`,
@@ -921,6 +925,8 @@ a named agent; the first task is interactive when none already is. A new task
 starts on the first OpenAI model in the known models list, which is the
 cheapest one. The **Add task** button on the **No task selected** page pulses green.
 
+![Workflow editor with the Navigator task open on the Agent tab, showing its model, system prompt, dependencies, and MCP tools](images/mainframe.jpg)
+
 The task's trash button deletes the task and its source files and indexes.
 Wait for any active index build to finish before deleting the task. An empty
 workflow starts its task numbering at **Task 1**.
@@ -959,6 +965,8 @@ discard the selection. The Code tab icon pulses while files are read. The task's
 code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
 tree to edit it with Python syntax highlighting. Drag the divider to widen
 the file tree, or focus it and use the left and right arrow keys.
+
+![Code Files view with an uploaded Python file open for editing and the Tool registration tab beside Files](images/provetool.jpg)
 
 #### Register and test a tool
 
@@ -1274,6 +1282,8 @@ tokens are stored. **Configure** next to the channel selector opens the selected
 service's settings. When **Chat** is selected, it opens the Channels list.
 **Chat** works through the editor.
 
+![Workflow settings with Discord selected and controls for channel configuration, conversation limits, timeouts, and tool permissions](images/workflow_settings.jpg)
+
 The relay makes outbound connections, so no public inbound port, webhook URL,
 or TLS certificate is required.
 
@@ -1405,6 +1415,8 @@ the two parts with an edge.
 **Enabled / Paused** controls automatic runs without deleting the schedule.
 Each card shows its next run, last outcome, and any error. Runs appear in
 Conversations with a clock and schedule name, and take no chat replies.
+
+![Schedule tab showing an enabled daily run at 7 AM in the America/Los_Angeles time zone and the optional message field](images/cron.jpg)
 
 ### Schedule fields
 
@@ -1563,6 +1575,8 @@ conversation does not automatically start its maps. Other HTML apps and custom
 Mapbox API origins are unsupported; chat services do not host interactive apps,
 even with Rendering mode set to HTML.
 
+![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
+
 Re-review a Mapbox server approved without its UI metadata. Changing server
 configuration/approval invalidates old results; regenerate them. Referenced
 map data is saved with the conversation, bounded to 16 resources and 4 MiB.
@@ -1611,6 +1625,8 @@ An unreviewed server is listed as a link to its page; the sidebar marks
 pending reviews. A server page preserves an unapproved review and unsaved
 fields when you navigate away.
 
+![Mapbox MCP server marked Needs review, with the custom secret name, Review tools button, and offered tool descriptions visible](images/mapbox_mcpserver.jpg)
+
 **Remove** deletes a server and its approval and withdraws its tools from
 tasks. Re-adding the same name does not restore those grants.
 
@@ -1626,6 +1642,8 @@ and approved tool definitions, including supported UI metadata.
 - Models see the definitions you approved, not a later replacement.
 - Exports carry server configuration, never approval. Approve again in an
   imported project.
+
+![Approved MCP server showing its tool count, server settings, and the names and descriptions of offered tools](images/mcpservers.jpg)
 
 Tasks are offered only their granted MCP tools, named
 `mcp__<server>__<tool>`. A hand-authored node with `allowed_tools` unset gets
@@ -2014,6 +2032,8 @@ Project server settings live in `<project>/system/settings.yaml`. Edit them
 under **System > Settings** or in the file. Unset fields use these defaults;
 unknown keys are ignored and unreadable/malformed YAML falls back to defaults.
 No Semagentic settings are read from shell variables or `.env` files.
+
+![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger Zone controls](images/system_settings.jpg)
 
 | Key | Default | Meaning |
 | --- | --- | --- |

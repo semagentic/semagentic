@@ -1532,7 +1532,7 @@ def serve_clients(
                     status_writer.start()
                 # Printed from inside the contexts, so what it says about stopping
                 # is what is actually armed rather than what was hoped for.
-                print(f"supervisor listening on {listener.host}:{listener.port}", file=sys.stderr)
+                print(f"semagentic.root listening on {listener.host}:{listener.port}", file=sys.stderr)
                 # The token is in the URL because that is how it reaches a browser:
                 # the user opens this, and the page hands it back on the socket it
                 # opens. A client that was never given this address cannot have it.
