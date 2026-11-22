@@ -33,7 +33,46 @@ guide has installation instructions for [macOS](docs/user/users.md#macos),
 [Linux](docs/user/users.md#linux), and [Windows through WSL2](docs/user/users.md#windows).
 It also explains how to [set up credentials](docs/user/users.md#api-keys).
 
-### Development from source
+## Usage
+
+Choose a new folder for your first project. Running `init` on an existing
+Semagentic project clears its contents.
+
+```bash
+semagentic init ~/bots/gameday
+semagentic serve ~/bots/gameday
+```
+
+`semagentic serve` prints the browser editor's URL in the terminal.
+
+```text
+semagentic.root listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=...
+  press q to stop, or Ctrl-C
+```
+
+Leave the command running and open the full URL from your terminal,
+including the token.
+
+![Agent tab for the Navigator task showing its model, system prompt, dependencies, MCP tools, and response limits](docs/user/images/mainframe.jpg)
+
+1. Click **Add task**. The first task is interactive and can respond to user
+   messages.
+2. On **Agent**, choose a **Model**. For a hosted model, save its API key under
+   **System > Settings > Danger Zone > Manage secrets**. For a local model,
+   choose **Local model…** and enter its name and server address.
+3. Give the task a **System prompt**, for example *“Help plan a game-day
+   get-together. Suggest a simple menu that fits the group size and budget.
+   Ask for any missing details.”*
+4. Under **Workflow > Settings > Channel**, select **Chat**.
+5. Press **Start server** to start the chat server that runs the workflow.
+6. In **Conversations**, click **Begin chat**. Try *“I’m hosting six people
+   with a $50 budget. What should I serve?”* and press **Enter**.
+
+For more on building workflows, using other channels, scheduling tasks,
+and importing or exporting projects, see the [user guide](docs/user/users.md).
+
+## Development from source
 
 Until a release is published, or when contributing, clone the repository and
 install it in editable mode:
@@ -59,42 +98,18 @@ docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 source checkout without installing the package. See the [user guide](docs/user/users.md)
 for source keychain setup and platform details.
 
-## Usage
+### Running tests
 
-Choose a new folder for your first project. Running `init` on an existing
-Semagentic project clears its contents.
+In the activated source environment, install pytest and run the Python suite.
 
 ```bash
-semagentic init ~/bots/gameday
-semagentic serve ~/bots/gameday
+python -m pip install pytest
+python -m pytest tests
 ```
 
-`semagentic serve` prints the browser editor's URL in the terminal.
-
-```text
-semagentic.root listening on 127.0.0.1:8080
-  open http://127.0.0.1:8080/?token=...
-  press q to stop, or Ctrl-C
-```
-
-Leave the command running and open the full URL from your terminal,
-including the token.
-
-1. Click **Add task**. The first task is interactive and can respond to user
-   messages.
-2. On **Agent**, choose a **Model**. For a hosted model, save its API key under
-   **System > Settings > Danger Zone > Manage secrets**. For a local model,
-   choose **Local model…** and enter its name and server address.
-3. Give the task a **System prompt**, for example *“Help plan a game-day
-   get-together. Suggest a simple menu that fits the group size and budget.
-   Ask for any missing details.”*
-4. Under **Workflow > Settings > Channel**, select **Chat**.
-5. Press **Start server** to start the chat server that runs the workflow.
-6. In **Conversations**, click **Begin chat**. Try *“I’m hosting six people
-   with a $50 budget. What should I serve?”* and press **Enter**.
-
-For more on building workflows, using other channels, scheduling tasks,
-and importing or exporting projects, see the [user guide](docs/user/users.md).
+The tests use scripted providers to exercise agent turns and check tool
+permissions, workspace isolation, and log redaction. Docker-backed tests skip
+when their required local images are unavailable.
 
 ## Documentation
 
@@ -103,11 +118,3 @@ and importing or exporting projects, see the [user guide](docs/user/users.md).
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
 | [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, boundaries, and what is designed but not yet built. |
-
-## Tests
-
-```bash
-python -m pytest tests
-```
-
-The suite runs offline. It drives the full agent loop with a scripted provider — a Write→Read→answer tool cycle end to end, denied mutations reported back to the model, path escapes blocked by the sandbox — and holds down the process boundaries: that only the gateway process can reach the keychain, that the runtime package imports nothing from outside itself, and that no session token or passphrase reaches the log. Tests needing Docker skip when the runtime image is not built.
