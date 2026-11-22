@@ -1358,25 +1358,20 @@ typed under `<none>` needs: empty is unset, which is what leaves the provider on
 its own address.
 
 `syncBaseUrl` is the other path and covers only the menu. A row there is an id
-and nothing else, with nowhere to say a port, so the address has to be derived
-from the id — an engine prefix keeps or seeds one, a provider section's id
-carries none. That is what stops the two failures either way round: a `claude-…`
-node dialling localhost, or a `vllm/…` node sent to the hosted API because
-nobody typed a port. It runs only on a real change, since re-picking the id
-already set is not a new answer to where it is served.
+with no address field. An engine-prefixed selection keeps the task's address
+for the same engine or seeds one from the browser's preferences. A selection
+without an engine prefix clears the task's address so the runtime uses the
+provider default. Re-picking the current model preserves the current address.
 
 Once set, the address is shown in a box under the model whenever the model is
 served here — an id under an engine, or a bare id that has an address — and an
 edit there writes the task's `base_url`. That box steps aside while the helper is
 open, since the helper has its own.
 
-The default that seeds those boxes is the page's, in `localStorage`, and it
-decides nothing on its own: a task that has not been given an address has none,
-whatever is stored. It is the last non-empty address typed into either box, with
-`DEFAULT_LOCAL_BASE_URL` before any has been; there is no settings row for it,
-because the box under a local model already shows it and is where it changes.
-It is client state for the reason the theme is — what this person usually runs
-— and the authoritative copy is the node's, in the graph.
+The page seeds the address boxes from `localStorage`, using the last non-empty
+address entered for that engine. `DEFAULT_LOCAL_BASE_URLS` supplies the initial
+values. At runtime, the node uses the address saved in the graph or the default
+for its model ID.
 
 Three rules hold that helper together, and they are all the same rule: the
 controls make *one* node between them. **Changing the engine clears the name and
@@ -2695,24 +2690,15 @@ or `response.incomplete` is also an error. Ending any of these as `end_turn`
 would record the node as finished with nothing to say, and the node waiting on
 its reply would never be called again.
 
-`build_provider()` is the one place base-URL precedence lives, and it is short
-because most of it is the providers' own: the node's `AgentConfig.base_url`,
-then each provider's environment variable, then its compiled-in default.
-
-**No port is inferred from a prefix.** An engine listens wherever it was
-started, so a default this layer guessed would be right until the first user ran
-two of them — and a graph may hold two vLLM servers on different ports, which
-one install-wide variable cannot be. That is why the address is a node's:
-it is asked for beside the id, in the same helper, and travels in the config
-rather than in the environment — which also makes it the only form that survives
-the runtime container's scrubbed environment. The cost is that a `vllm/…` node
-naming neither reaches the hosted API, which is the honest failure: nothing here
-knows where that server is.
-
-An empty string is unset. A client clearing a box has named no address, not an
-address of `""`, and the difference decides whether the fallback runs at all.
-Anything unrecognized routes to Ollama, which is what makes a bare `ollama pull`
-tag work without a prefix.
+`build_provider()` uses the node's `AgentConfig.base_url` for OpenAI-compatible
+and Ollama calls when one is set. An empty or whitespace-only value uses the
+compiled-in default for the model ID. The `vllm/` prefix selects the OpenAI
+Responses API adapter with `http://localhost:8000/v1` as its default. Hosted
+OpenAI models use `https://api.openai.com/v1` by default. The supervisor uses
+the same factory for model discovery and provider host allowances, so these
+operations resolve the same endpoint as the runtime. A node can set its own
+address when its server listens on a different host or port. Unrecognized
+model IDs route to Ollama, including bare `ollama pull` tags.
 
 ### A turn arrives while it is being written
 

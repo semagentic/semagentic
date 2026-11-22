@@ -28,9 +28,10 @@ With Docker installed and running, and [uv](https://docs.astral.sh/uv/) installe
 uv tool install --python 3.12 semagentic
 ```
 
-The first `semagentic serve` downloads the two container images. The user guide has
-the exact steps from a new machine for [macOS](docs/user/users.md#macos) and
-[Linux](docs/user/users.md#linux), and for [credentials](docs/user/users.md#api-keys).
+The first `semagentic serve` downloads the two container images. The user
+guide has installation instructions for [macOS](docs/user/users.md#macos),
+[Linux](docs/user/users.md#linux), and [Windows through WSL2](docs/user/users.md#windows).
+It also explains how to [set up credentials](docs/user/users.md#api-keys).
 
 ### Development from source
 
@@ -60,69 +61,40 @@ for source keychain setup and platform details.
 
 ## Usage
 
-A workflow defines tasks and their connections. It lives in a project folder.
-Create a project and serve its editor:
+Choose a new folder for your first project. Running `init` on an existing
+Semagentic project clears its contents.
 
 ```bash
-semagentic init ~/bots/gameday       # or add: --from some-project-file.zip
+semagentic init ~/bots/gameday
 semagentic serve ~/bots/gameday
 ```
 
-```
-supervisor listening on 127.0.0.1:8080
-  open http://127.0.0.1:8080/?token=3e1bc62718c0d746...
+`semagentic serve` prints the browser editor's URL in the terminal.
+
+```text
+semagentic.root listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=...
   press q to stop, or Ctrl-C
 ```
 
-In the editor, add a task, give it a prompt and a model, and test it. Press
-**Start server** to run the workflow and accept messages on its configured
-channel. See [The workflow editor](docs/user/users.md#the-workflow-editor).
+Leave the command running and open the full URL from your terminal,
+including the token.
 
-Export with `semagentic export ~/bots/gameday --to gameday.zip`. For a light
-export, use `semagentic export ~/bots/gameday --to gameday.yaml -l`.
+1. Click **Add task**. The first task is interactive and can respond to user
+   messages.
+2. On **Agent**, choose a **Model**. For a hosted model, save its API key under
+   **System > Settings > Danger Zone > Manage secrets**. For a local model,
+   choose **Local model…** and enter its name and server address.
+3. Give the task a **System prompt**, for example *“Help plan a game-day
+   get-together. Suggest a simple menu that fits the group size and budget.
+   Ask for any missing details.”*
+4. Under **Workflow > Settings > Channel**, select **Chat**.
+5. Press **Start server** to start the chat server that runs the workflow.
+6. In **Conversations**, click **Begin chat**. Try *“I’m hosting six people
+   with a $50 budget. What should I serve?”* and press **Enter**.
 
-A task on a voice model takes [voice calls](docs/user/users.md#voice-calls) through the editor's **Chat** channel.
-
-A node has its own prompt, its own workspace and its own sandbox. The authored
-workflow is the project's `workflow.yaml`:
-
-```json
-{
-  "edges": [
-    {"name": "draft", "from": "researcher", "to": "critic"},
-    {"name": "draft", "from": "researcher", "to": "scorer"}
-  ]
-}
-```
-
-An edge's name is the port at both of its ends, so a node's ports are the names
-of the edges that reach it — two edges leaving under one name is fan-out, and two
-arriving under different names is a join the node waits on. A node takes a turn whenever
-its ports hold what it needs, so feedback loops are ordinary. One node is marked
-interactive, and that node is the workflow's way in and out: everything from
-outside arrives on its `input` port and what it emits on `result` is the answer.
-A node is usually an agent; it can also be a python function. Nodes ready for a turn
-run at the same time, each in its own sandbox with its own grant. See
-[The graph](docs/user/users.md#the-graph).
-
-A task can also start on a schedule, from inside the running server. A task can
-publish files for other tasks to use, and the tasks listening to its `publish`
-event post in every chat when new files are out. See
-[Running on a schedule](docs/user/users.md#running-on-a-schedule) and
-[Publishing files](docs/user/users.md#publishing-files).
-
-Models route to a provider by name prefix:
-
-- `claude-*` → Anthropic
-- `gemini-*` → Google's Gemini API
-- `accounts/…` → Fireworks
-- `mistral/…` → Mistral's hosted API
-- `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/…`, `vllm/…` → OpenAI-compatible API
-- `qwen*`, `llama*`, `gemma*`, `deepseek-*`, `mistral*` without the slash, `phi*`, `ollama/…`, or any bare Ollama tag (e.g. `codellama:13b`) → local Ollama at `http://localhost:11434`
-
-The supervisor listens on loopback only; a client on another machine reaches it through an SSH tunnel. Several projects can be served on one machine at once, each with its own proxy, port and keychain store. See [The server](docs/user/users.md#the-server-and-the-address-it-prints).
-
-Each node works in a folder of its own under the project's `.semagentic/`. Task documents live on the host under `docs/<name>/`, and agents retrieve indexed passages through `DocumentSearch`. See [Searching a source folder](docs/user/users.md#searching-a-source-folder). Tools such as `Write`, `Edit`, `Bash`, and registered task code require approval in the default `ask` mode. In `auto`, tool calls run without prompting.
+For more on building workflows, using other channels, scheduling tasks,
+and importing or exporting projects, see the [user guide](docs/user/users.md).
 
 ## Documentation
 

@@ -662,20 +662,13 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   .agent-more {
     grid-column: 2;
     grid-row: 1 / 3;
-    align-self: stretch;
-    display: flex;
-    flex-direction: column;
   }
   .agent-prompt, .agent-fields { grid-column: 1; }
   .agent-prompt { align-self: stretch; }
   #promptInput { flex: 1 1 0px; min-height: 72px; }
   .agent-more > .agent-more-toggle { display: none; }
   .agent-more-toggle[aria-expanded="false"] + .agent-more-options { display: grid; }
-  .agent-more-options {
-    grid-template-columns: minmax(0, 1fr);
-    flex: 1;
-    align-content: space-between;
-  }
+  .agent-more-options { grid-template-columns: minmax(0, 1fr); }
 }
 
 .prop-card {

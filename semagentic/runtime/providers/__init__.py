@@ -20,6 +20,7 @@ import enum
 from dataclasses import dataclass, field
 from typing import Iterator, List, Optional, Tuple
 
+from ...constants import VLLM_BASE_URL
 from ..errors import ProviderError
 from ..types import Message, ToolDef
 
@@ -29,12 +30,8 @@ from ..types import Message, ToolDef
 # or loaded there, so there is no list of local model ids to offer a client —
 # the engine names are the part that can be offered, and the client builds an
 # id from one of these and a name the user types. Ordered as a picker shows
-# them, and each has a routing rule below.
-#
-# No address is kept beside them. An engine listens wherever it was started,
-# and a port this file guessed would be right until the first user ran two of
-# them — so the address is a node's own ``AgentConfig.base_url``, asked for
-# where the id is, and this layer only routes.
+# them, and each has a routing rule below. A node can set ``AgentConfig.base_url``
+# when its engine listens at a custom address.
 LOCAL_ENGINES = ("vllm", "ollama")
 
 
@@ -333,12 +330,9 @@ def strip_prefix(model: str) -> str:
 def build_provider(model: str, cfg=None) -> Provider:
     """Construct the right provider for ``model``, at the address it names.
 
-    ``cfg.base_url`` is the node's own answer to *where*, and it is the first
-    word because it is the most specific one: a graph may hold two nodes on two
-    engines on two ports, and an install-wide variable cannot be both. A node
-    that names no address passes ``None``, which leaves each provider on the
-    environment variable and then the default it has always used — so nothing
-    changes for a node that never had one to name.
+    A configured ``base_url`` overrides the default for OpenAI-compatible and
+    Ollama servers. The ``vllm/`` prefix selects the local vLLM default while
+    using the OpenAI Responses API adapter.
     """
     from .anthropic import AnthropicProvider
     from .fireworks import FireworksProvider
@@ -363,5 +357,7 @@ def build_provider(model: str, cfg=None) -> Provider:
     if kind is ProviderKind.MISTRAL:
         return MistralProvider()
     if kind is ProviderKind.OPENAI:
+        if base_url is None and model.strip().startswith("vllm/"):
+            base_url = VLLM_BASE_URL
         return OpenAIProvider(base_url=base_url)
     return OllamaProvider(base_url=base_url)
