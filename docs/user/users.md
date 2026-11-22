@@ -1,4 +1,4 @@
-# Semagentic user guide
+# Semagentic user's guide
 
 Install Semagentic, store credentials, and run a workflow on your own machine.
 For implementation details, see [designs.md](../design/designs.md); for the
@@ -7,23 +7,68 @@ design and planned features, see
 
 - [Requirements](#requirements)
 - [Install](#install)
-- [API keys](#api-keys)
-- [Where secrets are stored](#where-secrets-are-stored)
 - [Running](#running)
-- [The graph](#the-graph)
-  - [Tools the model can call](#tools-the-model-can-call)
 - [The workflow editor](#the-workflow-editor)
-  - [Task code tools](#task-code-tools)
-- [Chat channels](#chat-channels)
+  - [Agent tab](#agent-tab)
+  - [Starting a workflow](#starting-a-workflow)
+  - [The graph](#the-graph)
+  - [Actions allowed](#actions-allowed)
+  - [Choosing a model](#choosing-a-model)
+  - [Conversations](#conversations)
+- [Models and providers](#models-and-providers)
+  - [Thinking](#thinking)
+  - [The known models list](#the-known-models-list)
+  - [Local models on vLLM and Ollama](#local-models-on-vllm-and-ollama)
+- [Searching documents](#searching-documents)
+  - [Retrieval-augmented generation (RAG)](#retrieval-augmented-generation-rag)
+  - [Building and managing an index](#building-and-managing-an-index)
+  - [How DocumentSearch uses the index](#how-documentsearch-uses-the-index)
+- [Tasks with functional code](#tasks-with-functional-code)
+  - [Upload Python files](#upload-python-files)
+  - [Register and test a tool](#register-and-test-a-tool)
+  - [Save, run, and remove tools](#save-run-and-remove-tools)
+- [Voice calls](#voice-calls)
+  - [Voice models](#voice-models)
+  - [What happens during a call](#what-happens-during-a-call)
+  - [Testing a voice task](#testing-a-voice-task)
+  - [Outside a call](#outside-a-call)
+  - [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider)
+- [Channels](#channels)
+  - [Admission and invites](#admission-and-invites)
+  - [Telegram](#telegram)
+  - [Discord](#discord)
+  - [Slack](#slack)
+  - [Relay destinations](#relay-destinations)
+- [Secrets](#secrets)
+  - [API keys](#api-keys)
+  - [Where secrets are stored](#where-secrets-are-stored)
 - [Running on a schedule](#running-on-a-schedule)
 - [Publishing files](#publishing-files)
-- [Images and interactive maps](#images-and-interactive-maps)
+  - [Versions and failures](#versions-and-failures)
+  - [Sending chat updates](#sending-chat-updates)
 - [MCP servers](#mcp-servers)
-- [Models and providers](#models-and-providers)
+  - [Adding a server](#adding-a-server)
+  - [What approval covers](#what-approval-covers)
+  - [Interactive maps from MCP servers](#interactive-maps-from-mcp-servers)
+  - [Static images](#static-images)
+  - [When a call fails](#when-a-call-fails)
 - [Permissions and the workspace](#permissions-and-the-workspace)
+  - [Who can use the workflow](#who-can-use-the-workflow)
+  - [Tool permissions](#tool-permissions)
+  - [Files each task can access](#files-each-task-can-access)
+  - [Gateway and egress](#gateway-and-egress)
+  - [Checking the running workflow](#checking-the-running-workflow)
 - [Settings](#settings)
-- [System settings](#system-settings)
-- [Logs](#logs)
+  - [Workflow settings](#workflow-settings)
+  - [System settings](#system-settings)
+    - [Project reset](#project-reset)
+- [Project files on disk](#project-files-on-disk)
+  - [workflow.yaml](#workflowyaml)
+  - [Inside a task's workspace](#inside-a-tasks-workspace)
+- [Audit mode and logs](#audit-mode-and-logs)
+  - [Audit mode](#audit-mode)
+  - [Find audit logs](#find-audit-logs)
+  - [Proxy access log](#proxy-access-log)
 - [Troubleshooting](#troubleshooting)
 
 ## Requirements
@@ -94,7 +139,7 @@ semagentic serve ~/bots/first
 The first run takes longer while it downloads the images. It then prints:
 
 ```text
-supervisor listening on 127.0.0.1:8080
+semagentic.root listening on 127.0.0.1:8080
   open http://127.0.0.1:8080/?token=...
   press q to stop, or Ctrl-C
 ```
@@ -174,7 +219,7 @@ semagentic serve ~/bots/first
 The first run takes longer while it downloads the images. It then prints:
 
 ```text
-supervisor listening on 127.0.0.1:8080
+semagentic.root listening on 127.0.0.1:8080
   open http://127.0.0.1:8080/?token=...
   press q to stop, or Ctrl-C
 ```
@@ -246,104 +291,6 @@ The browser can run on Windows and reach the WSL2 server at `localhost`.
 Credentials use the distribution's Linux keyring, not Windows Credential
 Manager.
 
-## API keys
-
-Credentials come from the OS user's Semagentic keychain store, never from environment
-variables or workflow/settings files.
-
-Open **System > Settings > Danger Zone > Manage secrets**. Built-in fields are
-grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
-are under **Custom**.
-
-- **OK** writes the whole set for the OS user. Changes apply to every project
-  using that account. A blank built-in field removes that key.
-- **Clear** blanks the fields and removes custom rows on screen; nothing is
-  written until you press **OK**.
-- **Add secret** adds a custom key. Names use uppercase letters, digits and
-  `_`, start with a letter, and are at most 48 characters, such as
-  `ACME_API_KEY`. Built-in names cannot be reused. A project allows up to 24
-  custom secrets; each row needs a value. Remove a row and press **OK** to
-  delete it.
-- On Linux, reading existing secrets asks for their passphrase. A changed set
-  asks for a passphrase again before writing: use the same one to keep it, or
-  a different one to rotate it. A fresh store needs only the write prompt.
-  macOS does not use this encrypted-file passphrase dialog.
-
-On a project's first browser attachment, an empty shared store opens **Manage
-secrets** automatically. Dismissing it does not prevent running a local model,
-and it is not offered again for that project; the Danger Zone button remains
-available.
-
-| Field name | Keychain entry | Used for |
-| --- | --- | --- |
-| `ANTHROPIC_API_KEY` | `anthropic_api_key` | Anthropic models |
-| `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
-| `GEMINI_API_KEY` | `gemini_api_key` | Gemini models, and [voice calls](#voice-calls) on them |
-| `FIREWORKS_API_KEY` | `fireworks_api_key` | Open-weight models hosted by Fireworks |
-| `MISTRAL_API_KEY` | `mistral_api_key` | Models hosted by Mistral |
-| `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
-| `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
-| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
-| `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram relay |
-| `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord relay |
-| `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack bot token (`xoxb-...`) |
-| `SLACK_APP_TOKEN` | `slack_app_token` | Slack app-level token (`xapp-...`) |
-
-Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
-tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
-enter that name under **Workflow → Channels → Telegram → Bot token name**. Use
-the same naming rule for Discord and Slack, including Slack's separate app
-token. Channel token selections are set locally in each project. Restart the
-server to pick up changes to its channel's token.
-
-### Importing keys from a file
-
-This tool is in the [source checkout](#from-a-source-checkout), not in a release
-install. Copy
-`.secrets.local.example` to `.secrets.local` in the source checkout and fill in
-the built-in keys you need:
-
-```bash
-python tools/import_secrets_to_os_keychain.py --dry-run
-python tools/import_secrets_to_os_keychain.py
-```
-
-`--file PATH` selects another input file; a relative path is resolved from the
-source checkout, not the target project. The script imports only non-blank
-built-in keys and leaves other stored keys alone. Add custom keys in the editor.
-
-Remove the plaintext file or its values after import.
-
-## Where secrets are stored
-
-All projects run by the same OS user share one Semagentic credential store.
-Project initialization and import leave the shared store in place.
-
-| Platform | Store |
-| --- | --- |
-| Linux, including WSL2 | `keyrings.cryptfile`: a passphrase-encrypted file, normally `~/.local/share/python_keyring/semagentic.cfg`. It works without a desktop keyring daemon. |
-| macOS | The backend selected by `keyring`, normally the login Keychain, under service `semagentic`. |
-
-The store is outside the project folder, so exporting or copying that folder
-does not carry credentials. Platform selection is built in; there is no
-Semagentic setting or environment variable for changing it.
-
-### The keychain passphrase (Linux)
-
-When an existing encrypted store is locked, the browser asks for its
-passphrase before opening the editor. You get three attempts. An absent or
-cleared store needs no startup prompt.
-
-The gateway and relay each unlock their own copy. Their unlocked stores last
-while the project is served, across server starts, chats, and browser
-reconnects. Restarting `serve` or either credential-reading process requires
-another unlock. The browser and root do not retain the passphrase.
-
-Open the editor served by `semagentic serve`, unlock the keychain, and press
-**Start server**. Starting the server requires an unlocked keychain. To start
-with nobody at the browser, see
-[Running with nobody at the editor](#running-with-nobody-at-the-editor).
-
 ## Running
 
 A **project** is a folder holding one workflow and its configuration and state.
@@ -364,7 +311,7 @@ same commands.
 | --- | --- |
 | `semagentic init DIR` | Create an empty project, making `DIR` if needed. A non-project directory containing `workflow.yaml` is refused. **All files and subdirectories inside an existing project are deleted without confirmation.** |
 | `semagentic init DIR --from FILE` | Initialize from a [project ZIP or YAML export](#the-project-file). The export is read before an existing project is cleared. |
-| `semagentic export [DIR] --to FILE [-l]` | Export from `DIR`, or the current directory. The default is a ZIP with code and documents. Use `-l` for YAML without source files. Replaces the export file if it exists and works while the project is served. |
+| `semagentic export [DIR] --to FILE [-l]` | Export from `DIR`, or the current directory. The default is a ZIP with code and documents. Use `-l` for a YAML export of the configuration. Replaces the export file if it exists and works while the project is served. |
 | `semagentic serve [DIR]` | Serve the editor for `DIR`, or the current directory. |
 | `semagentic serve [DIR] --listen ADDRESS` | Override the listen address, such as `127.0.0.1:8081`. Only loopback addresses are accepted. |
 | `semagentic serve [DIR] --allow-origin ORIGIN` | Also accept the editor from a page at `ORIGIN`, such as `https://app.example.com`. Repeatable. See [Running with nobody at the editor](#running-with-nobody-at-the-editor). |
@@ -392,7 +339,7 @@ Use the browser editor and its task tests.
 ### The server, and the address it prints
 
 ```text
-supervisor listening on 127.0.0.1:8080
+semagentic.root listening on 127.0.0.1:8080
   open http://127.0.0.1:8080/?token=...
   press q to stop, or Ctrl-C
 ```
@@ -485,9 +432,9 @@ and other users may read it.
 
 ### The project file
 
-By default, export writes a ZIP containing the workflow and its source files
-and shows a progress bar as it adds files. Use `-l` or `--light` to export a
-single YAML file with the workflow configuration. `--to` creates missing
+By default, export writes a ZIP containing the workflow, task code, and
+documents. It shows a progress bar as it adds files. Use `-l` or `--light`
+to export the configuration as a single YAML file. `--to` creates missing
 destination folders and adds the extension for the chosen mode if needed.
 Relative output paths are based on the current directory, and export prints
 the full path when it finishes.
@@ -506,14 +453,13 @@ restores the code bundles, tool registrations, and documents.
 ```text
 project.yaml
 code/<task>/<relative-path>.py
-docs/<task>/<source>/<relative-path>.md
+docs/<task>/<document-folder>/<relative-path>.md
 ```
 
 `project.yaml` holds the workflow and tool registrations. Each task's
 `code.files` lists paths relative to its `code/<task>/` folder in the ZIP.
-The archive includes Markdown and text files accepted by **Documents** and
-preserves their paths relative to the source folder. Import restores those
-files under `docs/` and restores the code bundle in `workflow.yaml`.
+The archive preserves each document's path relative to its folder. Import
+restores the documents under `docs/` and the code bundle in `workflow.yaml`.
 Build the required search indexes under **Documents → Index** after import.
 
 The YAML manifest inside the ZIP has this structure:
@@ -554,319 +500,136 @@ models lists, MCP approvals, generated search indexes, and conversation state
 stay in the original project. Store credentials in the new project and review
 its MCP servers.
 
-Light YAML exports keep references to the document sources. After importing,
-upload the source files under **Documents → Files**, build any required
-indexes under **Documents → Index**, and upload the Python files and register
-their tools under **Code**. Older YAML exports with embedded code still restore
+Light YAML exports list document folders by name. After importing, upload
+the documents under **Documents → Files** and build any required indexes
+under **Documents → Index**. Upload the Python files and register their
+tools under **Code**. Older YAML exports with embedded code still restore
 those bundles and their registrations. A project's own `workflow.yaml` is the
-editor's working file.
+editor's working file. See [Project files on disk](#project-files-on-disk).
 
 An imported channel may declare `admission: anyone`. Check the admission and
 MCP destination summaries `init` prints before running a file from someone
-else. `init` reports which restored sources need an index and where to put any
-required source files missing from the export. Unknown top-level keys and
-unsupported versions are refused.
+else. `init` reports which restored document folders need an index and where
+to put any required documents missing from the export. Unknown top-level
+keys and unsupported versions are refused.
 
 Export reads disk, not unsaved browser edits. Wait for the editor's **saved**
 status before exporting.
 
-## The graph
+## The workflow editor
 
-A workflow is a graph of **nodes** (tasks) connected by named **edges**.
-Agents call a model and can expose Python functions as [task code tools](#task-code-tools).
-Function nodes run their Python entrypoint as a step in the graph. Each execution
-uses its own workflow snapshot and each node has its own sandbox.
+Open the URL printed by [`semagentic serve`](#running) and unlock the keychain
+if prompted. **Add task** creates a named agent. The first task is interactive
+when none already is. A new task starts on the first OpenAI model in the known
+models list, which is the cheapest one. The **Add task** button on the
+**No task selected** page pulses green.
+
+The task's trash button deletes the task, its documents, and their indexes.
+Wait for any active index build to finish before deleting the task. An empty
+workflow starts its task numbering at **Task 1**.
+
+| Tab | Purpose |
+| --- | --- |
+| **Agent** | Configure what this task does and which model and tools it uses. See [Agent tab](#agent-tab). |
+| **Graph** | View the workflow's tasks and how messages travel between them. See [The graph](#the-graph). |
+| **Documents** | Upload and preview Markdown and plain-text documents under **Files**. Build [search indexes](#searching-documents) under **Index**. |
+| **Code** | Upload and edit Python for [task-specific tools](#tasks-with-functional-code). |
+| **Schedule** | A task's background schedule and status. |
+| **Test** | Run this task alone. |
+
+### Agent tab
+
+Select a task and open **Agent** to give it a model, a system prompt, and the
+tools and connections it needs.
+
+![Agent tab for the Navigator task showing its model, system prompt, dependencies, MCP tools, and response limits](images/mainframe.jpg)
+
+| Control | What it changes |
+| --- | --- |
+| **Model** | Choose the model that runs this task. For a locally served model, enter its name and server address under **Local model…**. See [Choosing a model](#choosing-a-model). |
+| **Thinking** | Turn thinking off where supported or choose a **Level** for models that offer one. A new task uses the model's default. See [Thinking](#thinking). |
+| **Interactive** | Choose **Yes** for the task that receives user messages and replies on the channel. |
+| **System prompt** | Give the task its instructions, including what to do with incoming messages and what to send back. |
+| **Depends on** | Choose which tasks send messages to this one. See [The graph](#the-graph). |
+| **Actions allowed** and **MCP tools** | Grant the built-in actions and external tools this task needs. See [Actions allowed](#actions-allowed) and [MCP servers](#mcp-servers). |
+| **Publishes files**, **Uses files from**, and **Listens to** | Share files, read files other tasks publish, or respond to a publish event. See [Publishing files](#publishing-files). |
+
+On wider panes, the output, history, and timeout controls appear beside the
+main settings. On narrower panes, click **More options** to open them.
+
+| Control | What it changes |
+| --- | --- |
+| **Default output tokens** | Set the response budget, including reasoning when the provider counts it. The starting value is 32,768 tokens, subject to the model's limit. |
+| **History budget (characters)** | Set how much conversation history to keep before compaction. The automatic value follows the model's context window and falls back to 120,000 characters. |
+| **Response timeout (seconds)** | Set how long to wait for each part of a streamed response, including the first. The default is 120 seconds. |
+
+**Max output tokens** and **Context window** show the model's limits. The
+editor reads hosted limits from the known models list, vLLM limits from
+`/models`, and Ollama limits from `/api/show`. Unavailable limits show
+**Unknown**. For a bare Ollama tag, choose the `ollama` engine to see its limits.
+
+As the **System prompt** fills, the box grows two lines at a time up to twice
+its starting height. Use the scrollbar to read or edit longer prompts.
+
+### Starting a workflow
+
+A **channel** is how people send messages to the workflow and receive its
+replies. Choose one under **Workflow > Settings > Channel**. Use **Chat** to
+talk to the workflow in the browser editor. For Telegram, Discord, or Slack
+setup, see [Channels](#channels).
+
+Before starting, review who can use the workflow and what its tasks can
+access. See [Permissions and the workspace](#permissions-and-the-workspace).
+
+Press **Start server** to start the channel server that runs the workflow.
+The server handles conversations on the selected channel and runs scheduled
+tasks when they are due.
+
+### The graph
+
+Open **Graph** to see the workflow's tasks and the connections between them.
+Each arrow points from the task sending a message to the task receiving it.
+Click a task in the diagram to select it.
 
 ![Graph tab showing a Concierge task sending briefs to three planners and receiving a plan from each](images/graph.jpg)
 
-```text
-<project>/
-  workflow.yaml               authored workflow
-  docs/<name>/                 host documents for indexing
-  code/<name>/                 prepared Python bundle for a task with registered tools
-  system/
-    settings.yaml             project server settings
-    known_models.yaml         hosted model picker entries
-    last_models.json          recently used model ids
-  .semagentic/                 runtime state; git-ignored
-    instance.json             project identity and remembered port
-    channels/<channel>/       channel config, admission, invites, state
-    mcp/                      configured servers and approved tools
-    mount/<name>/             single-task test workspaces
-    conv/<id>/
-      workflow.yaml           execution snapshot
-      mount/<name>/           conversation node workspaces
-      queue/<name>/<port>/     pending graph messages
-      media/                  conversation images
-      conversation.json       conversation status
-      transcript.jsonl        conversation events
-      publishing/<task>/      this execution's publish staging folders
-    published/<task>/         published versions and current link
-    index/<name>/<source>.sqlite  search indexes of source folders
-    schedules.json            schedule outcomes and timing state
-    logs/                     audit logs and proxy logs
-    proxy/                    managed proxy configuration and session state
-```
+In this example, **Concierge** sends three separate briefs. **Balanced Planner**
+receives `balanced_brief`, **Budget Planner** receives `budget_brief`, and
+**Splurge Planner** receives `splurge_brief`. All three send their plans back
+on `plan`, so any planner's reply can give **Concierge** a turn.
 
-### workflow.yaml
+To connect tasks, open the receiving task's **Agent** tab. Click **+** under
+**Depends on**, choose the sending task, name the connection, and press
+**Enter**. The editor normalizes names as you type, so `Plan Budget` becomes
+`plan-budget`. Click the connection's tag to remove it.
 
-The editor and hand-authored files use the same versioned document:
+The connection name is the sender's output port and the receiver's input
+port. Use that name in the sender's **System prompt**. For example, tell
+**Concierge** to send the budget brief with `Emit` on `budget_brief`.
 
-```yaml
-format: semagentic.workflow
-version: 0.1
-defaults:
-  max_tokens: 32768
-settings:
-  name: Research desk
-  input: local
-  permissions: auto
-nodes:
-  - name: operator
-    kind: agent
-    description: Chat
-    can_interact: true
-    config:
-      model: gpt-5.6-luna
-      allowed_tools: [Emit]
-    prompt: |-
-      Send the user's research request to brief. When draft returns,
-      answer the user using Emit on output.
-  - name: researcher
-    kind: agent
-    description: Research
-    config:
-      model: gpt-5.6-luna
-      allowed_tools: [Emit, WebSearch, WebFetch]
-    prompt: |-
-      Research the request arriving on brief. Cite sources and send
-      your findings using Emit on draft.
-edges:
-  - {name: brief, from: operator, to: researcher}
-  - {name: draft, from: researcher, to: operator}
-```
+- Use the same output name for several destinations to send a copy to each.
+- Use different input names when a task needs to wait for every wired input
+  before taking a turn.
+- Use the same input name when a message from any sender can give the task a
+  turn, as in the planners' replies on `plan`. A feedback connection can
+  share that port with the initial sender.
 
-`format` and `version` are required. `defaults` supplies node settings before
-each node's `config`; workflow settings apply across the execution.
+An interactive task has open ports named `input` and `output`. Give its task
+connections other names to avoid a conflict with those ports. Incoming chat
+messages go to the first open input, so use one interactive task as the
+workflow's entry point. A schedule-only workflow can share its results
+through [Publishing files](#publishing-files).
 
-| Workflow setting | Default | Meaning |
-| --- | --- | --- |
-| `name` | blank | Display name; blank appears as **Untitled workflow**. |
-| `max_parallel` | `4` | Tasks running concurrently within one execution, not a project-wide conversation limit. |
-| `input` | `local` | Browser chat, or `telegram`, `discord`, `slack`. |
-| `permissions` | `auto` | Conversation tool permissions are `ask` or `auto`. Scheduled tasks use `auto`. |
-| `idle_timeout_minutes` | `5` | Whole minutes before a quiet chat is suspended; 1-60. |
-| `suspended_timeout_minutes` | `90` | Whole minutes from suspension before a chat ends; 60-300. |
-| `max_saved_conversations` | `64` | Suspended and ended conversations retained together; whole number, 1-256. The least recently active is removed first. |
-| `egress_allowlist` | `[]` | Additional permitted hosts beyond the managed proxy's provider/search baseline; see [Gateway and egress](#gateway-and-egress). |
+### Actions allowed
 
-| Node field | Meaning |
-| --- | --- |
-| `name` | Identity used in edges and folder names. |
-| `kind` | `agent` (default) or `function`. |
-| `description` | Display label/description. |
-| `config` | This node's [settings](#settings). |
-| `prompt` | Required, non-blank system objective for an agent. |
-| `entrypoint` | Function node's `<path>:<callable>`. |
-| `can_interact` | `false` by default; `true` opens `input` and `output` to the outside. |
-| `schedules` | At most one [schedule](#running-on-a-schedule), written under the task it starts. |
-| `publishes` | `false` by default; gives the task `/publish` and raises `publish` after successful work. |
-| `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
-| `uses_files_from` | Publishing tasks whose files this task may read; defaults to none. |
-| `sources` | The [source folders this task needs](#searching-a-source-folder), each by `name`, with an `index` if the task searches it; defaults to none. |
-| `code` | Optional [Python bundle and tool registrations](#task-code-tools) for an agent task. |
-| `listens_to` | Event references such as `researcher:publish`; defaults to none. Listening to `publish` also requires its task in `uses_files_from`. |
+On a task's **Agent** tab, click **+** under **Actions allowed** and choose an
+action the task may take. Click an action's tag to remove it. Each action
+grants a built-in tool, which is saved by name in `workflow.yaml`.
 
-Node, edge, and schedule names use lowercase letters, digits, `-` and `_`,
-start with a letter or digit, and are at most 64 characters. Schedule names
-must be unique across the workflow.
+To choose how tool calls are approved, use **Tool's permission** under
+**Workflow > Settings**. See [Tool permissions](#tool-permissions).
 
-**An edge's name is the port at both ends.** Do not declare `inputs` or
-`outputs` in the authored workflow; they are derived from edges and
-`can_interact`. Use `{name: draft, from: researcher, to: critic}`, not
-`from: researcher:draft`.
-
-- One output connected to several destinations copies the message to each
-  (**fan-out**).
-- Different incoming edge names are different ports; the task waits for all
-  wired inputs (**join**).
-- Several incoming edges with the same name feed one port; either sender can
-  give the node a turn. Feedback can use this without introducing an input the first turn
-  would wait on.
-- Interactive tasks have open `input` and `output` ports. Avoid those edge
-  names at an interactive task: a wired/open port collision is refused.
-
-The conversation part needs an interactive task. A schedule-only workflow
-does not: its results can leave through published files. External chat input
-is delivered to the first open input; use one interactive front-door task for
-an unambiguous entry point.
-
-### Function nodes
-
-Function nodes are authored in `workflow.yaml`; **Add task** in the editor
-creates agents. To score the earlier example's draft, add this node and these
-two edges to it:
-
-```yaml
-nodes:
-  - name: scorer
-    kind: function
-    entrypoint: score.py:score
-edges:
-  - {name: draft, from: researcher, to: scorer}
-  - {name: score, from: scorer, to: operator}
-```
-
-The entrypoint is relative to the function node's workspace. Make `score.py`
-available there before the node runs:
-
-```python
-def score(inputs):
-    """Each port maps to a list of message envelopes."""
-    return {"score": str(len(inputs["draft"][0]["text"]))}
-```
-
-Each envelope has `node`, `port`, `id`, `content_type`, and `text`. Return a
-dict keyed by output port; a node with one output may return its value alone.
-Lists produce several messages on a port, other non-string values are
-serialized as JSON, and `None` produces nothing. No Semagentic import is
-needed. The function runs inside the same sandbox as an agent.
-
-### Inside a node's workspace
-
-```text
-mount/<name>/
-  spec/          node config and prompt copied in by the supervisor
-  inbox/<port>/  messages delivered for this turn
-  outbox/<port>/ messages produced by this turn
-  state/         node's persistent working state
-  ...            other working files
-```
-
-Mailboxes are cleared before each turn. Other files and model history
-survive within the conversation, including suspension and resumption, but
-not into a new conversation. Scheduled runs start fresh.
-
-The sandbox sees its workspace as `/workspace`, not the host path. It receives
-only its own spec/prompt, not the complete workflow or another node's workspace.
-Changing the spec copy does not edit the authored workflow.
-
-### Searching a source folder
-
-Each folder directly under `docs/<node-name>/` is a **source** on the host.
-Build an index to give the node access to its passages through `DocumentSearch`.
-The document files stay outside the runtime container.
-
-A task's **Documents** tab opens on **Files**. Expand the source folders and
-select a file to read it. The viewer fills the available pane and shows raw
-text by default. Use the Markdown
-icon at the top right of a `.md` or `.markdown` file to switch between formatted
-preview and raw text. `.txt` files open as plain text. Drag the divider to
-widen the file tree, or focus it and use the left and right arrow keys.
-
-![Documents tab with a source folder expanded and a plain-text essay selected in the file viewer](images/paulg_rag.jpg)
-
-- **Add document folder** selects a folder and preserves its relative paths.
-  **Add document files** selects multiple files and puts them at the top level
-  of the source. Both accept Markdown and plain text (`.md`, `.markdown`,
-  `.txt`) up to 4 MiB per file and skip hidden files and folders. The upload
-  card suggests a source name based on the folder name, or `documents` for
-  individual files. You can change the name before choosing **Upload**. A
-  name follows the rule for node names. Uploading lists the source on the
-  task in `workflow.yaml`. Uploading under an existing name adds to that
-  source and replaces files with the same path.
-- The trash button at the upper right of **Files** deletes a source and its
-  index. If several folders can be deleted, choose one before confirming.
-
-Open **Index** to make a source searchable and see its index status.
-
-- **Build index** pulses green when an uploaded folder is ready for its first
-  build. Choose **Keyword search** or **Keyword
-  and vector search** in the list beside it. Vector search also finds a
-  passage that means what the query means without sharing its words. A source
-  that has never been indexed starts on it, with the first embedding model in
-  the list. Choosing it shows a second row under the buttons: the embedding model, and a **Manage
-  secrets** button. The model menu is grouped by provider, with the same cost
-  marks as the **Agent** tab's model menu.
-  The build runs in the background, and you can keep working in the editor.
-  The source shows **Building…** until it is done, then **Index complete**.
-  The sidebar shows a pulsing database icon when a source needs an index or a
-  build is in progress. The **Documents** and **Index** tab icons pulse too.
-  Opening another task's **Documents** tab stops polling the first task's build.
-- **Remove index** deletes the index and keeps the files.
-
-For vector search, **Build index** and **Rebuild index** choose a strategy
-automatically from the number of passages and the embedding dimensions. Small
-and medium indexes use exact vector search. Large indexes use HNSW, which speeds
-up retrieval and can miss some passages that an exact vector search would return.
-The gateway loads medium and large vector indexes into memory on the first search.
-Previously built indexes continue to work and pick up automatic selection on the
-next rebuild.
-
-A folder you copy into `docs/<node-name>/` yourself is listed too, when its
-name is a valid source name.
-
-**Vector search needs the embedding model's API key.** The models offered are
-the embedding entries in the project's [known models list](#the-known-models-list).
-The shipped list has OpenAI `text-embedding-3-small` and `text-embedding-3-large`,
-which use `OPENAI_API_KEY`. While the key is
-not stored, the source says so and **Build index** is off. Store the key with
-**Manage secrets** beside the model. Building sends the source's text to that
-provider, and each search sends its query. If a search cannot reach the
-provider, it answers by keyword and says so.
-
-**Nothing rebuilds on its own.** An index is shown as **Index out of date**
-when a Markdown or text file in its source was added, changed or removed after
-the build, or when you chose a different search for it. Searches keep using the
-old index until you press **Rebuild index**. A rebuild indexes every file
-again.
-
-**A build that fails leaves the last index in use.** The source shows what went
-wrong, and **Rebuild index** tries again. While an index is being built, its
-source cannot be deleted and its index cannot be removed. A build still running
-when the server stops is lost, so build it again.
-
-**A task with an index has `DocumentSearch` without being given it.** The tool is
-not in the picker. A result is a passage with its file and lines, such as
-`docs/guide.md lines 12-40`. Use the relative path and line range to cite the
-passage. A task with several indexes can search one by name or all of them at
-once. Say in its prompt which to search for what.
-A chat or test that was already running when an index was first built gets the
-tool the next time it starts.
-
-**The workflow lists each source a task needs, by name.** The name is the
-folder's, under that task's sources. It is never a path, so the list means the
-same in any project. In a hand-authored workflow, list them on the node. A task
-that searches a source and has `allowed_tools` must name `DocumentSearch` in it,
-and validation reports its omission.
-
-```yaml
-sources:
-  - name: docs
-    index:
-      embedding: openai/text-embedding-3-small   # vector search
-  - name: faq
-    index: {}                                    # keyword search
-```
-
-**The server needs the workflow's sources.** A listed source with
-no files, or one the task searches whose index is not built, is one of the
-workflow's errors. **Start server** is refused, the task is marked in the
-sidebar, and its **Documents** tab's icon turns green. Click the mark to open
-**Documents**, then use **Upload files** under **Files** to restore a missing
-source or **Build index** under **Index** to make it searchable. An index that
-is only out of date does not stop a start.
-
-After `init --from` a [project ZIP](#the-project-file), the restored files are
-ready to index. If a required source is missing, add its files on the Documents
-tab or under `docs/<node-name>/` before running.
-
-Indexes are kept in `.semagentic/index/`. They are not versioned with the
-project, and a reset deletes them. Build them again in a project you cloned.
-
-### Tools the model can call
-
-| Editor action | Tool | Runs in |
+| Action in the editor | Internal tool name | Runs in |
 | --- | --- | --- |
 | Run shell commands | `Bash` | Sandbox |
 | Read files | `Read` | Sandbox |
@@ -878,22 +641,22 @@ project, and a reset deletes them. Build them again in a project you cloned.
 | Keep to-do list | `TodoWrite` | Sandbox |
 | Search web | `WebSearch` | Gateway |
 | Fetch web page content | `WebFetch` | Gateway |
-| Send an output (not in the picker) | `Emit` | Sandbox |
-| Search indexed sources (not in the picker) | `DocumentSearch` | Gateway |
-| Register a Python function on **Code** | `CodeTool__<tool>` | Sandbox |
-| MCP tools | `mcp__<server>__<tool>` | Gateway to remote server |
 
-`allowed_tools` controls which tools the model can call. An unset list offers all
-available tools, and `[]` starts with no grants. Semagentic adds `CodeTool` to
-an explicit list for an agent with a registered Python entrypoint.
-`disallowed_tools` can withhold the whole `CodeTool` grant or an individual tool
-such as `CodeTool__add`. The runtime refuses calls outside those grants without
-ending the turn. An agent with output ports needs `Emit`.
+Choose external tools under **MCP tools**. They use names like
+`mcp__<server>__<tool>` in the workflow and run through the gateway.
 
-The editor writes an explicit list, including `Emit`, `DocumentSearch` for a task
-with an [index](#searching-a-source-folder), and `CodeTool` when the task has
-registered Python tools. **Actions allowed** and **MCP tools** add grants to that
-list.
+The editor also grants `Emit` for sending outputs, `DocumentSearch` for a task
+with an [index](#searching-documents), and `CodeTool` when a task has
+[registered Python tools](#tasks-with-functional-code).
+`Emit` and `CodeTool__<tool>` run in the sandbox. `DocumentSearch` runs in the
+gateway.
+
+The editor saves these grants in `config.allowed_tools`. In hand-authored YAML,
+an unset list offers all available tools, and `[]` starts with no grants.
+Semagentic adds `CodeTool` to an explicit list for an agent with registered
+task code tools. `disallowed_tools` can withhold the whole `CodeTool` grant or an
+individual tool such as `CodeTool__prove`. The runtime refuses calls outside those
+grants without ending the turn. An agent with output ports needs `Emit`.
 
 **Replies must use `Emit`.** For a user-facing answer, use
 `{"port": "output", "content": "the answer"}`. A worker sends on its wired
@@ -918,104 +681,6 @@ dates when available. No configured search key makes the call fail.
 or link destinations; other responses are decoded as text. `max_bytes` bounds
 the returned text (default 100 KiB, cap 2 MiB). It is not an image-download tool.
 
-## The workflow editor
-
-Open the server's URL, unlock if asked, and author tasks. **Add task** creates
-a named agent; the first task is interactive when none already is. A new task
-starts on the first OpenAI model in the known models list, which is the
-cheapest one. The **Add task** button on the **No task selected** page pulses green.
-
-![Workflow editor with the Navigator task open on the Agent tab, showing its model, system prompt, dependencies, and MCP tools](images/mainframe.jpg)
-
-The task's trash button deletes the task and its source files and indexes.
-Wait for any active index build to finish before deleting the task. An empty
-workflow starts its task numbering at **Task 1**.
-
-| Tab | Purpose |
-| --- | --- |
-| **Agent** | Model, thinking, limits, prompt, tools, dependencies, file publishing and event subscriptions. |
-| **Graph** | Read-only drawing that uses the available task pane. Click a node to select it. Edit dependencies under **Depends on**. |
-| **Documents** | Browse and preview [source files](#searching-a-source-folder) under **Files**. Build search indexes under **Index**. |
-| **Code** | Upload and edit Python for [task-specific tools](#task-code-tools). |
-| **Schedule** | A task's background schedule and status. |
-| **Test** | Run this task alone. |
-
-Under **Depends on**, select an upstream task, name the connection, and press
-Enter. That name is the port at both ends. The editor normalizes names as you
-type (for example, `Plan Budget` becomes `plan-budget`); click a tag to remove
-it. **Inputs** and **Outputs** display the derived ports as `wired` or `open`.
-
-### Task code tools
-
-Use **Code** to give an agent a Python function it can call. Semagentic runs the
-function inside that task's sandbox and exposes it as a tool such as
-`CodeTool__add`. The task receives the grant when you register the function.
-
-#### Upload Python files
-
-Open **Code → Files** on an authored task. **Add code files** opens a file picker
-where you can select multiple `.py` files. They go at the top level of the
-task's code and replace any files there with matching names. **Add code folder**
-imports Python files and preserves their relative paths. Folder names that start
-with a dot are excluded. Use **Documents** to upload Markdown files. Editing
-Python in an older code bundle preserves any Markdown stored in that bundle.
-
-Choose **Upload** on the selection card to read the files, or **Cancel** to
-discard the selection. The Code tab icon pulses while files are read. The task's
-code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
-tree to edit it with Python syntax highlighting. Drag the divider to widen
-the file tree, or focus it and use the left and right arrow keys.
-
-![Code Files view with an uploaded Python file open for editing and the Tool registration tab beside Files](images/provetool.jpg)
-
-#### Register and test a tool
-
-Save this example as `math_tools.py` and upload it on **Code → Files**.
-
-```python
-def add(a, b):
-    return {"sum": a + b}
-```
-
-1. Open **Tool registration** and choose `math_tools.py` in **Python file**.
-2. Enter `add` as the **Function name** and `Add two numbers and return their sum.`
-   as the **Tool description**. The editor uses the function name as the tool name.
-3. Leave **Call style** on **Named arguments**. Use **Add input** twice to add
-   `a` and `b`. Choose **Number** and keep **Required** checked for both.
-4. On an interactive task with a system prompt, open **Test → Chat** and ask the
-   agent to use `CodeTool__add` to add `2` and `3`. With permissions set to
-   **Ask**, approve the tool call to see the result in the trace.
-
-Use the Python parameter names for **Named arguments**. Leave **Required**
-unchecked when a parameter has a default. For a function such as
-`def add(arguments):` that reads its inputs from a single dictionary, choose
-**One arguments dictionary** and register the dictionary keys as inputs.
-Functions return text or JSON data, and Python modules in the folder can import
-one another. Use **Add tool** to expose another function from the selected file.
-
-The **Code** icon pulses alongside the sidebar and **Tool registration** wrenches
-when a task has a Python file and its tool registration is missing or incomplete.
-Click the sidebar wrench to open **Tool registration**.
-
-#### Save, run, and remove tools
-
-Code files and registrations autosave with the workflow. Saves check the
-registration and show Python syntax errors with the file, line, and column in
-**Errors**. The editor keeps your draft when a save fails. A new **Test** session
-uses the latest saved code. **Start server** saves pending edits and prepares
-the registered task's code in the project's `code/<task>/` folder. Each sandbox
-mounts its task's code at `/code` as read-only. Use **Stop server** to edit the
-bundle or to rename or delete a task that has code.
-
-In `workflow.yaml`, the task's `code` block holds the `folder` name, the `files`
-map of relative paths to source text, the selected Python file as `entrypoint`,
-and the `tools` list. Each tool carries its `function`, `description`, `callStyle`
-(`keywords` or `dictionary`), and `inputs`.
-
-The trash icon on a tool card removes that registration and keeps the Python
-files. The trash icon inside **Files** clears the code files and all registrations
-on the next save. **Tool registration** returns when you upload Python code again.
-
 ### Choosing a model
 
 The **Model** menu offers:
@@ -1034,18 +699,6 @@ for each engine and offers it next time for that engine only. Each task saves
 its own `base_url`, so changing one does not move another. Picking a model under
 a different engine replaces the task's address with that engine's, and picking a
 hosted model clears it.
-
-On wider panes, advanced settings appear in a column beside the main agent
-settings. The **System prompt** aligns with the bottom of that column and
-scrolls for longer prompts. On narrower panes, the prompt grows with its
-contents and **More options** expands below the main settings.
-These settings include **Default output tokens** (`max_tokens`),
-**Max output tokens**, **Context window**, **History budget (characters)**,
-and **Response timeout (seconds)**. Hosted limits come from the known models
-file; vLLM limits are discovered from the server's `/models` response, and
-Ollama limits from its `/api/show`. Unavailable limits show **Unknown**, as do
-those of a bare Ollama tag typed with no engine prefix; choose `ollama` to see
-them.
 
 **Thinking** follows known model capabilities. Incompatible saved off settings
 or numeric budgets show a warning and **Use model defaults**; a model change
@@ -1067,13 +720,13 @@ its edits rather than replacing them. If loading failed, autosave is disabled
 to avoid overwriting an unread workflow. An agent without a prompt remains a
 draft until you write one.
 
-The editor writes the settings it exposes. For hand-authored function nodes
-or advanced config fields not exposed in the UI, keep a version-controlled
-copy and avoid relying on an editor save to preserve those fields.
+The editor writes the settings it exposes. Keep a version-controlled copy
+of any advanced fields you edit directly in `workflow.yaml`. Editor saves
+can drop fields outside its controls.
 
-Renaming a task updates its node name, references, and document folder. The
-trash button immediately deletes the task, documents, and indexes. Its workspace
-and published files remain.
+Renaming a task updates references to its name and renames its document
+folder. The trash button immediately deletes the task, documents, and
+indexes. Its workspace and published files remain.
 
 The sidebar's **Errors** row lists workflow validation failures and follows
 your edits. **Start server** reports workflow problems that block startup.
@@ -1081,39 +734,62 @@ A save may retain a draft that cannot run.
 
 ### Conversations
 
-In **Workflow > Settings**, choose the channel, timeouts, saved-conversation
-limit, and tool permission mode. **Workflow > Allowed hosts** holds the egress
-allowlist. **Start server** enables the configured channel and schedules and
-opens **Conversations**. On the **Chat** channel, press
-**Begin chat** and type a prompt. Enter sends; Shift+Enter adds a newline.
+**Conversations** is the editor's list of browser chats, chats from external
+channels, and scheduled runs. You can open it from **Workflow > Conversations**
+as soon as the editor is open. A successful **Start server** takes you there
+automatically. Saved transcripts are available while the server is stopped.
 
-All browser, channel, and scheduled conversations appear here. Running chats
-are first, marked **working** during a pass and **waiting** between passes.
-Suspended and ended chats follow, most recently active first. Channel rows
-show the person or channel and latest message; browser rows use the first
-prompt. Channel transcripts are read-only in the browser.
+When the server is running and **Chat** is the selected channel, click **Begin
+chat** and type a prompt. Press Enter to send or Shift+Enter to add a line break.
+If the workflow opens with a voice task, use **Call**. See [Voice calls](#voice-calls).
+On an external channel, start or continue the chat in that service and open its
+read-only transcript in the editor.
 
-| State/action | Effect |
-| --- | --- |
-| Quiet for **Idle** timeout | Suspends the chat after its last pass, stopping containers but retaining memory and files. A running pass or queued message prevents idle suspension. |
-| Next message to a suspended chat | Resumes it with retained memory under the currently saved workflow; removed tasks lose their state. Browser chats resume from their prompt box while the server is running. |
-| **End this chat**, or **Suspended** timeout expires | Ends the chat. Its transcript remains read-only; a new browser chat or the next channel message starts without its memory. Channel users receive no end notification. |
-| **Stop server**, or `serve` exits | Suspends running chats and stops in-flight/queued work; schedules are disarmed. Chats survive restart. After a shutdown, `serve --start` starts the server again if it was active at shutdown. |
-| Past **Saved conversations** limit | Removes the least recently active suspended/ended chat and its folder, unless audit retention is enabled. |
+Running conversations appear first. Suspended and ended chats follow in order
+of most recent activity. A browser chat is labeled with its first prompt. An
+external chat shows the person or channel name and the latest message. A
+scheduled run shows its schedule name. Click any row to open its transcript.
+Use **Show only the conversation** to read the messages, or **Show the full
+transcript** to see tool calls and thinking as well. The copy button follows
+the selected view.
 
-Every task in a conversation retains model history, not only its interactive
-task. Tabs do not own that memory. Different conversations have separate
-history, workspaces, and runtimes.
+#### How a chat runs
 
-A prompt sent while a chat is working queues for the next pass, not the
-middle of the current one. A pass ends when no task has work left. A feedback
-loop has no workflow-wide pass limit; stop it with **End this chat** or
-**Stop server** if it does not converge.
+A **pass** is the work the workflow does in response to a message. The chat
+shows **working** until all tasks finish the work for that pass, then **waiting**
+between passes. A message sent while the chat is working waits for the next
+pass. A feedback loop can keep a pass running indefinitely. Use **End this
+chat** or **Stop server** to interrupt it.
 
-The **conversation** toggle shows only messages when on, or the full tool and
-thinking trace when off. The copy button follows that choice: a filtered copy
-contains the exchange, not hidden tool calls. Turning the toggle off restores
-the full record.
+Each conversation has its own workspaces, runtimes, and model history. Every
+task in the conversation keeps its own history across messages, even if you
+close the browser tab.
+
+#### Suspending and ending chats
+
+To change the chat timeouts or the saved-chat limit, open **Workflow > Settings**
+and look for **Timeouts** and **Max conversations**.
+
+- **Suspended.** The idle timer starts when a pass finishes and the
+  message queue is empty. When it expires, the task containers stop and the
+  conversation keeps its history and files. To resume it, send a message on
+  the original channel or from the browser chat's prompt box while the server
+  is running. The chat resumes with its saved history and the currently saved
+  workflow. Tasks removed from the workflow lose their saved state.
+- **Ended.** Use **End this chat** to close a conversation. A suspended chat
+  ends when its suspension timeout expires. The transcript stays available.
+  A new browser chat or the next message on an external channel starts with
+  fresh history. Ending the chat sends no notification to the external channel.
+- **Server stopped.** **Stop server** or exiting `serve` suspends running chats,
+  cancels work in progress and queued messages, and pauses schedules. Saved
+  chats survive a restart. `semagentic serve --start` starts the workflow server
+  again if it was running when `serve` shut down.
+- **Saved chat limit.** **Max conversations** counts suspended and ended chats
+  together. When the limit is exceeded, the least recently active entries are
+  removed and their folders are deleted. Audit mode keeps the folders for review.
+
+Set tool approvals under **Workflow > Settings > Tool's permission** and edit
+the egress allowlist under **Workflow > Allowed hosts**.
 
 ### Testing a task
 
@@ -1134,548 +810,13 @@ of the task pane.
   chat** ends the selected test and clears its history, not the server.
 
 Under `ask`, mutating tool calls show Approve/Deny controls. A model/config
-change does not update a running test: end it and test again. Task tests do
-not display static image attachments, but supported interactive Mapbox results
-can be opened while the test session is retained.
-
-## Voice calls
-
-A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud through the editor's **Chat** channel. It keeps its prompt, memory and
-connections to other tasks. The other tasks in the workflow work as they always do and do not know
-a call is happening.
-
-To set one up:
-
-1. Add the voice model's key under **Manage secrets**.
-2. On the task's **Agent** tab, choose the voice model under **Model**. Voice models
-   have a microphone beside their name. **Interactive** turns to **Yes** and stays
-   grayed out until you choose another model.
-3. Press **Start server**, then **Call**, which takes the place of **Begin chat**.
-   Allow the browser to use your microphone. The chat page opens and shows what each
-   of you says.
-
-Press **Hang up** to end the call and the conversation. The page goes back to
-Conversations, where the ended chat keeps its transcript. Press **Call** there to start a
-new one. In `workflow.yaml` the task's `model` is what makes
-it a voice task. An optional `voice` block says how it talks:
-
-```yaml
-nodes:
-  - name: concierge
-    kind: agent
-    can_interact: true
-    config:
-      model: gemini-3.8-live
-    voice:
-      voice_name: Puck
-      prompt: Keep answers to a sentence or two. Spell out numbers.
-```
-
-| Key | Meaning |
-| --- | --- |
-| `voice_name` | One of the voices that model offers. Unset leaves the choice to the model. |
-| `prompt` | Added to the task's prompt during a call only, for what only speech needs. |
-
-### What happens during a call
-
-- **The chat shows the conversation.** What each person said appears when that
-  exchange ends. Interrupt the model by talking over it.
-- **The task can use its tools on a call.** The task carries on talking while a tool runs, and
-  tells you what it found once it has finished what it was saying. Tools run one at a time, and
-  each appears in the chat.
-- **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under `permissions: ask`, that rules out `Bash`, `Write`, `Edit`, and registered task code
-  tools. Under `auto` the task has all its granted tools. If you turn one of these on
-  under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
-  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
-- **Anything else goes to a connected task**, which does it with its own tools. The voice
-  task carries on talking meanwhile.
-- **With no tools and no connection, the task cannot look anything up.** It is told to say so.
-- **Text can appear in the chat.** `Emit` on its `output` port shows text, such as a
-  link, without reading it aloud. Nobody replies to that text.
-- **A voice task sends to one worker.** It can have one outgoing connection. If it needs
-  several workers, connect it to one that passes the work on to the others.
-- **To hear back, connect an edge back.** As with any interactive task, an answer is a
-  message arriving on one of its input ports, so wire one from the worker to the voice
-  task. The task then tells you what it says. With no edge back, nothing comes back.
-  Images in a message are not passed on to the call.
-- **Typing works during a call.** A message you type goes into the call. It does not queue.
-- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
-  conversation ends once it has. What those tasks publish is published then. A reply that
-  arrives after you hang up has nobody to go to.
-  If any task fails during the call, nothing is published, as with any pass.
-- **A call started while the chat is working waits** for that work to finish.
-
-Only one call can be open per chat, and one per browser page. If a workflow has
-several voice tasks, the call goes to the first by name.
-
-Closing the page is the same as hanging up. A call can also end without you hanging up: a
-call that gets no audio for 30 seconds ends itself, and so does one the model's provider
-closes. The chat then stays open, with **Call** to carry on and **End this chat** to finish.
-
-### Testing a voice task
-
-The task's **Test** tab has a **Call** button, which calls that task alone. The workflow does not
-have to be running. It works like a typed test: the conversation is not kept, what the task emits on
-`output` is shown in the chat, and a message it sends on a connection is shown too, marked as the
-message it intended to send. No other task runs, so nothing replies to that message. **Hang up** ends the test.
-
-### Outside a call
-
-A voice task works only during a call, because a voice model cannot take a typed
-turn. So:
-
-- The chat's message box is disabled until you press **Call**.
-- If a call ended without you hanging up, a message that reaches the task before you call
-  again waits and goes into that call. Calls in one chat share one memory. What the model
-  remembers of a call is the transcript, not the audio.
-- The workflow's channel has to be **Chat**, and the task cannot have a schedule.
-
-### Voice models
-
-| Model names | Key | Audio goes to | Host allowed through the egress proxy |
-| --- | --- | --- | --- |
-| `gemini-3.8-live`, and names starting with it | `GEMINI_API_KEY` | Google's Gemini API | `generativelanguage.googleapis.com` |
-| `gpt-live-1`, and names starting with `gpt-live-` | `OPENAI_API_KEY` | OpenAI's API | `api.openai.com` |
-
-The two differ in what the task can do on a call:
-
-| | Gemini | GPT-Live |
-| --- | --- | --- |
-| The task's own tools, such as `WebSearch` | Yes | Yes |
-| Who decides on a tool call | The voice model | `gpt-6-luna`, which the voice model hands the work to. Its tokens are billed on the same `OPENAI_API_KEY`. |
-| Asks a connected task for work | Calls `Emit`, and says what it wants | The same |
-| Shows text in the chat | Yes, with `Emit` on `output` | The same |
-| Talking over it | Stops it, and clears what is queued to play | Both can talk at once |
-| A dropped connection | Carries on over a new one | Ends the call |
-| A long reply from a connected task | Read as one message | Sent in pieces of at most 500 bytes |
-
-GPT-Live does not say when a turn ends, so a turn ends after 1.5 seconds with nobody talking.
-
-A workflow with a task on one of these models allows that model's host, whatever its
-`egress_allowlist` says. See [Gateway and egress](#gateway-and-egress).
-
-The model picker offers the ones in the project's `system/known_models.yaml`. A project
-created before a voice model was added to the shipped list does not have its entry. Add
-the entry to that file, or type the name under **Local model…**.
-
-### What is sent to the voice model's provider
-
-During a call, your audio, the task's prompt, its memory and the results of its
-tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
-tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
-
-What the provider may do with that content depends on your terms with it. For
-example, on a free-tier Gemini key Google may use it to improve its products and people
-may review it, so do not say anything sensitive there. On a paid key, Google says it
-does not use the content that way.
-
-Audio is not written to the logs or to the conversation's record.
-
-## Chat channels
-
-Set up a chat service under **Workflow > Channels** and store its credentials
-with **Manage secrets**. Select the service under **Workflow > Settings > Channel**,
-then press **Start server**. A channel option is unavailable until its required
-tokens are stored. **Configure** next to the channel selector opens the selected
-service's settings. When **Chat** is selected, it opens the Channels list.
-**Chat** works through the editor.
-
-![Workflow settings with Discord selected and controls for channel configuration, conversation limits, timeouts, and tool permissions](images/workflow_settings.jpg)
-
-The relay makes outbound connections, so no public inbound port, webhook URL,
-or TLS certificate is required.
-
-### Admission and invites
-
-**Who can use this bot** is stored per project/channel, separately from the
-workflow. Changes affect subsequent messages without a restart.
-
-| Choice | Effect | Default |
-| --- | --- | --- |
-| **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
-| **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack |
-
-**Every admitted message spends your model/tool credentials and may start
-containers. There is no project-wide concurrent-conversation limit.** Choose
-Anyone only when the service's membership/access controls match your intent.
-For Discord, turning **Public Bot** off restricts who may add the bot to a
-server. Slack access includes shared Slack Connect channels containing the app.
-
-For invited access, optionally label an invite, press **Create invite**, and
-share its `/start CODE` privately with the bot/app address. Codes are shown
-once, expire after seven days, and allow one redemption. Leaving the channel
-page clears the displayed code. A label does not constrain who may redeem it:
-the code is a bearer grant. Redemption records the sender's platform ID; no
-phone number is needed. **Refresh channel and allowed users** shows who joined.
-Invites can be created before starting the server.
-
-On Discord, redeem by direct message. On Slack, put a space before
-`/start CODE`, since Slack intercepts leading `/` as a slash command.
-
-### Telegram
-
-Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and start the server.
-
-Each Telegram chat, including a group, has one conversation. The bot
-acknowledges admitted work and queued messages, and reports a pass that
-finishes without an outward reply. Interactive tasks must send substantive
-answers through `Emit` on `output`.
-
-Replies use Telegram formatting for Markdown and split at 4096 characters.
-Telegram can deliver messages retained while the server was stopped
-(normally up to about a day). **Plugin running** means transport started,
-not that Telegram has verified the token; credential and connection failures
-are reported when it runs.
-
-### Discord
-
-Create an application and bot in the Discord Developer Portal, copy its token
-to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
-privileged intents are required.
-
-- The bot answers direct messages, or server messages mentioning the bot
-  itself or replying to one of its messages. A mention of the bot's role is
-  not a bot mention.
-- A direct-message channel is one conversation; a server channel is another,
-  shared by everyone who addresses the bot there. Server replies are public
-  to that channel. Use DMs for private data.
-- An invite grants the sender access in DMs and every server containing the
-  bot, not just the place it was redeemed.
-- **Running** means Discord accepted the token. A rejected token keeps the
-  channel stopped until you correct the token and restart the server; disconnected
-  transports retry and report the reason.
-- Messages sent while disconnected/stopped are not retained for later polling.
-- Markdown tables become aligned code blocks. Replies split at 2000
-  characters, preserving code fences, and cannot trigger user/role/everyone
-  mentions.
-
-### Slack
-
-Create an app at [api.slack.com/apps](https://api.slack.com/apps):
-
-1. Enable **Socket Mode** and create an app-level token with
-   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
-2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
-   `app_mention`; no request URL is needed.
-3. Under **App Home**, enable the **Messages Tab** and allow users to send
-   messages from it.
-4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
-   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
-   for conversation names, and `groups:read` for private-channel names.
-   Install the app to your workspace and store its Bot User OAuth Token as
-   `SLACK_BOT_TOKEN` (`xoxb-...`).
-
-Add the app to a channel before mentioning it there. It answers DMs and
-`@` mentions; channel answers go to the originating thread. A channel is one
-shared conversation, including all its threads.
-
-**Running** means both tokens were accepted and Socket Mode connected.
-Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
-server. Slack renders Markdown, including tables; replies split
-at 12,000 characters and suppress notifications to people, groups, and
-channel-wide mentions. Images upload after text into the same thread.
-
-### Relay destinations
-
-An organisation's proxy must allow these hosts. The managed proxy gives each
-relay channel its own destination grant; selecting a channel does not grant
-these hosts to agent shell commands.
-
-| Channel | Hosts |
-| --- | --- |
-| Telegram | `api.telegram.org` |
-| Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
-| Slack | `slack.com`, `*.slack.com` |
-
-## Running on a schedule
-
-A schedule starts its task and every task connected to it, in either
-direction, as one **background run**. Other tasks serve conversations. To
-share background results with them, publish files rather than connecting
-the two parts with an edge.
-
-1. Add a non-interactive task with a prompt describing the whole job and no
-   incoming connections. Connect any other tasks belonging to that job.
-2. Grant its tools. All tasks in the background run use `auto`, regardless
-   of conversation permissions; nobody is there to approve calls.
-3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
-   time, and time zone; optionally expand **Message** for run instructions.
-   Adding a schedule turns Interactive off and disables it while scheduled. A task on
-   a [voice model](#voice-models) has no **Schedule** tab, and choosing a voice model
-   for a task deletes its schedule.
-4. Set **Publishes files** on tasks producing shared results. Configure
-   readers/listeners as described under [Publishing files](#publishing-files).
-5. Press **Start server**. **Start now** runs the job immediately, including
-   publishing; it is not a dry run and does not move the next automatic time.
-   It also works for a paused schedule while the server is running.
-
-**Enabled / Paused** controls automatic runs without deleting the schedule.
-Each card shows its next run, last outcome, and any error. Runs appear in
-Conversations with a clock and schedule name, and take no chat replies.
-
-![Schedule tab showing an enabled daily run at 7 AM in the America/Los_Angeles time zone and the optional message field](images/cron.jpg)
-
-### Schedule fields
-
-```yaml
-schedules:
-  - name: morning
-    repeat: day
-    at: "07:00"
-    timezone: America/Los_Angeles
-    message: Refresh the report.
-    enabled: true
-```
-
-Write this under the task, not under workflow `settings`.
-
-| Field | Meaning |
-| --- | --- |
-| `name` | Workflow-unique schedule name, using the node-name rules. |
-| `repeat` | `quarter-hour`, `hour`, `day`, `weekday`, `week`, or `month`. Quarter-hour runs on each quarter hour; an ordinary hourly schedule runs on the hour. |
-| `timezone` | Required IANA name, such as `America/Los_Angeles`. New editor schedules use the browser's zone. |
-| `at` | Quoted 24-hour `"HH:MM"` for day/weekday/week/month, or the first run for an hourly schedule with `every > 1`. |
-| `on` | Weekday such as `monday` for `week`; day 1-28 for `month`. Not used by other repeats. |
-| `every` | Default `1`; 1-10. Values above 1 are supported for hour/day/week/month only. |
-| `starting` | ISO date required when `every > 1`, anchoring the count. |
-| `message` | Optional text after the line identifying the schedule and start time. |
-| `enabled` | Default `true`; `false` pauses automatic runs. |
-
-An **Every 3 hours** schedule counts from `at` on `starting`. Weekly counts
-start with the Monday of the starting week, without running before the
-starting date. Time-zone picker offsets are standard-time labels; actual
-runs follow daylight saving. A skipped local time does not run, a
-repeated time runs once, and hourly intervals can be an hour longer/shorter
-across a clock change.
-
-### Scheduling limits
-
-- At most one schedule per task, and one scheduled task per connected
-  background run. Schedule names are unique across the workflow.
-- No incoming edge to the scheduled task; no interactive task anywhere in
-  its background run. Hand-authored violations are refused.
-- Runs of one background job never overlap, including publishing. A run
-  due while it is busy is **skipped**; different background jobs can overlap.
-- A run exceeding 60 minutes stops and publishes nothing.
-- After three consecutive failed/timed-out runs, automatic runs stop.
-  Its card offers **Resume**.
-- When the server restarts, a previously armed schedule catches
-  up once if a run was due in the last hour. Older runs are **missed**. A newly
-  created or re-enabled schedule starts counting from when the server started.
-
-Schedules run only while the server is running. Each run
-starts with fresh workspaces and model history; only `/publish` carries
-results from earlier runs.
-
-## Publishing files
-
-Any task can publish files across conversations, whether scheduled or
-chat-driven. Reading files and receiving an event are separate choices:
-
-| Task | Publishes files | Uses files from | Listens to |
-| --- | --- | --- | --- |
-| Gatherer, scheduled | Yes | none | none |
-| Announcer, interactive | No | Gatherer | **Gatherer: publish files** |
-| Question-answering worker | No | Gatherer | none |
-
-Set **Publishes files** to Yes, then write the shared results in `/publish`.
-The editor adds `Read`, `Write`, and `Ls` to help the task maintain that folder.
-
-Under a reader's **Uses files from**, select the publisher. Its files appear
-read-only at `/published/<task>/current/`; each turn identifies when they last
-changed. Selecting a publisher adds `Read` and `Ls`. Reading alone wakes no
-task.
-
-Under **Listens to**, select **<task>: publish files** to give the listener a turn
-after successful publishing work. The workflow file stores it as
-`listens_to: [<task>:publish]`, where `<task>` is the task's node name. The editor also adds that task under **Uses files
-from**. File and event selections cannot name the task itself or another task
-in its own background run. Invalid/stale references are marked and prevent
-running; click tags to remove them. Graph draws event subscriptions as dashed
-lines with a bolt.
-
-### Versions and failures
-
-A **pass** is the work started by one chat message, scheduled run, or event.
-Before a pass, each publishing task's `/publish` is filled from the latest
-version. Afterward:
-
-- If all tasks succeeded and files changed, root publishes the changed
-  staging folders as new versions.
-- If files did not change, no new version or file timestamp is created.
-- If any task failed, nothing is published, staging folders revert to the
-  latest versions, and no event is raised.
-- Each publishing task that ran in a successful non-event pass raises
-  `publish`, **even when files did not change**. No separate `raises`
-  field is required.
-
-Each conversation stages its own files. Overlapping updates to the same
-publisher replace versions rather than merge them, so a later conversation
-can overwrite another's changes. Use a non-overlapping background job for
-shared accumulation. Readers see the latest version through the `current`
-link, including in already running sandboxes.
-
-### Where events are delivered
-
-Only conversation tasks are woken, and only while the server is running:
-
-- **Telegram, Discord, Slack:** every chat from which the bot admitted a
-  message. An ended/deleted conversation gets a new one. Merely joining a
-  group/channel does not register it; someone must write first. The channel
-  must be running.
-- **Chat:** the most recently active browser conversation that has not
-  ended, or a new one if there is none.
-
-The event names its publisher and time. Its reply is part of the chat's
-history, so the person can answer it normally. A background listener reads
-files only when its own schedule runs; events do not start it. Event-started
-passes can publish but raise no further events, preventing event-only loops.
-
-## Images and interactive maps
-
-**Rendering mode** under each external channel chooses **Static images**
-(default) or **HTML**. The **Chat** channel uses HTML and has no setting.
-The choice is added to task instructions when a runtime starts; restart
-existing chats/tests to apply a change.
-
-### Static images
-
-An MCP tool's image is saved in the task's `media/` folder, and the model gets
-its path rather than the pixels. It can inspect the file with `Read`. To send
-an image, the task must include its path in `Emit`'s `attachments` and refer
-to it in the message:
-
-```json
-{
-  "port": "output",
-  "content": "The route: ![Day 1](media/day1.png)",
-  "attachments": ["media/day1.png"]
-}
-```
-
-Images are PNG, JPEG, WebP, or GIF, up to 10 MiB each and ten attachments per
-emission. SVG is not displayed. A message's image is stored once per
-conversation and forwarded between tasks by reference. It goes when the
-conversation is deleted, subject to audit retention.
-
-The browser displays attached images; remote/unlisted Markdown image URLs
-become links, not automatic downloads. Channels send attachments after the
-text (Telegram sends GIFs as animations). Single-task Test does not display
-static attachments.
-
-### Interactive Mapbox maps
-
-Read-only Mapbox MCP Apps are supported in browser conversations and retained
-task tests. A supported `render_map_tool` result has **Open interactive map**;
-click to pan/zoom and **Close interactive map** to release it. Opening a
-conversation does not automatically start its maps. Other HTML apps and custom
-Mapbox API origins are unsupported; chat services do not host interactive apps,
-even with Rendering mode set to HTML.
-
-![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
-
-Re-review a Mapbox server approved without its UI metadata. Changing server
-configuration/approval invalidates old results; regenerate them. Referenced
-map data is saved with the conversation, bounded to 16 resources and 4 MiB.
-Unavailable, expired, or oversized data produces an error beside the result.
-App HTML is fetched on demand, limited to 1 MiB, and neither stored with the
-conversation nor sent to the model. Photos absent from the saved resources
-are unavailable.
-
-The map runs in an isolated frame with no editor credentials or tool-calling
-access. Browser scripts/styles/tiles come directly from `api.mapbox.com`,
-with connections also allowed to `events.mapbox.com`: **these requests bypass
-the agent's egress proxy**. The map uses Mapbox's browser-visible public token,
-not the editor's token.
-
-## MCP servers
-
-Configure external tool servers under **Workflow > MCP servers**. Supported
-transport is Streamable HTTP; local stdio programs, the older two-endpoint
-HTTP transport, and OAuth sign-in are unsupported.
-
-### Adding a server
-
-1. Enter the URL and name. Use HTTPS; HTTP is accepted only for `localhost`
-   or literal loopback addresses. Names use lowercase letters, digits and
-   `-`, start with a letter/digit, and are at most 24 characters. The editor
-   suggests a name from the URL. Press **Add MCP server**.
-2. If authentication is needed, add its key under **Custom** in **Manage
-   secrets** and enter that name on the server page. **Secret header** sends
-   the value whole in the named header; **Secret parameter** sends it in a
-   named URL query parameter instead. If neither is set, the gateway uses
-   its default `Authorization` header. Header and query cannot both be set.
-   Keep the credential value out of the saved URL; a URL already carrying
-   the selected secret parameter is refused. Built-in model/channel secrets
-   cannot be assigned to an MCP server.
-3. Allow the host under **Workflow > Allowed hosts**. **Allowed
-   hosts** on the server page opens that page. Hosts are not added
-   automatically; loopback servers need no entry.
-4. Press **Review tools**, read the names, schemas, and descriptions, then
-   **Approve**. Review saves pending settings first. Tool descriptions are
-   instructions your model will read, so inspect them before approving.
-5. Under a task's **MCP tools**, select the server and tick individual tools
-   or **All tools**. Its tag shows the granted count; clicking the tag removes
-   all that server's tools from the task.
-
-An unreviewed server is listed as a link to its page; the sidebar marks
-pending reviews. A server page preserves an unapproved review and unsaved
-fields when you navigate away.
-
-![Mapbox MCP server marked Needs review, with the custom secret name, Review tools button, and offered tool descriptions visible](images/mapbox_mcpserver.jpg)
-
-**Remove** deletes a server and its approval and withdraws its tools from
-tasks. Re-adding the same name does not restore those grants.
-
-### What approval covers
-
-Approval binds the server's URL, secret configuration (name and header/query),
-and approved tool definitions, including supported UI metadata.
-
-- Changing server configuration withdraws approval.
-- Before a session's first call, the live tool list must match the approved
-  one. If it changed, calls are refused until you review again and start a
-  new session.
-- Models see the definitions you approved, not a later replacement.
-- Exports carry server configuration, never approval. Approve again in an
-  imported project.
-
-![Approved MCP server showing its tool count, server settings, and the names and descriptions of offered tools](images/mcpservers.jpg)
-
-Tasks are offered only their granted MCP tools, named
-`mcp__<server>__<tool>`. A hand-authored node with `allowed_tools` unset gets
-all approved tools. An explicit list keeps only its named tools when a server
-is re-approved with more; tick new tools deliberately.
-
-Approval on the server's page covers that tool's calls in both `ask` and `auto`.
-Untick tools that book, pay, or delete from tasks that should not do that.
-
-Results retain text (up to 100 KiB per text block) and supported images.
-Audio and unsupported resource/link blocks become omission notes; supported
-Mapbox results can also carry the browser app described above.
-
-**Tool arguments are sent to that server.** Give a task only necessary MCP
-tools and private input: an injected task can pass along anything it can read.
-
-### When a call fails
-
-| Message fragment | Action |
-| --- | --- |
-| `is not one of this node's tools` | Grant the tool under the task's MCP tools. |
-| `the secret ... is not stored` | Add the named custom secret. |
-| `refused the request (HTTP 401)` | Check the key and required header/query configuration. |
-| `proxy refused its host` / `not in the workflow's host allowed list` | Allow its host, or check your organisation's proxy. |
-| `answered with a redirect` | Enter the final server URL; redirects are not followed. |
-| `no longer offers the tools that were approved` | Review again and restart the affected session. |
-| `has changed since it was reviewed` | Repeat review before approving. |
-| `speaks protocol version ...` | Use a server compatible with this client's supported protocol. |
+change does not update a running test: end it and test again. View static image
+attachments in a conversation. While a task test is retained, you can open
+[interactive maps from compatible MCP server results](#interactive-maps-from-mcp-servers).
 
 ## Models and providers
 
-Routing is case-sensitive by model-id prefix:
+The model ID prefix determines the provider and is case-sensitive.
 
 | Model id | Provider | Default endpoint |
 | --- | --- | --- |
@@ -1683,13 +824,14 @@ Routing is case-sensitive by model-id prefix:
 | `gemini-*` | Google's Gemini API | `https://generativelanguage.googleapis.com/v1` |
 | `accounts/...` | Fireworks, through its chat completions API | `https://api.fireworks.ai/inference/v1` |
 | `mistral/...` | Mistral, through its chat completions API | `https://api.mistral.ai/v1` |
-| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/...`, `vllm/...` | OpenAI-compatible Responses API | `https://api.openai.com/v1` |
+| `gpt-*`, `o1-*`, `o3*`, `o4-*`, `oai/...` | OpenAI-compatible Responses API | `https://api.openai.com/v1` |
+| `vllm/...` | vLLM through the OpenAI-compatible Responses API | `http://localhost:8000/v1` |
 | `ollama/...` and every other id | Ollama | `http://localhost:11434` |
 
 Bare local tags such as `qwen3.5` or `codellama:13b` route to Ollama.
 `ollama/`, `oai/`, `vllm/` and `mistral/` are stripped before sending the model id.
-OpenAI-compatible and Ollama nodes may set `base_url`; the Anthropic, Gemini,
-Fireworks and Mistral builders use their fixed hosted endpoints.
+Tasks using OpenAI-compatible or Ollama models can set `base_url`. Anthropic,
+Gemini, Fireworks, and Mistral use their fixed hosted endpoints.
 
 Fireworks model ids are full resource names, such as
 `accounts/fireworks/models/kimi-k3`, which the editor shows as `kimi-k3`. Type any
@@ -1847,7 +989,7 @@ tokens, because an embedding model writes no text and has no cached rate:
 | Field | Meaning |
 | --- | --- |
 | `provider` | Menu section. Only providers whose embedding endpoint semagentic knows are offered: OpenAI. |
-| `model` | The provider in lower case, a slash, and the id sent to the provider. Saved in the task's `sources`. |
+| `model` | The provider in lower case, a slash, and the id sent to the provider. Saved in the document folder's `index.embedding` setting under the task's `sources` field. |
 | `kind` | `embedding`. |
 | `label` | Optional. The name the **Documents** tab shows. Defaults to `model`. |
 | `input_price` | Optional. The provider's standard US dollars per million input tokens. Sets the cost mark, over the same ranges as above. |
@@ -1889,62 +1031,1043 @@ write `ollama/kimi-k3` to reach the local one. Hover over the model button to se
 the full id.
 Reset/re-initialization restores the shipped list.
 
-### Local models on vLLM
+### Local models on vLLM and Ollama
 
-Set both the prefix and server address on each node:
+On the task's **Agent** tab, open **Model > Local model...** and select `vllm`
+or `ollama`. Enter the model name as it appears on the server, then press Enter.
+The picker starts with the engine's default address and remembers the last
+address you entered for each engine.
+
+In `workflow.yaml`, set `config.model` using the engine prefix. If the model
+server listens at a different address, enter it in the picker or set the
+task's `config.base_url`. The gateway makes model requests, so `localhost`
+refers to the machine running Semagentic. Loopback requests bypass the proxy.
+The Semagentic editor usually runs on port `8080`. See
+[the editor's server address](#the-server-and-the-address-it-prints).
+
+**vLLM** uses `http://localhost:8000/v1` by default. The server must support
+Responses API streaming and tool calls.
 
 ```yaml
 config:
   model: vllm/Qwen2.5-Coder-32B-Instruct
-  base_url: http://localhost:8000/v1
 ```
-
-Without `base_url`, `vllm/...` uses the hosted OpenAI default, not an inferred
-local port. The server must implement Responses API streaming and tool calls.
-The request originates from the host gateway, so `localhost` means the server
-machine, not the agent container. Loopback requests bypass the proxy.
 
 [sh/serve_qwen3_6_35b.sh](../../sh/serve_qwen3_6_35b.sh) is a worked vLLM
 launch example with tool-call and reasoning parsers.
 
+**Ollama** uses `http://localhost:11434` by default.
+
+1. **Start the server.** If the Ollama app or service is already running, use
+   that instance. To start it from a terminal, run `ollama serve` and leave
+   that terminal open.
+2. **Download and run the model.** Open a second terminal and run these commands.
+
+   ```bash
+   ollama pull qwen3.5
+   ollama run qwen3.5
+   ```
+
+   At the `>>>` prompt, type a short message and wait for a reply. This checks
+   that Ollama can load the model and generate text. Type `/bye` to exit the
+   chat. See the [Ollama CLI reference](https://docs.ollama.com/cli) and the
+   [Qwen3.5 model page](https://ollama.com/library/qwen3.5).
+3. **Check that the model is loaded.** Run `ollama ps` soon after getting a
+   reply and look for `qwen3.5:latest` under **NAME**. **PROCESSOR** shows
+   whether the model is in CPU memory or on the GPU, and **UNTIL** shows when
+   Ollama expects to unload it. `ollama ls` lists downloaded models, including
+   models that have been unloaded. Ollama unloads idle models after five
+   minutes by default and loads them again when the next request arrives.
+   See the [Ollama FAQ](https://docs.ollama.com/faq#how-can-i-tell-if-my-model-was-loaded-onto-the-gpu).
+
+From the machine that runs Semagentic, query `/api/ps` to check the Ollama
+endpoint. Use the task's `base_url` if you configured a custom address.
+
+```bash
+curl -fsS http://localhost:11434/api/ps
+```
+
+An entry in `models` shows a loaded model. A response of `{"models":[]}` means
+the server is reachable and no models are loaded. See the
+[Ollama running models API](https://docs.ollama.com/api/ps).
+
+Use the same tag in your task's configuration.
+
+```yaml
+config:
+  model: ollama/qwen3.5
+```
+
+The bare tag `qwen3.5` also routes to Ollama. Using `ollama/` lets the editor
+look up the model's limits and selects Ollama when a tag matches a hosted
+model label. For a custom `base_url`, use the Ollama server's address, such as
+`http://localhost:11435`. Semagentic appends native API paths such as `/api/chat`.
+With Ollama running, send a message from **Test → Chat** on the task to verify
+the connection. Ollama loads the model on demand.
+
+## Searching documents
+
+A task's documents live in folders under `docs/<task-name>/` on the host.
+Build an index for a folder so the task can retrieve passages from its
+documents through `DocumentSearch`.
+
+### Retrieval-augmented generation (RAG)
+
+Retrieval-augmented generation (RAG) pairs a search system with a language
+model. A typical setup splits documents into passages and indexes them ahead
+of time. When a question arrives, the search system retrieves relevant
+passages and gives them to the model as context for its answer.
+
+If a customer asks how long they have to return a purchase, the search can
+find the store's refund policy. The model can answer with the deadline in
+the policy and cite the passage so the customer can verify it.
+
+### Building and managing an index
+
+A task's **Documents** tab opens on **Files**. Expand a folder and select a
+document to read it. The viewer fills the available pane and shows raw
+text by default. Use the Markdown
+icon at the top right of a `.md` or `.markdown` file to switch between formatted
+preview and raw text. `.txt` files open as plain text. Drag the divider to
+widen the file tree, or focus it and use the left and right arrow keys.
+
+![Documents tab with a folder expanded and a plain-text essay selected in the file viewer](images/paulg_rag.jpg)
+
+- **Add document folder** selects a folder and preserves its relative paths.
+  **Add document files** selects multiple files and puts them at the top level
+  of the destination folder. Both accept Markdown and plain text (`.md`,
+  `.markdown`, `.txt`) up to 4 MiB per file and skip hidden files and folders.
+  The upload card suggests a name based on the selected folder, or `documents`
+  for individual files. You can change the name before uploading. Folder
+  names follow the same rules as task names. Uploading lists the document
+  folder on the task in `workflow.yaml`. Uploading to an existing folder adds
+  documents and replaces files with the same path.
+- The trash button at the upper right of **Files** deletes a document folder
+  and its index. If several folders can be deleted, choose one before confirming.
+
+Open **Index** to make a folder's documents searchable and see its index status.
+
+- **Build index** pulses green when an uploaded folder is ready for its first
+  build. Choose **Keyword search** or **Keyword
+  and vector search** in the list beside it. Vector search also finds a
+  passage that means what the query means without sharing its words. For a
+  folder's first index, the editor defaults to vector search with the first
+  embedding model in the list when available. Vector search shows the embedding
+  model and **Manage secrets** below the search controls. The model menu is
+  grouped by provider, with the same cost marks as the **Agent** tab's model menu.
+  The build runs in the background, and you can keep working in the editor.
+  The index card shows **Building…** until it is done, then **Index complete**.
+  The sidebar shows a pulsing database icon when a document folder needs an
+  index or a build is in progress. The **Documents** and **Index** tab icons pulse too.
+  Opening another task's **Documents** tab stops polling the first task's build.
+- **Remove index** deletes the index and keeps the files.
+
+For vector search, **Build index** and **Rebuild index** choose a strategy
+automatically from the number of passages and the embedding dimensions. Small
+and medium indexes use exact vector search. Large indexes use HNSW, which speeds
+up retrieval and can miss some passages that an exact vector search would return.
+The gateway loads medium and large vector indexes into memory on the first search.
+Previously built indexes continue to work and pick up automatic selection on the
+next rebuild.
+
+The **Documents** tab also lists folders you copy into `docs/<task-name>/`
+that follow the naming rules.
+
+**Vector search needs the embedding model's API key.** The models offered are
+the embedding entries in the project's [known models list](#the-known-models-list).
+The shipped list has OpenAI `text-embedding-3-small` and `text-embedding-3-large`,
+which use `OPENAI_API_KEY`. If the key is missing, the index card shows a
+message and disables **Build index**. Store the key with **Manage secrets**
+beside the model. Building sends the documents' text to that provider.
+
+**Nothing rebuilds on its own.** An index is shown as **Index out of date**
+when a document was added to the folder, changed, or removed after the build,
+or when you chose a different search for it. Press **Rebuild index** to index
+every file again.
+
+**A build that fails leaves the last index in use.** The index card shows what
+went wrong, and **Rebuild index** tries again. The editor disables deleting
+the document folder and removing its index while a build is in progress.
+A build still running when the server stops is lost, so build it again.
+
+**The workflow lists each document folder by name.** In hand-authored YAML,
+use the task's `sources` field to list the names of folders directly under
+`docs/<task-name>/`.
+
+```yaml
+sources:
+  - name: docs
+    index:
+      embedding: openai/text-embedding-3-small   # vector search
+  - name: faq
+    index: {}                                    # keyword search
+```
+
+**The server needs the workflow's documents and required indexes.** A listed
+folder with no documents or a missing required index blocks **Start server**.
+The task is marked in the sidebar, and its **Documents** tab's icon turns
+green. Click the mark to open **Documents**, then use **Upload files** under
+**Files** to restore missing documents or **Build index** under **Index** to
+make them searchable. The server can start with an out-of-date index.
+
+After `init --from` a [project ZIP](#the-project-file), the restored files are
+ready to index. Upload any missing documents under **Documents → Files** or
+copy them into the required folder under `docs/<task-name>/` before running.
+
+Indexes are kept in `.semagentic/index/`. They are not versioned with the
+project, and a reset deletes them. Build them again in a project you cloned.
+
+### How DocumentSearch uses the index
+
+When **Index complete** appears, the folder's passages are ready to search.
+The editor automatically grants `DocumentSearch` to a task with an index. A
+chat or test that was already running when the task's first index was built
+gets the tool the next time it starts. In hand-authored YAML, include
+`DocumentSearch` if you set `allowed_tools` for that task and keep it out of
+`disallowed_tools`.
+
+1. **The task asks for passages.** It sends a `query` with words or a question
+   to look up. It can name one indexed `folder` or omit that field to
+   search all its indexed folders.
+2. **The gateway searches the completed index.** A keyword index matches
+   terms from the query. For a keyword-and-vector index, the gateway also
+   sends the query to the embedding model used during the build. It compares
+   the resulting query vector with the stored passage vectors and combines
+   those matches with the keyword results. If the embedding request fails, the
+   tool still searches that folder by keyword and reports the failure.
+3. **The model gets the passages as additional context.** Semagentic adds the
+   `DocumentSearch` result to the conversation. The next request to the model
+   includes the returned passages alongside the original question and the
+   search query. Each passage includes its text, relative file path, and line
+   range, such as `docs/guide.md lines 12-40`. The model can use that text to
+   answer the question, cite the source, or search again for missing details.
+   The tool returns up to five passages by default. The model can request up
+   to ten with `max_results`.
+
+The source documents and index files are stored on the machine running
+`semagentic serve`, outside the task's isolated workspace. The gateway runs
+`DocumentSearch` outside the task's container and searches the index on the
+task's behalf. The agent inside the container accesses the indexed documents
+only through the passages and citation details the tool returns, which it
+passes to the model as context.
+
+Searches continue to use the last completed index while a rebuild is running.
+Edits to the documents show up in searches once the rebuild completes.
+
+To guide the task, add a line to its prompt such as “For questions about
+returns, search the `docs` folder with `DocumentSearch` and cite the file and
+line numbers in your answer.”
+
+## Tasks with functional code
+
+Use **Code** to give an agent a Python function it can call. Semagentic runs the
+function inside that task's sandbox and exposes it as a tool such as
+`CodeTool__prove`. The task receives the grant when you register the function.
+
+### Upload Python files
+
+Open **Code → Files** on an authored task. **Add code files** opens a file picker
+where you can select multiple `.py` files. They go at the top level of the
+task's code and replace any files there with matching names. **Add code folder**
+imports Python files and preserves their relative paths. Folder names that start
+with a dot are excluded. Upload Markdown and plain-text documents under
+**Documents → Files**. Editing Python in an older code bundle preserves any
+Markdown stored there.
+
+Choose **Upload** on the selection card to read the files, or **Cancel** to
+discard the selection. The Code tab icon pulses while files are read. The task's
+code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
+tree to edit it with Python syntax highlighting. Drag the divider to widen
+the file tree, or focus it and use the left and right arrow keys.
+
+![Code Files view with the prove function open in prove_tool.py and the Tool registration tab beside Files](images/provetool.jpg)
+
+### Register and test a tool
+
+The screenshot shows the signature of `prove` in `prove_tool.py`. The function
+checks whether a goal holds for every assignment that satisfies the assumptions.
+
+```python
+def prove(
+    variables: dict[str, str],
+    goal: str,
+    assumptions: list[str] | None = None,
+    rlimit: int = 20_000_000,
+) -> dict:
+    ...
+```
+
+To run the example, upload the complete `prove_tool.py` module under
+**Code → Files**. It uses Z3, which must be available in the task's sandbox.
+
+1. Open **Tool registration** and choose `prove_tool.py` in **Python file**.
+2. Enter `prove` as the **Function name** and
+   `Check whether a goal follows from the assumptions.` as the **Tool description**.
+   The editor uses the function name as the tool name.
+3. Leave **Call style** on **Named arguments** and use **Add input** for each
+   parameter.
+
+   | Parameter name | Type | Required |
+   | --- | --- | --- |
+   | `variables` | Object | Yes |
+   | `goal` | Text | Yes |
+   | `assumptions` | List | No |
+   | `rlimit` | Integer | No |
+
+4. On an interactive task with a system prompt, open **Test → Chat** and ask the
+   agent to call `CodeTool__prove` with `variables` set to `{}` and `goal` set to
+   `1 + 1 == 2`. With permissions set to **Ask**, approve the tool call to see the
+   result in the trace.
+
+Use the Python parameter names for **Named arguments**. Leave **Required**
+unchecked when a parameter has a default. For a function such as
+`def check(arguments):` that reads its inputs from a single dictionary, choose
+**One arguments dictionary** and register the dictionary keys as inputs.
+Functions return text or JSON data, and Python modules in the folder can import
+one another. Use **Add tool** to expose another function from the selected file.
+
+The **Code** icon pulses alongside the sidebar and **Tool registration** wrenches
+when a task has a Python file and its tool registration is missing or incomplete.
+Click the sidebar wrench to open **Tool registration**.
+
+### Save, run, and remove tools
+
+Code files and registrations autosave with the workflow. Saves check the
+registration and show Python syntax errors with the file, line, and column in
+**Errors**. The editor keeps your draft when a save fails. A new **Test** session
+uses the latest saved code. **Start server** saves pending edits and prepares
+the registered task's code in the project's `code/<task>/` folder. Each sandbox
+mounts its task's code at `/code` as read-only. Use **Stop server** to edit the
+bundle or to rename or delete a task that has code.
+
+In `workflow.yaml`, the task's `code` block holds the `folder` name, the `files`
+map of relative paths to file contents, the selected Python file as `entrypoint`,
+and the `tools` list. Each tool carries its `function`, `description`, `callStyle`
+(`keywords` or `dictionary`), and `inputs`.
+
+The trash icon on a tool card removes that registration and keeps the Python
+files. The trash icon inside **Files** clears the code files and all registrations
+on the next save. **Tool registration** returns when you upload Python code again.
+
+## Voice calls
+
+A task on a [voice model](#voice-models) is a voice task: a person talks to it out
+loud through the editor's **Chat** channel. It keeps its prompt, memory and
+connections to other tasks. The other tasks in the workflow work as they always do and do not know
+a call is happening.
+
+![Agent tab with a microphone beside gpt-live-1 and Interactive set to Yes](images/voice_models.jpg)
+
+To set one up:
+
+1. Add the voice model's key under **Manage secrets**.
+2. On the task's **Agent** tab, choose the voice model under **Model**. Voice models
+   have a microphone beside their name. **Interactive** turns to **Yes** and stays
+   grayed out until you choose another model.
+3. Press **Start server**, then **Call**, which takes the place of **Begin chat**.
+   Allow the browser to use your microphone. The chat page opens and shows what each
+   of you says.
+
+Press **Hang up** to end the call and the conversation. The page goes back to
+Conversations, where the ended chat keeps its transcript. Press **Call** there to start a
+new one. In `workflow.yaml` the task's `model` is what makes
+it a voice task. An optional `voice` block says how it talks:
+
+```yaml
+nodes:
+  - name: concierge
+    kind: agent
+    can_interact: true
+    config:
+      model: gemini-3.8-live
+    voice:
+      voice_name: Puck
+      prompt: Keep answers to a sentence or two. Spell out numbers.
+```
+
+| Key | Meaning |
+| --- | --- |
+| `voice_name` | One of the voices that model offers. Unset leaves the choice to the model. |
+| `prompt` | Added to the task's prompt during a call only, for what only speech needs. |
+
+### Voice models
+
+| Model names | Key | Audio goes to | Host allowed through the egress proxy |
+| --- | --- | --- | --- |
+| `gemini-3.8-live`, and names starting with it | `GEMINI_API_KEY` | Google's Gemini API | `generativelanguage.googleapis.com` |
+| `gpt-live-1`, and names starting with `gpt-live-` | `OPENAI_API_KEY` | OpenAI's API | `api.openai.com` |
+
+The two differ in what the task can do on a call:
+
+| | Gemini | GPT-Live |
+| --- | --- | --- |
+| The task's own tools, such as `WebSearch` | Yes | Yes |
+| Who decides on a tool call | The voice model | `gpt-6-luna`, which the voice model hands the work to. Its tokens are billed on the same `OPENAI_API_KEY`. |
+| Asks a connected task for work | Calls `Emit`, and says what it wants | The same |
+| Shows text in the chat | Yes, with `Emit` on `output` | The same |
+| Talking over it | Stops it, and clears what is queued to play | Both can talk at once |
+| A dropped connection | Carries on over a new one | Ends the call |
+| A long reply from a connected task | Read as one message | Sent in pieces of at most 500 bytes |
+
+GPT-Live does not say when a turn ends, so a turn ends after 1.5 seconds with nobody talking.
+
+A workflow with a task on one of these models allows that model's host, whatever its
+`egress_allowlist` says. See [Gateway and egress](#gateway-and-egress).
+
+The model picker offers the ones in the project's `system/known_models.yaml`. A project
+created before a voice model was added to the shipped list does not have its entry. Add
+the entry to that file, or type the name under **Local model…**.
+
+### What happens during a call
+
+- **The chat shows the conversation.** What each person said appears when that
+  exchange ends. Interrupt the model by talking over it.
+- **The task can use its tools on a call.** The task carries on talking while a tool runs, and
+  tells you what it found once it has finished what it was saying. Tools run one at a time, and
+  each appears in the chat.
+- **A tool that needs approval is not available on a call**, because nothing can ask you for it
+  during one. Under `permissions: ask`, that rules out `Bash`, `Write`, `Edit`, and registered task code
+  tools. Under `auto` the task has all its granted tools. If you turn one of these on
+  under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
+  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
+- **Anything else goes to a connected task**, which does it with its own tools. The voice
+  task carries on talking meanwhile.
+- **With no tools and no connection, the task cannot look anything up.** It is told to say so.
+- **Text can appear in the chat.** `Emit` on its `output` port shows text, such as a
+  link, without reading it aloud. Nobody replies to that text.
+- **A voice task sends to one worker.** It can have one outgoing connection. If it needs
+  several workers, connect it to one that passes the work on to the others.
+- **To hear back, connect an edge back.** As with any interactive task, an answer is a
+  message arriving on one of its input ports, so wire one from the worker to the voice
+  task. The task then tells you what it says. With no edge back, nothing comes back.
+  Images in a message are not passed on to the call.
+- **Typing works during a call.** A message you type goes into the call. It does not queue.
+- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
+  conversation ends once it has. What those tasks publish is published then. A reply that
+  arrives after you hang up has nobody to go to.
+  If any task fails during the call, nothing is published, as with any pass.
+- **A call started while the chat is working waits** for that work to finish.
+
+Only one call can be open per chat, and one per browser page. If a workflow has
+several voice tasks, the call goes to the first by name.
+
+Closing the page is the same as hanging up. A call can also end without you hanging up: a
+call that gets no audio for 30 seconds ends itself, and so does one the model's provider
+closes. The chat then stays open, with **Call** to carry on and **End this chat** to finish.
+
+### Testing a voice task
+
+The task's **Test** tab has a **Call** button, which calls that task alone. The workflow does not
+have to be running. It works like a typed test: the conversation is not kept, what the task emits on
+`output` is shown in the chat, and a message it sends on a connection is shown too, marked as the
+message it intended to send. No other task runs, so nothing replies to that message. **Hang up** ends the test.
+
+### Outside a call
+
+A voice task works only during a call, because a voice model cannot take a typed
+turn. So:
+
+- The chat's message box is disabled until you press **Call**.
+- If a call ended without you hanging up, a message that reaches the task before you call
+  again waits and goes into that call. Calls in one chat share one memory. What the model
+  remembers of a call is the transcript, not the audio.
+- The workflow's channel has to be **Chat**, and the task cannot have a schedule.
+
+### What is sent to the voice model's provider
+
+During a call, your audio, the task's prompt, its memory and the results of its
+tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
+
+What the provider may do with that content depends on your terms with it. For
+example, on a free-tier Gemini key Google may use it to improve its products and people
+may review it, so do not say anything sensitive there. On a paid key, Google says it
+does not use the content that way.
+
+Audio is not written to the logs or to the conversation's record.
+
+## Channels
+
+Set up a chat service under **Workflow > Channels** and store its credentials
+with **Manage secrets**. Select the service under **Workflow > Settings > Channel**,
+then press **Start server**. A channel option is unavailable until its required
+tokens are stored. **Configure** next to the channel selector opens the selected
+service's settings. When **Chat** is selected, it opens the Channels list.
+**Chat** works through the editor.
+
+See [Workflow settings](#workflow-settings) for the channel selector and **Configure** button.
+
+The relay makes outbound connections, so no public inbound port, webhook URL,
+or TLS certificate is required.
+
+### Admission and invites
+
+**Who can use this bot** is stored per project/channel, separately from the
+workflow. Changes affect subsequent messages without a restart.
+
+| Choice | Effect | Default |
+| --- | --- | --- |
+| **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
+| **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack |
+
+**Every admitted message spends your model/tool credentials and may start
+containers. There is no project-wide concurrent-conversation limit.** Choose
+Anyone only when the service's membership/access controls match your intent.
+For Discord, turning **Public Bot** off restricts who may add the bot to a
+server. Slack access includes shared Slack Connect channels containing the app.
+
+For invited access, optionally label an invite, press **Create invite**, and
+share its `/start CODE` privately with the bot/app address. Codes are shown
+once, expire after seven days, and allow one redemption. Leaving the channel
+page clears the displayed code. A label does not constrain who may redeem it:
+the code is a bearer grant. Redemption records the sender's platform ID; no
+phone number is needed. **Refresh channel and allowed users** shows who joined.
+Invites can be created before starting the server.
+
+On Discord, redeem by direct message. On Slack, put a space before
+`/start CODE`, since Slack intercepts leading `/` as a slash command.
+
+### Telegram
+
+Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
+username to share with participants. Select Telegram and start the server.
+
+![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
+
+Each Telegram chat, including a group, has one conversation. The bot
+acknowledges admitted work and queued messages, and reports a pass that
+finishes without an outward reply. Interactive tasks must send substantive
+answers through `Emit` on `output`.
+
+Replies use Telegram formatting for Markdown and split at 4096 characters.
+Telegram can deliver messages retained while the server was stopped
+(normally up to about a day). **Plugin running** means transport started,
+not that Telegram has verified the token; credential and connection failures
+are reported when it runs.
+
+### Discord
+
+Create an application and bot in the Discord Developer Portal, copy its token
+to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
+privileged intents are required.
+
+![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
+
+- The bot answers direct messages, or server messages mentioning the bot
+  itself or replying to one of its messages. A mention of the bot's role is
+  not a bot mention.
+- A direct-message channel is one conversation; a server channel is another,
+  shared by everyone who addresses the bot there. Server replies are public
+  to that channel. Use DMs for private data.
+- An invite grants the sender access in DMs and every server containing the
+  bot, not just the place it was redeemed.
+- **Running** means Discord accepted the token. A rejected token keeps the
+  channel stopped until you correct the token and restart the server; disconnected
+  transports retry and report the reason.
+- Messages sent while disconnected/stopped are not retained for later polling.
+- Markdown tables become aligned code blocks. Replies split at 2000
+  characters, preserving code fences, and cannot trigger user/role/everyone
+  mentions.
+
+### Slack
+
+Create an app at [api.slack.com/apps](https://api.slack.com/apps):
+
+1. Enable **Socket Mode** and create an app-level token with
+   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
+2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
+   `app_mention`; no request URL is needed.
+3. Under **App Home**, enable the **Messages Tab** and allow users to send
+   messages from it.
+4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
+   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
+   for conversation names, and `groups:read` for private-channel names.
+   Install the app to your workspace and store its Bot User OAuth Token as
+   `SLACK_BOT_TOKEN` (`xoxb-...`).
+
+![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
+
+Add the app to a channel before mentioning it there. It answers DMs and
+`@` mentions; channel answers go to the originating thread. A channel is one
+shared conversation, including all its threads.
+
+**Running** means both tokens were accepted and Socket Mode connected.
+Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
+server. Slack renders Markdown, including tables; replies split
+at 12,000 characters and suppress notifications to people, groups, and
+channel-wide mentions. Images upload after text into the same thread.
+
+### Relay destinations
+
+An organisation's proxy must allow these hosts. The managed proxy gives each
+relay channel its own destination grant; selecting a channel does not grant
+these hosts to agent shell commands.
+
+| Channel | Hosts |
+| --- | --- |
+| Telegram | `api.telegram.org` |
+| Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
+| Slack | `slack.com`, `*.slack.com` |
+
+## Secrets
+
+### API keys
+
+Credentials come from the OS user's Semagentic keychain store, never from environment
+variables or workflow/settings files.
+
+Open **System > Settings > Danger Zone > Manage secrets**. Built-in fields are
+grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
+are under **Custom**.
+
+![Manage secrets dialog showing masked credentials under Models, Tools, Channels, and Custom](images/secrets.jpg)
+
+- **OK** writes the whole set for the OS user. Changes apply to every project
+  using that account. A blank built-in field removes that key.
+- **Clear** blanks the fields and removes custom rows on screen; nothing is
+  written until you press **OK**.
+- **Add secret** adds a custom key. Names use uppercase letters, digits and
+  `_`, start with a letter, and are at most 48 characters, such as
+  `ACME_API_KEY`. Built-in names cannot be reused. A project allows up to 24
+  custom secrets; each row needs a value. Remove a row and press **OK** to
+  delete it.
+- On Linux, reading existing secrets asks for their passphrase. A changed set
+  asks for a passphrase again before writing: use the same one to keep it, or
+  a different one to rotate it. A fresh store needs only the write prompt.
+  macOS does not use this encrypted-file passphrase dialog.
+
+On a project's first browser attachment, an empty shared store opens **Manage
+secrets** automatically. Dismissing it does not prevent running a local model,
+and it is not offered again for that project; the Danger Zone button remains
+available.
+
+| Field name | Keychain entry | Used for |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | `anthropic_api_key` | Anthropic models |
+| `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
+| `GEMINI_API_KEY` | `gemini_api_key` | Gemini models, and [voice calls](#voice-calls) on them |
+| `FIREWORKS_API_KEY` | `fireworks_api_key` | Open-weight models hosted by Fireworks |
+| `MISTRAL_API_KEY` | `mistral_api_key` | Models hosted by Mistral |
+| `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
+| `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
+| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
+| `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram relay |
+| `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord relay |
+| `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack bot token (`xoxb-...`) |
+| `SLACK_APP_TOKEN` | `slack_app_token` | Slack app-level token (`xapp-...`) |
+
+Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
+tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
+enter that name under **Workflow → Channels → Telegram → Bot token name**. Use
+the same naming rule for Discord and Slack, including Slack's separate app
+token. Channel token selections are set locally in each project. Restart the
+server to pick up changes to its channel's token.
+
+### Where secrets are stored
+
+All projects run by the same OS user share one Semagentic credential store.
+Project initialization and import leave the shared store in place.
+
+| Platform | Store |
+| --- | --- |
+| Linux, including WSL2 | `keyrings.cryptfile`: a passphrase-encrypted file, normally `~/.local/share/python_keyring/semagentic.cfg`. It works without a desktop keyring daemon. |
+| macOS | The backend selected by `keyring`, normally the login Keychain, under service `semagentic`. |
+
+The store is outside the project folder, so exporting or copying that folder
+does not carry credentials. Platform selection is built in; there is no
+Semagentic setting or environment variable for changing it.
+
+#### The keychain passphrase (Linux)
+
+When an existing encrypted store is locked, the browser asks for its
+passphrase before opening the editor. You get three attempts. An absent or
+cleared store needs no startup prompt.
+
+The gateway and relay each unlock their own copy. Their unlocked stores last
+while the project is served, across server starts, chats, and browser
+reconnects. Restarting `serve` or either credential-reading process requires
+another unlock. The browser and root do not retain the passphrase.
+
+Open the editor served by `semagentic serve`, unlock the keychain, and press
+**Start server**. Starting the server requires an unlocked keychain. To start
+with nobody at the browser, see
+[Running with nobody at the editor](#running-with-nobody-at-the-editor).
+
+## Running on a schedule
+
+A schedule starts its task and every task connected to it, in either
+direction, as one **background run**. Other tasks serve conversations. To
+share background results with them, publish files rather than connecting
+the two parts with an edge.
+
+1. Add a non-interactive task with a prompt describing the whole job and no
+   incoming connections. Connect any other tasks belonging to that job.
+2. Grant its tools. All tasks in the background run use `auto`, regardless
+   of conversation permissions; nobody is there to approve calls.
+3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
+   time, and time zone; optionally expand **Message** for run instructions.
+   Adding a schedule turns Interactive off and disables it while scheduled. A task on
+   a [voice model](#voice-models) has no **Schedule** tab, and choosing a voice model
+   for a task deletes its schedule.
+4. Set **Publishes files** on tasks producing shared results. Configure
+   readers/listeners as described under [Publishing files](#publishing-files).
+5. Press **Start server**. **Start now** runs the job immediately, including
+   publishing; it is not a dry run and does not move the next automatic time.
+   It also works for a paused schedule while the server is running.
+
+**Enabled / Paused** controls automatic runs without deleting the schedule.
+Each card shows its next run, last outcome, and any error. Runs appear in
+Conversations with a clock and schedule name, and take no chat replies.
+
+![Schedule tab showing an enabled daily run at 7 AM in the America/Los_Angeles time zone and the optional message field](images/cron.jpg)
+
+### Schedule fields
+
+```yaml
+schedules:
+  - name: morning
+    repeat: day
+    at: "07:00"
+    timezone: America/Los_Angeles
+    message: Refresh the report.
+    enabled: true
+```
+
+Write this under the task, not under workflow `settings`.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Schedule name, unique within the workflow. Follow the task naming rules. |
+| `repeat` | `quarter-hour`, `hour`, `day`, `weekday`, `week`, or `month`. Quarter-hour runs on each quarter hour; an ordinary hourly schedule runs on the hour. |
+| `timezone` | Required IANA name, such as `America/Los_Angeles`. New editor schedules use the browser's zone. |
+| `at` | Quoted 24-hour `"HH:MM"` for day/weekday/week/month, or the first run for an hourly schedule with `every > 1`. |
+| `on` | Weekday such as `monday` for `week`; day 1-28 for `month`. Not used by other repeats. |
+| `every` | Default `1`; 1-10. Values above 1 are supported for hour/day/week/month only. |
+| `starting` | ISO date required when `every > 1`, anchoring the count. |
+| `message` | Optional text after the line identifying the schedule and start time. |
+| `enabled` | Default `true`; `false` pauses automatic runs. |
+
+An **Every 3 hours** schedule counts from `at` on `starting`. Weekly counts
+start with the Monday of the starting week, without running before the
+starting date. Time-zone picker offsets are standard-time labels; actual
+runs follow daylight saving. A skipped local time does not run, a
+repeated time runs once, and hourly intervals can be an hour longer/shorter
+across a clock change.
+
+### Scheduling limits
+
+- At most one schedule per task, and one scheduled task per connected
+  background run. Schedule names are unique across the workflow.
+- No incoming edge to the scheduled task; no interactive task anywhere in
+  its background run. Hand-authored violations are refused.
+- Runs of one background job never overlap, including publishing. A run
+  due while it is busy is **skipped**; different background jobs can overlap.
+- A run exceeding 60 minutes stops and publishes nothing.
+- After three consecutive failed/timed-out runs, automatic runs stop.
+  Its card offers **Resume**.
+- When the server restarts, a previously armed schedule catches
+  up once if a run was due in the last hour. Older runs are **missed**. A newly
+  created or re-enabled schedule starts counting from when the server started.
+
+Schedules run only while the server is running. Each run
+starts with fresh workspaces and model history; only `/publish` carries
+results from earlier runs.
+
+## Publishing files
+
+Any task can publish files across conversations, whether scheduled or
+chat-driven. Reading files and receiving an event are separate choices:
+
+| Task | Publishes files | Uses files from | Listens to |
+| --- | --- | --- | --- |
+| Gatherer, scheduled | Yes | none | none |
+| Announcer, interactive | No | Gatherer | **Gatherer: publish files** |
+| Question-answering worker | No | Gatherer | none |
+
+Set **Publishes files** to Yes, then write the shared results in `/publish`.
+The editor adds `Read`, `Write`, and `Ls` to help the task maintain that folder.
+
+Under a reader's **Uses files from**, select the publisher. Its files appear
+read-only at `/published/<task>/current/`; each turn identifies when they last
+changed. Selecting a publisher adds `Read` and `Ls`. Reading alone wakes no
+task.
+
+Under **Listens to**, select **<task>: publish files** to give the listener a turn
+after successful publishing work. The workflow file stores it as
+`listens_to: [<task>:publish]`, where `<task>` is the publisher's name.
+The editor also adds the publisher under **Uses files from**. File and event
+selections cannot name the task itself or another task in its own background
+run. Invalid or stale references block startup. Click their tags to remove
+them. The graph draws event subscriptions as dashed lines with a bolt.
+
+### Versions and failures
+
+A **pass** is the work started by one chat message, scheduled run, or event.
+Before a pass, each publishing task's `/publish` is filled from the latest
+version. Afterward:
+
+- If all tasks succeeded and files changed, root publishes the changed
+  staging folders as new versions.
+- If files did not change, no new version or file timestamp is created.
+- If any task failed, nothing is published, staging folders revert to the
+  latest versions, and no event is raised.
+- Each publishing task that ran in a successful non-event pass raises
+  `publish`, **even when files did not change**. No separate `raises`
+  field is required.
+
+Each conversation stages its own files. Overlapping updates to the same
+publisher replace versions rather than merge them, so a later conversation
+can overwrite another's changes. Use a non-overlapping background job for
+shared accumulation. Readers see the latest version through the `current`
+link, including in already running sandboxes.
+
+### Sending chat updates
+
+In the example above, **Announcer** listens for **Gatherer: publish files**.
+After Gatherer's scheduled run succeeds, a publish event gives Announcer a
+turn and tells it who published and when. Announcer can read the latest
+report in `/published/gatherer/current/` and use `Emit` to send a summary.
+The summary appears as a regular message in the chat, where people can
+reply to it.
+
+While the server is running, the channel selected under
+**Workflow > Settings > Channel** determines where Announcer takes a turn.
+
+- **Chat** uses the most recently active running or suspended browser
+  conversation. If there is none, Semagentic starts a new one.
+- **Telegram, Discord, or Slack** uses every chat where the connected bot or
+  app has already accepted a message for this workflow. If a conversation
+  ended or was deleted, Semagentic starts a fresh conversation in the same
+  chat.
+
+The question-answering worker in the example has only **Uses files from**,
+so it reads the report during its usual turns. Scheduled tasks read
+published files when their own schedules run, even if they have a
+**Listens to** subscription.
+
+An event-triggered turn can publish its own files. Publish events come from
+successful passes started by chat messages or schedules, which prevents
+listeners from repeatedly triggering each other.
+
+## MCP servers
+
+Configure external tool servers under **Workflow > MCP servers**. Supported
+transport is Streamable HTTP; local stdio programs, the older two-endpoint
+HTTP transport, and OAuth sign-in are unsupported.
+
+### Adding a server
+
+1. Enter the URL and name. Use HTTPS; HTTP is accepted only for `localhost`
+   or literal loopback addresses. Names use lowercase letters, digits and
+   `-`, start with a letter/digit, and are at most 24 characters. The editor
+   suggests a name from the URL. Press **Add MCP server**.
+2. If authentication is needed, add its key under **Custom** in **Manage
+   secrets** and enter that name on the server page. **Secret header** sends
+   the value whole in the named header; **Secret parameter** sends it in a
+   named URL query parameter instead. If neither is set, the gateway uses
+   its default `Authorization` header. Header and query cannot both be set.
+   Keep the credential value out of the saved URL; a URL already carrying
+   the selected secret parameter is refused. Built-in model/channel secrets
+   cannot be assigned to an MCP server.
+3. Allow the host under **Workflow > Allowed hosts**. **Allowed
+   hosts** on the server page opens that page. Hosts are not added
+   automatically; loopback servers need no entry.
+4. Press **Review tools**, read the names, schemas, and descriptions, then
+   **Approve**. Review saves pending settings first. Tool descriptions are
+   instructions your model will read, so inspect them before approving.
+5. Under a task's **MCP tools**, select the server and tick individual tools
+   or **All tools**. Its tag shows the granted count; clicking the tag removes
+   all that server's tools from the task.
+
+An unreviewed server is listed as a link to its page; the sidebar marks
+pending reviews. A server page preserves an unapproved review and unsaved
+fields when you navigate away.
+
+![Mapbox MCP server marked Needs review, with the custom secret name, Review tools button, and offered tool descriptions visible](images/mapbox_mcpserver.jpg)
+
+**Remove** deletes a server and its approval and withdraws its tools from
+tasks. Re-adding the same name does not restore those grants.
+
+### What approval covers
+
+Approval binds the server's URL, secret configuration (name and header/query),
+and approved tool definitions, including supported UI metadata.
+
+![Mapbox tool review showing tool names, parameters, descriptions, and the approval button](images/mcp_approval.jpg)
+
+- Changing server configuration withdraws approval.
+- Before a session's first call, the live tool list must match the approved
+  one. If it changed, calls are refused until you review again and start a
+  new session.
+- Models see the definitions you approved, not a later replacement.
+- Exports carry server configuration, never approval. Approve again in an
+  imported project.
+
+Tasks are offered only their granted MCP tools, named
+`mcp__<server>__<tool>`. In hand-authored YAML, a task with `allowed_tools`
+unset gets all approved tools. An explicit list keeps only its named tools
+when a server is re-approved with more. Select new tools individually.
+
+Approval on the server's page covers that tool's calls in both `ask` and `auto`.
+Untick tools that book, pay, or delete from tasks that should not do that.
+
+Results retain text (up to 100 KiB per text block) and supported images.
+Audio and unsupported resource/link blocks become omission notes. Compatible
+mapping results can also display [interactive maps](#interactive-maps-from-mcp-servers).
+
+**Tool arguments are sent to that server.** Give a task only necessary MCP
+tools and private input: an injected task can pass along anything it can read.
+
+### Interactive maps from MCP servers
+
+A mapping MCP server such as Mapbox can return an interactive map as a tool
+result. Add the server under **Workflow > MCP servers**, review and approve
+its tools, and grant the task its map-rendering tool. See [Adding a server](#adding-a-server).
+
+In browser conversations and retained task tests, compatible results show
+**Open interactive map**. For example, Mapbox returns maps through
+`render_map_tool`. Select **Open interactive map** to pan and zoom in the
+read-only viewer, and **Close interactive map** when you're done. Use static
+image attachments to share maps on external chat channels.
+
+![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
+
+Review the server again if you approved it before its tool definitions included
+map metadata. Regenerate maps after changing the server configuration or
+approval. Semagentic saves up to 16 map resources and 4 MiB of map data with
+the conversation. The browser loads up to 1 MiB of viewer HTML when you open
+the map. Map photos come from the saved resources. Unavailable, expired, or
+oversized data produces an error beside the result.
+
+The map runs in an isolated frame with no editor credentials or tool-calling
+access. Mapbox viewers use a browser-visible public token, load scripts,
+styles, and tiles from `api.mapbox.com`, and can connect to `events.mapbox.com`.
+These browser requests bypass the agent's egress proxy.
+
+### Static images
+
+**Rendering mode** under each external channel chooses **Static images**
+(default) or **HTML**. The **Chat** channel uses HTML and has no setting.
+The choice is added to task instructions when a runtime starts; restart
+existing chats/tests to apply a change.
+
+An MCP tool's image is saved in the task's `media/` folder, and the model gets
+its path rather than the pixels. It can inspect the file with `Read`. To send
+an image, the task must include its path in `Emit`'s `attachments` and refer
+to it in the message:
+
+```json
+{
+  "port": "output",
+  "content": "The route: ![Day 1](media/day1.png)",
+  "attachments": ["media/day1.png"]
+}
+```
+
+Images are PNG, JPEG, WebP, or GIF, up to 10 MiB each and ten attachments per
+emission. SVG is not displayed. A message's image is stored once per
+conversation and forwarded between tasks by reference. It goes when the
+conversation is deleted, subject to audit retention.
+
+The browser displays attached images; remote/unlisted Markdown image URLs
+become links, not automatic downloads. Channels send attachments after the
+text (Telegram sends GIFs as animations). Single-task Test does not display
+static attachments.
+
+### When a call fails
+
+| Problem | Action |
+| --- | --- |
+| The tool lacks a grant for this task (`gateway.worker.tool_not_granted`) | Grant the tool under the task's **MCP tools**. |
+| `the secret ... is not stored` | Add the named custom secret. |
+| `refused the request (HTTP 401)` | Check the key and required header/query configuration. |
+| `proxy refused its host` / `not in the workflow's host allowed list` | Allow its host, or check your organisation's proxy. |
+| `answered with a redirect` | Enter the final server URL; redirects are not followed. |
+| `no longer offers the tools that were approved` | Review again and restart the affected session. |
+| `has changed since it was reviewed` | Repeat review before approving. |
+| `speaks protocol version ...` | Use a server compatible with this client's supported protocol. |
+
 ## Permissions and the workspace
 
-The sandbox mounts only this node's workspace, optional task code, explicitly
-granted published folders, and its own publishing folder:
+As the workflow author, decide who can use the workflow and what each task
+can access on their behalf. A message the workflow accepts can start tasks
+that read files, change data, or call services using your credentials. Review
+these permissions before starting the server and whenever you give a task new
+tools or data.
 
-| Sandbox path | Access |
+### Who can use the workflow
+
+Keep the editor's tokenized URL private. For Telegram, Discord, and Slack,
+set **Who can use this bot** in the channel's settings. Choose **Invited
+users only** for a workflow you want to share with specific people. Choose
+**Anyone who can message it** when the chat service's access controls match
+your intended audience. See [Admission and invites](#admission-and-invites).
+
+### Tool permissions
+
+Give each task the built-in actions it needs under **Agent > Actions allowed**.
+Review Python code before registering it as a tool. For an MCP server,
+review the tool definitions and select the specific tools the task needs
+under **MCP tools**. See [Actions allowed](#actions-allowed),
+[Tasks with functional code](#tasks-with-functional-code), and
+[What approval covers](#what-approval-covers).
+
+Store API keys and channel tokens through **Manage secrets**. Limit the
+permissions of the accounts or tokens behind external tools to what the
+workflow needs. See [Secrets](#secrets).
+
+Under **Workflow > Settings > Tool's permission**, choose **Ask** or **Auto**
+for conversations and task tests.
+
+| Mode | What happens when a task calls a granted tool |
 | --- | --- |
-| `/workspace` | Read/write; file tools reject writes to reserved `spec/`. |
-| `/code` | Read-only, for CodeTool. |
-| `/published/<task>` | Read-only, for each `uses_files_from` task. |
-| `/publish` | Read/write, only for publishing tasks. |
+| **Ask** (`ask`) | File writes and edits, shell commands, and registered code tools request approval. The approval card flags suspicious shell commands. Approved MCP tools run under their existing approval. |
+| **Auto** (`auto`, workflow default) | Granted tools run without a per-call approval prompt. |
 
-File tools check paths against the workspace and publishing roots. `Bash` runs a real shell inside
-the container, not through the file-path guard; the container's mounts and
-network contain it. Its root filesystem is read-only, with writable temporary
-space at `/tmp`. Starting in another host directory does not grant it to a
-node. There is no automatic snapshot/rollback of workspace writes.
+In the browser, check the task, tool, and arguments on the approval card
+before choosing **Approve** or **Deny**. Disconnecting the browser denies
+pending approvals. External chat channels deny calls that require approval.
+Scheduled tasks use **Auto**, so grant them only tools that can run unattended.
 
-| Mode | Tool behavior |
+### Files each task can access
+
+Use **Documents** to make the relevant indexed passages available to the
+task. Under **Uses files from**, select the tasks whose published files it
+needs. Review **Listens to** as well, since choosing a publish event also
+grants access to the publisher's files. A task can send retrieved passages
+to its model provider and quote them in replies. Give it data appropriate
+for the provider and the people who can receive its output. See
+[Searching documents](#searching-documents) and [Publishing files](#publishing-files).
+
+Each task has its own container with these workspace paths.
+
+| Sandbox path | What the task can access |
 | --- | --- |
-| `ask` | `Write`, `Edit`, `Bash`, and registered task code tools ask for approval. Suspicious shell commands are flagged. Approved external MCP tools run without another prompt. |
-| `auto` (workflow default) | Tool calls run without approval. |
+| `/workspace` | Its working files, with read and write access. File tools reject writes to the reserved `spec/` directory. |
+| `/code` | Its registered code bundle, mounted read-only. |
+| `/published/<task>` | Published files from each task selected under **Uses files from**, mounted read-only. |
+| `/publish` | Its own writable publishing folder, available when **Publishes files** is enabled. |
 
-In a browser conversation, the approval card shows the task, tool, and
-arguments while the call waits for **Approve** or **Deny**. When the browser
-disconnects, pending approvals are denied. Calls that need approval in an
-external chat channel are denied.
-Permission modes gate agent tools, not the execution of a function node's
-Python entrypoint. They do not replace sandbox isolation.
+File tools enforce the workspace and publishing paths. **Run shell commands**
+(`Bash`) gives a task a shell with access to its container's mounts and
+network. The container has a read-only root filesystem and writable scratch
+space at `/tmp`. Back up important files so you can restore them yourself
+if a workspace edit goes wrong.
 
 ### Gateway and egress
 
-The gateway keeps provider/tool credentials outside the sandbox. The managed
-proxy controls the sandbox's outbound destinations, including shell traffic,
-and records allowed/refused connections. Each served project has its own
-proxy; nodes have separate internal networks and session credentials.
+Under **Workflow > Allowed hosts**, add the specific hosts the workflow needs
+for web requests, shell traffic, or remote MCP tools. The list is saved as
+`egress_allowlist` and applies across the project, including task tests. New
+runs apply the workflow's current policy.
 
-The managed policy always includes:
+The gateway makes model and credentialed tool requests on the task's behalf
+and keeps those credentials outside the task container. With the managed
+proxy, each task run has an isolated network and its outbound connections
+pass through the proxy. The proxy allows or refuses destinations and records
+the result. See [Proxy access log](#proxy-access-log).
+
+The managed proxy allows these hosts even when **Allowed hosts** is empty.
 
 ```text
 api.anthropic.com
@@ -1954,179 +2077,276 @@ api.search.brave.com
 api.tavily.com
 ```
 
-`egress_allowlist` adds hosts to this baseline. **An empty workflow list still
-allows that baseline, not the whole internet.** Configured non-loopback model
-endpoints, `generativelanguage.googleapis.com` for a task on a Gemini model and
-`api.fireworks.ai` for a task on a Fireworks model and `api.mistral.ai` for a task
-on a Mistral model are also added on every pass,
-and a workflow with a
-[voice task](#voice-calls) adds the host of its [voice model](#voice-models). Use `*` only if
-you deliberately want unrestricted host matching.
+The workflow's non-loopback model endpoints, including voice model
+endpoints, are added automatically as needed. Additional entries match
+hostnames as follows.
 
-- Matching ignores case; `*` and `?` are wildcards.
-- `example.com` allows it and `www.example.com`, not other subdomains.
-- `*.example.com` allows subdomains, not the bare domain; add both if needed.
-- URLs, paths, and ports entered in the list are normalized to the host.
-  Invalid host patterns are marked and prevent saving.
+- Matching ignores case. `*` and `?` are wildcards, and `*` on its own matches
+  every hostname.
+- `example.com` matches the bare domain and `www.example.com`.
+- `*.example.com` matches subdomains. Add `example.com` to include the bare
+  domain too.
+- The editor takes the host from an entered URL and drops its path and port.
+  Invalid patterns are marked and prevent saving.
 
-This is project-wide policy shared by its conversations and tests, not a
-per-node host list. A new run applies its workflow policy; it does not affect
-another project's proxy. Gateway calls to `localhost` and literal loopback
-addresses bypass the proxy.
+The managed proxy blocks direct access to services through Docker host
+aliases such as `host.docker.internal`. It reserves the gateway host address
+for the gateway listener. To use a service on the machine running Docker,
+grant a gateway tool that can reach it. Gateway requests to `localhost` and
+literal loopback addresses bypass the proxy.
 
-No allowlist entry, not even `*`, lets a task reach services on the machine running
-Docker through `host.docker.internal` or the other names Docker gives it, or through
-the address the tool gateway listens on. To let a node use such a service, give the
-node a tool through the gateway, or run the service on another host and allow that
-host.
+Setting `egress_proxy_url` in system settings switches the workflow to an
+external proxy. Set destination rules and network isolation in that external
+setup. **Allowed hosts** and the per-task networks apply to the managed
+proxy. Restart `semagentic serve` after changing the proxy setting.
 
-An `egress_proxy_url` in system settings replaces the managed proxy. Semagentic
-then creates no managed proxy or per-session internal networks and enforces no
-workflow host allowlist; destination/network restrictions belong to that
-external setup. Restart the server after changing it.
+### Checking the running workflow
+
+Use **Test** to exercise tasks with typical inputs and inspect their tool
+calls. For a workflow already serving chats, check **Conversations** and the
+proxy access log. If a grant is too broad, use **Stop server**, narrow it,
+and test again before restarting.
+See [Testing a task](#testing-a-task) and [Audit mode and logs](#audit-mode-and-logs).
 
 ## Settings
 
-These are all user-settable node config keys. Highest precedence first:
+### Workflow settings
 
-1. Overrides supplied for the session/run (the editor supplies workflow
-   permissions for conversations/tests; scheduled runs supply `auto`).
-2. The node's `config` in `workflow.yaml`.
-3. The workflow's `defaults`.
-4. Built-in defaults.
+Open **Workflow > Settings** in the sidebar to configure the whole workflow.
+The editor saves these choices in `workflow.yaml`. See [workflow.yaml](#workflowyaml).
 
-The prompt is the node's separate objective, not a config key. Workspace
-paths and rendering mode are assigned by the supervisor, not user config.
-Credentials are never read from this configuration.
+![Workflow settings panel with Discord selected, a conversation limit of 64, conversation timeouts, and Auto tool approval](images/workflow_settings.jpg)
 
-| Key | Default | Meaning |
+| Setting | Default | What it changes |
 | --- | --- | --- |
-| `model` | `gpt-5.6-luna` | Model id; prefix selects the provider. |
-| `base_url` | unset | Node's OpenAI-compatible/Ollama endpoint; unset uses the provider default. |
-| `max_tokens` | `32768` | Per-response output budget, including reasoning where the provider counts it. |
-| `permissions` | `ask` | `ask` or `auto`. A run override can supersede it. |
-| `thinking_budget` | unset | Provider default when unset, zero for off where supported, positive for a budget; see [Thinking](#thinking). |
-| `thinking_level` | unset | Named thinking depth, such as `high` or `xhigh`, for a model that takes levels; unset uses the model's default. See [Thinking](#thinking). UI: **Level**. |
-| `temperature` | unset | Sampling temperature, subject to provider support. |
-| `max_iterations` | `200` | Model/tool rounds in one turn; not a whole-workflow loop limit. |
-| `context_management` | `compaction` | Summarize old history and retry overflow; `default` sends history unchanged. Aliases `auto` and `off` map to these respectively. |
-| `max_history_messages` | `80` | Message-count threshold for compaction. |
-| `max_history_chars` | unset | Character threshold; automatic sizing uses known/server-reported context capacity, falling back to `120000`. An explicit value overrides automatic sizing. |
-| `context_overflow_retries` | `2` | Overflow retries in compaction mode. |
-| `allowed_tools` | unset | Only these tools when set; unset offers all available tools, `[]` none. Include `Emit` for an agent with outputs. |
-| `disallowed_tools` | unset | Named tools withheld. |
-| `stream_chunk_timeout_secs` | `120` | Maximum wait for each streamed chunk, including the first. Raise for slow prompt processing on local servers. UI: **Response timeout (seconds)**. |
+| **Name** | **Untitled workflow** | Name shown for the workflow. |
+| **Channel** | **Chat** | Where people send messages and receive replies. Use **Configure** beside the channel to open its options. See [Channels](#channels). |
+| **Max conversations** | 64 | Keep 1–256 suspended and ended conversations. Above the limit, the least recently active conversation drops off the list first. |
+| **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [Conversations](#conversations). |
+| **Tool's permission** | **Auto** | Choose **Ask** or **Auto** for conversations and task tests. See [Tool permissions](#tool-permissions). |
 
-Example workflow defaults:
+To control which hosts the workflow can reach, use **Workflow > Allowed
+hosts**. See [Gateway and egress](#gateway-and-egress).
 
-```yaml
-defaults:
-  context_management: compaction
-  max_history_messages: 80
-  context_overflow_retries: 2
-```
+### System settings
 
-## System settings
+System settings are project options outside the workflow. When you change
+one in **System > Settings**, the editor writes only to
+`<project>/system/settings.yaml`. You can also edit that file directly.
 
-Project server settings live in `<project>/system/settings.yaml`. Edit them
-under **System > Settings** or in the file. Unset fields use these defaults;
-unknown keys are ignored and unreadable/malformed YAML falls back to defaults.
-No Semagentic settings are read from shell variables or `.env` files.
+Changing **History policy** can trigger a separate workflow autosave that
+saves the new policy for each task in `workflow.yaml`.
 
 ![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger Zone controls](images/system_settings.jpg)
 
-| Key | Default | Meaning |
+| Setting | Default | What it changes |
 | --- | --- | --- |
-| `log_path` | `logs` | Audit-log directory, relative to `.semagentic/` unless absolute; `~` expands. Files are named `<conversation-id>_log.jsonl`, not by the project id. |
-| `auto_save_interval_seconds` | `5` | Positive seconds between editor autosave checks; unusable values use the default. |
-| `channel_message_max_chars` | `8000` | Positive incoming channel-message limit; unusable values use the default. |
-| `audit_mode` | `false` | Write per-conversation audit logs and retain execution folders/logs removed from the saved list. No conversation audit log is written when off. |
-| `history_policy` | `compaction` | `compaction` or `default`; unknown values use compaction. Editor saves this into every agent's `context_management`, so disk nodes retain their prior value until saved again. |
-| `egress_proxy_url` | empty | Empty starts the managed proxy; a URL selects an external proxy with external destination policy. Read when `serve` launches. |
-| `secrets_stored` | `false` | Computed by credential writes, not editable through the settings UI/API; records whether non-blank secrets were stored. |
+| **Theme** | **System** | Follow the device's appearance or choose **Light** or **Dark**. Your browser remembers the choice. |
+| **History policy** | **Compact** | Choose **Compact** to summarize older messages as the conversation grows. **None** sends the history as it is. |
+| **Proxy server URL** | Blank | Leave blank to use the built-in proxy. To use an external proxy, enter its URL and restart `semagentic serve`. See [Gateway and egress](#gateway-and-egress). |
+| **Log path** | `logs/` | Choose the folder for audit logs. Relative paths start in the project's `.semagentic/` folder. See [Find audit logs](#find-audit-logs). |
+| **Autosave interval** | 5 seconds | Set how often the editor checks for workflow changes to save. Enter a positive whole number of seconds. |
+| **Audit mode** | Off | Turn on to write an audit log for each conversation and keep its files and logs after it leaves the saved list. See [Audit mode](#audit-mode). |
 
-The panel also shows the project path and browser-only **Theme**:
-System (follows the device), Light, or Dark. Theme and the last local-model
-address are browser preferences, not project settings.
+**Project** shows the folder the editor is connected to. Under **Danger Zone**,
+use **Manage secrets** to store API keys and channel tokens. See [Secrets](#secrets).
 
-Container image tags, the `docker` command, workspace layout, and provider
-default endpoints are build constants, not environment/settings overrides.
-Use node `base_url` for a custom supported model endpoint.
+#### Project reset
 
-### Project reset
+The editor's **Project reset** clears Semagentic-managed paths in the project
+folder. A top-level `.git/`, `README.md`, or other file outside those paths
+survives the reset.
 
-**System > Settings > Danger Zone > Project reset** requires typing `yes`.
-Stop the server and end task tests before resetting the project.
-There is no undo or backup.
+Press **Stop server** and end any task tests. Open **System > Settings >
+Danger Zone > Project reset** and type `yes` to confirm. The reset is permanent.
 
-Reset deletes `workflow.yaml`, `docs/`, `system/`, prepared task folders
-under `code/`, and runtime state under `.semagentic/`, including conversations,
-generated files, channel state, approvals, and logs. It recreates an empty
-workflow and sources folder and restores the shipped known models list and
-default settings.
+The reset deletes `workflow.yaml`, the `docs/` and `system/` directories,
+prepared task folders under `code/`, and runtime data under `.semagentic/`.
+That runtime data includes conversations, generated files, channel state,
+approvals, and logs.
 
-It keeps the runtime ID and remembered port, the shared user keychain,
-and unrelated project files, such as a git repository or your own notes.
-The managed proxy restarts, so its fresh config and proxy logs reappear.
-An external proxy already selected remains in use until `serve` restarts.
-Empty `semagentic init` on an existing, unserved project wipes the entire
-working directory and rebuilds it without the browser confirmation.
+Semagentic then creates an empty workflow and documents folder and restores
+the shipped model list and default settings. The project keeps its runtime
+ID and remembered port and continues to use the shared OS keychain. The
+built-in proxy restarts with fresh configuration and logs. An external proxy
+already in use stays active until `semagentic serve` restarts.
 
-### Environment variables
+**`semagentic init DIR` without `--from` clears the entire contents of an
+existing Semagentic project directory**, including unrelated files. This
+command requires the `semagentic serve` process for that project to be stopped.
 
-There are no application environment variables for settings or API keys.
-The import file's uppercase credential names are file fields, not runtime
-environment inputs. Semagentic sets these in the runtime container:
+## Project files on disk
 
-| Variable | Purpose |
-| --- | --- |
-| `PYTHONUNBUFFERED=1` | Stream protocol output without Python buffering. |
-| `PYTHONDONTWRITEBYTECODE=1` | Avoid bytecode writes on the read-only image. |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | Route sandbox HTTP(S) through its assigned proxy; the managed URL carries that session's proxy credential. |
+The editor saves the workflow as `workflow.yaml` in the project folder.
+Each run uses a snapshot of the workflow. Conversation state and other
+runtime files live under `.semagentic/`.
 
-The host environment is not forwarded wholesale. Normal base-image variables
-still exist. No hosted API key, bot token, or gateway token is injected into
-the container environment; gateway credentials arrive over its startup pipe.
-
-## Logs
-
-Enable **Audit mode** before a run to write one audit log per workflow
-conversation at `<project>/.semagentic/logs/<conversation-id>_log.jsonl`, or in
-the configured `log_path`. Child-supervisor and gateway entries are routed to
-that conversation's file by tag. The project server does not maintain a
-process-wide root log.
-
-Transcripts are retained for suspended/ended chats regardless of Audit mode.
-With audit off, exceeding **Saved conversations** deletes the conversation
-folder. With it on, the removed chat is no longer listed but its execution
-folder and audit log remain for review.
-
-Entries redact credential-named fields such as `token`, `api_key`,
-`authorization`, `passphrase`, `password`, and `secret`; image bytes are replaced
-by size notes. **This is not content sanitization:** prompts, tool arguments,
-and outputs may still contain private data or secrets embedded in ordinary
-text. Inspect logs before sharing them.
-
-`rid` identifies a request across project processes and server restarts;
-unsolicited events may have no rid. To fold send/receive hops into CSV rows:
-
-```bash
-python tools/log_to_csv.py ~/bots/gameday/.semagentic/logs/<conversation-id>_log.jsonl -o session.csv
+```text
+<project>/
+  workflow.yaml               authored workflow
+  docs/<name>/                 host documents for indexing
+  code/<name>/                 prepared Python bundle for a task with registered tools
+  system/
+    settings.yaml             project server settings
+    known_models.yaml         hosted model picker entries
+    last_models.json          recently used model ids
+  .semagentic/                 runtime state; git-ignored
+    instance.json             project identity and remembered port
+    channels/<channel>/       channel config, admission, invites, state
+    mcp/                      configured servers and approved tools
+    mount/<name>/             single-task test workspaces
+    conv/<id>/
+      workflow.yaml           execution snapshot
+      mount/<name>/           task workspaces for this conversation
+      queue/<name>/<port>/     pending graph messages
+      media/                  conversation images
+      conversation.json       conversation status
+      transcript.jsonl        conversation events
+      publishing/<task>/      this execution's publish staging folders
+    published/<task>/         published versions and current link
+    index/<name>/<document-folder>.sqlite  document search indexes
+    schedules.json            schedule outcomes and timing state
+    logs/                     audit logs and proxy logs
+    proxy/                    managed proxy configuration and session state
 ```
 
-Name the conversation log explicitly. `--max-message N` truncates the CSV
-message column; `0` disables truncation. Without `-o`, the output uses the
-input path with a `.csv` suffix.
+### workflow.yaml
 
-Rows group by session and rid. Paired hops show send/receive times and latency;
-unpaired records have one timestamp. Paired rows with blank latency have
-timestamps that cannot yield a valid non-negative duration. There is no fixed
-expected count of unpaired records.
+The editor saves workflow settings, task settings, and connections in this
+file. Here's an example you can use to read or edit it by hand.
 
-The managed proxy separately records connections, including refusals, at
-`<project>/.semagentic/logs/proxy/access.log`, even without conversation audit
-logging. Entries identify the node/channel; a denied destination appears as
-`TCP_DENIED/403`.
+```yaml
+format: semagentic.workflow
+version: 0.1
+defaults:
+  max_tokens: 32768
+settings:
+  name: Research desk
+  input: local
+  permissions: auto
+nodes:
+  - name: operator
+    kind: agent
+    description: Chat
+    can_interact: true
+    config:
+      model: gpt-5.6-luna
+      allowed_tools: [Emit]
+    prompt: |-
+      Send the user's research request to brief. When draft returns,
+      answer the user using Emit on output.
+  - name: researcher
+    kind: agent
+    description: Research
+    config:
+      model: gpt-5.6-luna
+      allowed_tools: [Emit, WebSearch, WebFetch]
+    prompt: |-
+      Research the request arriving on brief. Cite sources and send
+      your findings using Emit on draft.
+edges:
+  - {name: brief, from: operator, to: researcher}
+  - {name: draft, from: researcher, to: operator}
+```
+
+`format` and `version` are required. `defaults` supplies settings for every
+task. Each task's `config` can override those defaults. Workflow settings
+apply across the execution.
+
+| Workflow setting | Default | Meaning |
+| --- | --- | --- |
+| `name` | blank | Display name; blank appears as **Untitled workflow**. |
+| `max_parallel` | `4` | Tasks running concurrently within one execution, not a project-wide conversation limit. |
+| `input` | `local` | Browser chat, or `telegram`, `discord`, `slack`. |
+| `permissions` | `auto` | Conversation tool permissions are `ask` or `auto`. Scheduled tasks use `auto`. |
+| `idle_timeout_minutes` | `5` | Whole minutes before a quiet chat is suspended; 1-60. |
+| `suspended_timeout_minutes` | `90` | Whole minutes from suspension before a chat ends; 60-300. |
+| `max_saved_conversations` | `64` | Suspended and ended conversations retained together; whole number, 1-256. The least recently active is removed first. |
+| `egress_allowlist` | `[]` | Additional permitted hosts beyond the managed proxy's provider/search baseline; see [Gateway and egress](#gateway-and-egress). |
+
+| Field in a `nodes` entry | Meaning |
+| --- | --- |
+| `name` | Identity used in edges and folder names. |
+| `kind` | `agent` (the default). |
+| `description` | Display label/description. |
+| `config` | Settings for this task. See [Agent tab](#agent-tab). |
+| `prompt` | Required, non-blank system objective for an agent. |
+| `can_interact` | `false` by default; `true` opens `input` and `output` to the outside. |
+| `schedules` | At most one [schedule](#running-on-a-schedule), written under the task it starts. |
+| `publishes` | `false` by default; gives the task `/publish` and raises `publish` after successful work. |
+| `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
+| `uses_files_from` | Publishing tasks whose files this task may read; defaults to none. |
+| `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
+| `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
+| `listens_to` | Event references such as `researcher:publish`; defaults to none. Listening to `publish` also requires its task in `uses_files_from`. |
+
+Task, edge, and schedule names use lowercase letters, digits, `-` and `_`,
+start with a letter or digit, and are at most 64 characters. Schedule names
+must be unique across the workflow.
+
+Each entry in `edges` names its sending task, receiving task, and the port at
+both ends. The editor derives `inputs` and `outputs` from those entries and
+`can_interact`. See [The graph](#the-graph).
+
+### Inside a task's workspace
+
+```text
+mount/<name>/
+  spec/          task settings and prompt copied in by the supervisor
+  inbox/<port>/  messages delivered for this turn
+  outbox/<port>/ messages produced by this turn
+  state/         task's persistent working state
+  ...            other working files
+```
+
+Mailboxes are cleared before each turn. Other files and model history
+survive within the conversation, including suspension and resumption, but
+not into a new conversation. Scheduled runs start fresh.
+
+Inside the sandbox, the task sees its working folder at `/workspace` and a
+copy of its settings and prompt in `spec/`. The authored workflow and other
+tasks' workspaces stay outside that sandbox.
+
+## Audit mode and logs
+
+Open **System > Settings** and look under **Logging and saving**. Turn on
+**Audit mode** to record audit logs and use **Log path** to choose where
+they are saved. See [System settings](#system-settings).
+
+### Audit mode
+
+Turn on **Audit mode** before starting the conversation or scheduled run
+you want to inspect. Changes to **Audit mode** and **Log path** apply when
+a conversation starts, when a suspended conversation resumes, or when a
+scheduled run begins. Audit logs record activity such as model requests
+and tool calls.
+
+**Conversations** keeps transcripts for saved chats in either mode. When
+**Max conversations** removes a chat from the list, **Audit mode** keeps
+its workspace, transcript, and audit log on disk for review. With **Audit
+mode** off, the server removes the conversation folder when it drops the
+chat from the list. See [Workflow settings](#workflow-settings).
+
+Audit logs mask credential fields. Review prompts, tool arguments, and
+replies for private data before sharing a log.
+
+### Find audit logs
+
+With the default **Log path**, look in `<project>/.semagentic/logs/`.
+A relative path is resolved under `<project>/.semagentic/`. You can also
+enter an absolute path or a path starting with `~/`.
+
+Each audit log is a JSON Lines file named `<conversation-id>_log.jsonl`.
+Its filename starts with the matching conversation folder name under
+`<project>/.semagentic/conv/`.
+
+### Proxy access log
+
+The built-in proxy records allowed and denied connections at
+`<project>/.semagentic/logs/proxy/access.log` in either audit mode. Entries
+identify the task or channel. If a host is refused, look for
+`TCP_DENIED/403` and check **Workflow > Allowed hosts**.
+See [Gateway and egress](#gateway-and-egress).
 
 ## Troubleshooting
 
@@ -2134,7 +2354,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | --- | --- |
 | `Server error: ... (code: ...)` | Include the code when reporting the failure; it identifies the server location that raised it. |
 | `graph.task_code.invalid_registration` | In **Code → Tool registration**, check the selected Python file, function names, descriptions, and input names and types. |
-| `graph.task_code.python_syntax` | Open **Errors** for the file, line, and column. Fix the source in **Code → Files**, then let it autosave. |
+| `graph.task_code.python_syntax` | Open **Errors** for the file, line, and column. Fix the Python file in **Code → Files**, then let it autosave. |
 | `keyring is not installed for /path/to/python` | Install dependencies into the interpreter named in the error, not another virtual environment. |
 | Encrypted-keyring backend unavailable | Install the declared Linux dependency with the interpreter running Semagentic. |
 | `the keychain did not open with that passphrase` / `keychain access failed` | Retry the passphrase. A corrupt file can look like a wrong passphrase. If it is lost, back up the encrypted `semagentic.cfg` file, remove it, and re-enter the keys shared by your projects. |
@@ -2162,7 +2382,7 @@ logging. Entries identify the node/channel; a denied destination appears as
 | `'docker' is not installed` | Install a supported runtime providing the `docker` command, and ensure its daemon is accessible. On macOS, start Docker Desktop once, then open a new Terminal: the command is in `~/.docker/bin`. |
 | `mounts denied`, or a path that `is not shared` (macOS) | Keep the project in your home folder, or add its folder under Docker Desktop's **Settings > Resources > File sharing**. |
 | `the egress proxy cannot reach the tool gateway` | The proxy container could not connect to this machine. On Linux, check that a firewall such as `ufw` allows connections from Docker's networks. On macOS, quit Docker Desktop, open it again, and check that it is up to date. |
-| Local model hits `api.openai.com` | Set that node's `base_url`; a `vllm/` prefix does not select a local port. |
+| Local vLLM model cannot connect | Check that vLLM is listening on `http://localhost:8000/v1`, or set the task's `base_url` to the address it uses. |
 | Local model times out before its first token | Raise **Response timeout (seconds)**; this is a per-chunk limit, including prompt processing before the first chunk. |
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
 | WebSearch has no configured key | Store at least one Parallel, Brave, or Tavily key; a specifically chosen engine needs its own key. |

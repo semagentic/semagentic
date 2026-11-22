@@ -46,7 +46,7 @@ function editor() {
     },
     window: {},
     console: { warn: (message) => warnings.push(message) },
-    getComputedStyle: () => ({ paddingBottom: "21px" }),
+    getComputedStyle: () => ({ paddingBottom: "21px", lineHeight: "21px" }),
     esc: (text) => String(text),
     icon: () => "",
     systemSettings: () => ({}),
@@ -648,6 +648,39 @@ test("More options groups the advanced settings and exposes the disclosure state
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
   toggle.onclick();
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
+});
+
+test("the system prompt grows by two lines on input and scrolls at double its resting height", () => {
+  const { run, element } = agentTabEditor();
+  const prompt = element("promptInput");
+  let contentHeight = 178;
+  Object.defineProperties(prompt, {
+    offsetHeight: { get() { return parseFloat(prompt.style.minHeight) || 180; } },
+    scrollHeight: { get() { return Math.max(contentHeight, prompt.clientHeight); } },
+  });
+  run(`renderAgentTab(taskByNode("operator"));`);
+  assert.equal(prompt.offsetHeight, 180);
+
+  contentHeight += 21;
+  prompt.value = "A longer prompt";
+  prompt.oninput({ target: prompt });
+  assert.equal(prompt.offsetHeight, 222);
+  assert.equal(prompt.scrollHeight, prompt.clientHeight);
+
+  contentHeight += 42;
+  prompt.oninput({ target: prompt });
+  assert.equal(prompt.offsetHeight, 264);
+
+  contentHeight = 500;
+  prompt.oninput({ target: prompt });
+  assert.equal(prompt.offsetHeight, 360);
+  assert.ok(prompt.scrollHeight > prompt.clientHeight);
+  assert.equal(prompt.style.overflowY, "");
+  assert.equal(run(`taskByNode("operator").agent.prompt`), "A longer prompt");
+
+  contentHeight = 40;
+  prompt.oninput({ target: prompt });
+  assert.equal(prompt.offsetHeight, 180);
 });
 
 test("adding a task under Uses files from grants Read and Ls once, whether by + or by listening to its publish", () => {

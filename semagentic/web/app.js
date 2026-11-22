@@ -4683,6 +4683,11 @@ async function resumeSchedule(name) {
 
 /* -- wiring -------------------------------------------------------------- */
 
+window.addEventListener("resize", () => {
+  const prompt = el("promptInput");
+  if (prompt) resizePrompt(prompt);
+});
+
 window.addEventListener("pagehide", () => {
   if (session.conn) session.conn.sayGoodbye();
 });

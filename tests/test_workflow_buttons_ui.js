@@ -100,6 +100,14 @@ test("Add MCP server stays disabled while an MCP request is busy", () => {
     /<button class="btn success" id="mcpAdd" type="button" disabled><svg data-icon="plus"><\/svg> Add MCP server<\/button>/);
 });
 
+test("the MCP review approval button uses the shared green action style", () => {
+  const run = editor();
+  const html = run(`mcp.reviews.maps = {tools: [{name: "route"}, {name: "map"}]};
+                    renderMcpReview({name: "maps"});`);
+
+  assert.match(html, /<button class="btn success" id="mcpApprove" type="button">Approve these 2 tools<\/button>/);
+});
+
 test("Add task in the empty panel uses the next-step style and adds a task when clicked", () => {
   const run = editor();
   run("addTask = () => { workflow.tasks.push({ node: 'task-1' }); }; drawDetail();");

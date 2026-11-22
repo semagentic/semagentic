@@ -129,8 +129,8 @@ const OTHER_MODEL = "__other";
  * been. A bare id is kept with Ollama, which is where the runtime routes one.
  * It is in `localStorage` for the reason the theme is: it is what this person
  * usually runs, and two tabs on two machines may honestly disagree without the
- * supervisor arbitrating. It decides nothing on its own — a task that has not
- * been given an address has none, whatever is stored here.
+ * supervisor arbitrating. The runtime uses the task's saved address or the
+ * default for its model id.
  */
 const LOCAL_URL_KEY = "semagentic.localBaseUrl.";
 // Where each engine listens when it is started without options.
@@ -1921,11 +1921,8 @@ function splitModelId(id) {
  * from a provider section and is reached at that provider's own address, so it
  * carries none.
  *
- * Which is what stops the two failures either way round: a `claude-…` node
- * dialling localhost, and a `vllm/…` node sent to the hosted API because nobody
- * typed a port. The "Local model…" helper does not come through here — it has a
- * box for the address and takes what is in it, which is how a bare local tag on
- * a port of its own gets one.
+ * The "Local model…" helper takes its address from its own input, so a bare
+ * local tag can specify a custom port there.
  */
 function syncBaseUrl(task, previous) {
   const engine = splitModelId(task.agent.model).engine;
@@ -1951,6 +1948,26 @@ function resizeFieldTextarea(input) {
   // A scrollbar appearing on the container can narrow the text and add wraps.
   const overflow = input.scrollHeight - input.clientHeight;
   if (overflow > 0) input.style.height = input.offsetHeight + overflow + "px";
+}
+
+function resizePrompt(input) {
+  const scrollTop = input.scrollTop;
+  input.style.overflowY = "hidden";
+  // Measure the resting height, including the stretch from the settings column.
+  input.style.minHeight = "";
+  const baseHeight = input.offsetHeight;
+  const maxHeight = baseHeight * 2;
+  const step = 2 * parseFloat(getComputedStyle(input).lineHeight);
+  let height = baseHeight;
+  // Growing the prompt can introduce a panel scrollbar and wrap more text.
+  for (let pass = 0; pass < 2 && height < maxHeight; pass++) {
+    const overflow = input.scrollHeight - input.clientHeight;
+    if (overflow <= 0) break;
+    height = Math.min(maxHeight, height + Math.ceil(overflow / step) * step);
+    input.style.minHeight = height + "px";
+  }
+  input.style.overflowY = "";
+  input.scrollTop = scrollTop;
 }
 
 function renderAgentTab(task) {
@@ -2404,13 +2421,14 @@ function renderAgentTab(task) {
   const promptInput = document.getElementById("promptInput");
   promptInput.oninput = (e) => {
     task.agent.prompt = e.target.value;
-    resizeFieldTextarea(promptInput);
+    resizePrompt(promptInput);
   };
-  resizeFieldTextarea(promptInput);
+  resizePrompt(promptInput);
 
   const moreToggle = document.getElementById("moreToggle");
   moreToggle.onclick = () => {
     moreToggle.setAttribute("aria-expanded", String(moreToggle.getAttribute("aria-expanded") !== "true"));
+    resizePrompt(promptInput);
   };
 
   const removeTool = (e) => {
@@ -4385,7 +4403,7 @@ function renderMcpReview(server) {
     '<div class="panel-card">' + (tools || '<div class="empty">This server offers no tools.</div>') + skipped + "</div>" +
     (review.approved
       ? '<p class="panel-note" style="margin-top:8px">These are the tools you approved.</p>'
-      : '<button class="btn primary" id="mcpApprove" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+      : '<button class="btn success" id="mcpApprove" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
         "Approve these " + review.tools.length + " tool" + (review.tools.length === 1 ? "" : "s") + "</button>");
 }
 

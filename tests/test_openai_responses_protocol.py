@@ -5,8 +5,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from semagentic.config import AgentConfig  # noqa: E402
 from semagentic.runtime.providers import (  # noqa: E402
     ContentBlockStop,
     MessageStop,
@@ -15,6 +18,7 @@ from semagentic.runtime.providers import (  # noqa: E402
     ToolDef,
     ToolUseDelta,
     ToolUseStart,
+    build_provider,
 )
 import semagentic.runtime.providers.openai as openai_mod  # noqa: E402
 
@@ -44,7 +48,8 @@ def test_provider_headers_do_not_resolve_secrets_directly():
 
 
 def test_openai_defaults_to_responses_api(monkeypatch):
-    provider = openai_mod.OpenAIProvider(base_url="https://api.openai.com/v1")
+    model = "gpt-5.6-luna"
+    provider = build_provider(model)
     provider.api_key = "test-key"
 
     captured = {}
@@ -62,9 +67,9 @@ def test_openai_defaults_to_responses_api(monkeypatch):
 
     monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
-    events = list(provider.stream(_mk_req("gpt-5.6-luna", with_tools=True), rid=7))
+    events = list(provider.stream(_mk_req(model, with_tools=True), rid=7))
     assert any(isinstance(ev, MessageStop) for ev in events)
-    assert captured["url"].endswith("/responses")
+    assert captured["url"] == "https://api.openai.com/v1/responses"
     assert captured["rid"] == 7
     assert "input" in captured["body"]
     assert "tools" in captured["body"]
@@ -91,9 +96,14 @@ def test_cached_tokens_are_reported_apart_from_input(monkeypatch):
     assert stop.usage.output_tokens == 5
 
 
-def test_vllm_model_defaults_to_responses_api(monkeypatch):
-    provider = openai_mod.OpenAIProvider(base_url="http://localhost:8000/v1")
-    provider.api_key = "test-key"
+@pytest.mark.parametrize("base_url, expected_url", [
+    (None, "http://localhost:8000/v1/responses"),
+    ("  ", "http://localhost:8000/v1/responses"),
+    (" http://gpu-box.lan:9000/v1/ ", "http://gpu-box.lan:9000/v1/responses"),
+])
+def test_vllm_model_uses_local_responses_api(monkeypatch, base_url, expected_url):
+    model = "vllm/Qwen3.6-35B"
+    provider = build_provider(model, AgentConfig(model=model, base_url=base_url))
 
     captured = {}
 
@@ -109,9 +119,10 @@ def test_vllm_model_defaults_to_responses_api(monkeypatch):
 
     monkeypatch.setattr(openai_mod._requester, "post_stream", fake_post_stream)
 
-    events = list(provider.stream(_mk_req("vllm/Qwen3.6-35B", with_tools=False), rid=11))
+    events = list(provider.stream(_mk_req(model, with_tools=False), rid=11))
     assert any(isinstance(ev, MessageStop) for ev in events)
-    assert captured["url"].endswith("/responses")
+    assert captured["url"] == expected_url
+    assert captured["body"]["model"] == "Qwen3.6-35B"
     assert captured["rid"] == 11
     assert "input" in captured["body"]
 

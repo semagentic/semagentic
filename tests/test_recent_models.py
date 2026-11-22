@@ -634,13 +634,13 @@ class _ListingProxy:
 _VLLM_LISTING = {"data": [{"id": "nvidia/Qwen3.6-35B-A3B-NVFP4", "max_model_len": 262_144}]}
 
 
-def test_a_local_models_limits_are_what_its_server_reports():
+def test_a_vllm_models_limits_come_from_its_default_server():
     from semagentic.runtime.context_manager import history_chars_for
     from semagentic.supervisor.models import local_model_info
 
-    gateway = _ListingGateway(_VLLM_LISTING)
+    gateway, proxy = _ListingGateway(_VLLM_LISTING), _ListingProxy()
 
-    info = local_model_info(gateway, None, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "http://localhost:8000/v1", 8192, 1)
+    info = local_model_info(gateway, proxy, "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4", "", 8192, 1)
 
     assert info == {
         "model": "vllm/nvidia/Qwen3.6-35B-A3B-NVFP4",
@@ -648,6 +648,7 @@ def test_a_local_models_limits_are_what_its_server_reports():
         "max_output_tokens": 262_144,
         "history_chars": history_chars_for(262_144, 8192),
     }
+    assert proxy.sessions == {}
     assert gateway.asked == [("http://localhost:8000/v1/models", "")]
 
 
