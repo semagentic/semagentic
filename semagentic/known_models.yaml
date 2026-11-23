@@ -1,12 +1,13 @@
 # The hosted models the model pickers offer, in the order they show them. An entry
 # with no kind is a model a task runs on, offered on the Agent tab. An entry with
 # kind: embedding is a model an index is built with, offered on the Documents tab.
+# An entry with kind: unlisted holds capabilities for an id typed by hand.
 #
 # Group the entries by provider. The picker shows one section per provider. Within
 # a provider, list the cheapest first, by cached_input_price. Where two prices match,
 # the lower uncached input price goes first. A voice model has no cached rate, so it
 # goes last. The runtime still runs any model id typed by hand, so this list only
-# decides what the picker offers.
+# supplies the picker's entries and the capabilities of known models.
 #
 # Each entry has these fields:
 #   provider               the account that serves the model: OpenAI, Anthropic, Google, Fireworks
@@ -25,6 +26,11 @@
 #                          minute or by audio token, so its band is a judgment
 #   cost_note              optional: the price in words, for the tooltip of a model with no
 #                          cached input price
+#   thinking               optional: mode (adaptive or manual), can_disable, supports_budget,
+#                          named levels in display order, and default_level when known.
+#                          off_mode: between_tools asks for reasoning only between tools.
+#                          null marks a model whose controls are unknown.
+#   supports_temperature   optional: whether the Messages API accepts custom temperature
 #
 # An embedding entry has these fields instead:
 #   provider               as above. The Documents tab offers only providers whose embedding
@@ -49,54 +55,105 @@ models:
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.01
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-5.6-luna
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.02
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-6.1-terra
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.05
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-6.1-sol
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.1
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-6.2-sol
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.1
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
   - provider: OpenAI
     model: gpt-5.6-terra
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.2
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-5.6-sol
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.4
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-6.2-astra
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.4
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
   - provider: OpenAI
     model: gpt-6-astra
     context_window: 1050000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 1
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
   - provider: OpenAI
     model: gpt-live-1
     context_window: 128000
@@ -110,66 +167,134 @@ models:
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.01
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: false
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
+    supports_temperature: false
   - provider: Anthropic
     model: claude-haiku-4-5-20251001
     context_window: 200000
     max_output_tokens: 64000
     default_output_tokens: 32768
     cached_input_price: 0.1
+    thinking: {mode: manual, can_disable: true, supports_budget: true}
+    supports_temperature: true
   - provider: Anthropic
     model: claude-sonnet-5-5
     context_window: 1000000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.1
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: false
+      levels: [low, medium, high, xhigh, max]
+      default_level: high
+      off_mode: between_tools
+    supports_temperature: false
   - provider: Anthropic
     model: claude-opus-5-5
     context_window: 1000000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.2
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
+    supports_temperature: false
   - provider: Anthropic
     model: claude-fable-5-2
     context_window: 1000000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.2
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high, xhigh, max]
+      default_level: high
+    supports_temperature: false
   - provider: Anthropic
     model: claude-fable-5-1
     context_window: 1000000
     max_output_tokens: 128000
     default_output_tokens: 32768
     cached_input_price: 0.25
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high, xhigh, max]
+      default_level: high
+    supports_temperature: false
   - provider: Google
     model: gemini-3.5-flash-lite
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
     cached_input_price: 0.03
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [minimal, low, medium, high]
+      default_level: minimal
   - provider: Google
     model: gemini-3.8-flash
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
     cached_input_price: 0.075
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high]
+      default_level: medium
   - provider: Google
     model: gemini-4-hydrogen
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
     cached_input_price: 0.075
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high, xhigh]
+      default_level: high
   - provider: Google
     model: gemini-4-argon
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
     cached_input_price: 0.1
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high]
+      default_level: medium
   - provider: Google
     model: gemini-4-carbon
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
     cached_input_price: 0.2
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high]
+      default_level: medium
   - provider: Google
     model: gemini-3.8-live
     context_window: 131072
@@ -184,6 +309,12 @@ models:
     max_output_tokens: 1048576
     default_output_tokens: 32768
     cached_input_price: 0.006
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, high, max]
+      default_level: high
   - provider: Fireworks
     model: accounts/fireworks/models/deepseek-v4p1-flash-1017
     label: deepseek-v4p1-flash-1017
@@ -191,6 +322,12 @@ models:
     max_output_tokens: 1048576
     default_output_tokens: 32768
     cached_input_price: 0.006
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, high, max]
+      default_level: high
   - provider: Fireworks
     model: accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b
     label: nemotron-lightning-3p5-30b-a3b
@@ -198,6 +335,8 @@ models:
     max_output_tokens: 262144
     default_output_tokens: 32768
     cached_input_price: 0.01
+    # Fireworks exposes the chat-template toggle for this model.
+    thinking: {mode: adaptive, can_disable: true, supports_budget: true}
   - provider: Fireworks
     model: accounts/fireworks/models/minimax-m3p1-flash
     label: minimax-m3p1-flash
@@ -205,6 +344,11 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.015
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
   - provider: Fireworks
     model: accounts/fireworks/models/glm-5p3-flash
     label: glm-5p3-flash
@@ -212,6 +356,11 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.03
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, high, max]
   - provider: Fireworks
     model: accounts/fireworks/models/minimax-m3
     label: minimax-m3
@@ -219,6 +368,11 @@ models:
     max_output_tokens: 512000
     default_output_tokens: 32768
     cached_input_price: 0.06
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high]
   - provider: Fireworks
     model: accounts/fireworks/models/kimi-k3p1-pro
     label: kimi-k3p1-pro
@@ -226,6 +380,11 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.2
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, max]
   - provider: Fireworks
     model: accounts/fireworks/models/qwen3p8-max
     label: qwen3p8-max
@@ -233,6 +392,11 @@ models:
     max_output_tokens: 262144
     default_output_tokens: 32768
     cached_input_price: 0.25
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, xhigh]
   - provider: Fireworks
     model: accounts/fireworks/models/glm-5p3
     label: glm-5p3
@@ -240,6 +404,11 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.26
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, high, max]
   - provider: Fireworks
     model: accounts/fireworks/models/kimi-k3
     label: kimi-k3
@@ -247,6 +416,12 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.3
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, max]
+      default_level: max
   - provider: Fireworks
     model: accounts/fireworks/routers/kimi-k3-fast
     label: kimi-k3-fast
@@ -254,6 +429,11 @@ models:
     max_output_tokens: 1040000
     default_output_tokens: 32768
     cached_input_price: 0.45
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, max]
   - provider: Mistral
     model: mistral/mistral-large-4
     label: mistral-large-4
@@ -261,6 +441,12 @@ models:
     max_output_tokens: 1000000
     default_output_tokens: 32768
     cached_input_price: 0.07
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high]
+      default_level: high
   - provider: Mistral
     model: mistral/mistral-small-2603
     label: mistral-small-2603
@@ -269,6 +455,11 @@ models:
     default_output_tokens: 32768
     cost_band: 2
     cost_note: "$0.15 per million input tokens and $0.60 out. Mistral lists no cached input rate"
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: false
+      levels: [high]
   - provider: OpenAI
     model: openai/text-embedding-3-small
     kind: embedding
@@ -279,3 +470,13 @@ models:
     kind: embedding
     label: text-embedding-3-large
     input_price: 0.13
+  - provider: Anthropic
+    model: claude-fable-5
+    kind: unlisted
+    thinking: {mode: adaptive, can_disable: false, supports_budget: false, levels: [low, medium, high, xhigh, max], default_level: high}
+    supports_temperature: false
+  - provider: Anthropic
+    model: claude-sonnet-5
+    kind: unlisted
+    thinking: {mode: adaptive, can_disable: true, supports_budget: false, levels: [low, medium, high, xhigh, max], default_level: high}
+    supports_temperature: false

@@ -11,6 +11,19 @@ from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E4
 from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
 from semagentic.supervisor.memory import config_path  # noqa: E402
 
+
+def request_with_model_capabilities(request):
+    """Attach the catalog data a provider receives when the supervisor starts an agent."""
+    from semagentic.runtime.providers import ThinkingCapabilities
+    from semagentic.supervisor.models import resolve_known_model, unlisted_model_capabilities
+
+    model = resolve_known_model(request.model)
+    capabilities = model.capabilities if model else unlisted_model_capabilities(request.model)
+    request.thinking_capabilities = ThinkingCapabilities.from_wire(capabilities.get("thinking"))
+    request.supports_temperature = capabilities.get("supports_temperature")
+    return request
+
+
 def declare_settings(**values) -> None:
     """Put system settings where a process this suite starts will read them.
 

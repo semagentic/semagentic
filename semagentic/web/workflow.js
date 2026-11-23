@@ -1790,6 +1790,9 @@ function modelCapabilityEditable(model, field) {
 }
 
 function thinkingSettingsIssue(task) {
+  if (task.agent.thinking && task.agent.thinkingBudget > 0 && task.agent.thinkingLevel) {
+    return "The saved thinking budget and level cannot be used together.";
+  }
   const capability = modelCapabilities(task.agent.model)?.thinking;
   if (!capability) return "";
   if (!task.agent.thinking && !capability.can_disable) {
@@ -1810,7 +1813,7 @@ function useThinkingDefaults(task) {
   task.agent.thinkingLevel = undefined;
 }
 
-const THINKING_LEVEL_NAMES = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" };
+const THINKING_LEVEL_NAMES = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 
 function thinkingLevelName(level) {
   return THINKING_LEVEL_NAMES[level] || level;
@@ -1858,6 +1861,7 @@ function refreshThinkingControls(task) {
   const level = document.getElementById("thinkingLevelSelect");
   if (level) level.onchange = (e) => {
     task.agent.thinkingLevel = e.target.value || undefined;
+    if (task.agent.thinkingLevel) task.agent.thinkingBudget = undefined;
     refreshThinkingControls(task);
   };
   const defaults = document.getElementById("thinkingDefaultsBtn");
@@ -2079,7 +2083,7 @@ function renderAgentTab(task) {
     "</select></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("folder") + " Publishes files</div>" +
     '<select class="prop-input" id="publishesSelect">' +
-    '<option value="no"' + (!publishes(task) ? " selected" : "") + ">No — agent doesn't publishes any file</option>" +
+    '<option value="no"' + (!publishes(task) ? " selected" : "") + ">No — agent doesn't publish any file</option>" +
     '<option value="yes"' + (publishes(task) ? " selected" : "") +
     ">Yes — agent publishes files</option>" +
     "</select></div>" +

@@ -34,7 +34,6 @@ from . import (
     ProviderKind,
     RedactedThinkingStart,
     StreamRequest,
-    THINKING_CAPABILITIES,
     TextDelta,
     ThinkingDelta,
     ThinkingSignatureDelta,
@@ -103,28 +102,12 @@ class AnthropicProvider(Provider):
     # -- streaming ----------------------------------------------------------
 
     def stream(self, req: StreamRequest, rid: int) -> Iterator[ProviderEvent]:
-        thinking = THINKING_CAPABILITIES.get(req.model)
-        if req.thinking_level and thinking is not None and req.thinking_level not in thinking.levels:
+        req.validate_thinking()
+        if req.supports_temperature is False and req.temperature not in (None, 1):
             raise ProviderError(
-                f"{req.model} takes no thinking level {req.thinking_level!r}; leave thinking_level unset",
-                code="providers.anthropic.unknown_thinking_level",
+                f"{req.model} does not support custom temperature; leave temperature unset",
+                code="providers.anthropic.does_not_support_custom",
             )
-        if thinking is not None:
-            if req.thinking_budget == 0 and not thinking.can_disable:
-                raise ProviderError(
-                    f"{req.model} requires always-on adaptive thinking; "
-                    "leave thinking_budget unset and thinking enabled", code="providers.anthropic.requires_always_adaptive_thinking"
-                )
-            if req.thinking_budget and not thinking.supports_budget:
-                raise ProviderError(
-                    f"{req.model} requires adaptive thinking without a numeric budget; "
-                    "leave thinking_budget unset", code="providers.anthropic.requires_adaptive_thinking_without"
-                )
-        if req.model in ("claude-opus-5-5", "claude-fable-5-2"):
-            if req.temperature is not None and req.temperature != 1:
-                raise ProviderError(
-                    f"{req.model} does not support custom temperature; leave temperature unset", code="providers.anthropic.does_not_support_custom"
-                )
         body = {
             "model": req.model,
             "max_tokens": req.max_tokens,
@@ -141,11 +124,16 @@ class AnthropicProvider(Provider):
             body["system"] = req.system
         if req.tools:
             body["tools"] = [t.to_wire() for t in req.tools]
-        if req.thinking_budget:
-            body["thinking"] = {"type": "enabled", "budget_tokens": req.thinking_budget}
-        elif req.thinking_budget == 0:
-            body["thinking"] = {"type": thinking.off_mode if thinking else "disabled"}
-        if req.temperature is not None and not req.thinking_budget:
+        if req.thinking_level:
+            body["output_config"] = {"effort": req.thinking_level}
+        budget = req.thinking_budget
+        manual_thinking = budget is not None and budget > 0
+        if manual_thinking:
+            body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        elif budget is not None:
+            capabilities = req.thinking_capabilities
+            body["thinking"] = {"type": capabilities.off_mode if capabilities else "disabled"}
+        if req.temperature is not None and not manual_thinking:
             body["temperature"] = req.temperature
 
         url = f"{self.base_url}/v1/messages"

@@ -14,7 +14,7 @@ The adversary is not another customer — it is the agent itself, behaving badly
 
 - **Python 3.10+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
-- **Docker**, or another Docker-compatible CLI, for the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux.
+- **A Docker-compatible runtime** for the agent and managed egress proxy containers. On Windows, use Docker Engine inside WSL 2 or Docker Desktop with WSL integration.
 - **macOS on Apple silicon, Linux, or Windows through WSL2.** Windows needs extra setup; see [Windows](docs/user/users.md#windows).
 - **A model to talk to** — an Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
@@ -29,8 +29,8 @@ uv tool install --python 3.12 semagentic
 ```
 
 The first `semagentic serve` downloads the two container images. The user
-guide has installation instructions for [macOS](docs/user/users.md#macos),
-[Linux](docs/user/users.md#linux), and [Windows through WSL2](docs/user/users.md#windows).
+guide has installation instructions for [Linux](docs/user/users.md#linux),
+[Windows through WSL2](docs/user/users.md#windows), and [macOS](docs/user/users.md#macos).
 It also explains how to [set up credentials](docs/user/users.md#api-keys).
 
 ## Usage

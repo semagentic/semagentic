@@ -21,6 +21,7 @@ from semagentic.runtime.providers import (  # noqa: E402
     build_provider,
 )
 import semagentic.runtime.providers.openai as openai_mod  # noqa: E402
+from support import request_with_model_capabilities  # noqa: E402
 
 
 def _mk_req(model: str, with_tools: bool) -> StreamRequest:
@@ -246,6 +247,18 @@ def test_a_budget_asks_for_reasoning(monkeypatch):
     req.thinking_budget = 4096
 
     assert _capture_body(provider, req, monkeypatch)["reasoning"] == {"effort": "low"}
+
+
+def test_sol_sends_xhigh_and_refuses_off(monkeypatch):
+    provider = openai_mod.OpenAIProvider()
+    req = request_with_model_capabilities(_mk_req("gpt-6.2-sol", with_tools=False))
+    req.thinking_level = "xhigh"
+    assert _capture_body(provider, req, monkeypatch)["reasoning"] == {"effort": "xhigh"}
+
+    req.thinking_level = None
+    req.thinking_budget = 0
+    with pytest.raises(ProviderError, match="adaptive thinking"):
+        _capture_body(provider, req, monkeypatch)
 
 
 def test_no_budget_leaves_the_choice_to_the_model(monkeypatch):

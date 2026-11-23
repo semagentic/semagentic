@@ -2,8 +2,8 @@
 """Check ``known_models.yaml`` against the current model catalog, and update it.
 
 The catalog is models.dev (https://models.dev/api.json), an open catalog that
-lists each provider's models with the provider's own list prices and token
-limits. One JSON file covers OpenAI, Anthropic, Google and Fireworks, which is
+lists each provider's models with prices, token limits, and reasoning options.
+One JSON file covers OpenAI, Anthropic, Google, Fireworks and Mistral, which is
 why this reads it rather than each provider's pricing page: those pages are
 rendered by script, differ in shape, and change without notice.
 
@@ -15,10 +15,10 @@ price, and an embedding model by its input price.
 
 Run with no options to print a report and change nothing:
 
-- price changes: a listed model whose price differs from the catalog
+- price and thinking changes reported by the catalog
 - limit differences: a listed model, other than an embedding model, whose context
   window or output limit differs.
-  These are reported only, because the catalog's limits are often wrong. Its
+  These are reported by default, because the catalog's limits can be wrong. Its
   prices have matched the providers' pages, but its limits have not: it gave
   Gemini 4 Argon half its output limit, and for Fireworks models it gives the
   upstream lab's limits, where Fireworks allows output up to the full context
@@ -29,15 +29,20 @@ Run with no options to print a report and change nothing:
   deprecated models and models that do not write text are left out. New
   embedding models are listed apart, for each provider the file has one for
 
-``--write`` puts the catalog's prices into the file and re-sorts each provider's
+``--write`` refreshes prices and model capabilities and re-sorts each provider's
 entries cheapest first, as the file's header asks, with the embedding entries
 after the others. ``--add ID`` adds a catalog model to the file and implies
 ``--write``. Give the id as the file writes it: an embedding model's starts with
 its provider, such as ``openai/text-embedding-3-large``. A new model's limits
 come from the catalog, so check them on the provider's model page.
 
-Entries without a price, such as the voice models, are priced by hand and left
-alone. The file is edited as text, so its comments survive.
+``--write-limits`` also applies the catalog's token limits. ``--metadata FILE``
+reads a YAML mapping from model id to fields to apply after catalog updates,
+for example, provider-verified defaults or limits and project-specific labels.
+Run with ``--write`` to apply the metadata.
+
+Entries without a price, such as the voice models, are priced by hand. The file
+is edited as text, so its comments survive.
 
 ``tests/test_recent_models.py`` pins the shipped list and its order, so adding a
 model or moving one fails those tests until they are updated to match.
@@ -50,7 +55,9 @@ import datetime
 import http.client
 import json
 import re
+import stat
 import sys
+import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +82,7 @@ CATALOG_PROVIDER = {
 ID_PREFIX = {"Mistral": "mistral/"}
 
 EMBEDDING = "embedding"
+UNLISTED = "unlisted"
 
 # The field each kind of entry is priced by, and the catalog's name for that price.
 PRICE_FIELD = {"": ("cached_input_price", "cache_read"), EMBEDDING: ("input_price", "input")}
@@ -93,6 +101,9 @@ class Block:
     price: Optional[float]
     # "" for a model a task runs on, EMBEDDING for an embedding model.
     kind: str = ""
+
+    def fields(self) -> dict:
+        return yaml.safe_load(self.text)[0]
 
 
 def fetch_catalog(source: Optional[str]) -> dict:
@@ -154,9 +165,9 @@ def split_file(text: str):
         if not isinstance(data, list) or not isinstance(data[0], dict):
             raise SystemExit(f"cannot read this entry:\n{chunk}")
         entry = data[0]
-        kind = EMBEDDING if entry.get("kind") == EMBEDDING else ""
+        kind = entry.get("kind") or ""
         blocks.append(Block(chunk, str(entry.get("provider")), str(entry.get("model")),
-                            entry.get(PRICE_FIELD[kind][0]), kind))
+                            entry.get(PRICE_FIELD[kind][0]) if kind in PRICE_FIELD else None, kind))
     return head, blocks, tail
 
 
@@ -166,9 +177,58 @@ def format_price(price: float) -> str:
 
 
 def set_price(block: Block, price: float) -> None:
-    block.text = re.sub(rf"(?m)^(\s+{PRICE_FIELD[block.kind][0]}:).*$",
-                        lambda match: f"{match.group(1)} {format_price(price)}", block.text)
+    set_field(block, PRICE_FIELD[block.kind][0], price)
     block.price = price
+
+
+def set_field(block: Block, name: str, value) -> None:
+    """Update one entry field, leaving the other fields and their comments in place."""
+    current = block.fields()
+    if name in current and current[name] == value:
+        return
+    if name in {"cached_input_price", "input_price"} and isinstance(value, (int, float)):
+        dumped = f"{name}: {format_price(value)}\n"
+    else:
+        dumped = yaml.safe_dump({name: value}, sort_keys=False)
+    field = "".join("    " + line for line in dumped.splitlines(keepends=True))
+    pattern = re.compile(rf"(?m)^    {re.escape(name)}:[^\n]*(?:\n(?: {{6,}}[^\n]*|    -[^\n]*))*\n")
+    block.text, replaced = pattern.subn(lambda _: field, block.text, count=1)
+    if not replaced:
+        body = block.text.rstrip("\n")
+        block.text = body + "\n" + field + block.text[len(body) + 1:]
+
+
+def catalog_capabilities(block: Block, listed: dict, current: dict) -> dict:
+    """Read endpoint options, keeping defaults and off modes the catalog omits."""
+    options = listed.get("reasoning_options") or []
+    effort = next((option for option in options if option.get("type") == "effort"), {})
+    accepted = effort.get("values") or []
+    levels = list(dict.fromkeys(level for level in accepted if isinstance(level, str) and level not in ("none", "off")))
+    budget = any(option.get("type") == "budget_tokens" for option in options)
+    toggle = any(option.get("type") == "toggle" for option in options)
+    previous = current.get("thinking")
+    if not isinstance(previous, dict):
+        previous = {}
+    off_mode = previous.get("off_mode")
+    updates = {}
+    if levels or budget or toggle:
+        updates["thinking"] = {
+            "mode": "manual" if budget else "adaptive",
+            "can_disable": budget or toggle or "none" in accepted or "off" in accepted or off_mode == "between_tools",
+            "supports_budget": budget or (block.provider in ("OpenAI", "Fireworks") and "low" in levels),
+        }
+        if off_mode:
+            updates["thinking"]["off_mode"] = off_mode
+        if levels:
+            updates["thinking"]["levels"] = levels
+            default = effort.get("default", previous.get("default_level"))
+            if default in levels:
+                updates["thinking"]["default_level"] = default
+    elif listed.get("reasoning") is False and "thinking" in current:
+        updates["thinking"] = None
+    if block.provider == "Anthropic" and isinstance(listed.get("temperature"), bool):
+        updates["supports_temperature"] = listed["temperature"]
+    return updates
 
 
 def sort_blocks(blocks: List[Block], catalog: dict) -> List[Block]:
@@ -179,10 +239,13 @@ def sort_blocks(blocks: List[Block], catalog: dict) -> List[Block]:
     priced ones.
     """
     groups: Dict[tuple, List[Block]] = {}
-    for block in sorted(blocks, key=lambda block: block.kind == EMBEDDING):
+    kind_order = {"": 0, EMBEDDING: 1, UNLISTED: 2}
+    for block in sorted(blocks, key=lambda block: kind_order.get(block.kind, 3)):
         groups.setdefault((block.kind, block.provider), []).append(block)
 
     def key(block: Block):
+        if block.kind not in PRICE_FIELD:
+            return (True, 0, float("inf"))
         listed = catalog_models(catalog, block.provider, block.kind).get(block.model, {})
         uncached = listed.get("cost", {}).get("input")
         return (block.price is None, block.price or 0, float("inf") if uncached is None else uncached)
@@ -247,12 +310,11 @@ def report(blocks: List[Block], catalog: dict, since: Optional[datetime.date]) -
         newest[group] = max(newest.get(group, ""), released)
         if listed.get("status") == "deprecated":
             deprecated.append(block)
-        if block.price is None:
-            continue
-        price = catalog_price(listed, block.kind)
-        if price is not None and price != block.price:
-            changes.append((block, price))
-        if block.kind == EMBEDDING:
+        if block.price is not None and block.kind in PRICE_FIELD:
+            price = catalog_price(listed, block.kind)
+            if price is not None and price != block.price:
+                changes.append((block, price))
+        if block.kind:
             continue
         entry = yaml.safe_load(block.text)[0]
         for field, catalog_field in (("context_window", "context"), ("max_output_tokens", "output")):
@@ -302,6 +364,50 @@ def report(blocks: List[Block], catalog: dict, since: Optional[datetime.date]) -
     return changes
 
 
+def model_updates(blocks: List[Block], catalog: dict, metadata: dict, write_limits: bool) -> list:
+    """Compare catalog and supplied fields for the exact model IDs in the file."""
+    changes = []
+    for block in blocks:
+        current = block.fields()
+        listed = catalog_models(catalog, block.provider, block.kind).get(block.model, {})
+        fields = catalog_capabilities(block, listed, current) if block.kind in ("", UNLISTED) else {}
+        if write_limits and not block.kind:
+            limit = listed.get("limit", {})
+            for field, catalog_field in (("context_window", "context"), ("max_output_tokens", "output")):
+                if limit.get(catalog_field):
+                    fields[field] = limit[catalog_field]
+        model_metadata = metadata.get(block.model, {})
+        thinking_override = model_metadata.get("thinking")
+        if isinstance(thinking_override, dict):
+            thinking = fields.get("thinking", current.get("thinking"))
+            model_metadata = {
+                **model_metadata,
+                "thinking": {**(thinking if isinstance(thinking, dict) else {}), **thinking_override},
+            }
+        fields.update(model_metadata)
+        output = fields.get("max_output_tokens")
+        if "default_output_tokens" not in fields and output and output < current.get("default_output_tokens", output):
+            fields["default_output_tokens"] = output
+        for field, value in fields.items():
+            if field not in current or current[field] != value:
+                changes.append((block, field, value))
+    return changes
+
+
+def read_metadata(path: Optional[Path]) -> dict:
+    if path is None:
+        return {}
+    data = yaml.safe_load(path.read_bytes())
+    if not isinstance(data, dict) or not all(
+        isinstance(model, str) and isinstance(fields, dict)
+        and all(isinstance(field, str) and re.fullmatch(r"[a-z_]+", field)
+                and field not in ("provider", "model", "kind") for field in fields)
+        for model, fields in data.items()
+    ):
+        raise SystemExit("metadata must map model IDs to fields other than provider, model and kind")
+    return data
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--file", type=Path, default=DEFAULT_FILE,
@@ -310,21 +416,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--since", type=datetime.date.fromisoformat,
                         help="list new models released after this date (YYYY-MM-DD)")
     parser.add_argument("--write", action="store_true",
-                        help="put the catalog's prices into the file and re-sort it")
+                        help="refresh catalog prices and capabilities and re-sort the file")
+    parser.add_argument("--write-limits", action="store_true",
+                        help="also apply the catalog's context and output limits; implies --write")
+    parser.add_argument("--metadata", type=Path, metavar="FILE",
+                        help="read model fields from a YAML mapping keyed by model ID")
     parser.add_argument("--add", action="append", default=[], metavar="ID",
                         help="add this catalog model to the file; repeatable; implies --write")
     args = parser.parse_args(argv)
 
     catalog = fetch_catalog(args.catalog)
+    metadata = read_metadata(args.metadata)
     text = args.file.read_bytes().decode("utf-8")
     head, blocks, tail = split_file(text)
 
     changes = report(blocks, catalog, args.since)
-    if not (args.write or args.add):
-        return 0
-
-    for block, price in changes:
-        set_price(block, price)
     listed_ids = {block.model for block in blocks}
     for model in args.add:
         if model in listed_ids:
@@ -333,12 +439,37 @@ def main(argv: Optional[List[str]] = None) -> int:
         blocks.append(new_block(catalog, model))
         listed_ids.add(model)
 
+    if unknown := metadata.keys() - listed_ids:
+        raise SystemExit(f"metadata names models missing from the file: {', '.join(sorted(unknown))}")
+    updates = model_updates(blocks, catalog, metadata, args.write_limits)
+    print("\nModel field changes:")
+    for block, field, value in updates:
+        print(f"  {block.model}  {field}: {json.dumps(value)}")
+    if not updates:
+        print("  none")
+    if not (args.write or args.write_limits or args.add):
+        return 0
+
+    for block, price in changes:
+        if PRICE_FIELD[block.kind][0] not in metadata.get(block.model, {}):
+            set_price(block, price)
+    for block, field, value in updates:
+        if block.kind in PRICE_FIELD and field == PRICE_FIELD[block.kind][0]:
+            block.price = value
+        set_field(block, field, value)
+
     updated = head + "".join(block.text for block in sort_blocks(blocks, catalog)) + tail
     if updated == text:
         print("\nThe file is up to date.")
         return 0
-    # Binary mode, so the file keeps LF endings on Windows too.
-    args.file.write_bytes(updated.encode("utf-8"))
+    yaml.safe_load(updated)
+    target = args.file.resolve()
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        replacement = Path(staging) / target.name
+        # Binary mode keeps LF endings. Rename gives readers a complete catalog.
+        replacement.write_bytes(updated.encode("utf-8"))
+        replacement.chmod(stat.S_IMODE(target.stat().st_mode))
+        replacement.replace(target)
     print(f"\nWrote {args.file}")
     return 0
 

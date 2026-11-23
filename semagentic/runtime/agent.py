@@ -35,6 +35,7 @@ from .providers import (
     Provider,
     RedactedThinkingStart,
     StreamRequest,
+    ThinkingCapabilities,
     TextDelta,
     ThinkingDelta,
     ThinkingSignatureDelta,
@@ -125,6 +126,7 @@ class Agent:
     max_tokens: int = 32768
     thinking_budget: Optional[int] = None
     thinking_level: Optional[str] = None
+    model_capabilities: dict = field(default_factory=dict)
     temperature: Optional[float] = None
     max_iterations: int = 200
     stream_chunk_timeout_secs: int = 120
@@ -186,6 +188,7 @@ class Agent:
             max_tokens=cfg.max_tokens,
             thinking_budget=cfg.thinking_budget,
             thinking_level=getattr(cfg, "thinking_level", None),
+            model_capabilities=getattr(cfg, "model_capabilities", {}),
             temperature=cfg.temperature,
             max_iterations=cfg.max_iterations,
             stream_chunk_timeout_secs=getattr(cfg, "stream_chunk_timeout_secs", 120),
@@ -239,6 +242,8 @@ class Agent:
                 max_tokens=self.max_tokens,
                 thinking_budget=self.thinking_budget,
                 thinking_level=self.thinking_level,
+                thinking_capabilities=ThinkingCapabilities.from_wire(self.model_capabilities.get("thinking")),
+                supports_temperature=self.model_capabilities.get("supports_temperature"),
                 temperature=self.temperature,
                 chunk_timeout=self.stream_chunk_timeout_secs or None,
                 tool_required=bool(self._emit_ports()),

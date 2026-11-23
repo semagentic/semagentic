@@ -105,6 +105,15 @@ test("models without levels show no level menu", () => {
   }
 });
 
+test("choosing a level replaces the saved numeric budget", () => {
+  const run = editor();
+  run('var task = {agent: {model: "leveled", thinking: true, thinkingBudget: 2048}};');
+  run("refreshThinkingControls(task); document.getElementById('thinkingLevelSelect').onchange({target: {value: 'xhigh'}});");
+  assert.equal(run("task.agent.thinkingBudget"), undefined);
+  assert.equal(run("task.agent.thinkingLevel"), "xhigh");
+  assert.equal(run("thinkingSettingsIssue(task)"), "");
+});
+
 test("a saved level the model lacks is kept and flagged until defaults are chosen", () => {
   const run = editor();
   run('var task = {agent: {model: "leveled", thinking: true, thinkingLevel: "xhigh"}};');

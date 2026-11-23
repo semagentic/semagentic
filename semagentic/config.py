@@ -70,7 +70,9 @@ def validate_permissions(value) -> None:
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
 # naming — and naming it once, next to the field, is what keeps a settings file
 # and a client payload from disagreeing about it.
-SUPERVISOR_OWNED = frozenset({"working_dir", "code_dir", "published_dirs", "publish_dir", "rendering"})
+SUPERVISOR_OWNED = frozenset({
+    "working_dir", "code_dir", "published_dirs", "publish_dir", "rendering", "model_capabilities",
+})
 
 
 @dataclass
@@ -133,6 +135,9 @@ class AgentConfig:
     # workflow's input. Empty for a runtime started without one, whose system
     # prompt then says nothing about visuals.
     rendering: str = ""
+
+    # The selected hosted model's capabilities, resolved from the project catalog.
+    model_capabilities: Dict[str, object] = field(default_factory=dict)
 
     # -- loading --------------------------------------------------------
 

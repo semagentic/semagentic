@@ -1239,13 +1239,13 @@ The list is data, in `<project>/system/known_models.yaml`, so adding a model
 needs no code change. `semagentic/known_models.yaml` is the seed, shipped as
 package data. `init` and a project reset copy it into the project, and a read
 that finds no file copies it first, which covers projects made before the file
-existed. After that the project's copy is the only one read, so a change to
-the seed reaches a project only through `init`, a reset, or deleting the file.
-The file is re-read on every call rather than cached, so an edit reaches the
+existed. The project file is re-read on each lookup, so an edit reaches the
 next client and the next session without a restart. An unreadable file is an
-empty list, and an entry missing a field or with a non-positive limit is
-skipped. Neither is fatal, because every id can still be typed. The runtime
-image does not contain the file. Only the supervisor reads it.
+empty list, and a picker entry with missing or non-positive limits is skipped.
+For a shipped model id, omitted capability fields inherit the packaged
+catalog. An explicit YAML null clears the inherited field. Entries marked
+`kind: unlisted` supply capabilities for manually entered ids without
+adding them to the picker. Only the supervisor reads these files.
 
 A new task starts on the first OpenAI entry in the list that is not a voice model,
 so the starting model follows the list's order. The supervisor picks it
@@ -1262,36 +1262,25 @@ including channel-driven passes, on job end or removal, and after
 stopping the server refreshes what the runtimes already persisted rather than
 recording the editor's current selection as if it had run.
 
-The curated Claude entries also carry a `thinking` capability with `mode`,
-`can_disable` and `supports_budget`, derived from the runtime provider layer's
-`THINKING_CAPABILITIES`. The Anthropic adapter uses the same table to reject
-incompatible settings. The Agent tab reads this metadata instead of identifying
-models by name: always-on models have a disabled adaptive-thinking control,
-optional adaptive models retain off, and unknown models retain the ordinary
-on/off control. A saved off setting or numeric budget that conflicts with the
-selected model is preserved and shown as a warning. **Use model defaults** is
-the explicit action that enables thinking and removes the budget, so opening
-a task or changing its model cannot silently rewrite its reasoning settings.
-Typing a known id refreshes only the Thinking controls, preserving focus in
-the model-name helper.
+A hosted model's `thinking` entry gives the editor and runtime the same
+capabilities. The supervisor resolves labels to ids and puts the selected
+entry's capabilities in the session configuration. The runtime receives only
+that resolved data, so it needs neither the project file nor a YAML parser.
+The same config path applies capabilities when a running session changes models.
 
-An optional `off_mode` describes an alternative to fully disabled thinking.
-Sonnet 5.5 uses `between_tools`: the editor labels it **Between tools only**,
-and the adapter maps a zero budget to that mode. Up-front thinking is off,
-but reasoning between tool calls remains enabled. Fable 5.1 is always-on
-adaptive; the earlier Fable 5 and Sonnet 5 capabilities remain available for
-manually entered ids.
+The editor shows the named `levels` while thinking is on, displays
+`default_level` when available, and preserves incompatible saved settings
+until the user clears them. Choosing a level replaces a numeric budget.
+`off_mode: between_tools` maps the zero budget to Claude's
+`between_tools` mode. The shared request validator checks a level against
+the selected entry and rejects a level paired with a budget. Adapters
+translate a level to their own API field. An unset level or budget leaves
+the choice to the provider.
 
-A capability may also list `levels`, the named depths the model accepts as
-`thinking_level`, with the `default_level` it uses when none is set. The curated
-Gemini models carry Google's levels. The editor shows a level menu only for a
-model that lists levels, and only while thinking is on, and saves the level only
-then. A level and a budget both say how much to think, so the Gemini adapter
-refuses a request with both, and refuses a level the model's entry does not
-list. An id outside the table sends the level unchecked. The Anthropic adapter
-refuses any level on a Claude model in the table, since none lists levels. A
-saved level the newly selected model lacks is kept and shown as a warning, like
-a saved budget, until **Use model defaults** clears it.
+The catalog updater reads `reasoning_options` from the exact provider's
+model entry. It keeps provider-specific defaults and off modes when the
+source omits them, and accepts a metadata file for provider-verified or
+project-specific overrides.
 
 **The history budget follows the model unless someone sets it.**
 `max_history_chars` is unset by default, and unset means "size it from the

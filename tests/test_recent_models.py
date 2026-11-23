@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -159,17 +160,22 @@ def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
 
 def test_thinking_capabilities_are_offered_with_curated_models():
     models = {entry["model"]: entry for entry in known_models()["models"]}
+    levels = ["low", "medium", "high", "xhigh", "max"]
     assert models["claude-opus-5-5"]["thinking"] == {
         "mode": "adaptive", "can_disable": False, "supports_budget": False,
+        "levels": levels, "default_level": "medium",
     }
-    assert models["claude-fable-5-1"]["thinking"] == models["claude-opus-5-5"]["thinking"]
-    assert models["claude-fable-5-2"]["thinking"] == models["claude-opus-5-5"]["thinking"]
+    assert models["claude-fable-5-1"]["thinking"] == {
+        **models["claude-opus-5-5"]["thinking"], "default_level": "high",
+    }
+    assert models["claude-fable-5-2"]["thinking"] == models["claude-fable-5-1"]["thinking"]
     assert models["claude-sonnet-5-5"]["thinking"] == {
         "mode": "adaptive", "can_disable": True, "supports_budget": False,
-        "off_mode": "between_tools",
+        "off_mode": "between_tools", "levels": levels, "default_level": "high",
     }
     assert models["claude-haiku-5-5"]["thinking"] == {
         "mode": "adaptive", "can_disable": True, "supports_budget": False,
+        "levels": levels, "default_level": "medium",
     }
     assert models["claude-haiku-4-5-20251001"]["thinking"] == {
         "mode": "manual", "can_disable": True, "supports_budget": True,
@@ -181,10 +187,10 @@ def test_thinking_capabilities_are_offered_with_curated_models():
         "gemini-3.8-flash": (["low", "medium", "high"], "medium"),
         "gemini-3.5-flash-lite": (["minimal", "low", "medium", "high"], "minimal"),
     }
-    for model, (levels, default_level) in gemini.items():
+    for model, (gemini_levels, default_level) in gemini.items():
         assert models[model]["thinking"] == {
             "mode": "adaptive", "can_disable": False, "supports_budget": False,
-            "levels": levels, "default_level": default_level,
+            "levels": gemini_levels, "default_level": default_level,
         }
     assert models["mistral/mistral-large-4"]["thinking"] == {
         "mode": "adaptive", "can_disable": False, "supports_budget": False,
@@ -194,7 +200,94 @@ def test_thinking_capabilities_are_offered_with_curated_models():
         "mode": "adaptive", "can_disable": True, "supports_budget": False,
         "levels": ["high"], "default_level": None,
     }
-    assert "thinking" not in models["gpt-5.6-luna"]
+    assert models["gpt-6.2-sol"]["thinking"] == {
+        "mode": "adaptive", "can_disable": False, "supports_budget": True,
+        "levels": levels, "default_level": None,
+    }
+    assert "claude-sonnet-5" not in models
+
+
+def test_the_editors_thinking_metadata_is_the_same_as_the_runtime_receives():
+    from semagentic.config import AgentConfig
+    from semagentic.graph.spec import NodeSpec
+    from semagentic.supervisor.session import Session
+
+    entry = _labelled("gpt-6.2-sol", "My Sol")
+    _write_known("models:\n" + entry)
+    assert "xhigh" in known_models()["models"][0]["thinking"]["levels"]
+
+    _write_known("models:\n" + entry + """
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: false
+      levels: [medium, high]
+      default_level: medium
+""")
+    session = Session(FakeBackend(), gateway=FakeGateway())
+    spec = NodeSpec.from_dict("n", {"config": {"model": "My Sol", "model_capabilities": {"thinking": {}}}})
+    cfg = AgentConfig.from_dict(asdict(session._cfg_for(spec)))
+    assert cfg.model == "gpt-6.2-sol"
+    assert cfg.model_capabilities["thinking"] == known_models()["models"][0]["thinking"]
+    assert cfg.model_capabilities["thinking"]["levels"] == ["medium", "high"]
+
+    _write_known("models:\n" + entry + "    thinking: null\n")
+    assert "thinking" not in session._cfg_for(spec).model_capabilities
+    assert "thinking" not in known_models()["models"][0]
+
+
+def test_catalog_refresh_updates_thinking_prices_and_opt_in_limits(tmp_path):
+    import yaml
+    from tools.update_known_models import main
+
+    path = tmp_path / "known_models.yaml"
+    source = tmp_path / "catalog.json"
+    metadata = tmp_path / "metadata.yaml"
+    original = b"""# The catalog
+models:
+  - provider: Anthropic
+    model: claude-next
+    context_window: 2000
+    max_output_tokens: 1800
+    default_output_tokens: 1500
+    cached_input_price: 0.1
+    thinking:
+      mode: adaptive
+      can_disable: true
+      off_mode: between_tools
+      supports_budget: false
+      levels: [low, high]
+      default_level: high
+"""
+    path.write_bytes(original)
+    source.write_bytes(json.dumps({"anthropic": {"models": {"claude-next": {
+        "reasoning_options": [{"type": "effort", "values": ["low", "high", "max"]}],
+        "temperature": False,
+        "cost": {"cache_read": 0.05},
+        "limit": {"context": 8000, "output": 1200},
+    }}}}).encode())
+    metadata.write_bytes(b"claude-next:\n  label: My Claude\n  thinking:\n    default_level: low\n")
+    args = ["--file", str(path), "--catalog", str(source), "--metadata", str(metadata)]
+
+    assert main(args) == 0
+    assert path.read_bytes() == original
+    assert main([*args, "--write"]) == 0
+    [entry] = yaml.safe_load(path.read_bytes())["models"]
+    assert entry["thinking"]["levels"] == ["low", "high", "max"]
+    assert entry["thinking"]["default_level"] == "low"
+    assert entry["thinking"]["off_mode"] == "between_tools"
+    assert entry["supports_temperature"] is False
+    assert entry["cached_input_price"] == 0.05
+    assert entry["context_window"] == 2000
+    assert entry["label"] == "My Claude"
+
+    assert main([*args, "--write-limits"]) == 0
+    updated = path.read_bytes()
+    [entry] = yaml.safe_load(updated)["models"]
+    assert updated.startswith(b"# The catalog\n")
+    assert (entry["context_window"], entry["max_output_tokens"], entry["default_output_tokens"]) == (8000, 1200, 1200)
+    assert main([*args, "--write-limits"]) == 0
+    assert path.read_bytes() == updated
 
 
 def test_the_engines_offered_are_the_prefixes_the_runtime_routes():

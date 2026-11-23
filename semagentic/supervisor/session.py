@@ -33,6 +33,7 @@ from ..graph.layout import clear_memory, empty_inbox, empty_outbox, outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import COMM_IN, NodeKind, NodeSpec
 from ..graph.workflow_settings import WorkflowSettings
+from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import GraphError
 from ..runtime.live_providers import live_provider_class
 from ..runtime.providers import build_provider
@@ -40,7 +41,7 @@ from ..runtime.socket_gateway_link import GatewayEndpoint
 from .backends import SandboxBackend
 from .call import TestCall, VoiceEnabledRunner, allow_live_hosts
 from .gateway_process import GatewayProcess
-from .models import known_history_chars, known_model_id, remember_model
+from .models import remember_model, resolve_known_model, unlisted_model_capabilities
 from .proxy_process import apply_workflow_allowlist
 from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token, with_gateway_app
 from .channel_store import rendering_for_input
@@ -379,16 +380,14 @@ class Session:
         if permissions is not None:
             cfg.permissions = permissions
         cfg.apply_overrides(self._overrides)
-        # A label is a name for people. Routing needs the id it stands for, and
-        # the runtime cannot see the list that says which that is.
-        cfg.model = known_model_id(cfg.model)
-        # Unset is filled from the known models list here, where the list is.
-        # The runtime cannot see it, and a hosted provider does not report its
-        # context window, so without this the runtime would fall back to its
-        # fixed default. A model not in the list stays unset for the runtime to
-        # size from what the provider reports.
-        if cfg.max_history_chars is None:
-            cfg.max_history_chars = known_history_chars(cfg.model, cfg.max_tokens)
+        model = resolve_known_model(cfg.model)
+        if model is None:
+            cfg.model_capabilities = unlisted_model_capabilities(cfg.model)
+        else:
+            cfg.model = model.model
+            cfg.model_capabilities = model.capabilities
+            if cfg.max_history_chars is None:
+                cfg.max_history_chars = history_chars_for(model.context_window, cfg.max_tokens)
         return cfg
 
     def _start_session(
