@@ -76,8 +76,8 @@ design and planned features, see
 | Requirement | Supported setup |
 | --- | --- |
 | Python | 3.10 or newer. The install steps below get one for you. |
-| Container runtime | Docker, for both the agent runtime and managed egress proxy: Docker Desktop on macOS and Windows, Docker Engine on Linux. |
-| Operating system | macOS on Apple silicon, or Linux on arm64 or x86-64. On Windows, run inside WSL2 with Docker Desktop integration; see [Windows](#windows). Native Windows Python is not a supported server setup. |
+| Container runtime | A Docker-compatible runtime for the agent and managed egress proxy containers. On Windows, make Docker available inside WSL 2. See [Windows](#windows). |
+| Operating system | macOS on Apple silicon, Linux on arm64 or x86-64, or Windows through WSL 2. |
 | Model | An Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
 
 The install supplies the host dependencies, including `keyring`, `PyYAML`,
@@ -85,86 +85,9 @@ The install supplies the host dependencies, including `keyring`, `PyYAML`,
 
 ## Install
 
-These steps install a published release. You do not need to clone the repository
-or build anything: `semagentic serve` downloads its two container images the
-first time it runs. Until the first release is published, use
-[From a source checkout](#from-a-source-checkout).
-
-### macOS
-
-This needs a Mac with Apple silicon, at least 4 GB of memory, and one of the three
-latest major macOS releases.
-
-**1. Install Docker Desktop.** It runs Semagentic's Linux containers in a small
-virtual machine.
-
-1. Download [Docker Desktop for Mac with Apple silicon](https://docs.docker.com/desktop/setup/install/mac-install/).
-2. Open `Docker.dmg` and drag Docker to **Applications**. On a standard account,
-   macOS may ask for an administrator's name and password.
-3. Open **Docker** from Applications and accept the agreement.
-4. Wait until Docker Desktop says it is running.
-
-Docker Desktop is free for personal use and small businesses. Larger companies
-need a paid subscription; see [Docker's terms](https://docs.docker.com/subscription/desktop-license/).
-
-**2. Install uv.** It installs Semagentic and the Python it runs on, in your home
-folder. Open **Terminal** (press Cmd+Space and type "Terminal") and run:
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-Close Terminal and open it again so it finds the new command.
-
-**3. Install Semagentic.**
-
-```bash
-uv tool install --python 3.12 semagentic
-```
-
-**4. Create a project.** Keep it in your home folder, which Docker Desktop shares
-with its containers. Run this once for each project: running `init` on an
-existing project resets it without asking.
-
-```bash
-semagentic init ~/bots/first
-```
-
-**5. Start the server.**
-
-```bash
-semagentic serve ~/bots/first
-```
-
-The first run takes longer while it downloads the images. It then prints:
-
-```text
-semagentic.root listening on 127.0.0.1:8080
-  open http://127.0.0.1:8080/?token=...
-  press q to stop, or Ctrl-C
-```
-
-Leave Terminal open. Closing it stops the server.
-
-**6. Open the page.** Copy the whole `open` address, including the token, into your
-browser.
-
-**7. Add an API key.** On a project's first visit, **Manage secrets** opens by
-itself. Paste your Anthropic or OpenAI key and press **OK**. The key goes in your
-login Keychain, and there is no passphrase to set. If macOS asks for permission to
-use the Keychain, enter your Mac login password and choose **Always Allow**.
-
-To use it again later:
-
-1. Open **Docker** from Applications and wait until it says it is running.
-2. In Terminal, run `semagentic serve ~/bots/first`.
-3. Open the newly printed address. The token changes each time.
-4. Press **q** in Terminal when you are done.
-
-Other Docker-compatible runtimes may work if they support user-defined and
-`--internal` networks, DNS aliases and loopback port publishing, and forward
-`host.docker.internal` to the Mac's own loopback address. These steps use Docker
-Desktop.
+These steps install a published release. When needed, `semagentic serve`
+downloads the release's runtime image and its managed proxy image. To run an
+unreleased version, use [From a source checkout](#from-a-source-checkout).
 
 ### Linux
 
@@ -230,14 +153,136 @@ Leave the terminal open. Closing it stops the server.
 browser. If the server is on another machine, forward the port first; see
 [The server, and the address it prints](#the-server-and-the-address-it-prints).
 
-**7. Add an API key.** On a project's first visit, **Manage secrets** opens by
-itself. Paste your Anthropic or OpenAI key, press **OK**, and choose a passphrase.
-The keys are stored in a file encrypted with it. Keep the passphrase: the page asks
-for it again each time the server restarts. See
+**7. Add an API key.** For a hosted model, paste the provider's key in
+**Manage secrets**, press **OK**, and choose a passphrase. The dialog opens
+on the project's first visit if your shared credential store is empty.
+You can also open it from **System > Settings > Danger Zone**. The browser
+asks for the passphrase again after you restart `semagentic serve`. See
 [The keychain passphrase](#the-keychain-passphrase-linux).
 
 To use it again later, run `semagentic serve ~/bots/first`, open the newly printed
 address, and enter your passphrase.
+
+### Windows
+
+Run Semagentic in a WSL 2 Linux distribution with access to a Docker daemon.
+
+**1. Set up WSL 2.** For a fresh installation, run this command in an
+administrator PowerShell window.
+
+```powershell
+wsl --install
+```
+
+Restart Windows, open Ubuntu, and create your Linux user account. If you
+already have a Linux distribution, run `wsl -l -v` in PowerShell and check
+that its **VERSION** is `2`. See [Microsoft's WSL install guide](https://learn.microsoft.com/en-us/windows/wsl/install).
+
+**2. Set up Docker in WSL.** Choose one Docker setup for your distribution.
+
+- **Docker Engine inside WSL.** Follow step 1 under [Linux](#linux) in your
+  WSL distribution. On Ubuntu, if the Docker service is stopped, run
+  `sudo service docker start` before checking that Docker works. See
+  [Microsoft's WSL service documentation](https://learn.microsoft.com/en-us/windows/wsl/wsl-config#boot-settings).
+- **Docker Desktop with WSL integration.** Install and start
+  [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/).
+  Enable **Use the WSL 2 based engine** under **Settings > General** if
+  shown. Enable your distribution under **Settings > Resources > WSL
+  Integration** and apply the changes. See
+  [Docker's WSL 2 setup instructions](https://docs.docker.com/desktop/features/wsl/).
+
+Open your Linux distribution's terminal and check that Docker works there.
+
+```bash
+docker run --rm hello-world
+```
+
+**3. Install and run Semagentic.** Follow steps 2–7 under [Linux](#linux),
+starting with **Install uv**. Run the commands in your WSL terminal and keep
+the project in the distribution's home folder, such as `~/bots/first`.
+
+Open the full URL printed by `semagentic serve` in your Windows browser.
+Windows can reach the WSL 2 editor through localhost. See
+[WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking#accessing-linux-networking-apps-from-windows-localhost).
+The API key is stored in the distribution's encrypted Linux keyring.
+
+### macOS
+
+This needs a Mac with Apple silicon, at least 4 GB of memory, and one of the three
+latest major macOS releases.
+
+**1. Install Docker Desktop.** It runs Semagentic's Linux containers in a small
+virtual machine.
+
+1. Download [Docker Desktop for Mac with Apple silicon](https://docs.docker.com/desktop/setup/install/mac-install/).
+2. Open `Docker.dmg` and drag Docker to **Applications**. On a standard account,
+   macOS may ask for an administrator's name and password.
+3. Open **Docker** from Applications and accept the agreement.
+4. Wait until Docker Desktop says it is running.
+
+Docker Desktop is free for personal use and small businesses. Larger companies
+need a paid subscription; see [Docker's terms](https://docs.docker.com/subscription/desktop-license/).
+
+**2. Install uv.** It installs Semagentic and the Python it runs on, in your home
+folder. Open **Terminal** (press Cmd+Space and type "Terminal") and run:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Close Terminal and open it again so it finds the new command.
+
+**3. Install Semagentic.**
+
+```bash
+uv tool install --python 3.12 semagentic
+```
+
+**4. Create a project.** Keep it in your home folder, which Docker Desktop shares
+with its containers. Run this once for each project: running `init` on an
+existing project resets it without asking.
+
+```bash
+semagentic init ~/bots/first
+```
+
+**5. Start the server.**
+
+```bash
+semagentic serve ~/bots/first
+```
+
+The first run takes longer while it downloads the images. It then prints:
+
+```text
+semagentic.root listening on 127.0.0.1:8080
+  open http://127.0.0.1:8080/?token=...
+  press q to stop, or Ctrl-C
+```
+
+Leave Terminal open. Closing it stops the server.
+
+**6. Open the page.** Copy the whole `open` address, including the token, into your
+browser.
+
+**7. Add an API key.** For a hosted model, paste the provider's key in
+**Manage secrets** and press **OK**. The dialog opens on the project's first
+visit if your shared credential store is empty. You can also open it from
+**System > Settings > Danger Zone**. Semagentic uses your macOS Keychain.
+If macOS asks for permission to use it, enter your Mac login password and
+choose **Always Allow**.
+
+To use it again later:
+
+1. Open **Docker** from Applications and wait until it says it is running.
+2. In Terminal, run `semagentic serve ~/bots/first`.
+3. Open the newly printed address. The token changes each time.
+4. Press **q** in Terminal when you are done.
+
+Other Docker-compatible runtimes may work if they support user-defined and
+`--internal` networks, DNS aliases and loopback port publishing, and forward
+`host.docker.internal` to the Mac's own loopback address. These steps use Docker
+Desktop.
 
 ### Updating
 
@@ -268,8 +313,9 @@ docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 The editable install provides the `semagentic` command while the environment is
 active. Alternatively, `uv pip install -r requirements.txt` installs the runtime
 dependencies without installing the package; run `python -m semagentic` from the
-source tree. Then continue from step 4 of the [macOS](#macos) or [Linux](#linux)
-steps.
+source tree. Continue at step 4, **Create a project**, under
+[Linux](#linux) or [macOS](#macos). On Windows, follow the Linux steps
+inside WSL 2.
 
 A source checkout runs the two `:dev` images and never downloads them. A missing
 image produces an error with the build command to run. The runtime image contains
@@ -279,17 +325,6 @@ Rebuild the runtime image after changing runtime, provider, or packaged graph
 code. End affected chats or task tests and start new ones: existing containers
 keep their original image. Rebuild the proxy image after changing its packaged
 code or configuration template.
-
-### Windows
-
-Install Docker Desktop for Windows, enable its WSL2 backend and integration
-for your distribution, then clone and run the commands above inside that
-distribution. Keep the clone on its Linux filesystem (`~/...`), not
-`/mnt/c/...`, to avoid slower file operations and bind-mount ownership issues.
-
-The browser can run on Windows and reach the WSL2 server at `localhost`.
-Credentials use the distribution's Linux keyring, not Windows Credential
-Manager.
 
 ## Running
 
@@ -328,7 +363,9 @@ including an export stored inside the project. Stop the project's server
 before initializing it again.
 
 Only one server may serve a given project. Several projects may run on one
-machine, each with its own port, gateway, relay, proxy, and credential store.
+machine, each with its own port, gateway, and relay. Each project also gets
+its own managed proxy by default. Projects served by the same OS user share
+the [credential store](#where-secrets-are-stored).
 Do not reuse a chat-service bot/app across running projects: Telegram rejects
 duplicate pollers, Discord can deliver to both, and Slack can split messages
 between connections.
@@ -495,10 +532,11 @@ The export contains the workflow, the currently selected external channel's
 `secret`, `header`, or `query`. The **Chat** channel exports no channel settings.
 Omitted channel rendering defaults to `static`.
 
-Secret values, allowed senders, invites, system settings, known and recent
-models lists, MCP approvals, generated search indexes, and conversation state
-stay in the original project. Store credentials in the new project and review
-its MCP servers.
+Allowed senders, invites, system settings, model lists, MCP approvals,
+search indexes, and conversation state stay in the original project.
+Credentials stay in the shared OS user's store. If you import under a
+different OS account or on another machine, use **Manage secrets** to provide
+the required credentials. Review the MCP servers in the imported project.
 
 Light YAML exports list document folders by name. After importing, upload
 the documents under **Documents → Files** and build any required indexes
@@ -520,8 +558,10 @@ status before exporting.
 
 Open the URL printed by [`semagentic serve`](#running) and unlock the keychain
 if prompted. **Add task** creates a named agent. The first task is interactive
-when none already is. A new task starts on the first OpenAI model in the known
-models list, which is the cheapest one. The **Add task** button on the
+when none already is. A new task starts on the first OpenAI chat model in the
+project's known models list. The shipped list puts the least expensive models
+first by cached input price. If the list contains no OpenAI chat model, the
+editor uses `gpt-5.6-luna`. The **Add task** button on the
 **No task selected** page pulses green.
 
 The task's trash button deletes the task, its documents, and their indexes.
@@ -559,7 +599,7 @@ main settings. On narrower panes, click **More options** to open them.
 
 | Control | What it changes |
 | --- | --- |
-| **Default output tokens** | Set the response budget, including reasoning when the provider counts it. The starting value is 32,768 tokens, subject to the model's limit. |
+| **Default output tokens** | Set the response budget, including reasoning when the provider counts it. A new task starts at 32,768 tokens. When you change models and the budget matches the previous default, the editor applies the new model's default if available. |
 | **History budget (characters)** | Set how much conversation history to keep before compaction. The automatic value follows the model's context window and falls back to 120,000 characters. |
 | **Response timeout (seconds)** | Set how long to wait for each part of a streamed response, including the first. The default is 120 seconds. |
 
@@ -583,7 +623,9 @@ access. See [Permissions and the workspace](#permissions-and-the-workspace).
 
 Press **Start server** to start the channel server that runs the workflow.
 The server handles conversations on the selected channel and runs scheduled
-tasks when they are due.
+tasks when they are due. With **Chat** selected, open **Conversations** and
+click **Begin chat**, or click **Call** for a voice workflow. For Telegram,
+Discord, or Slack, send a message to the configured bot or app.
 
 ### The graph
 
@@ -839,8 +881,8 @@ other one under **Local model…**. An
 account needs a Fireworks key of its own: an OpenAI key does not work there, and
 a Fireworks key stored as `OPENAI_API_KEY` is sent to OpenAI, not Fireworks.
 
-`kimi-k3-fast` is the same model on Fireworks' Fast tier, for lower latency at a
-price 50% above `kimi-k3`.
+`kimi-k3-fast` is the lower-latency option listed for Kimi K3. Hover over
+its cost mark to see the price in your project's model list.
 
 A Fireworks model's earlier reasoning is sent back with each request, so it counts
 toward the input tokens you pay for.
@@ -854,19 +896,19 @@ model's earlier reasoning is sent back with each request, as Mistral asks, so it
 counts toward the input tokens you pay for. Images in a message or read by a tool
 are sent to Mistral models.
 
-Gemini requests are sent with `store: false`, so Google does not keep them as
-stored requests, which it otherwise does by default. Fireworks keeps no prompts or
-replies on the API these models use. The provider's own terms for your key still
-apply. See
-[What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider).
+Semagentic asks Gemini to skip saving requests for later retrieval by
+sending `store: false`. Check the provider's terms for how it handles the
+content it receives. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms)
+and [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider).
 
 The gateway attaches hosted provider credentials only to their provider's
 host (including its `www.` match), not arbitrary OpenAI-compatible endpoints.
 An unauthenticated local vLLM/Ollama server needs no hosted API key; configuring
 an `OPENAI_API_KEY` does not authenticate a custom model server.
 
-An Ollama model runs at its full context length, which the runtime reads from
-the server's `/api/show` and sends as `num_ctx` on every request. Left to
+Semagentic asks Ollama for the model's full context length through
+`/api/show` and requests that length for chat responses. If the lookup
+fails, Ollama chooses the length. Left to
 itself, Ollama sizes the context from GPU memory, as small as 4k tokens, and
 cuts the start of a longer prompt: the system prompt and the tool list. The cost
 is memory. A model with a long context, such as 256k tokens, needs much more
@@ -878,55 +920,33 @@ tool are sent to the model.
 
 ### Thinking
 
-Use **one setting**, `thinking_budget`: unset leaves the model's default,
-`0` requests no thinking where supported, and a positive value requests a
-budget. There is no separate `thinking` config field.
+The task editor shows a **Level** menu when its model lists named thinking
+levels. Choose **Default** to let the provider pick its own level. **Off** is
+available where the model has an off setting. Claude Sonnet 5.5 calls this
+**Between tools only** because it can still reason after a tool call.
 
-A model that takes named levels instead of a budget also has `thinking_level`.
-Unset uses the model's default level. Set a level or a budget, not both. The
-editor shows a **Level** menu for these models while thinking is on:
+In a task's YAML, use `thinking_level` for a named level or `thinking_budget`
+for a numeric setting. Leave both unset to use the provider's default.
+A zero budget asks for off where available. Haiku 4.5 uses a positive budget
+for manual extended thinking. The OpenAI and Fireworks adapters map positive
+budgets to `low`. Mistral Small 4 uses `none` for minimal reasoning without
+a thinking chunk.
 
-| Model | Levels | Default |
-| --- | --- | --- |
-| Gemini 4 Hydrogen | `low`, `medium`, `high`, `xhigh` | `high` |
-| Gemini 4 Carbon, 4 Argon, 3.8 Flash | `low`, `medium`, `high` | `medium` |
-| Gemini 3.5 Flash-Lite | `minimal`, `low`, `medium`, `high` | `minimal` |
+The values vary by model. For example, GPT-6.2 Sol accepts `low`, `medium`,
+`high`, `xhigh`, and `max`, with thinking always on. Claude Haiku 5.5,
+Sonnet 5.5, Opus 5.5, and Fable 5.1 and 5.2 also offer those five levels.
+See the model's entry in [the known models list](#the-known-models-list)
+for the options Semagentic presents and validates.
 
-A level the model does not list is rejected, and so is any level on a Claude
-model. Another `gemini-*` id sends the level as written, and Google refuses one
-the model lacks. OpenAI and Fireworks models do not use it. An Ollama model
-with an `ollama` prefix shows the thinking control its server lists: on and off,
-or named levels such as `low`, `medium` and `high`. A model whose server lists
-no thinking keeps the plain on and off switch.
+When a model accepts neither a saved level nor a saved budget, the editor
+keeps the setting and shows a warning. Choose **Use model defaults** to
+clear the setting. A manually entered id with unknown capabilities uses
+the provider's own validation. Ollama models use the controls reported
+by their server, which can include on and off or named levels.
 
-Mistral's levels are its `reasoning_effort` values:
-
-| Model | Levels | Default |
-| --- | --- | --- |
-| Mistral Large 4 | `low`, `medium`, `high` | `high` |
-| Mistral Small 4 | `high` | Not documented by Mistral |
-
-Another `mistral/` id sends the level as written, and Mistral refuses one the
-model lacks.
-
-| Provider/model | Behavior |
-| --- | --- |
-| Claude Opus 5.5, Fable 5, 5.1 and 5.2 | Always-on adaptive thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
-| Claude Sonnet 5.5 | Zero requests **Between tools only**; positive budgets are rejected. |
-| Claude Sonnet 5, Haiku 5.5 | Zero can disable thinking; positive budgets are rejected. |
-| Manual-thinking Claude models, including Haiku 4.5 | Zero disables; positive budgets request manual extended thinking. |
-| OpenAI-compatible | Unset omits reasoning guidance; zero requests effort `none`, a positive budget maps to effort `low`, not an exact token budget. The server must support that request. |
-| Gemini 4 Hydrogen, 4 Carbon, 4 Argon, 3.8 Flash, 3.5 Flash-Lite | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
-| Other `gemini-*` ids | Zero requests thinking level `minimal`, a positive budget maps to level `low`, not an exact token budget. The model must support that level. |
-| Fireworks | Unset leaves the model's default, which for Kimi K3 is its highest effort, `Max`. Zero requests effort `none`; a positive budget maps to effort `low`, not an exact token budget. A model that cannot turn reasoning off refuses effort `none`. |
-| Mistral Large 4 | Always-on thinking; leave the budget unset. Zero and positive numeric budgets are rejected. |
-| Mistral Small 4 | Zero requests effort `none`; positive budgets are rejected. Unset leaves Mistral's default, which Mistral does not document; choose level `high` to be sure it reasons. |
-| Other `mistral/` ids | Zero requests effort `none`, a positive budget maps to effort `low`. A model without reasoning, such as Ministral, may refuse either, so leave thinking on for it. |
-| Ollama | Sent as Ollama's `think`. Unset leaves the model's default, zero is `false`, a positive budget is `true`, and a level is sent by name. A model that cannot think refuses `true` and any level, so leave thinking on or turn it off. |
-
-Incompatible settings on a known Claude, Gemini or Mistral model fail explicitly. Leave
-`temperature` unset for Claude Opus 5.5 and Fable 5.2; non-default custom temperatures are
-rejected. Gemini models have no temperature setting, so the value is not sent.
+Leave `temperature` unset for Claude models whose catalog entry has
+`supports_temperature: false`. The Gemini adapter omits `temperature`
+from its requests.
 
 ### The known models list
 
@@ -954,6 +974,18 @@ models:
 | `cached_input_price` | Optional. The provider's standard US dollars per million cached input tokens. Sets the entry's cost mark. |
 | `cost_band` | Optional. `1`, `2` or `3` for the `$`, `$$` or `$$$` mark, for a model with no cached input price. Ignored when a price is set. |
 | `cost_note` | Optional. The price in words, shown when you hover over the mark of a model with no cached input price. |
+| `thinking` | Optional. A mapping with `mode` (`adaptive` or `manual`), `can_disable`, `supports_budget`, and optional `levels`, `default_level`, and `off_mode`. Use `null` to mark the controls as unknown. |
+| `supports_temperature` | Optional. Whether the Claude Messages API accepts custom temperature for this model. |
+| `kind: unlisted` | Holds capabilities for a model entered by id. The picker omits the entry and token limits are optional. |
+
+From a source checkout, run `python tools/update_known_models.py` to preview
+catalog changes. Add `--write` to apply prices and published reasoning
+options. Add `--file <project>/system/known_models.yaml` to update an existing
+project's copy. `--write-limits` also applies upstream token limits.
+`--metadata FILE` takes a YAML mapping of model IDs to fields and applies them
+after the catalog values on a write. It can set provider-verified defaults
+and project-specific labels or token limits. A partial `thinking` mapping
+updates just the fields it names.
 
 The picker marks each priced model by its cached input price. The ranges are the
 same for every provider, so marks can be compared across providers:
@@ -975,8 +1007,8 @@ The shipped list orders each provider cheapest first, by `cached_input_price`. A
 voice model has no such price, so it goes last.
 
 An entry with `kind: embedding` is an embedding model, offered only on the
-**Documents** tab. It has no token limits, and it is priced per million input
-tokens, because an embedding model writes no text and has no cached rate:
+**Documents** tab. Entries record a price per million input tokens and omit
+the chat model's context and output limits.
 
 ```yaml
   - provider: OpenAI
@@ -1188,7 +1220,8 @@ every file again.
 **A build that fails leaves the last index in use.** The index card shows what
 went wrong, and **Rebuild index** tries again. The editor disables deleting
 the document folder and removing its index while a build is in progress.
-A build still running when the server stops is lost, so build it again.
+If you quit `semagentic serve` during a build, reopen the editor and start
+the build again.
 
 **The workflow lists each document folder by name.** In hand-authored YAML,
 use the task's `sources` field to list the names of folders directly under
@@ -1240,11 +1273,11 @@ gets the tool the next time it starts. In hand-authored YAML, include
    includes the returned passages alongside the original question and the
    search query. Each passage includes its text, relative file path, and line
    range, such as `docs/guide.md lines 12-40`. The model can use that text to
-   answer the question, cite the source, or search again for missing details.
+   answer the question, cite the document, or search again for missing details.
    The tool returns up to five passages by default. The model can request up
    to ten with `max_results`.
 
-The source documents and index files are stored on the machine running
+The documents and index files are stored on the machine running
 `semagentic serve`, outside the task's isolated workspace. The gateway runs
 `DocumentSearch` outside the task's container and searches the index on the
 task's behalf. The agent inside the container accesses the indexed documents
@@ -1284,40 +1317,23 @@ the file tree, or focus it and use the left and right arrow keys.
 
 ### Register and test a tool
 
-The screenshot shows the signature of `prove` in `prove_tool.py`. The function
-checks whether a goal holds for every assignment that satisfies the assumptions.
+For a small tool you can try, save the following as `math_tools.py` and upload
+it under **Code → Files**.
 
 ```python
-def prove(
-    variables: dict[str, str],
-    goal: str,
-    assumptions: list[str] | None = None,
-    rlimit: int = 20_000_000,
-) -> dict:
-    ...
+def add_numbers(a: int, b: int) -> dict[str, int]:
+    return {"sum": a + b}
 ```
 
-To run the example, upload the complete `prove_tool.py` module under
-**Code → Files**. It uses Z3, which must be available in the task's sandbox.
-
-1. Open **Tool registration** and choose `prove_tool.py` in **Python file**.
-2. Enter `prove` as the **Function name** and
-   `Check whether a goal follows from the assumptions.` as the **Tool description**.
-   The editor uses the function name as the tool name.
-3. Leave **Call style** on **Named arguments** and use **Add input** for each
-   parameter.
-
-   | Parameter name | Type | Required |
-   | --- | --- | --- |
-   | `variables` | Object | Yes |
-   | `goal` | Text | Yes |
-   | `assumptions` | List | No |
-   | `rlimit` | Integer | No |
-
-4. On an interactive task with a system prompt, open **Test → Chat** and ask the
-   agent to call `CodeTool__prove` with `variables` set to `{}` and `goal` set to
-   `1 + 1 == 2`. With permissions set to **Ask**, approve the tool call to see the
-   result in the trace.
+1. Open **Tool registration** and choose `math_tools.py` in **Python file**.
+2. Enter `add_numbers` as the **Function name** and
+   `Calculate the sum of two integers.` as the **Tool description**.
+3. Leave **Call style** on **Named arguments**. Use **Add input** to add
+   `a` and `b`, both with **Type** set to **Integer** and **Required** checked.
+4. On an interactive task with a system prompt, open **Test → Chat** and
+   ask it to add 2 and 3 using the registered tool. If **Tool's permission**
+   is set to **Ask**, approve the call. The trace shows `CodeTool__add_numbers`
+   returning `{"sum": 5}`.
 
 Use the Python parameter names for **Named arguments**. Leave **Required**
 unchecked when a parameter has a default. For a function such as
@@ -1360,26 +1376,31 @@ a call is happening.
 
 To set one up:
 
-1. Add the voice model's key under **Manage secrets**.
-2. On the task's **Agent** tab, choose the voice model under **Model**. Voice models
-   have a microphone beside their name. **Interactive** turns to **Yes** and stays
-   grayed out until you choose another model.
+1. Select **Chat** under **Workflow > Settings > Channel** and add the voice
+   model's key under **Manage secrets**.
+2. On the task's **Agent** tab, choose a voice model under **Model** and write
+   a **System prompt**. Voice models have a microphone beside their name.
+   **Interactive** turns to **Yes** and stays grayed out until you choose
+   another model.
 3. Press **Start server**, then **Call**, which takes the place of **Begin chat**.
-   Allow the browser to use your microphone. The chat page opens and shows what each
-   of you says.
+   Allow the browser to use your microphone. The chat page opens and shows what
+   each of you says.
 
 Press **Hang up** to end the call and the conversation. The page goes back to
 Conversations, where the ended chat keeps its transcript. Press **Call** there to start a
-new one. In `workflow.yaml` the task's `model` is what makes
-it a voice task. An optional `voice` block says how it talks:
+new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
+Use the optional `voice` block to choose its voice and add speaking instructions.
 
 ```yaml
+format: semagentic.workflow
+version: 0.1
 nodes:
   - name: concierge
     kind: agent
     can_interact: true
     config:
       model: gemini-3.8-live
+    prompt: Greet callers and answer their questions about the visitor center.
     voice:
       voice_name: Puck
       prompt: Keep answers to a sentence or two. Spell out numbers.
@@ -1420,8 +1441,8 @@ the entry to that file, or type the name under **Local model…**.
 
 ### What happens during a call
 
-- **The chat shows the conversation.** What each person said appears when that
-  exchange ends. Interrupt the model by talking over it.
+- **The chat shows the conversation.** Speech appears as text after the
+  exchange ends. On Gemini, speaking over the model interrupts its reply.
 - **The task can use its tools on a call.** The task carries on talking while a tool runs, and
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
   each appears in the chat.
@@ -1479,10 +1500,9 @@ During a call, your audio, the task's prompt, its memory and the results of its
 tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
 tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
 
-What the provider may do with that content depends on your terms with it. For
-example, on a free-tier Gemini key Google may use it to improve its products and people
-may review it, so do not say anything sensitive there. On a paid key, Google says it
-does not use the content that way.
+Check your provider's data-use terms before putting private information in
+a call. Google's Gemini API terms describe how billing and region affect
+its use of content. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms).
 
 Audio is not written to the logs or to the conversation's record.
 
@@ -1510,9 +1530,10 @@ workflow. Changes affect subsequent messages without a restart.
 | **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
 | **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack |
 
-**Every admitted message spends your model/tool credentials and may start
-containers. There is no project-wide concurrent-conversation limit.** Choose
-Anyone only when the service's membership/access controls match your intent.
+An admitted message can start containers and make requests using your model
+and tool credentials. The **Max conversations** setting limits saved chats.
+Choose **Anyone who can message it** when the service's membership and access
+controls match who you want using the workflow.
 For Discord, turning **Public Bot** off restricts who may add the bot to a
 server. Slack access includes shared Slack Connect channels containing the app.
 
@@ -1613,8 +1634,8 @@ these hosts to agent shell commands.
 
 ### API keys
 
-Credentials come from the OS user's Semagentic keychain store, never from environment
-variables or workflow/settings files.
+Semagentic reads credentials from the OS user's shared Semagentic keychain
+store.
 
 Open **System > Settings > Danger Zone > Manage secrets**. Built-in fields are
 grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
@@ -1628,9 +1649,9 @@ are under **Custom**.
   written until you press **OK**.
 - **Add secret** adds a custom key. Names use uppercase letters, digits and
   `_`, start with a letter, and are at most 48 characters, such as
-  `ACME_API_KEY`. Built-in names cannot be reused. A project allows up to 24
-  custom secrets; each row needs a value. Remove a row and press **OK** to
-  delete it.
+  `ACME_API_KEY`. Built-in names are reserved. The shared store holds up to
+  24 custom secrets. Each row needs a value. Remove a row and press **OK**
+  to delete it.
 - On Linux, reading existing secrets asks for their passphrase. A changed set
   asks for a passphrase again before writing: use the same one to keep it, or
   a different one to rotate it. A fresh store needs only the write prompt.
@@ -1641,20 +1662,20 @@ secrets** automatically. Dismissing it does not prevent running a local model,
 and it is not offered again for that project; the Danger Zone button remains
 available.
 
-| Field name | Keychain entry | Used for |
-| --- | --- | --- |
-| `ANTHROPIC_API_KEY` | `anthropic_api_key` | Anthropic models |
-| `OPENAI_API_KEY` | `openai_api_key` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
-| `GEMINI_API_KEY` | `gemini_api_key` | Gemini models, and [voice calls](#voice-calls) on them |
-| `FIREWORKS_API_KEY` | `fireworks_api_key` | Open-weight models hosted by Fireworks |
-| `MISTRAL_API_KEY` | `mistral_api_key` | Models hosted by Mistral |
-| `PARALLEL_API_KEY` | `parallel_api_key` | WebSearch via Parallel |
-| `BRAVE_SEARCH_API_KEY` | `brave_search_api_key` | WebSearch via Brave |
-| `TAVILY_API_KEY` | `tavily_api_key` | WebSearch via Tavily |
-| `TELEGRAM_BOT_TOKEN` | `telegram_bot_token` | Telegram relay |
-| `DISCORD_BOT_TOKEN` | `discord_bot_token` | Discord relay |
-| `SLACK_BOT_TOKEN` | `slack_bot_token` | Slack bot token (`xoxb-...`) |
-| `SLACK_APP_TOKEN` | `slack_app_token` | Slack app-level token (`xapp-...`) |
+| Field name | Used for |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Anthropic models |
+| `OPENAI_API_KEY` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
+| `GEMINI_API_KEY` | Gemini models, and [voice calls](#voice-calls) on them |
+| `FIREWORKS_API_KEY` | Open-weight models hosted by Fireworks |
+| `MISTRAL_API_KEY` | Models hosted by Mistral |
+| `PARALLEL_API_KEY` | WebSearch via Parallel |
+| `BRAVE_SEARCH_API_KEY` | WebSearch via Brave |
+| `TAVILY_API_KEY` | WebSearch via Tavily |
+| `TELEGRAM_BOT_TOKEN` | Telegram relay |
+| `DISCORD_BOT_TOKEN` | Discord relay |
+| `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-...`) |
+| `SLACK_APP_TOKEN` | Slack app-level token (`xapp-...`) |
 
 Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
 tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
@@ -1712,8 +1733,8 @@ the two parts with an edge.
 4. Set **Publishes files** on tasks producing shared results. Configure
    readers/listeners as described under [Publishing files](#publishing-files).
 5. Press **Start server**. **Start now** runs the job immediately, including
-   publishing; it is not a dry run and does not move the next automatic time.
-   It also works for a paused schedule while the server is running.
+   publishing. It keeps the next automatic run at the same time and also works
+   for a paused schedule while the server is running.
 
 **Enabled / Paused** controls automatic runs without deleting the schedule.
 Each card shows its next run, last outcome, and any error. Runs appear in
@@ -1864,8 +1885,9 @@ HTTP transport, and OAuth sign-in are unsupported.
 2. If authentication is needed, add its key under **Custom** in **Manage
    secrets** and enter that name on the server page. **Secret header** sends
    the value whole in the named header; **Secret parameter** sends it in a
-   named URL query parameter instead. If neither is set, the gateway uses
-   its default `Authorization` header. Header and query cannot both be set.
+   named URL query parameter instead. Leave both fields blank to send the
+   value as a bearer token in the `Authorization` header. Choose at most one
+   of these fields.
    Keep the credential value out of the saved URL; a URL already carrying
    the selected secret parameter is refused. Built-in model/channel secrets
    cannot be assigned to an MCP server.
@@ -1928,7 +1950,7 @@ In browser conversations and retained task tests, compatible results show
 **Open interactive map**. For example, Mapbox returns maps through
 `render_map_tool`. Select **Open interactive map** to pan and zoom in the
 read-only viewer, and **Close interactive map** when you're done. Use static
-image attachments to share maps on external chat channels.
+image attachments to share maps on external channels.
 
 ![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
 
@@ -2026,7 +2048,7 @@ for conversations and task tests.
 
 In the browser, check the task, tool, and arguments on the approval card
 before choosing **Approve** or **Deny**. Disconnecting the browser denies
-pending approvals. External chat channels deny calls that require approval.
+pending approvals. External channels deny calls that require approval.
 Scheduled tasks use **Auto**, so grant them only tools that can run unattended.
 
 ### Files each task can access
@@ -2095,8 +2117,8 @@ for the gateway listener. To use a service on the machine running Docker,
 grant a gateway tool that can reach it. Gateway requests to `localhost` and
 literal loopback addresses bypass the proxy.
 
-Setting `egress_proxy_url` in system settings switches the workflow to an
-external proxy. Set destination rules and network isolation in that external
+Set **Proxy server URL** under **System > Settings** to use an external
+proxy. Set destination rules and network isolation in that external
 setup. **Allowed hosts** and the per-task networks apply to the managed
 proxy. Restart `semagentic serve` after changing the proxy setting.
 
@@ -2130,21 +2152,20 @@ hosts**. See [Gateway and egress](#gateway-and-egress).
 
 ### System settings
 
-System settings are project options outside the workflow. When you change
-one in **System > Settings**, the editor writes only to
-`<project>/system/settings.yaml`. You can also edit that file directly.
-
-Changing **History policy** can trigger a separate workflow autosave that
-saves the new policy for each task in `workflow.yaml`.
+System settings are project options outside the workflow. The editor saves
+project options to `<project>/system/settings.yaml`, independently of
+`workflow.yaml`, and stores **Theme** in the browser. On the next workflow
+save, including during autosave, the editor copies **History policy** into
+each task's configuration in `workflow.yaml`.
 
 ![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger Zone controls](images/system_settings.jpg)
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | **Theme** | **System** | Follow the device's appearance or choose **Light** or **Dark**. Your browser remembers the choice. |
-| **History policy** | **Compact** | Choose **Compact** to summarize older messages as the conversation grows. **None** sends the history as it is. |
+| **History policy** | **Compact** | Choose **Compact** to summarize older messages when the history reaches its budget. Choose **None** to skip compaction. |
 | **Proxy server URL** | Blank | Leave blank to use the built-in proxy. To use an external proxy, enter its URL and restart `semagentic serve`. See [Gateway and egress](#gateway-and-egress). |
-| **Log path** | `logs/` | Choose the folder for audit logs. Relative paths start in the project's `.semagentic/` folder. See [Find audit logs](#find-audit-logs). |
+| **Log path** | `logs/` | Choose the folder for audit logs. Relative paths start in the project's `.semagentic/` folder. The managed proxy has its own [access log](#proxy-access-log). See [Find audit logs](#find-audit-logs). |
 | **Autosave interval** | 5 seconds | Set how often the editor checks for workflow changes to save. Enter a positive whole number of seconds. |
 | **Audit mode** | Off | Turn on to write an audit log for each conversation and keep its files and logs after it leaves the saved list. See [Audit mode](#audit-mode). |
 
@@ -2163,7 +2184,8 @@ Danger Zone > Project reset** and type `yes` to confirm. The reset is permanent.
 The reset deletes `workflow.yaml`, the `docs/` and `system/` directories,
 prepared task folders under `code/`, and runtime data under `.semagentic/`.
 That runtime data includes conversations, generated files, channel state,
-approvals, and logs.
+approvals, and logs within `.semagentic/`. Audit logs stored outside the
+paths being reset stay on disk.
 
 Semagentic then creates an empty workflow and documents folder and restores
 the shipped model list and default settings. The project keeps its runtime
@@ -2322,10 +2344,9 @@ scheduled run begins. Audit logs record activity such as model requests
 and tool calls.
 
 **Conversations** keeps transcripts for saved chats in either mode. When
-**Max conversations** removes a chat from the list, **Audit mode** keeps
-its workspace, transcript, and audit log on disk for review. With **Audit
-mode** off, the server removes the conversation folder when it drops the
-chat from the list. See [Workflow settings](#workflow-settings).
+**Max conversations** removes a chat from the list, the current **Audit mode**
+setting determines whether to keep its workspace, transcript, and any audit
+log on disk. See [Workflow settings](#workflow-settings).
 
 Audit logs mask credential fields. Review prompts, tool arguments, and
 replies for private data before sharing a log.

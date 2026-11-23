@@ -106,8 +106,9 @@ class FireworksProvider(Provider):
             body["max_tokens"] = req.max_tokens
         if req.temperature is not None:
             body["temperature"] = req.temperature
-        if req.thinking_budget is not None:
-            body["reasoning_effort"] = "low" if req.thinking_budget > 0 else "none"
+        effort = req.reasoning_effort()
+        if effort is not None:
+            body["reasoning_effort"] = effort
 
         usage = Usage()
         finish_reason = None

@@ -47,6 +47,26 @@ class ThinkingCapabilities:
     levels: Tuple[str, ...] = ()
     default_level: Optional[str] = None
 
+    @classmethod
+    def from_wire(cls, data) -> Optional["ThinkingCapabilities"]:
+        if not isinstance(data, dict):
+            return None
+        mode = data.get("mode")
+        can_disable = data.get("can_disable")
+        supports_budget = data.get("supports_budget")
+        if (mode not in ("adaptive", "manual") or not isinstance(can_disable, bool)
+                or not isinstance(supports_budget, bool)):
+            return None
+        levels = data.get("levels", [])
+        if not isinstance(levels, list) or not all(isinstance(level, str) and level for level in levels):
+            return None
+        default_level = data.get("default_level")
+        off_mode = data.get("off_mode", "disabled")
+        if off_mode not in ("disabled", "between_tools"):
+            return None
+        return cls(mode, can_disable, supports_budget, off_mode, tuple(levels),
+                   default_level if default_level in levels else None)
+
     def to_wire(self) -> dict:
         return {
             "mode": self.mode,
@@ -55,34 +75,6 @@ class ThinkingCapabilities:
             **({"off_mode": self.off_mode} if self.off_mode != "disabled" else {}),
             **({"levels": list(self.levels), "default_level": self.default_level} if self.levels else {}),
         }
-
-
-# Google's levels for the Gemini models offered in the picker.
-_GEMINI_LEVELS = ("low", "medium", "high")
-
-
-THINKING_CAPABILITIES = {
-    "claude-opus-5-5": ThinkingCapabilities("adaptive", False, False),
-    "claude-fable-5": ThinkingCapabilities("adaptive", False, False),
-    "claude-fable-5-1": ThinkingCapabilities("adaptive", False, False),
-    "claude-fable-5-2": ThinkingCapabilities("adaptive", False, False),
-    "claude-sonnet-5": ThinkingCapabilities("adaptive", True, False),
-    "claude-sonnet-5-5": ThinkingCapabilities("adaptive", True, False, "between_tools"),
-    "claude-haiku-5-5": ThinkingCapabilities("adaptive", True, False),
-    "claude-haiku-4-5-20251001": ThinkingCapabilities("manual", True, True),
-    # Mistral documents the levels Large 4 accepts and says it always reasons.
-    # Small 4 takes ``high`` or ``none``, and its default is not documented.
-    "mistral/mistral-large-4": ThinkingCapabilities("adaptive", False, False,
-                                                    levels=("low", "medium", "high"), default_level="high"),
-    "mistral/mistral-small-2603": ThinkingCapabilities("adaptive", True, False, levels=("high",)),
-    "gemini-4-hydrogen": ThinkingCapabilities("adaptive", False, False,
-                                              levels=_GEMINI_LEVELS + ("xhigh",), default_level="high"),
-    "gemini-4-carbon": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
-    "gemini-4-argon": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
-    "gemini-3.8-flash": ThinkingCapabilities("adaptive", False, False, levels=_GEMINI_LEVELS, default_level="medium"),
-    "gemini-3.5-flash-lite": ThinkingCapabilities("adaptive", False, False,
-                                                  levels=("minimal",) + _GEMINI_LEVELS, default_level="minimal"),
-}
 
 
 # --------------------------------------------------------------------------
@@ -215,6 +207,42 @@ class StreamRequest:
     # with an output port: only Emit delivers. Only the Fireworks adapter sends it,
     # because Kimi K3 writes plain text there after reasoning that it should call Emit.
     tool_required: bool = False
+    thinking_capabilities: Optional[ThinkingCapabilities] = None
+    supports_temperature: Optional[bool] = None
+
+    def validate_thinking(self) -> None:
+        level, budget = self.thinking_level, self.thinking_budget
+        if level and budget is not None:
+            raise ProviderError(
+                f"{self.model} was given both thinking_level and thinking_budget; set one",
+                code="providers.thinking.level_and_budget",
+            )
+        capabilities = self.thinking_capabilities
+        if capabilities is None:
+            return
+        if level and level not in capabilities.levels:
+            raise ProviderError(
+                f"{self.model} has no thinking level {level!r}; available levels: "
+                f"{', '.join(capabilities.levels) or 'none'}",
+                code="providers.thinking.unknown_level",
+            )
+        if budget is not None and budget <= 0 and not capabilities.can_disable:
+            raise ProviderError(
+                f"{self.model} requires adaptive thinking; leave thinking_budget unset",
+                code="providers.thinking.always_on",
+            )
+        if budget is not None and budget > 0 and not capabilities.supports_budget:
+            raise ProviderError(
+                f"{self.model} uses adaptive thinking without a numeric budget; leave thinking_budget unset",
+                code="providers.thinking.no_numeric_budget",
+            )
+
+    def reasoning_effort(self, off: str = "none") -> Optional[str]:
+        """Return a named level, including the low effort used for a positive legacy budget."""
+        self.validate_thinking()
+        if self.thinking_budget is not None:
+            return "low" if self.thinking_budget > 0 else off
+        return self.thinking_level or None
 
 
 class Provider:

@@ -40,7 +40,6 @@ from . import (
     ProviderEvent,
     ProviderKind,
     StreamRequest,
-    THINKING_CAPABILITIES,
     TextDelta,
     ThinkingDelta,
     ThinkingSignatureDelta,
@@ -105,7 +104,7 @@ class GeminiProvider(Provider):
         generation_config = {"thinking_summaries": "auto"}
         if req.max_tokens:
             generation_config["max_output_tokens"] = req.max_tokens
-        thinking_level = _thinking_level(req)
+        thinking_level = req.reasoning_effort(off="minimal")
         if thinking_level:
             generation_config["thinking_level"] = thinking_level
 
@@ -239,42 +238,6 @@ def _content_part(block) -> dict:
     if isinstance(block, (Text, TextBlock)):
         return {"type": "text", "text": block.text}
     return {"type": "image", "data": block.source.data, "mime_type": block.source.media_type}
-
-
-def _thinking_level(req: StreamRequest) -> str | None:
-    """The ``thinking_level`` for ``req``, or ``None`` for the model's default.
-
-    A level set on the request is sent as it is. A model in the table must list
-    it; any other model is left to the API, which refuses a level the model does
-    not have. Without a level, the budget is mapped: the API has levels and no
-    token budget, so a positive budget on a model outside the table is the
-    nearest low level, and zero is its lowest. Not every model has ``minimal``.
-    """
-    budget = req.thinking_budget
-    capabilities = THINKING_CAPABILITIES.get(req.model)
-    if req.thinking_level:
-        if budget is not None:
-            raise ProviderError(
-                f"{req.model} was given both thinking_level and thinking_budget; set one", code="providers.gemini.level_and_budget"
-            )
-        if capabilities is not None and req.thinking_level not in capabilities.levels:
-            raise ProviderError(
-                f"{req.model} has no thinking level {req.thinking_level!r}; use one of "
-                f"{', '.join(capabilities.levels) or 'none'}", code="providers.gemini.unknown_thinking_level"
-            )
-        return req.thinking_level
-    if budget is None:
-        return None
-    if capabilities is not None:
-        if budget <= 0 and not capabilities.can_disable:
-            raise ProviderError(
-                f"{req.model} cannot turn thinking off; leave thinking_budget unset", code="providers.gemini.thinking_always_on"
-            )
-        if budget > 0 and not capabilities.supports_budget:
-            raise ProviderError(
-                f"{req.model} does not take a numeric thinking budget; leave thinking_budget unset", code="providers.gemini.no_numeric_thinking_budget"
-            )
-    return "minimal" if budget <= 0 else "low"
 
 
 def _arguments_in(delta: dict) -> str | None:

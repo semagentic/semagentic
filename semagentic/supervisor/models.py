@@ -33,7 +33,8 @@ import ipaddress
 import json
 import secrets
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional
@@ -45,7 +46,7 @@ from ..home import project_root
 from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import EigenError
 from ..runtime.live_providers import live_prefixes, live_provider_class
-from ..runtime.providers import LOCAL_ENGINES, THINKING_CAPABILITIES, ProviderKind, build_provider, kind_from_model, strip_prefix
+from ..runtime.providers import LOCAL_ENGINES, ProviderKind, ThinkingCapabilities, build_provider, kind_from_model, strip_prefix
 from ..runtime.providers.ollama import context_length_from_show, thinking_from_show
 from ..runtime.providers.openai import max_context_from_models
 from ..system_settings import SYSTEM_DIR
@@ -76,6 +77,7 @@ class KnownModel:
     cost_band: Optional[int] = None
     # The price in words, for a model with no cached input price.
     cost_note: str = ""
+    capabilities: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -117,10 +119,22 @@ def known_model_id(name: str) -> str:
     An id in the list wins over a label, and a name the list does not hold is
     returned as it is, so an id typed by hand still reaches the runtime.
     """
+    entry = resolve_known_model(name)
+    return entry.model if entry else name
+
+
+def resolve_known_model(name: str) -> Optional[KnownModel]:
     entries = read_known_models()
-    if any(entry.model == name for entry in entries):
-        return name
-    return next((entry.model for entry in entries if entry.label == name), name)
+    return (next((entry for entry in entries if entry.model == name), None)
+            or next((entry for entry in entries if entry.label == name), None))
+
+
+def unlisted_model_capabilities(model: str) -> dict:
+    """Capabilities for a typed id, including entries hidden from the picker."""
+    for data in _known_entries():
+        if isinstance(data, dict) and data.get("kind") == "unlisted" and data.get("model") == model:
+            return _model_capabilities(data, model)
+    return _seed_capabilities().get(model, {}).copy()
 
 
 def models_path() -> Path:
@@ -166,12 +180,43 @@ def _known_entries() -> list:
             seed_known_models(project_root())
         except EigenError:
             return []
+    return _entries_from(path)
+
+
+def _entries_from(path: Path) -> list:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return []
     entries = data.get("models") if isinstance(data, dict) else None
     return entries if isinstance(entries, list) else []
+
+
+@lru_cache(maxsize=1)
+def _seed_capabilities() -> dict:
+    return {
+        data["model"]: _model_capabilities(data)
+        for data in _entries_from(_SEED_FILE)
+        if _named(data) is not None and data.get("kind") != "embedding"
+    }
+
+
+def _model_capabilities(data: dict, model: Optional[str] = None) -> dict:
+    # An older project file can omit the capability fields for shipped model ids.
+    capabilities = _seed_capabilities().get(model, {}).copy() if model is not None else {}
+    if "thinking" in data:
+        thinking = ThinkingCapabilities.from_wire(data["thinking"])
+        if thinking is None:
+            capabilities.pop("thinking", None)
+        else:
+            capabilities["thinking"] = thinking.to_wire()
+    if "supports_temperature" in data:
+        temperature = data["supports_temperature"]
+        if isinstance(temperature, bool):
+            capabilities["supports_temperature"] = temperature
+        else:
+            capabilities.pop("supports_temperature", None)
+    return capabilities
 
 
 def _named(data):
@@ -209,7 +254,8 @@ def _known_model(data) -> Optional[KnownModel]:
     limits = [data.get(name) for name in ("context_window", "max_output_tokens", "default_output_tokens")]
     if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in limits):
         return None
-    return KnownModel(*named, *limits, _label(data, named[1]), *_pricing(data, "cached_input_price"))
+    return KnownModel(*named, *limits, _label(data, named[1]), *_pricing(data, "cached_input_price"),
+                      _model_capabilities(data, named[1]))
 
 
 def _known_embedding_model(data) -> Optional[KnownEmbeddingModel]:
@@ -275,8 +321,7 @@ def known_models() -> dict:
                 "context_window": {"value": entry.context_window, "editable": False},
                 "max_output_tokens": {"value": entry.max_output_tokens, "editable": False},
                 "default_output_tokens": {"value": entry.default_output_tokens, "editable": True},
-                **({"thinking": THINKING_CAPABILITIES[entry.model].to_wire()}
-                   if entry.model in THINKING_CAPABILITIES else {}),
+                **entry.capabilities,
                 **({"cost_band": cost_band(entry)} if cost_band(entry) else {}),
                 **({"cached_input_price": entry.cached_input_price}
                    if entry.cached_input_price is not None else {}),

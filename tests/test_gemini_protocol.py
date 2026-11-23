@@ -64,8 +64,10 @@ def _script(monkeypatch, *replies):
 
 
 def _stream(req=None):
+    from support import request_with_model_capabilities
+
     request = req or StreamRequest(model=MODEL, messages=[Message.user("hi")])
-    return list(gemini_mod.GeminiProvider().stream(request, rid=1))
+    return list(gemini_mod.GeminiProvider().stream(request_with_model_capabilities(request), rid=1))
 
 
 def test_a_gemini_id_routes_here_and_a_local_one_does_not():

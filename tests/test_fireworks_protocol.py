@@ -115,6 +115,15 @@ def test_a_thinking_budget_becomes_an_effort(monkeypatch, budget, effort):
     assert requests[0]["body"].get("reasoning_effort") == effort
 
 
+def test_a_thinking_level_is_sent_as_reasoning_effort(monkeypatch):
+    from support import request_with_model_capabilities
+
+    requests = _script(monkeypatch, [FINISHED])
+    req = request_with_model_capabilities(StreamRequest(model=MODEL, messages=[], thinking_level="max"))
+    list(build_provider(MODEL).stream(req, rid=1))
+    assert requests[0]["body"]["reasoning_effort"] == "max"
+
+
 def _sent_for(monkeypatch, messages):
     requests = _script(monkeypatch, [FINISHED])
     list(build_provider(MODEL).stream(StreamRequest(model=MODEL, messages=messages), rid=1))

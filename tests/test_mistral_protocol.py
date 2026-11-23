@@ -74,7 +74,9 @@ def _script(monkeypatch, *replies):
 
 
 def _stream(req):
-    return list(build_provider(req.model).stream(req, rid=1))
+    from support import request_with_model_capabilities
+
+    return list(build_provider(req.model).stream(request_with_model_capabilities(req), rid=1))
 
 
 @pytest.mark.parametrize("model", [MODEL, SMALL, "mistral/ministral-14b-2512"])

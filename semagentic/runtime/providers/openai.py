@@ -135,9 +135,9 @@ class OpenAIProvider(Provider):
         if req.temperature is not None:
             body["temperature"] = req.temperature
 
-        reasoning = _reasoning_from_budget(req.thinking_budget)
-        if reasoning is not None:
-            body["reasoning"] = reasoning
+        effort = req.reasoning_effort()
+        if effort is not None:
+            body["reasoning"] = {"effort": effort}
 
         url = f"{self.base_url}/responses"
         usage = Usage()
@@ -440,23 +440,3 @@ def _finalize_function_call_events(state: dict) -> list[ProviderEvent]:
 
 def _gateway_json(url: str, headers: dict, *, method: str = "GET", rid: int) -> dict:
     return _requester.post_json(url, headers, body=None, method=method, rid=rid)
-
-
-def _reasoning_from_budget(thinking_budget: int | None) -> dict | None:
-    """Map semagentic thinking budget to Responses reasoning effort.
-
-    The runtime uses a coarse optional thinking budget; map it to low/no
-    reasoning guidance without forcing a model-specific high-effort policy.
-
-    A budget of zero is *said*, as an effort of none, rather than left unsaid:
-    saying nothing leaves the model's own default, which for a reasoning model
-    is to reason. That is the whole difference between "no budget" and "no
-    thinking", and it is why one field carries both.
-    """
-    if thinking_budget is None:
-        return None
-    if thinking_budget <= 0:
-        return {"effort": "none"}
-    return {"effort": "low"}
-
-

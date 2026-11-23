@@ -32,7 +32,6 @@ from ..types import (
     ToolUse,
 )
 from . import (
-    THINKING_CAPABILITIES,
     ContentBlockStop,
     MessageStart,
     MessageStop,
@@ -113,7 +112,7 @@ class MistralProvider(Provider):
             body["max_tokens"] = req.max_tokens
         if req.temperature is not None:
             body["temperature"] = req.temperature
-        effort = _reasoning_effort(req)
+        effort = req.reasoning_effort()
         if effort:
             body["reasoning_effort"] = effort
 
@@ -191,41 +190,6 @@ class MistralProvider(Provider):
             return None
         length = data.get("max_context_length") if isinstance(data, dict) else None
         return length if isinstance(length, int) and length > 0 else None
-
-
-def _reasoning_effort(req: StreamRequest) -> str | None:
-    """The ``reasoning_effort`` for ``req``, or None to leave the model's default.
-
-    A level set on the request is sent as it is. A model in the table must list
-    it; any other is left to the API. Without a level, a budget is mapped. A
-    model in the table that cannot turn thinking off, or takes no budget, refuses
-    one here rather than at the API.
-    """
-    budget = req.thinking_budget
-    capabilities = THINKING_CAPABILITIES.get(req.model)
-    if req.thinking_level:
-        if budget is not None:
-            raise ProviderError(
-                f"{req.model} was given both thinking_level and thinking_budget; set one", code="providers.mistral.level_and_budget"
-            )
-        if capabilities is not None and req.thinking_level not in capabilities.levels:
-            raise ProviderError(
-                f"{req.model} has no thinking level {req.thinking_level!r}; use one of "
-                f"{', '.join(capabilities.levels) or 'none'}", code="providers.mistral.unknown_thinking_level"
-            )
-        return req.thinking_level
-    if budget is None:
-        return None
-    if capabilities is not None:
-        if budget <= 0 and not capabilities.can_disable:
-            raise ProviderError(
-                f"{req.model} cannot turn thinking off; leave thinking_budget unset", code="providers.mistral.thinking_always_on"
-            )
-        if budget > 0 and not capabilities.supports_budget:
-            raise ProviderError(
-                f"{req.model} does not take a numeric thinking budget; leave thinking_budget unset", code="providers.mistral.no_numeric_thinking_budget"
-            )
-    return "none" if budget <= 0 else "low"
 
 
 def _content_events(content, provider: str) -> Iterator[ProviderEvent]:

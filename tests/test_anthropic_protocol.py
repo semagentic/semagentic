@@ -17,6 +17,7 @@ from semagentic.runtime.providers import anthropic as anthropic_mod  # noqa: E40
 from semagentic.runtime.tools import ToolRegistry  # noqa: E402
 from semagentic.runtime.types import Message  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
+from support import request_with_model_capabilities  # noqa: E402
 
 MODEL = "claude-opus-5-5"
 
@@ -34,6 +35,10 @@ def _stream(monkeypatch, frames, captured=None):
             yield "data: " + json.dumps(frame)
 
     monkeypatch.setattr(anthropic_mod._requester, "post_stream", fake_post_stream)
+
+
+def _request(model, **options):
+    return request_with_model_capabilities(StreamRequest(model=model, messages=[], **options))
 
 
 def test_request_has_version_but_no_credential(monkeypatch):
@@ -101,14 +106,22 @@ def test_opus_55_rejects_unsupported_thinking_settings(monkeypatch, budget):
     _stream(monkeypatch, [{"type": "message_stop"}])
     with pytest.raises(ProviderError, match="adaptive thinking"):
         list(anthropic_mod.AnthropicProvider().stream(
-            StreamRequest(model=MODEL, messages=[], thinking_budget=budget), rid=1))
+            _request(MODEL, thinking_budget=budget), rid=1))
 
 
 def test_a_thinking_level_is_refused_by_a_claude_model_that_takes_none(monkeypatch):
     _stream(monkeypatch, [{"type": "message_stop"}])
     with pytest.raises(ProviderError):
         list(anthropic_mod.AnthropicProvider().stream(
-            StreamRequest(model=MODEL, messages=[], thinking_level="high"), rid=1))
+            _request("claude-haiku-4-5-20251001", thinking_level="high"), rid=1))
+
+
+def test_a_claude_thinking_level_is_sent_as_output_effort(monkeypatch):
+    captured = {}
+    _stream(monkeypatch, [{"type": "message_stop"}], captured)
+    list(anthropic_mod.AnthropicProvider().stream(_request(MODEL, thinking_level="xhigh"), rid=1))
+    assert captured["body"]["output_config"] == {"effort": "xhigh"}
+    assert "thinking" not in captured["body"]
 
 
 @pytest.mark.parametrize("model", [MODEL, "claude-fable-5-2"])
@@ -116,7 +129,7 @@ def test_models_without_sampling_settings_reject_custom_temperature(monkeypatch,
     _stream(monkeypatch, [{"type": "message_stop"}])
     with pytest.raises(ProviderError, match="custom temperature"):
         list(anthropic_mod.AnthropicProvider().stream(
-            StreamRequest(model=model, messages=[], temperature=0.3), rid=1))
+            _request(model, temperature=0.3), rid=1))
 
 
 @pytest.mark.parametrize("model,budget", [
@@ -134,7 +147,7 @@ def test_curated_adaptive_models_reject_incompatible_budgets(monkeypatch, model,
     _stream(monkeypatch, [{"type": "message_stop"}])
     with pytest.raises(ProviderError, match="adaptive thinking"):
         list(anthropic_mod.AnthropicProvider().stream(
-            StreamRequest(model=model, messages=[], thinking_budget=budget), rid=1))
+            _request(model, thinking_budget=budget), rid=1))
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5", "claude-haiku-5-5"])
@@ -142,7 +155,7 @@ def test_adaptive_models_allow_thinking_off(monkeypatch, model):
     captured = {}
     _stream(monkeypatch, [{"type": "message_stop"}], captured)
     list(anthropic_mod.AnthropicProvider().stream(
-        StreamRequest(model=model, messages=[], thinking_budget=0), rid=1))
+        _request(model, thinking_budget=0), rid=1))
     assert captured["body"]["thinking"] == {"type": "disabled"}
 
 
@@ -150,7 +163,7 @@ def test_sonnet_55_uses_between_tools_instead_of_disabled(monkeypatch):
     captured = {}
     _stream(monkeypatch, [{"type": "message_stop"}], captured)
     list(anthropic_mod.AnthropicProvider().stream(
-        StreamRequest(model="claude-sonnet-5-5", messages=[], thinking_budget=0), rid=1))
+        _request("claude-sonnet-5-5", thinking_budget=0), rid=1))
     assert captured["body"]["thinking"] == {"type": "between_tools"}
 
 
