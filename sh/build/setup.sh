@@ -35,7 +35,7 @@
     docker image load --input "$bundle_dir/images.tar"
     docker image inspect "$runtime_image" "$proxy_image" >/dev/null
 
-    UV_TOOL_DIR="$bundle_dir/tools" UV_TOOL_BIN_DIR="$bundle_dir/bin" \
-        uv tool install --python 3.12 "${wheels[0]}"
-    printf 'Semagentic installed at %s\n' "$bundle_dir/bin/semagentic"
+    uv tool install --python 3.12 "${wheels[0]}"
+    tool_bin_dir="$(uv tool dir --bin)"
+    printf 'Semagentic installed at %s\n' "$tool_bin_dir/semagentic"
 )

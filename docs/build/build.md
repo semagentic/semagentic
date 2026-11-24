@@ -90,20 +90,51 @@ This creates a `linux-amd64` and a `linux-arm64` bundle. Each contains the
 same wheel and its own platform's Docker images.
 
 If the default builder fails on the other platform with `exec format error`,
-check the builders with `docker buildx ls`. The builder must support both
-platforms to build both bundles. Create `semagentic-cross` once if it is
-missing.
-[Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
+use a builder that supports both platforms. Buildx is Docker's command-line
+plugin for setting up builders and sending them image builds.
+
+#### Create the builder once
+
+Run `docker buildx ls` on the build machine. If `semagentic-cross` is missing,
+create it.
 
 ```bash
 docker buildx create --name semagentic-cross --driver docker-container --bootstrap
 ```
 
-Reuse that builder for each build and choose a new or empty output folder.
+- `docker buildx create` saves a new builder configuration.
+- `--name semagentic-cross` gives it the name you'll use in the next command.
+- `--driver docker-container` runs BuildKit, the engine that executes the
+  Dockerfile, in a dedicated Docker container.
+- `--bootstrap` starts that container now and waits until it's ready.
+
+Check `docker buildx ls` again. For the two-platform build below,
+`semagentic-cross` must list both `linux/amd64` and `linux/arm64` under
+**Platforms**. [Buildx create](https://docs.docker.com/reference/cli/docker/buildx/create/) ·
+[Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
+
+#### Reuse the builder for each build
+
+Creating `semagentic-cross` leaves Docker's current builder selected.
+A plain `bash sh/build/build.sh` uses that current builder. If it is
+`default`, the script will still build with `default`.
+
+Run this from the Semagentic checkout. Choose a new or empty output folder.
 
 ```bash
 BUILDX_BUILDER=semagentic-cross bash sh/build/build.sh --out-dir "$HOME/semagentic-test"
 ```
+
+- `BUILDX_BUILDER` is the setting Docker Buildx reads to choose a builder.
+  Bash passes `semagentic-cross` to the `docker buildx build` commands
+  inside the script for this run.
+- `bash sh/build/build.sh` runs the Semagentic script. It builds one wheel
+  and uses the selected builder for the runtime and proxy Docker images.
+- `--out-dir "$HOME/semagentic-test"` tells the script where to save the
+  bundles. `$HOME` expands to your home folder. The script creates a
+  `linux-amd64` and a `linux-arm64` folder inside `semagentic-test`.
+
+Run this second command each time you want a new build. [Selecting a Buildx builder](https://docs.docker.com/build/builders/#selected-builder)
 
 To build a single bundle, pass the test machine's Docker platform from
 step 1. For example, this builds an ARM64 bundle.
@@ -137,20 +168,22 @@ that contains `setup.sh` and `images.tar`. Run the installer.
 bash ./setup.sh
 ```
 
-The script loads the Docker images, installs the wheel, and prints the full
-path to the installed `semagentic` executable.
+The script loads the Docker images and installs the wheel as a uv tool for
+your user account. It prints the executable path, usually
+`~/.local/bin/semagentic`.
 [Setup script](../../sh/build/setup.sh) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/)
 
-For a new test project, initialize it once.
+For a new test project, initialize it once in the bundle folder. Use the
+path printed by setup if your shell needs the full executable path.
 
 ```bash
-./bin/semagentic init ./project
+semagentic init ./project
 ```
 
 Start the project from the same folder.
 
 ```bash
-./bin/semagentic serve ./project
+semagentic serve ./project
 ```
 
 1. Open the full URL printed in the terminal. Confirm the editor loads.
@@ -161,6 +194,8 @@ Start the project from the same folder.
    Confirm that the task replies. Loading the editor checks the install
    and proxy startup. Getting a reply also checks the task runtime.
 4. Press **Ctrl+C** in the terminal to stop the test.
+
+To uninstall Semagentic, run `uv tool uninstall semagentic`.
 
 See the user guide if you need to configure a model or store its key.
 [Choosing a model](../user/users.md#choosing-a-model) · [Secrets](../user/users.md#secrets)

@@ -28,6 +28,8 @@ if tool == "uv" and args[0] == "build":
         wheel.write(Path(args[-1]) / "semagentic/images.json", "semagentic/images.json")
     with (state / "wheel-builds").open("a") as log:
         print("built", file=log)
+elif tool == "uv" and args == ["tool", "dir", "--bin"]:
+    print(os.environ["UV_TOOL_BIN_DIR"])
 elif tool == "uv":
     assert args[:4] == ["tool", "install", "--python", "3.12"]
     assert Path(args[4]).is_file()
@@ -73,6 +75,8 @@ def build_env(tmp_path):
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
         "SEMAGENTIC_BUILD_TEST_STATE": str(tmp_path),
         "TMPDIR": str(tmp_path),
+        "UV_TOOL_DIR": str(tmp_path / "uv tools"),
+        "UV_TOOL_BIN_DIR": str(tmp_path / "uv bin"),
     }
 
 
@@ -138,8 +142,11 @@ def test_setup_installs_without_running_semagentic(tmp_path, build_env):
     result = subprocess.run(
         ["./setup.sh"], cwd=bundle, env=build_env, capture_output=True, text=True, timeout=60,
     )
-    executable = bundle.resolve() / "bin/semagentic"
+    executable = Path(build_env["UV_TOOL_BIN_DIR"]) / "semagentic"
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"Semagentic installed at {executable}"
     assert os.access(executable, os.X_OK)
+    assert Path(build_env["UV_TOOL_DIR"]).is_dir()
+    assert not (bundle / "bin").exists()
+    assert not (bundle / "tools").exists()
     assert not (bundle / "project").exists()
