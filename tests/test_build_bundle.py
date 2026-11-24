@@ -1,0 +1,105 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+
+BUILD_SCRIPT = Path(__file__).resolve().parents[1] / "sh/build/build.sh"
+
+FAKE_BUILD_TOOL = """\
+import json
+import os
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+args = sys.argv[1:]
+state = Path(os.environ["SEMAGENTIC_BUILD_TEST_STATE"])
+if Path(sys.argv[0]).name == "uv":
+    assert args[0] == "build" and "--wheel" in args
+    wheel_dir = Path(args[args.index("--out-dir") + 1])
+    wheel_dir.mkdir()
+    with ZipFile(wheel_dir / "semagentic-0.0.0-py3-none-any.whl", "w") as wheel:
+        wheel.write(Path(args[-1]) / "semagentic/images.json", "semagentic/images.json")
+    with (state / "wheel-builds").open("a") as log:
+        print("built", file=log)
+elif args[:2] == ["buildx", "build"]:
+    assert "--load" in args
+    platform = args[args.index("--platform") + 1]
+    tag = args[args.index("--tag") + 1]
+    (state / tag.replace("/", "-")).write_text(platform)
+elif args[:2] == ["image", "save"]:
+    output_index = args.index("--output") + 1
+    images = {tag: (state / tag.replace("/", "-")).read_text()
+              for tag in args[output_index + 1:]}
+    Path(args[output_index]).write_text(json.dumps(images))
+else:
+    raise AssertionError(args)
+"""
+
+
+@pytest.mark.parametrize(
+    ("platform_args", "use_out_dir", "expected_platforms"),
+    [
+        ([], False, ["linux/amd64", "linux/arm64"]),
+        ([], True, ["linux/amd64", "linux/arm64"]),
+        (["linux/amd64"], True, ["linux/amd64"]),
+        (["linux/arm64"], False, ["linux/arm64"]),
+        (["--all-platforms"], False, ["linux/amd64", "linux/arm64"]),
+    ],
+)
+def test_build_bundles(tmp_path, platform_args, use_out_dir, expected_platforms):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    build_tool = tools / "build-tool"
+    build_tool.write_text(f"#!{sys.executable}\n{FAKE_BUILD_TOOL}")
+    build_tool.chmod(0o755)
+    (tools / "docker").symlink_to(build_tool)
+    (tools / "uv").symlink_to(build_tool)
+
+    output_dir = tmp_path / "requested output"
+    command = ["bash", str(BUILD_SCRIPT), *platform_args]
+    if use_out_dir:
+        command.extend(["--out-dir", str(output_dir)])
+    result = subprocess.run(
+        command,
+        env={
+            **os.environ,
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "SEMAGENTIC_BUILD_TEST_STATE": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    bundles = [Path(line.removeprefix("Test bundle: "))
+               for line in result.stdout.splitlines() if line.startswith("Test bundle: ")]
+    assert len(bundles) == len(expected_platforms)
+    assert (tmp_path / "wheel-builds").read_text().splitlines() == ["built"]
+
+    wheels = []
+    for bundle, platform in zip(bundles, expected_platforms):
+        if len(expected_platforms) > 1:
+            assert bundle.name == platform.replace("/", "-")
+        if use_out_dir:
+            assert (bundle.parent if len(expected_platforms) > 1 else bundle) == output_dir
+        assert (bundle / "platform.txt").read_text().strip() == platform
+        assert (bundle / "commit.txt").read_text().strip()
+        assert (bundle / "install_start.sh").is_file()
+
+        wheel_dir = bundle if use_out_dir else bundle / "dist"
+        (wheel,) = wheel_dir.glob("semagentic-*-py3-none-any.whl")
+        wheels.append(wheel.read_bytes())
+        with ZipFile(wheel) as archive:
+            images = json.loads(archive.read("semagentic/images.json"))
+        tags = (bundle / "image-tags.txt").read_text().splitlines()
+        assert tags == [images["runtime"], images["proxy"]]
+        assert json.loads((bundle / "images.tar").read_text()) == dict.fromkeys(tags, platform)
+
+    assert all(wheel == wheels[0] for wheel in wheels)

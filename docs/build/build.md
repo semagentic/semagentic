@@ -41,63 +41,101 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 After installing uv, open a new Bash terminal and run `uv --version` again.
 
-Check Docker on the test machine and keep the platform it prints for step 2.
+Check that Docker is running and accessible on both machines.
 
 ```bash
 docker version --format '{{.Server.Os}}/{{.Server.Arch}}'
 ```
 
-The command should print `linux/amd64` or `linux/arm64`. Run it on the build
-machine too. If it fails, follow the Docker setup steps for your OS.
+If you see `docker: command not found` on an Ubuntu or Debian development
+machine, install Docker Engine. This requires `sudo`.
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+```
+
+On WSL 2, the installer may print `WSL DETECTED` and pause for 20 seconds
+to recommend Docker Desktop. The Docker Engine install continues after
+the pause. [WSL 2 Docker setup](../user/users.md#windows)
+
+If the Docker check reports `permission denied` for `/var/run/docker.sock`,
+add your account to the `docker` group. This grants root-level access to
+the Docker host.
+
+```bash
+sudo usermod -aG docker "$USER"
+```
+
+Sign out and back in to apply the group change. In WSL 2, type `exit` and
+reopen your WSL terminal. Over SSH, type `exit` and reconnect. Run `id -nG`
+in the new shell and confirm it lists `docker`.
+
+For other platforms or Docker errors, follow the setup for your OS.
 [Install Semagentic](../user/users.md#install)
+
+After setup, rerun the Docker check without `sudo`. It should print `linux/amd64` or
+`linux/arm64`. Keep the test machine's result for step 2.
 
 ### 2. Build the images and the wheel
 
-On the build machine, run this from the root of the Semagentic checkout.
-The script builds from the current commit. Commit any changes you want to
-include first. [Build script](../../sh/build/build.sh)
+On the build machine, run this from the root of the Semagentic checkout to
+build for both `linux/amd64` and `linux/arm64`. The script builds from the
+current commit. Commit any changes you want to include first. [Build script](../../sh/build/build.sh)
 
 ```bash
 bash sh/build/build.sh
 ```
 
-By default, the script builds for the build machine's Docker platform.
-If the test machine uses a different platform, pass the value you got in
-step 1. For example, this builds for an ARM64 test machine. The Docker
-builder must support the requested platform. [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
+This creates a `linux-amd64` and a `linux-arm64` bundle. Each contains the
+same wheel and its own platform's Docker images.
+
+If the default builder fails on the other platform with `exec format error`,
+create a Buildx container builder and select it for the build.
+[Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
+
+```bash
+docker buildx create --name semagentic-cross --driver docker-container --bootstrap
+```
+
+```bash
+BUILDX_BUILDER=semagentic-cross bash sh/build/build.sh
+```
+
+To build a single bundle, pass the test machine's Docker platform from
+step 1. For example, this builds an ARM64 bundle.
 
 ```bash
 bash sh/build/build.sh linux/arm64
 ```
 
-To write the wheel and the rest of the test bundle to a folder you choose,
-pass `--out-dir` with a new or empty folder. You can combine it with a
-platform argument.
+To choose where the output goes, pass `--out-dir` with a new or empty
+folder. For a two-platform build, the `linux-amd64` and `linux-arm64`
+bundle folders go inside the output folder.
 
 ```bash
 bash sh/build/build.sh --out-dir "$HOME/semagentic-test"
 ```
 
-When the build succeeds, the script prints a folder path after
-`Test bundle:`. Copy that **entire folder** to the test machine. It
-contains the wheel, both Docker images in `images.tar`, the install
-script, and the commit and platform used for the build. With `--out-dir`,
-the wheel goes directly in the folder you chose. The default test bundle
-keeps it under `dist/`. Keep the original bundle if you plan to release
-that commit. [Docker image save](https://docs.docker.com/reference/cli/docker/image/save/)
+When the build succeeds, the script prints the path to each `Test bundle:`.
+Copy the **entire bundle folder** for the test machine's Docker platform.
+It contains the wheel, both Docker images in `images.tar`, the install
+script, and the commit and target platform. With `--out-dir`, the wheel
+goes directly inside each bundle folder. The default layout keeps it under
+`dist/`. Keep the original bundle if you plan to release that commit.
+[Docker image save](https://docs.docker.com/reference/cli/docker/image/save/)
 
 ### 3. Install the wheel and start a project
 
-On the test machine, enter the full path to the copied folder when
-prompted. The bundled script loads the images and installs the wheel into
-a dedicated tool environment inside that folder. It creates the test
-project on the first run and reuses it on subsequent runs.
-[Install and start script](../../sh/build/install_start.sh) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/)
+On the test machine, open a Bash terminal in the copied test bundle folder
+that contains `install_start.sh` and `images.tar`. Run the installer.
 
 ```bash
-read -r -p "Path to the test bundle folder: " test_bundle
-test -n "$test_bundle" && bash "$test_bundle/install_start.sh"
+bash ./install_start.sh
 ```
+
+The script loads the Docker images, installs the wheel, and starts the test
+project. It reuses the project on subsequent runs.
+[Install and start script](../../sh/build/install_start.sh) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/)
 
 1. Open the full URL printed in the terminal. Confirm the editor loads.
    Unlock the keychain if asked.
