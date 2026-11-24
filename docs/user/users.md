@@ -98,14 +98,17 @@ On Ubuntu and Debian, this script does it:
 curl -fsSL https://get.docker.com | sudo sh
 ```
 
-Let your own account use Docker, then log out and back in:
+To let your account use Docker, add it to the `docker` group. Docker reports
+`permission denied` for `/var/run/docker.sock` if your account lacks access.
+Membership in the `docker` group grants root-level access to the Docker host.
 
 ```bash
 sudo usermod -aG docker "$USER"
 ```
 
-Membership of the `docker` group is equivalent to root access on the machine.
-After logging back in, check that Docker works:
+Sign out and back in to apply the group change. Over SSH, type `exit` and
+reconnect. Run `id -nG` in the new shell and confirm it lists `docker`.
+Then check that Docker works from your regular account.
 
 ```bash
 docker run --rm hello-world
@@ -181,9 +184,17 @@ that its **VERSION** is `2`. See [Microsoft's WSL install guide](https://learn.m
 **2. Set up Docker in WSL.** Choose one Docker setup for your distribution.
 
 - **Docker Engine inside WSL.** Follow step 1 under [Linux](#linux) in your
-  WSL distribution. On Ubuntu, if the Docker service is stopped, run
-  `sudo service docker start` before checking that Docker works. See
-  [Microsoft's WSL service documentation](https://learn.microsoft.com/en-us/windows/wsl/wsl-config#boot-settings).
+  WSL distribution. The installer may print `WSL DETECTED` and recommend
+  Docker Desktop. It pauses for 20 seconds, then continues installing
+  Docker Engine in WSL. Press **Ctrl+C** during the pause if you want to
+  use Docker Desktop. [Docker installer source](https://github.com/docker/docker-install/blob/8ad27bd3ac871feabe62f1d926c4067800c1732f/install.sh)
+
+  After adding your account to the `docker` group, type `exit` and reopen
+  your WSL terminal, or reconnect if you are using SSH. Run `id -nG` in
+  the new shell and confirm it lists `docker`.
+
+  On Ubuntu, if the Docker service is stopped, run `sudo service docker start`
+  before checking that Docker works. [Microsoft's WSL service documentation](https://learn.microsoft.com/en-us/windows/wsl/wsl-config#boot-settings)
 - **Docker Desktop with WSL integration.** Install and start
   [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/).
   Enable **Use the WSL 2 based engine** under **Settings > General** if
