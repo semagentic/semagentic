@@ -90,15 +90,19 @@ This creates a `linux-amd64` and a `linux-arm64` bundle. Each contains the
 same wheel and its own platform's Docker images.
 
 If the default builder fails on the other platform with `exec format error`,
-create a Buildx container builder and select it for the build.
+check the builders with `docker buildx ls`. The builder must support both
+platforms to build both bundles. Create `semagentic-cross` once if it is
+missing.
 [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
 
 ```bash
 docker buildx create --name semagentic-cross --driver docker-container --bootstrap
 ```
 
+Reuse that builder for each build and choose a new or empty output folder.
+
 ```bash
-BUILDX_BUILDER=semagentic-cross bash sh/build/build.sh
+BUILDX_BUILDER=semagentic-cross bash sh/build/build.sh --out-dir "$HOME/semagentic-test"
 ```
 
 To build a single bundle, pass the test machine's Docker platform from
@@ -127,15 +131,27 @@ goes directly inside each bundle folder. The default layout keeps it under
 ### 3. Install the wheel and start a project
 
 On the test machine, open a Bash terminal in the copied test bundle folder
-that contains `install_start.sh` and `images.tar`. Run the installer.
+that contains `setup.sh` and `images.tar`. Run the installer.
 
 ```bash
-bash ./install_start.sh
+bash ./setup.sh
 ```
 
-The script loads the Docker images, installs the wheel, and starts the test
-project. It reuses the project on subsequent runs.
-[Install and start script](../../sh/build/install_start.sh) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/)
+The script loads the Docker images, installs the wheel, and prints the full
+path to the installed `semagentic` executable.
+[Setup script](../../sh/build/setup.sh) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/)
+
+For a new test project, initialize it once.
+
+```bash
+./bin/semagentic init ./project
+```
+
+Start the project from the same folder.
+
+```bash
+./bin/semagentic serve ./project
+```
 
 1. Open the full URL printed in the terminal. Confirm the editor loads.
    Unlock the keychain if asked.

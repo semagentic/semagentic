@@ -9,6 +9,7 @@
         printf 'Expected a complete test bundle in %s. Copy the folder printed by build.sh.\n' "$bundle_dir" >&2
         exit 1
     fi
+    bundle_dir="$(cd -- "$bundle_dir" && pwd -P)"
 
     wheels=("$bundle_dir"/semagentic-*-py3-none-any.whl)
     if [[ ! -f "${wheels[0]:-}" ]]; then
@@ -36,9 +37,5 @@
 
     UV_TOOL_DIR="$bundle_dir/tools" UV_TOOL_BIN_DIR="$bundle_dir/bin" \
         uv tool install --python 3.12 "${wheels[0]}"
-    "$bundle_dir/bin/semagentic" --help
-    if [[ ! -e "$bundle_dir/project" ]]; then
-        "$bundle_dir/bin/semagentic" init "$bundle_dir/project"
-    fi
-    "$bundle_dir/bin/semagentic" serve "$bundle_dir/project"
+    printf 'Semagentic installed at %s\n' "$bundle_dir/bin/semagentic"
 )

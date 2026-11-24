@@ -95,7 +95,7 @@
         printf '%s\n' "$runtime_image" "$proxy_image" > "$bundle_dir/image-tags.txt"
         printf '%s\n' "$platform" > "$bundle_dir/platform.txt"
         printf '%s\n' "$commit" > "$bundle_dir/commit.txt"
-        cp "$script_dir/install_start.sh" "$bundle_dir/install_start.sh"
+        cp "$script_dir/setup.sh" "$bundle_dir/setup.sh"
         bundle_dirs+=("$bundle_dir")
     done
 
