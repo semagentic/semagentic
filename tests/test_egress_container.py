@@ -61,6 +61,19 @@ needs_containers = pytest.mark.skipif(
 pytestmark = needs_containers
 
 
+def test_the_proxy_helpers_are_readable_by_an_unprivileged_uid():
+    done = subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", "none", "--read-only",
+            "--user", "65534:65534", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--entrypoint", "/usr/bin/python3",
+            DEFAULT_IMAGE, "-c", "from semagentic.proxy import session_acl, session_auth",
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 class FakeGateway:
     """A tool gateway, only as far as answering one frame on a real socket."""
 

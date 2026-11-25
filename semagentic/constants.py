@@ -42,8 +42,9 @@ QUEUE_DIR = "queue"
 def _published_images(path: Path = Path(__file__).with_name("images.json")) -> dict:
     """The images a release runs, keyed ``runtime`` and ``proxy``.
 
-    The release workflow writes this file into the wheel, naming each image by
-    version and digest, so a wheel runs exactly the images built with it. A
+    ``sh/build/build.sh`` writes this file into the wheel. A release names each
+    image by version and digest, so a wheel runs exactly the images built with
+    it. A test bundle names the images it carries by their local tags. A
     source checkout has no such file. An unreadable file raises: falling back
     would run images this release did not ship.
     """

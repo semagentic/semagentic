@@ -43,10 +43,10 @@ COPY semagentic/graph/ /app/semagentic/graph/
 
 COPY semagentic/runtime/ /app/semagentic/runtime/
 
-# The directory the supervisor bind-mounts the user's folder onto. Created
-# empty here so that an image run without that mount has an empty directory to
-# work in rather than failing.
-RUN mkdir -p /workspace
+# The invoking uid needs to read the copied code. Create an empty workspace
+# for runs that omit the supervisor's bind mount.
+RUN chmod -R a+rX /app/semagentic \
+ && mkdir -p /workspace
 
 # Only a default, for anyone running this image by hand. The supervisor always
 # passes --user with the uid that invoked it, so that files the agent writes

@@ -11,6 +11,7 @@ import pytest
 BUILD_SCRIPT = Path(__file__).resolve().parents[1] / "sh/build/build.sh"
 
 FAKE_BUILD_TOOL = """\
+import hashlib
 import json
 import os
 import sys
@@ -28,6 +29,10 @@ if tool == "uv" and args[0] == "build":
         wheel.write(Path(args[-1]) / "semagentic/images.json", "semagentic/images.json")
     with (state / "wheel-builds").open("a") as log:
         print("built", file=log)
+elif tool == "uv" and args == ["tool", "dir", "--bin"]:
+    print(os.environ["UV_TOOL_BIN_DIR"])
+elif tool == "uv" and args[0] == "run":
+    os.execv(sys.executable, [sys.executable, *args[args.index("python") + 1:]])
 elif tool == "uv":
     assert args[:4] == ["tool", "install", "--python", "3.12"]
     assert Path(args[4]).is_file()
@@ -39,11 +44,26 @@ elif tool == "uv":
     executable.chmod(0o755)
 elif args[0] == "version":
     print("linux/arm64")
+elif args[:2] == ["buildx", "inspect"]:
+    builders = state / "builders"
+    sys.exit(0 if builders.exists() and args[2] in builders.read_text().split() else 1)
+elif args[:2] == ["buildx", "create"]:
+    assert args[args.index("--driver") + 1] == "docker-container"
+    with (state / "builders").open("a") as log:
+        print(args[args.index("--name") + 1], file=log)
 elif args[:2] == ["buildx", "build"]:
-    assert "--load" in args
+    assert args[args.index("--builder") + 1] in (state / "builders").read_text().split()
     platform = args[args.index("--platform") + 1]
     tag = args[args.index("--tag") + 1]
-    (state / tag.replace("/", "-")).write_text(platform)
+    digest = "sha256:" + hashlib.sha256(f"{tag} {platform}".encode()).hexdigest()
+    if "--push" in args:
+        pushed = {"platforms": platform, "digest": digest}
+        (state / ("pushed-" + tag.replace("/", "-"))).write_text(json.dumps(pushed))
+    else:
+        assert "--load" in args
+        (state / tag.replace("/", "-")).write_text(platform)
+    metadata = {"containerimage.digest": digest}
+    Path(args[args.index("--metadata-file") + 1]).write_text(json.dumps(metadata))
 elif args[:2] == ["image", "save"]:
     output_index = args.index("--output") + 1
     images = {tag: (state / tag.replace("/", "-")).read_text()
@@ -73,6 +93,8 @@ def build_env(tmp_path):
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
         "SEMAGENTIC_BUILD_TEST_STATE": str(tmp_path),
         "TMPDIR": str(tmp_path),
+        "UV_TOOL_DIR": str(tmp_path / "uv tools"),
+        "UV_TOOL_BIN_DIR": str(tmp_path / "uv bin"),
     }
 
 
@@ -126,6 +148,51 @@ def test_build_bundles(tmp_path, build_env, platform_args, use_out_dir, expected
     assert all(wheel == wheels[0] for wheel in wheels)
 
 
+def test_builds_create_their_builder_once(tmp_path, build_env):
+    for output in ("first", "second"):
+        subprocess.run(
+            ["bash", str(BUILD_SCRIPT), "--out-dir", str(tmp_path / output)],
+            env=build_env,
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    assert len((tmp_path / "builders").read_text().splitlines()) == 1
+
+
+def test_release_pushes_both_platforms_and_names_them_by_digest(tmp_path, build_env):
+    output_dir = tmp_path / "dist"
+    subprocess.run(
+        ["bash", str(BUILD_SCRIPT), "--release", "v0.0.0", "--out-dir", str(output_dir)],
+        env=build_env,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    (wheel,) = output_dir.iterdir()
+    with ZipFile(wheel) as archive:
+        images = json.loads(archive.read("semagentic/images.json"))
+    assert set(images) == {"runtime", "proxy"}
+    for reference in images.values():
+        tag, digest = reference.split("@")
+        assert tag.endswith(":v0.0.0")
+        pushed = json.loads((tmp_path / ("pushed-" + tag.replace("/", "-"))).read_text())
+        assert pushed == {"platforms": "linux/amd64,linux/arm64", "digest": digest}
+
+
+@pytest.mark.parametrize("extra_args", [["linux/amd64", "--out-dir", "dist"], []])
+def test_release_refuses_one_platform_or_no_out_dir(tmp_path, build_env, extra_args):
+    result = subprocess.run(
+        ["bash", str(BUILD_SCRIPT), "--release", "v0.0.0", *extra_args],
+        cwd=tmp_path,
+        env=build_env,
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode == 2
+    assert not (tmp_path / "builders").exists()
+
+
 def test_setup_installs_without_running_semagentic(tmp_path, build_env):
     bundle = tmp_path / "test bundle"
     subprocess.run(
@@ -138,8 +205,11 @@ def test_setup_installs_without_running_semagentic(tmp_path, build_env):
     result = subprocess.run(
         ["./setup.sh"], cwd=bundle, env=build_env, capture_output=True, text=True, timeout=60,
     )
-    executable = bundle.resolve() / "bin/semagentic"
+    executable = Path(build_env["UV_TOOL_BIN_DIR"]) / "semagentic"
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"Semagentic installed at {executable}"
     assert os.access(executable, os.X_OK)
+    assert Path(build_env["UV_TOOL_DIR"]).is_dir()
+    assert not (bundle / "bin").exists()
+    assert not (bundle / "tools").exists()
     assert not (bundle / "project").exists()

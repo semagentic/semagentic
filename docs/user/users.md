@@ -142,7 +142,8 @@ semagentic init ~/bots/first
 semagentic serve ~/bots/first
 ```
 
-The first run takes longer while it downloads the images. It then prints:
+The terminal shows startup progress and any Docker image downloads. When
+the server is ready, it prints the editor URL.
 
 ```text
 semagentic.root listening on 127.0.0.1:8080
@@ -263,7 +264,8 @@ semagentic init ~/bots/first
 semagentic serve ~/bots/first
 ```
 
-The first run takes longer while it downloads the images. It then prints:
+The terminal shows startup progress and any Docker image downloads. When
+the server is ready, it prints the editor URL.
 
 ```text
 semagentic.root listening on 127.0.0.1:8080

@@ -229,6 +229,26 @@ def test_serve_opens_the_project_it_is_given(monkeypatch, tmp_path):
     assert node_source_dir("operator") == root / "docs" / "operator"
 
 
+def test_serve_shows_progress_before_checking_images(monkeypatch, tmp_path, capsys):
+    root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
+    monkeypatch.setattr(server, "PUBLISHED_IMAGES", {"runtime": server.AGENT_RUNTIME_IMAGE})
+    monkeypatch.setattr(server, "egress_proxy_for", lambda: None)
+    monkeypatch.setattr(server, "gateway_bind_host_for_name", lambda *_: "127.0.0.1")
+    checked = []
+
+    def check_images(images):
+        checked.append((images, capsys.readouterr().err))
+        raise EigenError("image check failed", code="test.project.image_check_failed")
+
+    monkeypatch.setattr(server, "pull_published_images", check_images)
+    capsys.readouterr()
+
+    assert server.main(["serve", str(root), "--listen", "127.0.0.1:0"]) != 0
+    [(images, shown)] = checked
+    assert images == [server.AGENT_RUNTIME_IMAGE]
+    assert shown.strip()
+
+
 def test_serve_passes_the_unattended_options_on(monkeypatch, tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
     token, passphrase = tmp_path / "token", tmp_path / "passphrase"
