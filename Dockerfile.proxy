@@ -20,10 +20,11 @@ COPY semagentic/__init__.py /opt/semagentic/semagentic/__init__.py
 COPY semagentic/egress.py   /opt/semagentic/semagentic/egress.py
 COPY semagentic/proxy/      /opt/semagentic/semagentic/proxy/
 
-# Squid runs as the uid that invoked the supervisor, not as root and not as the
-# `proxy` user the package expects, so the directories it writes have to be
-# reachable by any uid. The log directory is bind-mounted over at run time.
-RUN mkdir -p /var/log/squid /var/spool/squid /etc/squid \
+# Squid and its helpers run as the invoking uid. That uid needs to read the
+# copied code and write the log and spool directories. The log directory is
+# bind-mounted at run time.
+RUN chmod -R a+rX /opt/semagentic/semagentic \
+ && mkdir -p /var/log/squid /var/spool/squid /etc/squid \
  && chmod 0777 /var/log/squid /var/spool/squid
 
 EXPOSE 3128

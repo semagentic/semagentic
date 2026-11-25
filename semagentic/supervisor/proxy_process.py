@@ -475,6 +475,8 @@ class EgressProxy:
             if probe.returncode == 0:
                 return
             last = (probe.stderr or "").strip()
+            if not self._alive():
+                break
             time.sleep(0.5)
         raise EigenError(
             "the egress proxy did not become ready. Its log is "

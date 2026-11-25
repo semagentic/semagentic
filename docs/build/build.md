@@ -1,266 +1,209 @@
 # Build, test, and release Semagentic
 
-Build a test bundle with the wheel and both Docker images, then run it on
-the test machine. You can transfer the bundle between machines without a
-container registry. Once the test passes, use the second section to publish
-a release.
+To test a change, build a bundle on one machine and install it on a test
+machine. A bundle holds the wheel and both Docker images, so the test
+machine needs no container registry. The two machines can be the same one.
+
+A release is separate. You push a version tag, and GitHub builds and
+publishes everything.
 
 ## Contents
 
-- [Build and test a wheel](#build-and-test-a-wheel)
-  - [1. Check Docker and uv](#1-check-docker-and-uv)
-  - [2. Build the images and the wheel](#2-build-the-images-and-the-wheel)
-  - [3. Install the wheel and start a project](#3-install-the-wheel-and-start-a-project)
-- [Release the wheel to PyPI](#release-the-wheel-to-pypi)
-  - [1. Set up GitHub Packages and PyPI once](#1-set-up-github-packages-and-pypi-once)
-  - [2. Verify the version and commit](#2-verify-the-version-and-commit)
-  - [3. Publish](#3-publish)
-  - [4. Verify the public install](#4-verify-the-public-install)
+- [Before you start](#before-you-start)
+- [Test a change](#test-a-change)
+  - [1. Build a bundle](#1-build-a-bundle)
+  - [2. Install it on the test machine](#2-install-it-on-the-test-machine)
+  - [3. Run it](#3-run-it)
+- [How a release works](#how-a-release-works)
+- [Set up releases once](#set-up-releases-once)
+- [Release a version](#release-a-version)
 
-## Build and test a wheel
+## Before you start
 
-Use Bash. On Windows, use a WSL 2 terminal. Check Docker and uv on both
-machines before proceeding. Run one command block at a time and stop to
-fix any error before moving on.
+Both machines need Docker and uv. Install them with steps 1 and 2 of the
+user guide's [install section](../user/users.md#install) for your system.
+Stop before installing Semagentic itself.
 
-### 1. Check Docker and uv
+Run every command in this guide in Bash. On Windows, use a WSL 2 terminal.
 
-Check whether uv is installed.
+Check both tools on each machine.
 
 ```bash
 uv --version
-```
-
-If the command prints a version, continue to the Docker check. If the
-terminal says `uv: command not found`, install uv in your Bash terminal
-with the standalone installer. [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/#standalone-installer)
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-After installing uv, open a new Bash terminal and run `uv --version` again.
-
-Check that Docker is running and accessible on both machines.
-
-```bash
 docker version --format '{{.Server.Os}}/{{.Server.Arch}}'
 ```
 
-If you see `docker: command not found` on an Ubuntu or Debian development
-machine, install Docker Engine. This requires `sudo`.
+The second command prints the machine's Docker platform: `linux/amd64` or
+`linux/arm64`. Note the test machine's platform. You build for it next.
+
+## Test a change
+
+### 1. Build a bundle
+
+The build script builds the current commit. It ignores uncommitted changes,
+so commit what you want to test first.
+
+From the root of your Semagentic checkout, build a bundle for the test
+machine's platform. Replace `linux/amd64` if the test machine printed
+`linux/arm64`.
 
 ```bash
-curl -fsSL https://get.docker.com | sudo sh
+bash sh/build/build.sh linux/amd64 --out-dir ~/semagentic-test
 ```
 
-On WSL 2, the installer may print `WSL DETECTED` and pause for 20 seconds
-to recommend Docker Desktop. The Docker Engine install continues after
-the pause. [WSL 2 Docker setup](../user/users.md#windows)
+The output folder must be new or empty. Before the next build, delete it
+or choose another name.
 
-If the Docker check reports `permission denied` for `/var/run/docker.sock`,
-add your account to the `docker` group. This grants root-level access to
-the Docker host.
+When the build finishes, the script prints `Test bundle:` and the folder.
+The bundle contains:
 
-```bash
-sudo usermod -aG docker "$USER"
-```
+- the wheel
+- `images.tar`, with the runtime and proxy images
+- `setup.sh`, which installs both
+- `commit.txt` and `platform.txt`, which record what was built
+- `image-tags.txt`, the local names of the two images
 
-Sign out and back in to apply the group change. In WSL 2, type `exit` and
-reopen your WSL terminal. Over SSH, type `exit` and reconnect. Run `id -nG`
-in the new shell and confirm it lists `docker`.
+To build for both platforms at once, leave out the platform. The script
+then writes a `linux-amd64` and a `linux-arm64` bundle inside the output
+folder.
 
-For other platforms or Docker errors, follow the setup for your OS.
-[Install Semagentic](../user/users.md#install)
+The script builds with its own Docker builder, `semagentic-cross`. It can
+build either platform on any machine, because it emulates the other CPU.
+The first build creates it and downloads its image. Building for the other
+platform is slower, because of the emulation.
+[Build script](../../sh/build/build.sh)
 
-After setup, rerun the Docker check without `sudo`. It should print `linux/amd64` or
-`linux/arm64`. Keep the test machine's result for step 2.
+### 2. Install it on the test machine
 
-### 2. Build the images and the wheel
-
-On the build machine, run this from the root of the Semagentic checkout to
-build for both `linux/amd64` and `linux/arm64`. The script builds from the
-current commit. Commit any changes you want to include first. [Build script](../../sh/build/build.sh)
-
-```bash
-bash sh/build/build.sh
-```
-
-This creates a `linux-amd64` and a `linux-arm64` bundle. Each contains the
-same wheel and its own platform's Docker images.
-
-If the default builder fails on the other platform with `exec format error`,
-use a builder that supports both platforms. Buildx is Docker's command-line
-plugin for setting up builders and sending them image builds.
-
-#### Create the builder once
-
-Run `docker buildx ls` on the build machine. If `semagentic-cross` is missing,
-create it.
-
-```bash
-docker buildx create --name semagentic-cross --driver docker-container --bootstrap
-```
-
-- `docker buildx create` saves a new builder configuration.
-- `--name semagentic-cross` gives it the name you'll use in the next command.
-- `--driver docker-container` runs BuildKit, the engine that executes the
-  Dockerfile, in a dedicated Docker container.
-- `--bootstrap` starts that container now and waits until it's ready.
-
-Check `docker buildx ls` again. For the two-platform build below,
-`semagentic-cross` must list both `linux/amd64` and `linux/arm64` under
-**Platforms**. [Buildx create](https://docs.docker.com/reference/cli/docker/buildx/create/) ·
-[Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
-
-#### Reuse the builder for each build
-
-Creating `semagentic-cross` leaves Docker's current builder selected.
-A plain `bash sh/build/build.sh` uses that current builder. If it is
-`default`, the script will still build with `default`.
-
-Run this from the Semagentic checkout. Choose a new or empty output folder.
-
-```bash
-BUILDX_BUILDER=semagentic-cross bash sh/build/build.sh --out-dir "$HOME/semagentic-test"
-```
-
-- `BUILDX_BUILDER` is the setting Docker Buildx reads to choose a builder.
-  Bash passes `semagentic-cross` to the `docker buildx build` commands
-  inside the script for this run.
-- `bash sh/build/build.sh` runs the Semagentic script. It builds one wheel
-  and uses the selected builder for the runtime and proxy Docker images.
-- `--out-dir "$HOME/semagentic-test"` tells the script where to save the
-  bundles. `$HOME` expands to your home folder. The script creates a
-  `linux-amd64` and a `linux-arm64` folder inside `semagentic-test`.
-
-Run this second command each time you want a new build. [Selecting a Buildx builder](https://docs.docker.com/build/builders/#selected-builder)
-
-To build a single bundle, pass the test machine's Docker platform from
-step 1. For example, this builds an ARM64 bundle.
-
-```bash
-bash sh/build/build.sh linux/arm64
-```
-
-To choose where the output goes, pass `--out-dir` with a new or empty
-folder. For a two-platform build, the `linux-amd64` and `linux-arm64`
-bundle folders go inside the output folder.
-
-```bash
-bash sh/build/build.sh --out-dir "$HOME/semagentic-test"
-```
-
-When the build succeeds, the script prints the path to each `Test bundle:`.
-Copy the **entire bundle folder** for the test machine's Docker platform.
-It contains the wheel, both Docker images in `images.tar`, the install
-script, and the commit and target platform. With `--out-dir`, the wheel
-goes directly inside each bundle folder. The default layout keeps it under
-`dist/`. Keep the original bundle if you plan to release that commit.
-[Docker image save](https://docs.docker.com/reference/cli/docker/image/save/)
-
-### 3. Install the wheel and start a project
-
-On the test machine, open a Bash terminal in the copied test bundle folder
-that contains `setup.sh` and `images.tar`. Run the installer.
+Copy the whole bundle folder to the test machine, for example with
+`scp -r`. Open Bash in the copied folder and run the installer.
 
 ```bash
 bash ./setup.sh
 ```
 
-The script loads the Docker images and installs the wheel as a uv tool for
-your user account. It prints the executable path, usually
-`~/.local/bin/semagentic`.
-[Setup script](../../sh/build/setup.sh) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/)
+The installer does three things:
 
-For a new test project, initialize it once in the bundle folder. Use the
-path printed by setup if your shell needs the full executable path.
+1. It checks that the bundle matches this machine's Docker platform. If
+   not, it stops and names the platform to build for.
+2. It loads the two images into Docker.
+3. It installs the wheel with uv.
+
+It ends by printing the path to `semagentic`. By default this is
+`~/.local/bin/semagentic`. If your shell can't find `semagentic`, run it by
+that path. [Setup script](../../sh/build/setup.sh)
+
+### 3. Run it
+
+Create a project, then start it.
 
 ```bash
 semagentic init ./project
-```
-
-Start the project from the same folder.
-
-```bash
 semagentic serve ./project
 ```
 
-1. Open the full URL printed in the terminal. Confirm the editor loads.
-   Unlock the keychain if asked.
-2. Select **Add task**. On **Agent**, choose a model you can use and enter
-   `Reply with the word Ready.` as the system prompt.
-3. Press **Start server**, choose **Begin chat**, and send a message.
-   Confirm that the task replies. Loading the editor checks the install
-   and proxy startup. Getting a reply also checks the task runtime.
-4. Press **Ctrl+C** in the terminal to stop the test.
+Open the full URL that `serve` prints. The [user guide](../user/users.md#running)
+covers the rest.
 
-To uninstall Semagentic, run `uv tool uninstall semagentic`.
+To remove the test install, run `uv tool uninstall semagentic`.
 
-See the user guide if you need to configure a model or store its key.
-[Choosing a model](../user/users.md#choosing-a-model) · [Secrets](../user/users.md#secrets)
+## How a release works
 
-## Release the wheel to PyPI
+A release starts when a version tag such as `v0.2.0` reaches GitHub. The
+[release workflow](../../.github/workflows/release.yml) then runs these
+steps:
 
-**Pushing a `v*` tag to GitHub starts a public release.** Do that only after
-the test passes and the one-time setup below is complete. GitHub
-Actions builds each image for `linux/amd64` and `linux/arm64`, pushes both
-images to GitHub Container Registry (GHCR), and uploads one wheel to PyPI.
-[Release workflow](../../.github/workflows/release.yml)
+1. It checks that the tag matches the version in `pyproject.toml` and in
+   `semagentic/__init__.py`.
+2. It runs `sh/build/build.sh --release` on the tagged commit. The script
+   builds the runtime and proxy images for both platforms and pushes them to
+   GitHub Container Registry (GHCR). Then it builds a wheel that names those
+   two images.
+3. It uploads the wheel to PyPI.
 
-From the Semagentic checkout on the release machine, enter the full path
-to the tested bundle. The bundle records which commit you tested.
+This is the same script that builds a test bundle, and it runs the same
+steps. A release differs in two ways:
+
+- It pushes the images to GHCR instead of saving them into a bundle.
+- The wheel names the images by their GHCR digest instead of by local tags.
+
+Your test bundle itself is not uploaded.
+
+A release can't be taken back. PyPI never accepts the same version twice.
+
+## Set up releases once
+
+Do this before the first release. Skip it if a release has already
+succeeded.
+
+### Create public image packages
+
+Users download the release images without signing in. So both image
+packages on GHCR must be public:
+
+- `ghcr.io/semagentic/runtime`
+- `ghcr.io/semagentic/proxy`
+
+Look for them on the [organization's packages page](https://github.com/orgs/semagentic/packages).
+If both exist, skip to the package settings below.
+
+A package only exists once an image is pushed to it. If the release
+workflow created it, the package would start private. The wheel uploaded a
+minute later would then point at images users can't download. So create
+each missing package yourself before the first release.
+
+To create a package, push any image to it under the tag `bootstrap`. Your
+test bundle has suitable images. Don't push a `v` tag. Those belong to the
+release workflow.
+
+Sign in to GHCR with your GitHub username. At the password prompt, paste a
+classic personal access token with the `write:packages` scope. Your account
+also needs permission to publish packages in the `semagentic` organization.
+[GHCR sign-in](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
 
 ```bash
-read -r -p "Path to the tested bundle folder: " release_bundle
-test -n "$release_bundle" &&
-release_commit="$(cat "$release_bundle/commit.txt")" &&
-release_commit="$(git rev-parse --verify --end-of-options "$release_commit^{commit}")"
+docker login ghcr.io --username YOUR_GITHUB_USERNAME
 ```
 
-### 1. Set up GitHub Packages and PyPI once
-
-The release's public image packages are `ghcr.io/semagentic/runtime` and
-`ghcr.io/semagentic/proxy`. If both exist, go straight to their settings
-below. If either is missing, create the missing package by pushing your
-tested local image under the `bootstrap` tag. The version tag is reserved
-for the release workflow.
-
-For this one-time push, sign in to GHCR with your GitHub username. At the
-password prompt, use a classic personal access token with `write:packages`
-and permission to publish to the `semagentic` organization.
-[GHCR command-line authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+Load the bundle's images. `image-tags.txt` names them: the runtime image on
+the first line, the proxy image on the second.
 
 ```bash
-read -r -p "GitHub username: " release_github_username
-docker login ghcr.io --username "$release_github_username" &&
-docker image load --input "$release_bundle/images.tar" &&
-release_runtime="$(sed -n '1p' "$release_bundle/image-tags.txt")" &&
-release_proxy="$(sed -n '2p' "$release_bundle/image-tags.txt")"
+bundle=~/semagentic-test
+docker image load --input "$bundle/images.tar"
+runtime_image=$(head -n 1 "$bundle/image-tags.txt")
+proxy_image=$(tail -n 1 "$bundle/image-tags.txt")
 ```
 
-Run each block only if its package is missing.
+Push only the packages that are missing.
 
 ```bash
-docker tag "$release_runtime" ghcr.io/semagentic/runtime:bootstrap &&
+docker tag "$runtime_image" ghcr.io/semagentic/runtime:bootstrap
 docker push ghcr.io/semagentic/runtime:bootstrap
 ```
 
 ```bash
-docker tag "$release_proxy" ghcr.io/semagentic/proxy:bootstrap &&
+docker tag "$proxy_image" ghcr.io/semagentic/proxy:bootstrap
 docker push ghcr.io/semagentic/proxy:bootstrap
 ```
 
-Open **Package settings** for each image. Set its visibility to **Public**
-so users can pull images without signing in. Under **Manage Actions access**,
-give the `semagentic/semagentic` repository **Write** access if it does not
-already have it. Confirm this for both packages before pushing a release tag.
-[Semagentic packages](https://github.com/orgs/semagentic/packages) ·
-[GitHub package settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+Then open **Package settings** for each package and change two things:
 
-On PyPI, configure a GitHub Trusted Publisher with these values. For the first
-release, add a pending publisher under your account's **Publishing** page.
-If the project already exists, add the publisher in its project settings.
+- Set the visibility to **Public**.
+- Under **Manage Actions access**, give the `semagentic/semagentic`
+  repository the **Write** role. The release workflow needs it to push to a
+  package that you created.
+
+[Package access and visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+
+### Add the PyPI trusted publisher
+
+The workflow uploads to PyPI without a password or token. Instead, PyPI
+trusts uploads from one named workflow. This is called a trusted publisher.
+
+Before the first release, the `semagentic` project does not exist on PyPI.
+Add a pending publisher on your account's **Publishing** page. Once the
+project exists, the publisher is in its settings. Use these values.
 
 | Field | Value |
 | --- | --- |
@@ -268,94 +211,110 @@ If the project already exists, add the publisher in its project settings.
 | GitHub owner | `semagentic` |
 | Repository | `semagentic` |
 | Workflow filename | `release.yml` |
-| Environment | Leave blank for the current workflow. |
+| Environment | Leave blank |
 
 [First PyPI release](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) ·
 [Existing PyPI project](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)
 
-### 2. Verify the version and commit
+## Release a version
 
-The version in `pyproject.toml` must match `__version__` in
-`semagentic/__init__.py`. If you need to change either, commit both changes
-and repeat the test. The commands below use the version and commit
-from your test build.
+Run these steps in one terminal, from your Semagentic checkout. Later steps
+use the shell variables that step 2 sets.
 
-```bash
-release_wheels=("$release_bundle"/semagentic-*-py3-none-any.whl)
-if [[ ! -f "${release_wheels[0]:-}" ]]; then
-    release_wheels=("$release_bundle"/dist/semagentic-*-py3-none-any.whl)
-fi
-release_wheel="${release_wheels[0]}"
-release_version="${release_wheel##*/semagentic-}"
-release_version="${release_version%-py3-none-any.whl}"
-release_tag="v$release_version"
+### 1. Set the version
 
-test "${#release_wheels[@]}" -eq 1 &&
-test -f "$release_wheel" &&
-git show "$release_commit:pyproject.toml" | grep -Fx "version = \"$release_version\"" &&
-git show "$release_commit:semagentic/__init__.py" | grep -Fx "__version__ = \"$release_version\"" &&
-git remote get-url origin &&
-git log -1 --oneline "$release_commit" &&
-printf 'Release tag: %s\n' "$release_tag"
-```
+The version appears in two files: `version` in `pyproject.toml` and
+`__version__` in `semagentic/__init__.py`. Both must hold the new version.
+It must not be on [PyPI](https://pypi.org/project/semagentic/) yet.
 
-Before continuing, check all three.
+If you change the version, commit it, then build and test again. You
+release the exact commit you tested.
 
-1. `origin` is the official `semagentic/semagentic` repository.
-2. The printed commit is the one you tested and is on the intended branch
-   on GitHub.
-3. The version is new on [PyPI](https://pypi.org/project/semagentic/) and
-   the tag is unused. Both commands below should return no matching tag.
+### 2. Check the commit and the version
+
+Set the tested commit and the new version. The bundle's `commit.txt` holds
+the commit. Change the path if your bundle is elsewhere.
 
 ```bash
-git tag --list "$release_tag"
-git ls-remote --tags origin "refs/tags/$release_tag"
+commit=$(cat ~/semagentic-test/commit.txt)
+version=0.2.0
 ```
 
-### 3. Publish
-
-This creates an annotated tag on the tested commit and pushes only that tag.
-Run it when you're ready to make the release public.
+Fetch from GitHub, then print what you are about to release.
 
 ```bash
-test -n "$release_version" &&
-test -n "$release_commit" &&
-git tag -a "$release_tag" "$release_commit" -m "Semagentic $release_version" &&
-git push --no-follow-tags origin "refs/tags/$release_tag"
+git fetch origin
+git remote get-url origin
+git log -1 --oneline "$commit"
+git branch -r --contains "$commit"
+git show "$commit:pyproject.toml" | grep '^version'
+git show "$commit:semagentic/__init__.py" | grep '^__version__'
+git ls-remote --tags origin "v$version"
 ```
 
-In GitHub, open **Actions > Release** and select the run for the tag. Wait
-for the two image uploads, wheel build, and PyPI upload to succeed. If the
-run fails before PyPI accepts the wheel, check the log. For a setup problem,
-fix the setup and select **Re-run jobs** on the same run. For a code fix,
-test and release a new commit with a fresh version. Use a new version for
-any change to a wheel already published on PyPI.
+Check the output, line by line:
 
-### 4. Verify the public install
+1. `origin` is the `semagentic/semagentic` repository on GitHub.
+2. The commit is the one you tested.
+3. The branch you release from, usually `origin/main`, contains the commit.
+4. Both files show the new version.
+5. The last command prints nothing. Any output means the tag already exists.
 
-Confirm that the new version is on PyPI. Use a machine without a GHCR login
-or cached copies of the new images to check that a new user can start it.
-Check that both image tags can be read and that each lists `linux/amd64`
+### 3. Push the tag
+
+```bash
+git tag -a "v$version" "$commit" -m "Semagentic $version"
+git push --no-follow-tags origin "refs/tags/v$version"
+```
+
+The first command tags the tested commit. That may differ from the commit
+you have checked out.
+
+The second command pushes only this tag. `--no-follow-tags` keeps Git from
+pushing other local tags with it. That matters because every `v` tag that
+reaches GitHub starts a release.
+
+### 4. Watch the workflow
+
+On GitHub, open **Actions > Release** and select the run for your tag. The
+release is done when every step passes, including the PyPI upload.
+
+If the run fails, read its log.
+
+- For a setup problem, such as package access or the PyPI publisher, fix
+  the setup. Then select **Re-run jobs** on the same run.
+- For a problem in the code, fix it in a new commit with a new version.
+  Then test and release that commit.
+
+Once PyPI has accepted a wheel, its version is used up. Any change needs a
+new version.
+
+### 5. Check the public install
+
+Use a machine that isn't signed in to GHCR. A signed-in machine can download
+private images, so it would hide a package that is still private.
+
+Check that both images can be downloaded, and that each lists `linux/amd64`
 and `linux/arm64`.
 
 ```bash
-read -r -p "Published version (for example 0.1.0): " release_version
-test -n "$release_version" &&
-docker buildx imagetools inspect "ghcr.io/semagentic/runtime:v$release_version" &&
-docker buildx imagetools inspect "ghcr.io/semagentic/proxy:v$release_version"
+version=0.2.0
+docker buildx imagetools inspect "ghcr.io/semagentic/runtime:v$version"
+docker buildx imagetools inspect "ghcr.io/semagentic/proxy:v$version"
 ```
 
-Then create a fresh tool installation and project.
+Install the release from PyPI into a temporary folder. This leaves any
+Semagentic you already installed untouched.
 
 ```bash
-release_check_dir="$(mktemp -d)" &&
-UV_TOOL_DIR="$release_check_dir/tools" UV_TOOL_BIN_DIR="$release_check_dir/bin" \
-  uv tool install --python 3.12 "semagentic==$release_version" &&
-"$release_check_dir/bin/semagentic" init "$release_check_dir/project" &&
-"$release_check_dir/bin/semagentic" serve "$release_check_dir/project"
+check=$(mktemp -d)
+UV_TOOL_DIR="$check/tools" UV_TOOL_BIN_DIR="$check/bin" \
+  uv tool install --python 3.12 "semagentic==$version"
+"$check/bin/semagentic" init "$check/project"
+"$check/bin/semagentic" serve "$check/project"
 ```
 
-On a fresh Docker daemon, `serve` downloads both release images. Open the
-editor and repeat the chat check from the test install. Verify on Linux
-x86-64, Linux ARM64, Apple silicon macOS, and Windows through WSL 2.
-Each uses the same wheel.
+`serve` downloads both images the first time. Open the full URL it prints.
+
+Repeat this on each supported system: Linux x86-64, Linux ARM64, macOS on
+Apple silicon, and Windows through WSL 2. They all install the same wheel.

@@ -3815,6 +3815,9 @@ at `/tmp`, and the invoking uid so files the agent writes stay owned by the
 user. It never adds `-t`: a TTY rewrites the byte stream and
 corrupts JSONL framing.
 
+The runtime and proxy Dockerfiles make their copied Python code readable by
+the invoking uid, including when the build context has owner-only modes.
+
 The container invariants worth stating explicitly:
 
 **No secret crosses the boundary in the environment.** The only variables set
@@ -3847,10 +3850,12 @@ shows up later as every tool call failing with a proxy error.
 pull progress to the same stdout the JSONL protocol uses, so `_require_image()`
 inspects first and reports what to do as a plain startup failure.
 
-**A release runs only the images built with it.** `.github/workflows/release.yml`
-pushes both images to GHCR, then writes their references, each with its version tag
-and digest, into `semagentic/images.json` in the wheel. The images have to be pushed
-first because the digest does not exist until then. `constants.py` reads that file,
+**A release runs only the images built with it.** `sh/build/build.sh --release`,
+which `.github/workflows/release.yml` runs, pushes both images to GHCR, then writes
+their references, each with its version tag and digest, into `semagentic/images.json`
+in the wheel. The images have to be pushed first because the digest does not exist
+until then. A test bundle comes from the same script and the same steps. It loads
+the images into local Docker instead, and `images.json` names them by local tag. `constants.py` reads that file,
 so the image is still fixed by the build and not by the user's environment.
 `pull_published_images` downloads what is missing when `semagentic serve` starts, and
 sends the progress to stderr, where it cannot reach the protocol. The file is

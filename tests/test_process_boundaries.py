@@ -415,8 +415,15 @@ def test_a_terminal_interrupt_leaves_the_children_to_the_supervisor(tmp_path):
         start_new_session=True,
     )
     try:
-        announced = supervisor.stderr.readline()
-        port = int(announced.rsplit(":", 1)[1])
+        # Startup progress comes first. The line that ends in host:port is the
+        # listening address.
+        for announced in supervisor.stderr:
+            _, _, port = announced.strip().rpartition(":")
+            if port.isdigit():
+                break
+        else:
+            pytest.fail(f"serve exited with {supervisor.wait()} before it listened")
+        port = int(port)
 
         sock = socket.create_connection(("127.0.0.1", port), timeout=30)
         with sock, sock.makefile("rw", encoding="utf-8") as stream:

@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover - not a POSIX terminal
     termios = tty = None
 
 from .. import __version__
-from ..constants import AGENT_RUNTIME_IMAGE
+from ..constants import AGENT_RUNTIME_IMAGE, PUBLISHED_IMAGES
 from ..logger import clear_log, set_output_type, write_entry
 from ..runtime.errors import (
     EXIT_ERROR,
@@ -1057,6 +1057,7 @@ def serve_clients(
     store locked. ``start`` starts the server if it was active when the project
     last shut down. ``status_file`` is kept current while the project is served.
     """
+    print("Preparing project...", file=sys.stderr, flush=True)
     listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins)
     # Root does not retain a process-wide log. Conversation transport entries
     # are routed to their owning instance audit log by ``conversations`` below.
@@ -1500,20 +1501,26 @@ def serve_clients(
         try:
             # Before anything needs them, so the first run shows the download
             # here rather than failing at the proxy or at the first node.
+            if PUBLISHED_IMAGES:
+                print("Checking Docker images...", file=sys.stderr, flush=True)
             pull_published_images(
                 [AGENT_RUNTIME_IMAGE, *([proxy.image] if proxy is not None and proxy.managed else [])]
             )
             # Before the first client, so a gateway that cannot start is reported
             # by the process that failed to start it rather than by whoever
             # happened to connect first.
+            print("Starting tool gateway...", file=sys.stderr, flush=True)
             gateway.start(bind_host=bind_host)
             # After it, because the proxy is configured against the port the gateway
             # was just given.
+            if proxy is not None and proxy.managed:
+                print("Starting egress proxy...", file=sys.stderr, flush=True)
             start_proxy(proxy, gateway)
             if proxy is not None:
                 proxy.require_gateway_reachable()
             # Start the relay with the editor so one passphrase at attach
             # opens both stores and relay startup errors surface at launch.
+            print("Starting channel relay...", file=sys.stderr, flush=True)
             relay.start()
             # After both are up, because each opens its own copy of the store.
             # A passphrase that does not open it stops the server here, before

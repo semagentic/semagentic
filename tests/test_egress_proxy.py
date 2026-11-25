@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -227,6 +228,31 @@ def test_an_unreachable_gateway_stops_the_proxy_starting(monkeypatch):
     with pytest.raises(EigenError) as caught:
         proxy.require_gateway_reachable()
     assert caught.value.code == "supervisor.proxy_process.gateway_unreachable"
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_proxy_readiness_retries_only_while_the_container_is_running(monkeypatch, running):
+    proxy = EgressProxy(url="")
+    probes = iter([subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)])
+    pauses = []
+
+    def docker(args, check=True):
+        if args[0] == "ps":
+            return subprocess.CompletedProcess(args, 0, stdout=proxy.container_name if running else "")
+        assert args[:2] == ["exec", proxy.container_name]
+        return next(probes)
+
+    monkeypatch.setattr(proxy, "_docker", docker)
+    monkeypatch.setattr("semagentic.supervisor.proxy_process.time.sleep", pauses.append)
+
+    if running:
+        proxy._await_ready()
+        assert pauses == [0.5]
+    else:
+        with pytest.raises(EigenError) as caught:
+            proxy._await_ready()
+        assert caught.value.code == "supervisor.proxy_process.egress_proxy_did_not"
+        assert pauses == []
 
 
 def test_the_managed_proxy_does_not_require_raw_socket_access():
