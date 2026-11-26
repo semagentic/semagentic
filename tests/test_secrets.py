@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -704,6 +705,82 @@ def test_an_index_that_does_not_parse_lists_no_custom_secret():
         assert secrets_mod.custom_secret_names() == ["ACME_API_KEY"]
     finally:
         secrets_mod.configure_secret_backend(old)
+
+
+class ThreadedEncryptedKeyring(FakeKeyring):
+    """An unlocked encrypted file whose reads can be made to wait for each other."""
+
+    def __init__(self, file_path: str, barrier=None, unreadable=()):
+        super().__init__()
+        self.file_path = file_path
+        self._keyring_key = "passphrase"
+        self.barrier = barrier
+        self.unreadable = set(unreadable)
+
+    def get_password(self, service, username):
+        if self.barrier is not None:
+            self.barrier.wait()
+        if username in self.unreadable:
+            raise ValueError("MAC check failed")
+        return super().get_password(service, username)
+
+
+def test_the_encrypted_store_reads_its_entries_at_the_same_time(tmp_path, monkeypatch):
+    """Each read waits until all three have started, so reads one after another never finish."""
+    monkeypatch.setattr(secrets_mod.os, "cpu_count", lambda: 4)
+    fake = ThreadedEncryptedKeyring(str(tmp_path / "store.cfg"), barrier=threading.Barrier(3, timeout=5))
+    backend = secrets_mod.CryptFileKeyringSecret(keyring_backend=fake)
+    for name in ("a", "b", "c"):
+        fake.set_password(backend.service_name, name, name + "-value")
+
+    assert backend.get_each(["a", "b", "c"]) == {"a": "a-value", "b": "b-value", "c": "c-value"}
+
+
+def test_get_secrets_reads_the_encrypted_store_in_parallel_batches(tmp_path, monkeypatch):
+    monkeypatch.setattr(secrets_mod.os, "cpu_count", lambda: 4)
+    fake = ThreadedEncryptedKeyring(str(tmp_path / "store.cfg"))
+    backend = secrets_mod.CryptFileKeyringSecret(keyring_backend=fake)
+    fake.set_password(backend.service_name, "anthropic_api_key", "sk-1")
+    fake.set_password(backend.service_name, "custom_acme_api_key", "acme-1")
+    fake.set_password(backend.service_name, secrets_mod.CUSTOM_INDEX_NAME, json.dumps(["ACME_API_KEY"]))
+    old = secrets_mod.active_secret_backend()
+    secrets_mod.configure_secret_backend(backend)
+    try:
+        values = secrets_mod.get_secrets()
+    finally:
+        secrets_mod.configure_secret_backend(old)
+
+    assert values["ANTHROPIC_API_KEY"] == "sk-1"
+    assert values["ACME_API_KEY"] == "acme-1"
+    assert values["OPENAI_API_KEY"] == ""
+
+
+def test_a_locked_encrypted_store_is_not_read_on_threads(tmp_path, monkeypatch):
+    """A read with no key would make the library prompt for the passphrase."""
+    monkeypatch.setattr(secrets_mod.os, "cpu_count", lambda: 4)
+    path = tmp_path / "store.cfg"
+    path.write_text("reference entry")
+
+    class Locked(FakeKeyring):
+        file_path = str(path)
+        _keyring_key = None
+
+        def get_password(self, service, username):
+            raise AssertionError("a read of a locked file prompts for the passphrase")
+
+    backend = secrets_mod.CryptFileKeyringSecret(keyring_backend=Locked())
+
+    assert backend.get_each(["a", "b"]) == {"a": "", "b": ""}
+
+
+def test_one_unreadable_entry_leaves_the_others_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(secrets_mod.os, "cpu_count", lambda: 4)
+    fake = ThreadedEncryptedKeyring(str(tmp_path / "store.cfg"), unreadable={"b"})
+    backend = secrets_mod.CryptFileKeyringSecret(keyring_backend=fake)
+    for name in ("a", "b", "c"):
+        fake.set_password(backend.service_name, name, name + "-value")
+
+    assert backend.get_each(["a", "b", "c"]) == {"a": "a-value", "b": "", "c": "c-value"}
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux encrypted keyring backend")

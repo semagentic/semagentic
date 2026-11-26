@@ -98,6 +98,9 @@ docker build -f Dockerfile.proxy -t semagentic/proxy:dev .
 source checkout without installing the package. See the [user guide](docs/user/users.md)
 for source keychain setup and platform details.
 
+To test a commit as an installed package, with its own images, build a test
+bundle. See the [build guide](docs/build/build.md).
+
 ### Running tests
 
 In the activated source environment, install pytest and run the Python suite.
@@ -116,5 +119,7 @@ when their required local images are unavailable.
 | | |
 | --- | --- |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
+| [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
+| [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
 | [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, boundaries, and what is designed but not yet built. |

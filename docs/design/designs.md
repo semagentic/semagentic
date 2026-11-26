@@ -1902,6 +1902,16 @@ store without having been unlocked first will ask a question no one can answer �
 which is the supervisor's protocol pipe. The client's prompt covers every
 interactive run, and `serve --passphrase-file` covers a service-manager run.
 
+**Reading many entries runs them on threads.** Each entry of the file has its
+own salt, so each read derives a key with Argon2 (15 passes over 64 MiB, about
+a third of a second). `get_secrets` reads every entry, and the Manage secrets
+dialog calls it twice. `CryptFileKeyringSecret.get_each` therefore reads on up
+to one thread per CPU, at most `MAX_PARALLEL_READS`. Argon2 releases the GIL, so
+the reads run at the same time. It resolves the store and checks the key once,
+before the threads start, and the threads do not resolve it again. A resolve
+that finds the file changed can clear the key, and a read with no key reaches
+the `getpass` prompt above. Other stores read one entry after another.
+
 ### Unlocking from a file
 
 `serve --passphrase-file` is architecture §5.3's unattended start. Root reads
@@ -4012,7 +4022,7 @@ asserted in prose:
 | --- | --- |
 | `tests/test_secret_process_boundary.py` | Only `gateway/search.py` and `gateway/worker.py` may reach the secret store — checked statically, by import graph in live client/supervisor/runtime processes, and behaviourally by driving a real credentialed tool call and proving the keychain was untouched in the runtime. A positive control asserts the gateway *does* load it, so the suite cannot pass by the capability having disappeared. |
 | `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts; and a terminal's interrupt is the supervisor's to act on — three real processes and one real group signal, asserting the shutdown handshake completed and nothing died of the signal itself. |
-| `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. |
+| `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. That the encrypted file's entries are read at the same time, a locked file is not read, and one unreadable entry leaves the others read. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. Also that a node run gets its own network rather than a name for this machine, and that the proxy credential never reaches the command line, which is the same property the session token has and for the same reason. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |

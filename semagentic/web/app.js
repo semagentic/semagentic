@@ -2239,10 +2239,9 @@ const CUSTOM_SECRETS_MAX = 24;
  * fresh, so what it was keyed with before this write does not have to be given
  * again.
  *
- * OK asks for that passphrase only when something on screen actually differs
- * from what the dialog opened with — an OK pressed on an unedited form has
- * nothing to commit, and asking to unlock the store for a write that changes
- * nothing would be asking for nothing.
+ * OK is always enabled. It asks for that passphrase only when something on
+ * screen differs from what the dialog opened with. On an unedited form it
+ * closes the dialog, because there is nothing to write.
  */
 function openSecretsDialog(groups, values, takesPassphrase) {
   return new Promise((resolve) => {
@@ -2271,12 +2270,11 @@ function openSecretsDialog(groups, values, takesPassphrase) {
       '<div class="confirm-actions">' +
       '<button class="btn" data-answer="clear" type="button">Clear</button>' +
       '<button class="btn" data-answer="cancel" type="button">Cancel</button>' +
-      '<button class="btn primary" data-answer="ok" type="button" disabled>OK</button>' +
+      '<button class="btn primary" data-answer="ok" type="button">OK</button>' +
       "</div></div>";
     wireSecretToggles(scrim);
 
     const errEl = () => scrim.querySelector("#secretsError");
-    const okButton = scrim.querySelector('[data-answer="ok"]');
     const customBox = scrim.querySelector("#secretsCustom");
 
     /** What is on screen: each built-in field, then each custom row as a name
@@ -2294,18 +2292,6 @@ function openSecretsDialog(groups, values, takesPassphrase) {
       });
       return { builtin, custom };
     };
-
-    // Set once the stored secrets are drawn, and compared against from then on.
-    let opened = null;
-    // Disabled until what is on screen differs from what the dialog opened
-    // with, so there is nothing to press OK on until there is something to
-    // commit.
-    const refreshOkState = () => {
-      okButton.disabled = opened === null || JSON.stringify(readFields()) === opened;
-    };
-    names.forEach((name) => {
-      scrim.querySelector("#secret_" + name).oninput = refreshOkState;
-    });
 
     let customRows = 0;
     const addCustomRow = (name, value) => {
@@ -2327,20 +2313,16 @@ function openSecretsDialog(groups, values, takesPassphrase) {
         const caret = nameField.selectionStart;
         nameField.value = nameField.value.toUpperCase();
         nameField.setSelectionRange(caret, caret);
-        refreshOkState();
       };
-      row.querySelector("#" + id).oninput = refreshOkState;
-      row.querySelector("[data-remove]").onclick = () => {
-        row.remove();
-        refreshOkState();
-      };
+      row.querySelector("[data-remove]").onclick = () => row.remove();
       customBox.append(row);
       return nameField;
     };
     Object.keys(values).filter((name) => !names.includes(name)).forEach((name) => {
       addCustomRow(name, values[name]);
     });
-    opened = JSON.stringify(readFields());
+    // What OK compares against to tell whether anything was changed.
+    const opened = JSON.stringify(readFields());
 
     /** Why the custom rows cannot be saved as they stand, or "" when they can. */
     const customProblem = (custom) => {
@@ -2393,15 +2375,12 @@ function openSecretsDialog(groups, values, takesPassphrase) {
           scrim.querySelector("#secret_" + name).value = "";
         });
         customBox.replaceChildren();
-        refreshOkState();
         return;
       }
 
       // OK: every field, as one write — unless nothing on screen differs from
-      // what the dialog opened with, in which case there is nothing to commit
-      // and asking for a passphrase to write it would be asking for nothing.
-      // The button is disabled in that case, but the check stays as the one
-      // that actually decides — the button only reflects it.
+      // what the dialog opened with, in which case there is nothing to write
+      // and the dialog closes without asking for a passphrase.
       const fields = readFields();
       if (JSON.stringify(fields) === opened) {
         close();

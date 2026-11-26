@@ -1593,6 +1593,10 @@ privileged intents are required.
 - A direct-message channel is one conversation; a server channel is another,
   shared by everyone who addresses the bot there. Server replies are public
   to that channel. Use DMs for private data.
+- The bot posts without being asked only in chats where it has accepted a
+  message. A task that listens to a publish event takes a turn in each of
+  those DMs and server channels. To have updates posted in a server
+  channel, @mention the bot there once.
 - An invite grants the sender access in DMs and every server containing the
   bot, not just the place it was redeemed.
 - **Running** means Discord accepted the token. A rejected token keeps the
