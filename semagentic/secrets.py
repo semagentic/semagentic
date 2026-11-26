@@ -25,6 +25,7 @@ import re
 import sys
 import tempfile
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -153,6 +154,20 @@ class Secret(ABC):
             return bool(self.get(secret_name))
         except SecretStoreError:
             return False
+
+    def get_each(self, secret_names: list) -> dict:
+        """Each name's stored value, "" for one that is not stored or cannot be read.
+
+        Read one after another. A store whose reads are slow overrides this
+        to run them at the same time.
+        """
+        values = {}
+        for name in secret_names:
+            try:
+                values[name] = self.get(name) or ""
+            except SecretStoreError:
+                values[name] = ""
+        return values
 
     def keyring_backend(self) -> Optional[Any]:
         """The ``keyring`` store this backend reads, when there is one.
@@ -334,6 +349,11 @@ def _load_crypt_file_keyring(file_name: Optional[str] = None) -> Any:
     return backend
 
 
+# The most entries of the encrypted file read at the same time. Each read
+# holds 64 MiB for its key derivation while it runs.
+MAX_PARALLEL_READS = 8
+
+
 class CryptFileKeyringSecret(KeyringSecret):
     """Secret backend pinned to a passphrase-encrypted keyring file.
 
@@ -395,6 +415,39 @@ class CryptFileKeyringSecret(KeyringSecret):
         if not backend._keyring_key and os.path.isfile(backend.file_path):
             raise SecretStoreError("the keychain is locked", code="secrets.keychain_locked")
         return super().get(secret_name)
+
+    def get_each(self, secret_names: list) -> dict:
+        """Each name's stored value, read on threads, up to one per CPU.
+
+        Every entry of the file is encrypted with its own salt, so each read
+        derives a key from the passphrase with Argon2 (15 passes over 64 MiB,
+        about a third of a second). Argon2 releases the GIL while it works,
+        so reads on separate threads run at the same time.
+
+        The store is resolved and checked once, before the threads start, and
+        the threads read through that backend without resolving it again. A
+        resolve that finds the file changed can clear the key, and a read
+        that finds no key makes ``keyrings.cryptfile`` prompt for the
+        passphrase on a process with no terminal.
+        """
+        workers = min(len(secret_names), os.cpu_count() or 1, MAX_PARALLEL_READS)
+        if workers < 2:
+            return super().get_each(secret_names)
+        try:
+            backend = self._resolve_keyring()
+        except SecretStoreError:
+            return {name: "" for name in secret_names}
+        if not backend._keyring_key and os.path.isfile(backend.file_path):
+            return {name: "" for name in secret_names}
+
+        def read(name: str) -> str:
+            try:
+                return backend.get_password(self.service_name, name) or ""
+            except Exception:  # scoped to the keyring call, as in KeyringSecret.get()
+                return ""
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="semagentic-secrets") as pool:
+            return dict(zip(secret_names, pool.map(read, secret_names)))
 
     def replace_values(self, values: dict[str, str], passphrase: str) -> None:
         """Write a complete encrypted snapshot and publish it in one operation."""
@@ -591,6 +644,11 @@ def custom_secret_names() -> list:
         raw = get_secret(CUSTOM_INDEX_NAME)
     except SecretStoreError:
         return []
+    return _custom_names_in(raw)
+
+
+def _custom_names_in(raw: Optional[str]) -> list:
+    """The custom secret names the index entry ``raw`` lists. See :func:`custom_secret_names`."""
     try:
         listed = json.loads(raw) if raw else []
     except ValueError:
@@ -616,18 +674,16 @@ def get_secrets() -> dict:
     caller populating a dialog with what is stored asks this only once the
     store is already unlocked, so a locked read here is nothing being set
     rather than the wrong question.
+
+    Read in two batches, through :meth:`Secret.get_each`: the built-in
+    secrets with the custom index, then the custom secrets the index lists.
     """
-    values = {}
-    for env_name, secret_name in SECRET_NAMES.items():
-        try:
-            values[env_name] = get_secret(secret_name) or ""
-        except SecretStoreError:
-            values[env_name] = ""
-    for name in custom_secret_names():
-        try:
-            value = get_secret(custom_stored_name(name)) or ""
-        except SecretStoreError:
-            value = ""
+    first = _secret_backend.get_each([*SECRET_NAMES.values(), CUSTOM_INDEX_NAME])
+    values = {env_name: first[secret_name] for env_name, secret_name in SECRET_NAMES.items()}
+    names = _custom_names_in(first[CUSTOM_INDEX_NAME])
+    custom = _secret_backend.get_each([custom_stored_name(name) for name in names])
+    for name in names:
+        value = custom[custom_stored_name(name)]
         if value:
             values[name] = value
     return values

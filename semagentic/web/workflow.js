@@ -3821,8 +3821,8 @@ const CHANNELS = {
     icon: "discord",
     secrets: ["DISCORD_BOT_TOKEN"],
     create: "In the <strong>Discord Developer Portal</strong>, create an application, add a bot to it and " +
-      "copy the bot's token. Add the bot to a server your participants are in. They can message it directly, " +
-      "or mention it in a channel there.",
+      "copy the bot's token. Add the bot to a server your participants are in. They can message it directly. " +
+      "Add a bot to a server, the bot only answers to @mention.",
   },
   slack: {
     label: "Slack",

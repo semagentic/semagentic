@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "semagentic"
 version = "0.1.0"
-description = "A core agent engine (CLI)."
+description = "Agentic workflow harness designed for agent security and AI safety."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
