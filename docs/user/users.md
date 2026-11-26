@@ -8,6 +8,8 @@ design and planned features, see
 - [Requirements](#requirements)
 - [Install](#install)
 - [Running](#running)
+  - [The server, and the address it prints](#the-server-and-the-address-it-prints)
+  - [Running with nobody at the editor](#running-with-nobody-at-the-editor)
 - [The workflow editor](#the-workflow-editor)
   - [Agent tab](#agent-tab)
   - [Starting a workflow](#starting-a-workflow)
@@ -15,6 +17,7 @@ design and planned features, see
   - [Actions allowed](#actions-allowed)
   - [Choosing a model](#choosing-a-model)
   - [Conversations](#conversations)
+  - [The project file](#the-project-file)
 - [Models and providers](#models-and-providers)
   - [Thinking](#thinking)
   - [The known models list](#the-known-models-list)
@@ -136,7 +139,7 @@ existing project resets it without asking.
 semagentic init ~/bots/first
 ```
 
-**5. Start the server.**
+**5. Start the project.**
 
 ```bash
 semagentic serve ~/bots/first
@@ -388,39 +391,41 @@ Use the browser editor and its task tests.
 
 ### The server, and the address it prints
 
+`serve` prints the address to open in your browser:
+
 ```text
 semagentic.root listening on 127.0.0.1:8080
   open http://127.0.0.1:8080/?token=...
   press q to stop, or Ctrl-C
 ```
 
-The first serve uses port 8080 when free, otherwise an available port. The
-project remembers the automatically selected port. Browser preferences such
-as theme are per address.
+**The token.** The address ends with a token. Without it, the page loads but
+cannot connect. Each run of `serve` makes a new token, so open the new address
+after a restart. To keep the same token, use `--token-file`.
 
-The server serves the page and checks its WebSocket token and origin. Opening
-the address without the token loads the page but cannot connect. Every server
-restart mints a new token; use its new URL. A server started with
-`--token-file` keeps the token in that file instead.
+**The port.** The first run uses port 8080 if it is free. Later runs reuse the
+project's last port. If that port is taken, `serve` picks a free one and
+remembers it. Browser preferences, such as the theme, are saved per address.
 
-Closing the page detaches the view, not the running work. Reopening it restores
-the transcript. A second browser attachment displaces the first rather than
-waiting for it, without ending conversations.
+**Closing the page** leaves the work running. Reopen the address to see the
+transcript again. Opening the editor in a second browser disconnects the
+first. Conversations keep running.
 
-Press **q** in the server terminal, Ctrl-C, or send SIGTERM to stop the server.
-The `q` shortcut is unavailable when stdin is not a terminal. Shutdown stops
-the server's tasks and services; workflow chats are suspended, not erased.
-Use **End this chat** to end one conversation without stopping the server.
+**Stopping `serve`.** Press **q** or Ctrl-C in its terminal, or send SIGTERM.
+The **q** key works only when `serve` runs in a terminal. Stopping suspends
+chats but does not erase them. To end one chat and keep the server running,
+use **End this chat**.
 
-For another machine, keep the server on loopback and forward its port:
+**From another machine.** The server listens only on loopback. Forward its
+port over SSH:
 
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 you@server
 ```
 
-Open `http://127.0.0.1:8080/?token=<server-token>` locally. If VS Code Remote
-forwards to a different local port, use that forwarded URL with the same
-token. WSL2 on the same Windows machine needs no SSH tunnel.
+Then open `http://127.0.0.1:8080/?token=<server-token>` on your machine. If
+VS Code Remote forwards to a different local port, use that port with the same
+token. WSL 2 on the same Windows machine needs no tunnel.
 
 ### Running with nobody at the editor
 
@@ -479,93 +484,6 @@ and other users may read it.
 | `input` | The server's channel, such as `local` or `telegram`. Empty when the server is stopped. |
 | `conversations_running` | Conversations with containers running. A conversation stops counting when it is suspended or ended. |
 | `next_schedule` | When the soonest schedule next comes due, in seconds since 1970, or `null`. |
-
-### The project file
-
-By default, export writes a ZIP containing the workflow, task code, and
-documents. It shows a progress bar as it adds files. Use `-l` or `--light`
-to export the configuration as a single YAML file. `--to` creates missing
-destination folders and adds the extension for the chosen mode if needed.
-Relative output paths are based on the current directory, and export prints
-the full path when it finishes.
-
-```bash
-semagentic export ~/bots/gameday --to gameday
-semagentic init ~/bots/gameday-copy --from gameday.zip
-
-semagentic export ~/bots/gameday --to gameday-light -l
-semagentic init ~/bots/gameday-light-copy --from gameday-light.yaml
-```
-
-`init --from` uses the extension to select the ZIP or YAML import. A ZIP
-restores the code bundles, tool registrations, and documents.
-
-```text
-project.yaml
-code/<task>/<relative-path>.py
-docs/<task>/<document-folder>/<relative-path>.md
-```
-
-`project.yaml` holds the workflow and tool registrations. Each task's
-`code.files` lists paths relative to its `code/<task>/` folder in the ZIP.
-The archive preserves each document's path relative to its folder. Import
-restores the documents under `docs/` and the code bundle in `workflow.yaml`.
-Build the required search indexes under **Documents → Index** after import.
-
-The YAML manifest inside the ZIP has this structure:
-
-```yaml
-format: semagentic.project
-version: 0.2
-workflow:
-  format: semagentic.workflow
-  version: 0.1
-  nodes:
-    - name: operator
-      can_interact: true
-      config:
-        model: gpt-5.6-luna
-        allowed_tools: [Emit]
-      prompt: Answer the user's message using Emit on output.
-  settings:
-    input: telegram
-channels:
-  telegram:
-    admission: invited
-    rendering: static
-mcp_servers:
-  acme:
-    url: https://mcp.acme.com/mcp
-    secret: ACME_API_KEY
-    header: X-Api-Key
-```
-
-The export contains the workflow, the currently selected external channel's
-`admission` and `rendering`, and configured MCP servers' URLs and optional
-`secret`, `header`, or `query`. The **Chat** channel exports no channel settings.
-Omitted channel rendering defaults to `static`.
-
-Allowed senders, invites, system settings, model lists, MCP approvals,
-search indexes, and conversation state stay in the original project.
-Credentials stay in the shared OS user's store. If you import under a
-different OS account or on another machine, use **Manage secrets** to provide
-the required credentials. Review the MCP servers in the imported project.
-
-Light YAML exports list document folders by name. After importing, upload
-the documents under **Documents → Files** and build any required indexes
-under **Documents → Index**. Upload the Python files and register their
-tools under **Code**. Older YAML exports with embedded code still restore
-those bundles and their registrations. A project's own `workflow.yaml` is the
-editor's working file. See [Project files on disk](#project-files-on-disk).
-
-An imported channel may declare `admission: anyone`. Check the admission and
-MCP destination summaries `init` prints before running a file from someone
-else. `init` reports which restored document folders need an index and where
-to put any required documents missing from the export. Unknown top-level
-keys and unsupported versions are refused.
-
-Export reads disk, not unsaved browser edits. Wait for the editor's **saved**
-status before exporting.
 
 ## The workflow editor
 
@@ -868,6 +786,93 @@ Under `ask`, mutating tool calls show Approve/Deny controls. A model/config
 change does not update a running test: end it and test again. View static image
 attachments in a conversation. While a task test is retained, you can open
 [interactive maps from compatible MCP server results](#interactive-maps-from-mcp-servers).
+
+### The project file
+
+By default, export writes a ZIP containing the workflow, task code, and
+documents. It shows a progress bar as it adds files. Use `-l` or `--light`
+to export the configuration as a single YAML file. `--to` creates missing
+destination folders and adds the extension for the chosen mode if needed.
+Relative output paths are based on the current directory, and export prints
+the full path when it finishes.
+
+```bash
+semagentic export ~/bots/gameday --to gameday
+semagentic init ~/bots/gameday-copy --from gameday.zip
+
+semagentic export ~/bots/gameday --to gameday-light -l
+semagentic init ~/bots/gameday-light-copy --from gameday-light.yaml
+```
+
+`init --from` uses the extension to select the ZIP or YAML import. A ZIP
+restores the code bundles, tool registrations, and documents.
+
+```text
+project.yaml
+code/<task>/<relative-path>.py
+docs/<task>/<document-folder>/<relative-path>.md
+```
+
+`project.yaml` holds the workflow and tool registrations. Each task's
+`code.files` lists paths relative to its `code/<task>/` folder in the ZIP.
+The archive preserves each document's path relative to its folder. Import
+restores the documents under `docs/` and the code bundle in `workflow.yaml`.
+Build the required search indexes under **Documents → Index** after import.
+
+The YAML manifest inside the ZIP has this structure:
+
+```yaml
+format: semagentic.project
+version: 0.2
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  nodes:
+    - name: operator
+      can_interact: true
+      config:
+        model: gpt-5.6-luna
+        allowed_tools: [Emit]
+      prompt: Answer the user's message using Emit on output.
+  settings:
+    input: telegram
+channels:
+  telegram:
+    admission: invited
+    rendering: static
+mcp_servers:
+  acme:
+    url: https://mcp.acme.com/mcp
+    secret: ACME_API_KEY
+    header: X-Api-Key
+```
+
+The export contains the workflow, the currently selected external channel's
+`admission` and `rendering`, and configured MCP servers' URLs and optional
+`secret`, `header`, or `query`. The **Chat** channel exports no channel settings.
+Omitted channel rendering defaults to `static`.
+
+Allowed senders, invites, system settings, model lists, MCP approvals,
+search indexes, and conversation state stay in the original project.
+Credentials stay in the shared OS user's store. If you import under a
+different OS account or on another machine, use **Manage secrets** to provide
+the required credentials. Review the MCP servers in the imported project.
+
+Light YAML exports list document folders by name. After importing, upload
+the documents under **Documents → Files** and build any required indexes
+under **Documents → Index**. Upload the Python files and register their
+tools under **Code**. Older YAML exports with embedded code still restore
+those bundles and their registrations. A project's own `workflow.yaml` is the
+editor's working file. See [Project files on disk](#project-files-on-disk).
+
+An imported channel may declare `admission: anyone`. Check the admission and
+MCP destination summaries `init` prints before running a file from someone
+else. `init` reports which restored document folders need an index and where
+to put any required documents missing from the export. Unknown top-level
+keys and unsupported versions are refused.
+
+Export reads disk, not unsaved browser edits. Wait for the editor's **saved**
+status before exporting.
 
 ## Models and providers
 
