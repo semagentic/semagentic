@@ -371,7 +371,11 @@ def test_real_browser_iframe_handshake_and_isolation():
                 requests.append(route.request.url)
                 route.fulfill(status=200, body="ok", headers={"Access-Control-Allow-Origin": "*"})
             page.route("http://127.0.0.1:8769/blocked", fulfill)
-            page.set_content("<html><body></body></html>")
+            editor_url = "http://127.0.0.1:8080/"
+            page.route(editor_url, lambda route: route.fulfill(
+                content_type="text/html", body="<!doctype html><body></body>",
+            ))
+            page.goto(editor_url)
             page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "semagentic/web/mcp-apps.js"))
             page.evaluate("""html => {
               document.body.append(mcpApps.panel({
