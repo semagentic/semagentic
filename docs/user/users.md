@@ -41,6 +41,8 @@ design and planned features, see
   - [Telegram](#telegram)
   - [Discord](#discord)
   - [Slack](#slack)
+  - [Chat server](#chat-server)
+    - [Putting the chat on your website](#putting-the-chat-on-your-website)
   - [Relay destinations](#relay-destinations)
 - [Secrets](#secrets)
   - [API keys](#api-keys)
@@ -849,8 +851,10 @@ mcp_servers:
 
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
-`secret`, `header`, or `query`. The **Chat** channel exports no channel settings.
-Omitted channel rendering defaults to `static`.
+`secret`, `header`, or `query`. For **Chat server** it also holds `service_url`,
+the chat service's address. A channel's `max_open_chats` is written only when
+it is not the channel's default. The **Chat** channel exports no channel
+settings. Omitted channel rendering defaults to `static`.
 
 Allowed senders, invites, system settings, model lists, MCP approvals,
 search indexes, and conversation state stay in the original project.
@@ -1546,17 +1550,21 @@ workflow. Changes affect subsequent messages without a restart.
 | Choice | Effect | Default |
 | --- | --- | --- |
 | **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
-| **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack |
+| **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack, Chat server |
 
 An admitted message can start containers and make requests using your model
 and tool credentials. The **Max conversations** setting limits saved chats.
+**Open chats at once** limits how many of the channel's conversations run at
+the same time. Someone who would open one more is told to try again later;
+nobody already chatting is cut off. A conversation stops counting once it goes
+idle. `0` is no limit. Chat server starts at 10, the other channels at 0.
 Choose **Anyone who can message it** when the service's membership and access
 controls match who you want using the workflow.
 For Discord, turning **Public Bot** off restricts who may add the bot to a
 server. Slack access includes shared Slack Connect channels containing the app.
 
 For invited access, optionally label an invite, press **Create invite**, and
-share its `/start CODE` privately with the bot/app address. Codes are shown
+share its `/start CODE` (`/invite CODE` on Chat server) privately with the bot/app address. Codes are shown
 once, expire after seven days, and allow one redemption. Leaving the channel
 page clears the displayed code. A label does not constrain who may redeem it:
 the code is a bearer grant. Redemption records the sender's platform ID; no
@@ -1640,6 +1648,235 @@ server. Slack renders Markdown, including tables; replies split
 at 12,000 characters and suppress notifications to people, groups, and
 channel-wide mentions. Images upload after text into the same thread.
 
+### Chat server
+
+The **Chat server** channel puts the workflow on your own website, as a chat
+bubble your visitors type into. Your website runs a chat service, and the
+relay asks it for new messages. Nothing connects to the install, so it can run
+anywhere.
+
+1. Set up the chat service on your website, as
+   [Putting the chat on your website](#putting-the-chat-on-your-website)
+   describes. It prints the service token and the service address.
+2. Store the token as `CHAT_SERVER_TOKEN` with **Manage secrets**.
+3. Under **Workflow > Channels > Chat server**, enter the **Service address**:
+   the chat service's API address, such as
+   `https://shop.example/chat/api`. The chat service prints it, and shows
+   it on its demo page, when it is started with `--public-url`. It must be
+   HTTPS on port 443, with no user name, query or fragment. It cannot be this
+   machine's own address, such as `localhost`: the relay reaches the chat
+   service through the egress proxy, as it reaches Discord or Slack. To test
+   with a chat service on this machine, give it a public HTTPS address with a
+   tunnel.
+4. Select **Chat server** as the workflow's channel and start the server.
+
+- Each visitor gets a chat of their own, and each chat is one conversation.
+- Any visitor can chat until you choose **Invited users only**. Then a
+  visitor types `/invite CODE` into the bubble, or opens any page of your
+  site with `?chat_invite=CODE` added to its address.
+- Replies are sent as text and images. The bubble shows simple Markdown
+  formatting, and each image under the text. A map tool's image is sent like
+  any other; interactive maps are not shown, so the channel's rendering is
+  always static.
+- An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
+  must let requests of about 14 MiB through to the chat service; the chat
+  service's README says how.
+- Messages sent while the server is stopped wait in the chat service and
+  arrive when it starts. The first start begins from the service's latest
+  message, so earlier chats are not handed to the workflow.
+- The service address and the token name cannot change while the server
+  runs. A new address or token name starts afresh from the service's latest
+  message.
+- Long replies split at 16,000 characters.
+
+**Running** means the chat service answered with the service token. These
+stop the channel until you fix them and restart the server:
+
+| Status | What to do |
+| --- | --- |
+| the chat service refused the service token | Make a new token with `make-token` and store it as `CHAT_SERVER_TOKEN`. |
+| the chat service address is wrong: nothing answers at /relay/messages | Check the **Service address**; it ends in `/api` for the ready-made service. |
+| the chat service refused the relay's request, so it may speak another version | Use a chat service and an install of the same major version. The relay's log has the chat service's own reason. |
+| the chat service speaks protocol …, which is not compatible with this install's …: their major versions differ | Use a chat service and an install of the same major version, such as both 0.x. Any two versions with the same major number work together. |
+| the chat service did not say which protocol version it speaks | The chat service does not follow the protocol; update it. |
+| the chat service's message ids went back | The chat service's database was replaced, and with it the token. Store its new token under a new name, such as `CHAT_SERVER_TOKEN_2`, and enter that name as the **Service token name**. The relay then starts from the service's latest message. |
+
+Other failures, such as the website being unreachable, are retried. The
+status shows the reason while it retries.
+
+Starting the server refuses a workflow on the Chat server channel with no
+service address:
+*the chat server channel has no chat service address: set it under Workflow > Channels >
+Chat server*.
+
+#### Putting the chat on your website
+
+This part is for the person who runs the website. When it is done, every page
+of the site shows a chat button, and the workflow answers what visitors type.
+
+The examples use `shop.example` as the website's address. Use your own
+address in its place.
+
+**How it fits together**
+
+```
+visitor's browser ──► https://shop.example          your pages, with the chat button
+                      https://shop.example/chat/ ──► chat service, on the same server
+                                                         ▲
+                                  Semagentic install ────┘ collects messages, sends replies
+```
+
+The chat service is a small program that comes with Semagentic. It runs on
+the same server as the website and keeps the chats. The website hands it
+every address that starts with `https://shop.example/chat/`. The Semagentic
+install connects to that same address to collect visitors' messages and to
+send the workflow's replies.
+
+**Before you start**
+
+- You need a server you can install programs on, with Python 3.10 or later.
+- The website must already be served over HTTPS, here by nginx. Another web
+  server works the same way; the chat service's
+  [README](../../chat/README.md) has the details.
+- A site on a site builder such as Shopify or Wix cannot run programs, so this
+  does not work there.
+
+**1. Copy the chat service to the server**
+
+Copy the `chat` folder from the Semagentic repository to `/srv/chat` on the
+server.
+
+**2. Start it once, and save the token and the address**
+
+```
+cd /srv
+python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 \
+    --public-url https://shop.example --trust-forwarded-for
+```
+
+| Part | What it is |
+| --- | --- |
+| `--database /srv/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
+| `--port 8080` | Where the chat service listens. Only the server itself can reach it there; visitors reach it through the website. |
+| `--public-url https://shop.example` | The website's address, so it can tell you its own full address. |
+| `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit on messages per visitor needs it. |
+
+The first start prints two lines to save:
+
+```
+service token: k3J9fQ…
+Enter https://shop.example/chat/api as the service address in Workflow > Channels > Chat server.
+```
+
+The token is shown only this once. Copy it somewhere safe. Then press
+**Ctrl+C** to stop the chat service.
+
+**3. Keep it running**
+
+So that it keeps running after you log out and after the server restarts,
+make it a system service. Save this as
+`/etc/systemd/system/semagentic-chat.service`:
+
+```
+[Unit]
+Description=Semagentic chat service
+After=network.target
+
+[Service]
+WorkingDirectory=/srv
+ExecStart=/usr/bin/python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then start it:
+
+```
+sudo systemctl enable --now semagentic-chat
+```
+
+**4. Send the website's `/chat/` addresses to the chat service**
+
+nginx answers every address of the website. Tell it to hand the ones that
+start with `/chat/` to the chat service. In nginx's configuration for the
+website, inside its `server { … }` block, add:
+
+```
+location /chat/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 40s;
+    proxy_buffering off;
+    client_max_body_size 16m;
+}
+```
+
+| Line | Why it is there |
+| --- | --- |
+| `proxy_pass http://127.0.0.1:8080;` | Hands the request to the chat service from step 2. |
+| `proxy_set_header X-Forwarded-For $remote_addr;` | Tells the chat service which visitor it is. |
+| `proxy_read_timeout 40s;` | The chat service may wait up to 25 seconds for a new message before it answers. nginx would give up sooner. |
+| `proxy_buffering off;` | Sends each answer on as soon as it is ready. |
+| `client_max_body_size 16m;` | Lets the workflow's images through. nginx refuses anything over 1 MB until told otherwise. |
+
+Reload nginx:
+
+```
+sudo nginx -s reload
+```
+
+To check, open `https://shop.example/chat/semagentic-chat.js` in a browser. It
+should show a page of JavaScript. An error page means nginx is not handing
+`/chat/` to the chat service.
+
+**5. Add the chat button to your pages**
+
+Add this line to the website's page template, just before `</body>`:
+
+```html
+<script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
+```
+
+Open any page of the website. A round chat button is in the bottom-right
+corner. To change it, add any of these to the line:
+
+| Attribute | What it changes | Example |
+| --- | --- | --- |
+| `data-title` | The title at the top of the chat | `data-title="Ask us"` |
+| `data-greeting` | A first line shown in the chat | `data-greeting="Hi! How can we help?"` |
+| `data-color` | The button's colour | `data-color="#1a7f37"` |
+| `data-side` | `left` puts the button on the left | `data-side="left"` |
+
+**6. Send the token and the address to the Semagentic owner**
+
+Send the two lines you saved in step 2 to whoever runs the Semagentic
+install. They enter them as in the steps at the top of
+[Chat server](#chat-server). Once their server is running, a message typed
+into the chat button gets an answer.
+
+**Trying it on your own computer first**
+
+The chat service can run on your own computer, with a demo page, before it
+goes on the website. The install can only reach it at a public HTTPS address,
+so the demo gets a temporary one from Cloudflare, which needs no account. The
+README's "Try it on your own machine" has the steps.
+
+**Looking after it**
+
+- Keep the chat service running. When Semagentic publishes a newer `chat`
+  folder, copy it over the old one and restart the service. It keeps working
+  with any install of the same major version, such as any two 0.x versions.
+- The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
+  who may read the file. Chats are deleted after 30 days; add
+  `--retention-days` to the command to change that.
+- Keep the token secret. If it leaks, make a new one with
+  `python3 -m chat make-token --database /srv/chats.sqlite3`. The old one
+  stops working, and the Semagentic owner needs the new one.
+- Where the law asks for it, tell visitors they are talking to an automated
+  assistant. `data-greeting` is one place to say so.
+
 ### Relay destinations
 
 An organisation's proxy must allow these hosts. The managed proxy gives each
@@ -1651,6 +1888,7 @@ these hosts to agent shell commands.
 | Telegram | `api.telegram.org` |
 | Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
 | Slack | `slack.com`, `*.slack.com` |
+| Chat server | the host of its chat service address |
 
 ## Secrets
 
@@ -1698,11 +1936,12 @@ available.
 | `DISCORD_BOT_TOKEN` | Discord relay |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-...`) |
 | `SLACK_APP_TOKEN` | Slack app-level token (`xapp-...`) |
+| `CHAT_SERVER_TOKEN` | Chat server channel's service token, made by the chat service |
 
 Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
 tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
 enter that name under **Workflow → Channels → Telegram → Bot token name**. Use
-the same naming rule for Discord and Slack, including Slack's separate app
+the same naming rule for Discord, Slack and Chat server, including Slack's separate app
 token. Channel token selections are set locally in each project. Restart the
 server to pick up changes to its channel's token.
 
@@ -2041,8 +2280,8 @@ tools or data.
 
 ### Who can use the workflow
 
-Keep the editor's tokenized URL private. For Telegram, Discord, and Slack,
-set **Who can use this bot** in the channel's settings. Choose **Invited
+Keep the editor's tokenized URL private. For Telegram, Discord, Slack and
+Chat server, set **Who can use this bot** in the channel's settings. Choose **Invited
 users only** for a workflow you want to share with specific people. Choose
 **Anyone who can message it** when the chat service's access controls match
 your intended audience. See [Admission and invites](#admission-and-invites).

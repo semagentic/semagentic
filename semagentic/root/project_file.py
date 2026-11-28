@@ -70,7 +70,15 @@ from ..home import project_root
 from ..index.store import MAX_FILE_BYTES, source_files
 from ..mcp.spec import McpServerSpec
 from ..mcp.store import read_servers
-from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, default_channel_spec
+from ..relay.spec import (
+    ADMISSIONS,
+    DEFAULT_SECRET_KEYS,
+    CHAT_SERVER,
+    check_channel_rendering,
+    check_max_open_chats,
+    check_service_url,
+    default_channel_spec,
+)
 from ..runtime.errors import EigenError, error_code
 from ..supervisor.channel_store import read_channel_config
 from ..supervisor.workspace import CODE_DIR, DOCS_DIR, read_graph
@@ -82,7 +90,7 @@ ARCHIVE_VERSION = 0.2
 MANIFEST = "project.yaml"
 
 _KEYS = ("format", "version", "workflow", "channels", "mcp_servers")
-_CHANNEL_KEYS = ("admission", "rendering")
+_CHANNEL_KEYS = ("admission", "rendering", "service_url", "max_open_chats")
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,10 @@ class ChannelSettings:
 
     admission: str
     rendering: str
+    # The chat server channel's chat service address. Not secret: its token is.
+    service_url: str = ""
+    # How many conversations may be open at once; 0 is no limit.
+    max_open_chats: int = 0
 
 
 @dataclass(frozen=True)
@@ -163,10 +175,7 @@ def _project_manifest(project: ProjectFile, version: float, *, include_code: boo
         "version": version,
         "workflow": document_from_graph(graph),
         "channels": {
-            channel: {
-                "admission": project.channels[channel].admission,
-                "rendering": project.channels[channel].rendering,
-            }
+            channel: _channel_document(channel, project.channels[channel])
             for channel in sorted(project.channels)
         },
         "mcp_servers": {
@@ -174,6 +183,16 @@ def _project_manifest(project: ProjectFile, version: float, *, include_code: boo
             for spec in sorted(project.mcp_servers, key=lambda spec: spec.name)
         },
     }
+
+
+def _channel_document(channel: str, settings: ChannelSettings) -> dict:
+    """One channel's section: what the operator chose, leaving out a value that is the channel's default."""
+    document = {"admission": settings.admission, "rendering": settings.rendering}
+    if settings.service_url:
+        document["service_url"] = settings.service_url
+    if settings.max_open_chats != default_channel_spec(channel).max_open_chats:
+        document["max_open_chats"] = settings.max_open_chats
+    return document
 
 
 def dump_project_file(project: ProjectFile, *, include_code: bool = True) -> str:
@@ -298,7 +317,10 @@ def read_project() -> ProjectFile:
         # A channel nobody has configured yet runs with its defaults, so those
         # are what the file says.
         spec = read_channel_config(channel) or default_channel_spec(channel)
-        channels[channel] = ChannelSettings(admission=spec.admission, rendering=spec.rendering)
+        channels[channel] = ChannelSettings(
+            admission=spec.admission, rendering=spec.rendering,
+            service_url=spec.service_url, max_open_chats=spec.max_open_chats,
+        )
     return ProjectFile(graph=graph, channels=channels, mcp_servers=tuple(read_servers()))
 
 
@@ -432,5 +454,18 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
         rendering = settings.get("rendering", default_channel_spec(channel).rendering)
         if rendering not in RENDERINGS:
             raise EigenError(f"{where}: channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="root.project_file.channel_rendering_must")
-        channels[channel] = ChannelSettings(admission=admission, rendering=rendering)
+        service_url = settings.get("service_url", "")
+        if service_url and channel != CHAT_SERVER:
+            raise EigenError(f"{where}: channel {channel}: only the chat server channel has a service_url",
+                             code="root.project_file.channel_service_url")
+        max_open_chats = settings.get("max_open_chats", default_channel_spec(channel).max_open_chats)
+        try:
+            check_channel_rendering(channel, rendering)
+            if service_url:
+                service_url = check_service_url(service_url)
+            check_max_open_chats(max_open_chats)
+        except EigenError as e:
+            raise EigenError(f"{where}: channel {channel}: {e}", code=error_code(e)) from e
+        channels[channel] = ChannelSettings(admission=admission, rendering=rendering,
+                                            service_url=service_url, max_open_chats=max_open_chats)
     return channels

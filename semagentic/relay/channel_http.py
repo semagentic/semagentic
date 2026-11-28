@@ -36,10 +36,14 @@ class ChannelHttp:
         timeout: float = 60.0,
         files: Optional[List[Tuple[str, str, str, bytes]]] = None,
         fields: Optional[Mapping[str, str]] = None,
+        max_bytes: Optional[int] = None,
     ) -> HttpResponse:
         """Send one request: ``body`` as JSON, or ``fields`` and ``files`` as a form upload.
 
-        Each file is ``(field, filename, content_type, bytes)``.
+        Each file is ``(field, filename, content_type, bytes)``. ``max_bytes``,
+        when given, is the most a response body may be: a longer one is read no
+        further and refused. A plugin whose far end is code nobody has reviewed
+        passes it.
         """
         if files is not None:
             data, content_type = _multipart(fields or {}, files)
@@ -54,14 +58,19 @@ class ChannelHttp:
         opener = self._opener()
         try:
             with opener.open(request, timeout=timeout) as response:
-                raw = response.read()
+                raw = response.read() if max_bytes is None else response.read(max_bytes + 1)
+                if max_bytes is not None and len(raw) > max_bytes:
+                    raise ProviderError(f"the channel provider's answer is over {max_bytes} bytes",
+                                        code="relay.channel_http.answer_too_large")
                 return HttpResponse(
                     status=int(response.status),
                     headers=dict(response.headers.items()),
                     body=raw.decode("utf-8", "replace"),
                 )
         except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace") if hasattr(e, "read") else ""
+            detail = ""
+            if hasattr(e, "read"):
+                detail = (e.read() if max_bytes is None else e.read(max_bytes)).decode("utf-8", "replace")
             raise ProviderStatusError(
                 f"HTTP {e.code} from channel provider: {detail[:2000]}",
                 status=int(e.code),

@@ -244,9 +244,11 @@ settings therefore gain one authored source and one sandbox-local transport.
 A workflow's `input` is `local`, the chat in the browser client, or the name of
 a built-in channel. Selecting a channel is a workflow input binding; channel setup and
 admission remain install-owned. The built-in channels are the keys of
-`DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram, Discord and Slack. That
-table names each channel's keychain secret, and `DEFAULT_PROVIDER_HOSTS` beside
-it names the hosts its proxy identity may reach. A channel that spends more than
+`DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram, Discord, Slack and the web
+chat. That table names each channel's keychain secret, and
+`DEFAULT_PROVIDER_HOSTS` beside it names the hosts its proxy identity may
+reach. The chat server channel has no entry there: its one host is the host of its chat
+service's address (see below). A channel that spends more than
 one secret lists the others in `EXTRA_SECRET_KEYS`. Slack opens its connection
 with an app-level token and posts with its bot token, so `SLACK_APP_TOKEN` is
 there and `SLACK_BOT_TOKEN` is the spec's `secret_key`. The stored spec keeps
@@ -255,7 +257,8 @@ one `secret_key`. The others come from the table, not from the store.
 a channel that is missing any. `get_channel` reports `token_present` only when
 every one of `channel_secret_keys()` is set. The editor's requests name the channel they
 are about (`get_channel`, `create_channel_invite`, `set_channel_admission`,
-`set_channel_rendering`), and root refuses a name that is not in the table. The
+`set_channel_rendering`, `set_channel_service_url`,
+`set_channel_max_open_chats`), and root refuses a name that is not in the table. The
 editor puts each channel's configuration under **Workflow > Channels**.
 The **Configure** button beside the workflow's channel picker opens those
 settings. Root creates the channel
@@ -272,13 +275,15 @@ and workflow-binding checks still apply. `DEFAULT_ADMISSION` gives each
 built-in channel its starting value, and a stored config with no `admission`
 key takes it: `invited` for Telegram, which anyone who learns the bot's
 username can message, `anyone` for Discord, where the bot's owner decides
-in Discord who may add it to a server, and `anyone` for Slack, which is reached
-only from the workspace the app is installed in. The setting is in the channel's config
+in Discord who may add it to a server, `anyone` for Slack, which is reached
+only from the workspace the app is installed in, and `anyone` for the chat server channel,
+a bubble on the owner's own site, where the site decides who sees it. The setting is in the channel's config
 and not in `workflow.yaml`, because a workflow file is shared and opening one
 must not open the bot. `ChannelDriver` reads the stored spec for each message
 of a channel it is armed for, so a change applies to the next message without
-reconfiguring the relay, which would drop a held connection. Open admission has
-no cap on how many conversations run at once.
+reconfiguring the relay, which would drop a held connection. How many
+conversations may run at once is a channel setting of its own, described with
+the chat server channel below.
 
 **How a conversation shows visuals is a channel setting, and it reaches the model
 through the system prompt.** Some tools return the same map or chart two ways:
@@ -842,6 +847,120 @@ a code block crossing a split is closed and reopened the same way. Slack has no
 `<` of `<@U…>`, `<!here>`, `<!channel>`, `<!everyone>` and `<!subteam^…>`, so
 nothing the model wrote can notify anyone. The pattern is that narrow so
 `<!DOCTYPE` and other code are left as written.
+
+**The chat server channel is polled, from a chat service on the owner's own site.** The
+protocol is in [chat-server.md](chat-server.md), under "The protocol", and
+`relay/plugins/chat_server.py` is the relay's half. Every request is one HTTPS call
+through `ChannelContext.http`, the shape Telegram's polling has, so the service
+can run on any web host. The relay asks `relay/messages` for visitors' messages
+from every chat after its cursor, and posts each reply to `relay/replies` under
+the chat id its question came with. The chat id is both `conversation` and
+`sender`, so root keeps one conversation per visitor's chat and admits by it.
+
+**The chat server channel's one host is its address's.** `ChannelSpec.service_url` is the
+chat service's base address. The relay reaches the service through its proxy
+identity, as every channel reaches its provider. So `check_service_url` takes
+HTTPS on port 443 only, because the managed proxy's `CONNECT` reaches no other
+port, and refuses `localhost` and loopback addresses, because the proxy runs in
+a container where they are the container's own. It also refuses a user name,
+query or fragment, because the endpoints' paths are added to the address and
+the token travels in a header. `ChannelSpec.from_dict` derives
+`provider_hosts` from the address and ignores any list stored beside it, so the
+proxy grant always names exactly the service the relay talks to. A chat server channel is
+stored before its address is set, by `ensure_channel`, so an empty host list is
+possible, and an empty list lets a proxy session reach any host
+(`host_allowed`). Three things keep that from mattering: `channel_problems`
+refuses to start a workflow bound to a chat server channel with no address,
+`_relay_proxies` registers no grant at all for a spec with no hosts, and the
+plugin's `start` refuses without an address. The address is refused while the
+server runs, as a credential change is, because it decides the grant.
+
+**The protocol's version is Semagentic's, and compatibility is by major number.**
+The relay sends `semagentic.__version__` in the `Semagentic-Chat-Server`
+header, and the chat service puts its own version in every answer, errors
+included. Each side refuses a version whose major number differs from its own,
+the service with code `incompatible_version` and the relay with a failed
+channel (`plugins.chat_server.incompatible_version`). Any other version is
+compatible, because within a major version the protocol only grows and each
+side ignores fields it does not know. So the ready-made chat service carries
+Semagentic's version too: `PROTOCOL_VERSION` in `chat/app.py` and in its chat
+page. A test and the release workflow's version check keep all four equal.
+
+**The chat server channel's cursor is a message id of one service.** The first request
+carries no `after`, and the service answers with `latest` alone, so a new
+install is not handed the store's old chats. After that the plugin checkpoints
+each message's id as it hands it on, and root stores it as for Telegram.
+Changing the address or the token name clears the channel's state, cursor
+included, because another service's ids would skip its messages.
+A `latest` lower than the cursor means the service's ids went back, which its
+rules forbid. The plugin reports `failed` with `ProviderRefused` rather than
+starting over, because it cannot tell a new database, whose every message is
+unread, from a restored backup, whose messages were answered once already. So
+do a refused token, an address with nothing at it, a 400, an unknown protocol
+version and an answer whose shape is wrong. Anything else is retried as
+`degraded`, waiting from one second, doubling to thirty, or for the service's
+`Retry-After` up to a minute. An answer that arrives after the plugin was
+stopped is not handed on; the next start asks again from the stored cursor.
+
+**The chat server channel's service is code nobody has reviewed, so its answers are
+bounded.** `ChannelHttp.request` takes `max_bytes`, and the plugin passes a
+mebibyte: a longer answer is read no further. The plugin uses at most 100
+messages of an answer, and asks again at once when it got that many. A message
+id is digits, a chat id is 1 to 128 letters, digits, `_`, `:` or `-`, and a
+message that breaks either is dropped and logged; its id is still read past.
+A name is cut to 120 characters with control characters removed. The text is
+passed on whole, for root to refuse past `channel_message_max_chars`, because a
+shortened question can mean something else. A reply is sent in pieces of at
+most 16,000 characters, each under its own `reply_id`, and a piece sent again
+after no answer keeps its id, so the service writes it once. A reply's images
+follow its text, each posted as a reply of its own with its own `reply_id`, so
+one request carries at most one image of root's ten-MiB limit. The plugin
+sends only the types in `IMAGE_EXTENSIONS`, checked again because the service
+serves the image under the type it is told, and cuts `alt` to 1,000
+characters. The page shows images and no interactive visuals, so
+`check_channel_rendering` holds the chat server channel's rendering at `static`, and the
+model is steered to a map tool's static image.
+
+**A channel can cap its open conversations.** `ChannelSpec.max_open_chats` is
+the most conversations on the channel that may run at once, and 0 is no limit.
+`DEFAULT_MAX_OPEN_CHATS` starts the chat server channel at 10, because its page is one
+anyone can find and each conversation runs a supervisor and spends the
+owner's model credit. Every other channel starts at 0, and the stored spec
+holds the value only when it is not the channel's default. `ChannelDriver`
+checks it after admission and before submitting: `_over_cap` never refuses a
+message to a chat whose conversation is already open, so nobody is cut off
+mid-conversation, and otherwise compares
+`ConversationSupervisors.open_chats(channel)`, the conversations on that
+channel with a child running, with the cap. A frozen conversation has no child,
+so a chat stops counting when it goes idle. The check runs on the relay's event
+thread, and an event woken in a chat meanwhile is not admitted through it, so
+the count can pass the cap by the chats an event started.
+
+**The chat server channel's service is not part of the package.** The ready-made one is
+`chat/` at the top of the repository: a WSGI application, its chat
+page, and a command that runs it and makes its token. It uses Python's
+standard library and SQLite only. It is not in the wheel, and it imports
+nothing from `semagentic`, nor `semagentic` from it, because the two meet only
+through the protocol and a store runs one without the other.
+Its message ids keep the protocol's rules through SQLite: `AUTOINCREMENT` never
+reuses an id, `latest` comes from `sqlite_sequence` so it survives deletion,
+and every write takes the database's write lock first (`BEGIN IMMEDIATE`), so
+no row becomes visible after a higher id was returned, across processes too.
+A visitor's cookie is stored hashed and maps to a chat id that is a different
+random value, so a chat id seen in the install's records opens nothing. The
+service is told its public HTTPS address (`--public-url`), checked by the
+install's own rule, and reports the service address made from it.
+`serve --demo` without one starts a Cloudflare quick tunnel (`chat/tunnel.py`)
+and uses its address, so a copy on a developer's machine is reached through
+the egress proxy at a public address, as a real site is. The
+chat page builds every element itself and never parses the workflow's text as
+HTML. An image reply's bytes are kept in its row, and listing a chat never
+reads them. The service takes PNG, JPEG, WebP and GIF only, never SVG, and
+refuses bytes that are not the type named, because it serves them under that
+type with `nosniff`. `visitor/images/<id>` is the one endpoint without the
+version header, because an `<img>` cannot send one. It only reads, and only
+an image in the cookie's own chat, and the cookie is `SameSite=Lax`, so
+another site's page cannot load it as the visitor.
 
 **The conversation list is root's, for every channel, the browser included.**
 `ConversationSupervisors` keeps one record per conversation, called a job in
@@ -4047,6 +4166,8 @@ asserted in prose:
 | `tests/test_gateway_mcp.py` | That a session may call only what its grant names, built-in tools included; that an MCP tool is described only to a node granted it; that the live tools are compared with the approved fingerprint before the first call and a changed server is refused; that a built-in secret is never sent to a server; and that `mcp_review` serves only a session registered to review. |
 | `tests/test_mcp_store.py` | That editing a server's URL or secret withdraws its approval, that a hand-edited hash vouches for nothing, what a node's session is granted, the two-request approval, the review's proxy identity and allowlist rule, and the whole path through a real gateway process. |
 | `tests/test_unattended.py` | That a credential file gives its one line and is refused when missing, empty, longer than a line, or readable by others; that a token file refuses a guessable token or one a URL would have to escape; that unlocking from a file gives the gateway the passphrase before the relay, gives a wrong one to the relay never, and reads nothing when no store is locked; that the running record follows start and stop; and that the status file is written at start, kept current, readable by others, and removed at close. |
+| `tests/test_chat_service.py` | That two visitors each see only their own chat while the relay sees both in one stream; that the cookie is a secret apart from the chat id; that `latest` never goes back after rows are deleted; that a reply sent twice under one `reply_id` is written once; that every endpoint needs the protocol version, the relay's need the current token, and no answer carries CORS headers; the per-visitor and per-address limits; and that `chat` and `semagentic` import nothing from each other. Then the relay's chat server plugin against the service over a real socket, carrying a visitor's message in and its reply back out. |
+| `tests/test_chat_page.js` | That the chat page shows HTML the workflow writes as text and makes no element of it, links only `http` and `https` addresses, and contains no call that parses text as HTML or runs it as code. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -4082,7 +4203,7 @@ semagentic/
     spec.py         ChannelSpec, and each built-in channel's secret and hosts
     channel_http.py   a plugin's HTTPS calls, through its channel's proxy identity
     channel_ws.py   a plugin's held-open WebSocket, through the same identity
-    plugins/        telegram, discord, slack
+    plugins/        telegram, discord, slack, chat_server
   web/              the workflow editor, served on the supervisor's client port
     dashboard.py    the route table: which file a request path names
     workflow.js     the workflow being authored, its two-way map to a graph,
@@ -4144,5 +4265,6 @@ docs/
   design/           this file, the architecture doc, its diagrams and PDF build
   user/             the user guide
 tools/              keychain import, log-to-CSV
+chat/               the ready-made chat service a chat server channel polls; outside the package
 tests/
 ```

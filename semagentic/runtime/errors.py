@@ -87,6 +87,14 @@ class ProviderStatusError(ProviderError):
         self.retry_after = retry_after
 
 
+class ProviderRefused(ProviderError):
+    """A provider answered in a way that retrying cannot fix.
+
+    A refused credential, an address with nothing at it, or a protocol the
+    provider does not speak. A channel plugin that polls stops on one and
+    reports the channel failed, saying why, rather than asking again."""
+
+
 class ProviderReplyError(ProviderError):
     """A provider answered a request with a success status and a failure in its body.
 

@@ -111,6 +111,9 @@ class ChannelDriver:
         if len(inputs) != 1:
             self._refuse(message, "The server needs a workflow with exactly one open input.")
             return
+        if self._over_cap(message, spec):
+            self._refuse(message, "Too many people are chatting right now. Please try again in a few minutes.")
+            return
         # Admitted, so the chat is one an event is delivered in. A
         # list that cannot be written costs that, not this message.
         try:
@@ -118,6 +121,18 @@ class ChannelDriver:
         except EigenError:
             pass
         self.conversations.submit(message, inputs[0])
+
+    def _over_cap(self, message: InboundMessage, spec: ChannelSpec) -> bool:
+        """Whether this message would open one conversation more than the channel allows at once.
+
+        A message to a conversation already open never is, so nobody is cut
+        off mid-conversation.
+        """
+        if not spec.max_open_chats:
+            return False
+        if self.conversations.chat_open(message.channel, message.conversation):
+            return False
+        return self.conversations.open_chats(message.channel) >= spec.max_open_chats
 
     def _refuse(self, message: InboundMessage, reason: str) -> None:
         if not reason:

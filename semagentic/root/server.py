@@ -56,8 +56,9 @@ from ..supervisor.backends import (
 )
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
-    create_invite, ensure_channel, read_channel_config, read_channel_configs, read_channel_state,
-    read_chats, set_channel_admission, set_channel_credential, set_channel_rendering, write_channel_state,
+    channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_configs, read_channel_state,
+    read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_rendering,
+    set_channel_service_url, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.launcher import pull_published_images
@@ -203,6 +204,12 @@ def _relay_cursors(specs) -> dict[str, str]:
 def _relay_proxies(proxy: Optional[EgressProxy], specs, tokens: dict[str, str]) -> dict[str, str]:
     proxies = {}
     for spec in specs:
+        if not spec.provider_hosts:
+            # An empty list would let the channel reach any host. Only a web
+            # chat with no chat service address has none, and it refuses to
+            # start without one, so it is given no grant at all.
+            proxies[spec.key] = ""
+            continue
         token = tokens.setdefault(spec.channel, mint_session_token())
         session_id = _relay_session_id(spec.channel)
         if proxy is not None:
@@ -500,7 +507,7 @@ class Root:
             return
         if request.get("method") in {
             "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
-            "set_channel_credential",
+            "set_channel_credential", "set_channel_service_url", "set_channel_max_open_chats",
         }:
             self._handle_channel(request)
             return
@@ -628,6 +635,17 @@ class Root:
                     raise EigenError("stop the server before changing its channel credentials",
                                      code="root.server.channel_credential_running")
                 spec = set_channel_credential(channel, role, name.strip() or role)
+            if method == "set_channel_service_url":
+                url = params.get("service_url")
+                if not isinstance(url, str):
+                    raise EigenError("the chat service address must be text", code="root.server.service_url_type")
+                if running:
+                    # The address decides the host the relay's proxy grant names.
+                    raise EigenError("stop the server before changing its chat service address",
+                                     code="root.server.service_url_running")
+                spec = set_channel_service_url(channel, url)
+            if method == "set_channel_max_open_chats":
+                spec = set_channel_max_open_chats(channel, params.get("max_open_chats"))
             state = read_channel_state(channel)
             channel_spec = spec or default_channel_spec(channel)
             credentials = channel_spec.credential_names()
@@ -639,6 +657,8 @@ class Root:
                 "credentials": credentials,
                 "admission": channel_spec.admission,
                 "rendering": channel_spec.rendering,
+                "service_url": channel_spec.service_url,
+                "max_open_chats": channel_spec.max_open_chats,
                 "allow_from": list(spec.allow_from) if spec else [],
                 "running": running,
                 "state": state.get("last_state", ""),
@@ -1411,10 +1431,12 @@ def serve_clients(
         # Workflow validation and schedule setup must succeed before the
         # server can take input.
         graph = read_graph()
-        missing = source_problems(graph)
+        # A task whose files or index are not here would run without what its
+        # author gave it, and nothing in its answers would say so. A channel
+        # that cannot connect would take no messages, and say so only in its
+        # status line.
+        missing = source_problems(graph) + channel_problems(graph.settings.input)
         if missing:
-            # A task whose files or index are not here would run without what
-            # its author gave it, and nothing in its answers would say so.
             raise WorkflowRefused(missing)
         conversations.wait_for_ended()
         prepare_workflow_code(graph)
@@ -1834,6 +1856,9 @@ def main(argv=None) -> int:
                     anyone = settings.admission == ADMIT_ANYONE
                     who = "anyone who can message the bot" if anyone else "invited senders only"
                     print(f"  channel {channel} admits {who}", file=sys.stderr)
+                    if settings.service_url:
+                        print(f"    it reads its messages from the chat service at {settings.service_url}",
+                              file=sys.stderr)
                 for server in imported.mcp_servers:
                     sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"
                     print(f"  MCP server {server.name} at {server.url} {sends}", file=sys.stderr)

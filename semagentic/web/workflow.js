@@ -3808,8 +3808,31 @@ function paintScheduleStatus() {
 /** The chat services a workflow's input can be bound to, keyed by the name
  * `workflow.input` stores. `create` is the first setup step, which is the only
  * one that differs between services, and `secrets` the keychain entries it
- * needs. `start`, where present, is said about sending an invite. */
+ * needs. `start`, where present, is said about sending an invite.
+ *
+ * The rest are where a service differs from a chat bot: `account` is what the
+ * participants talk to and `token` what its credential is called, a bot and
+ * its bot token unless said otherwise. `inviteCommand` is what an invite code
+ * is sent with, `/start` otherwise; `invite` replaces the step that says how,
+ * and `inviteShare` the line beside a new code. `serviceAddress` asks for the
+ * address of the service, and `staticOnly` leaves out the rendering choice for
+ * a service that shows text and images but no interactive visuals. */
 const CHANNELS = {
+  chat_server: {
+    label: "Chat server",
+    icon: "world",
+    secrets: ["CHAT_SERVER_TOKEN"],
+    account: "chat service",
+    token: "service token",
+    inviteCommand: "/invite",
+    serviceAddress: true,
+    staticOnly: true,
+    create: "Run the Semagentic Chat service on your website, " +
+      "make a service token and enter the service's URL address below.",
+    invite: "Create an invite for each visitor and have them type <code>/invite</code> and the invite code " +
+      "into the chat bubble. Any page of your site also takes it as <code>?chat_invite=CODE</code>.",
+    inviteShare: "The visitor types it into the chat bubble.",
+  },
   telegram: {
     label: "Telegram",
     icon: "telegram",
@@ -3840,6 +3863,21 @@ const CHANNELS = {
   },
 };
 
+/** What a channel's participants talk to, and what its credential is called. */
+function channelAccount(channel) {
+  return CHANNELS[channel].account || "bot";
+}
+
+function channelToken(channel) {
+  return CHANNELS[channel].token || "bot token";
+}
+
+/** Whether root has said a channel has everything it needs before the server can use it. */
+function channelReady(channel) {
+  const settings = channelInfo(channel).settings;
+  return Boolean(settings && settings.token_present && (!CHANNELS[channel].serviceAddress || settings.service_url));
+}
+
 /** What root last said about each channel: its settings, or why they did not load. */
 const channelSettings = {};
 let channelInvite = null;   // {channel, code}, shown until the channel's panel is left
@@ -3859,16 +3897,15 @@ function forgetChannelSettings() {
  */
 function inputChannelOption(channel) {
   const about = CHANNELS[channel];
-  const settings = channelInfo(channel).settings;
-  if (settings && settings.token_present) {
+  if (channelReady(channel)) {
     const hint = "Configure " + about.label + " in Workflow > Channels > " + about.label;
     return '<div class="input-channel-ready">' +
       '<button type="button" data-workflow-input="' + channel + '">' + about.label + "</button>" +
       '<button type="button" data-channel-setup="' + channel + '" title="' + hint + '" ' +
       'aria-label="Configure ' + about.label + ' in Workflow Channels">' + icon(about.icon) + "</button></div>";
   }
-  const hint = "Set the " + about.label + (about.secrets.length > 1 ? " tokens" : " bot token") +
-    " in Workflow > Channels > " + about.label;
+  const hint = "Set the " + about.label + (about.secrets.length > 1 ? " tokens" : " " + channelToken(channel)) +
+    (about.serviceAddress ? " and address" : "") + " in Workflow > Channels > " + about.label;
   return '<div class="input-channel-unavailable" title="' + hint + '">' +
     '<span aria-disabled="true">' + about.label + '</span><button type="button" ' +
     'data-channel-setup="' + channel + '" title="' + hint + '" ' +
@@ -3878,7 +3915,12 @@ function inputChannelOption(channel) {
 function channelStatus(channel) {
   const { settings, error } = channelInfo(channel);
   if (!settings) return error || "Loading…";
-  if (!settings.token_present) return CHANNELS[channel].secrets.length > 1 ? "Tokens missing" : "Bot token missing";
+  if (!settings.token_present) {
+    if (CHANNELS[channel].secrets.length > 1) return "Tokens missing";
+    const token = channelToken(channel);
+    return token.charAt(0).toUpperCase() + token.slice(1) + " missing";
+  }
+  if (CHANNELS[channel].serviceAddress && !settings.service_url) return "Address missing";
   if (!settings.running) return "Not running";
   if (settings.state === "failed" || settings.state === "degraded") {
     return settings.detail || settings.state;
@@ -3889,8 +3931,8 @@ function channelStatus(channel) {
 function renderChannelsPanel(panel) {
   panel.innerHTML = panelHeader("message-chatbot", "Channels") +
     '<div class="dt-body">' +
-    '<p class="panel-note">The server receives messages and sends replies through its channel. ' +
-    "Set up the bot credentials to make a chat service available in Workflow Settings. Each channel also sets how tasks show maps and other visuals.</p>" +
+    '<p class="panel-note">The server of a running workflow receives messages and sends replies through its channel. ' +
+    "Set up the bot or service credentials to make a service available in Workflow Settings.</p>" +
     Object.keys(CHANNELS).map((channel) =>
       '<button class="channel-row" data-open-channel="' + channel + '" type="button">' +
       icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + '</span><span class="channel-state">' +
@@ -3910,16 +3952,15 @@ function renderChannelPanel(panel, channel) {
     icon("arrow-left") + ' Channels</button>' +
     '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
     "<ol><li>" + about.create + "</li>" +
-    '<li>Use <strong>Manage secrets</strong> below to store ' + (about.secrets.length > 1 ? "them" : "it") +
-      " as " + about.secrets.map((name) => "<code>" + name + "</code>").join(" and ") +
-      ". For a separate bot, add a named token such as <code>" + about.secrets[0] +
-      "_WORK</code> and enter its name below.</li>" +
+    '<li>Use <strong>Manage secrets</strong> to store the ' +
+      (about.secrets.length > 1 ? "tokens" : channelToken(channel)) + " as " +
+      about.secrets.map((name) => "<code>" + name + "</code>").join(" and ") + ".</li>" +
     '<li>Select <strong>' + about.label + '</strong> in Workflow &gt; Settings as the workflow\'s channel.</li>' +
     (settings && settings.admission === "anyone"
-      ? '<li>Anyone who can message your bot can use the server while it is running. To limit it to people you invite, ' +
-        'change <strong>Who can use this bot</strong> below.</li>'
-      : '<li>Create an invite for each participant and have them send the <code>/start</code> command ' +
-        'with the invite code to your bot.' + (about.start ? " " + about.start : "") + "</li>") + "</ol>" +
+      ? '<li>Anyone who can message your ' + channelAccount(channel) + ' can use the server while it is running. ' +
+        'To limit it to people you invite, change <strong>Who can use this bot</strong> below.</li>'
+      : "<li>" + (about.invite || "Create an invite for each participant and have them send the <code>/start</code> " +
+        "command with the invite code to your bot." + (about.start ? " " + about.start : "")) + "</li>") + "</ol>" +
     '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>' +
     '<div class="panel-hdr">Channel settings</div>' +
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + '</div></div>';
@@ -3933,6 +3974,8 @@ function renderChannelSettings(channel) {
   const invite = channelInvite && channelInvite.channel === channel ? channelInvite : null;
   const open = Boolean(settings) && settings.admission === "anyone";
   const html = Boolean(settings) && settings.rendering === "html";
+  const command = about.inviteCommand || "/start";
+  const token = channelToken(channel);
   const senders = settings && settings.allow_from.length
     ? settings.allow_from.join(", ") : "No participants yet";
   return '<div class="settings-row channel-status"><span class="settings-key">' + icon(about.icon) +
@@ -3941,11 +3984,17 @@ function renderChannelSettings(channel) {
     icon("refresh") + "</button></span></div>" +
     about.secrets.map((role) =>
       '<label class="settings-row"><span class="settings-key">' +
-      (role === "SLACK_APP_TOKEN" ? "App token name" : "Bot token name") + '</span><span class="settings-val">' +
+      (role === "SLACK_APP_TOKEN" ? "App token name" : token.charAt(0).toUpperCase() + token.slice(1) + " name") +
+      '</span><span class="settings-val">' +
       '<input class="settings-input mono" data-channel-credential="' + role + '" value="' +
       esc(settings?.credentials?.[role] || role) + '" maxlength="48" spellcheck="false"' +
       (!settings || settings.running ? " disabled" : "") + '></span></label>'
     ).join("") +
+    (about.serviceAddress ?
+    '<label class="settings-row"><span class="settings-key">Service address</span><span class="settings-val">' +
+      '<input class="settings-input mono" id="channelServiceUrl" value="' + esc(settings?.service_url || "") +
+      '" placeholder="HTTPS address of its API" maxlength="2048" spellcheck="false"' +
+      (!settings || settings.running ? " disabled" : "") + "></span></label>" : "") +
     '<div class="settings-row"><span class="settings-key">Shared keychain</span>' +
     '<span class="settings-val"><button class="btn" id="channelSecrets" type="button" ' +
     'title="Set ' + about.secrets.join(" and ") + '. Starting the server checks the connection for the selected channel.">' +
@@ -3955,8 +4004,13 @@ function renderChannelSettings(channel) {
     (settings ? "" : " disabled") + ">" +
     '<option value="invited"' + (open ? "" : " selected") + ">Invited users only</option>" +
     '<option value="anyone"' + (open ? " selected" : "") + ">Anyone who can message it</option></select>" +
-    (open ? '<span class="panel-note">The server accepts messages from anyone who can reach this bot.</span>' : "") +
+    (open ? '<span class="panel-note">The server accepts messages from anyone who can reach this ' +
+      channelAccount(channel) + ".</span>" : "") +
     "</span></div>" +
+    '<label class="settings-row"><span class="settings-key">Open chats at once</span><span class="settings-val">' +
+      '<input class="settings-input" id="channelMaxOpen" type="number" min="0" max="1000" style="max-width:90px" ' +
+      'value="' + esc(String(settings?.max_open_chats ?? 0)) + '"' + (settings ? "" : " disabled") + ">" +
+      '<span class="panel-note">0 is no limit.</span></span></label>' +
     (open ? "" :
     '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
     '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
@@ -3965,17 +4019,19 @@ function renderChannelSettings(channel) {
     'placeholder="Name or unit (optional)" maxlength="120" spellcheck="false"> ' +
     '<button class="btn" id="channelCreateInvite" type="button">Create invite</button>' +
     '<span class="panel-note">One use, expires in 7 days.</span>' +
-    (invite ? '<div class="channel-invite"><code>/start ' +
+    (invite ? '<div class="channel-invite"><code>' + command + " " +
       esc(invite.code) + '</code> <button class="icon-btn" id="channelCopy" type="button" ' +
       'title="Copy invite command">' + icon("clipboard-text") + '</button><span class="panel-note">' +
-      'Share this once. The recipient sends it to your bot in ' + about.label + '.</span></div>' : "") +
+      "Share this once. " + (about.inviteShare || "The recipient sends it to your bot in " + about.label + ".") +
+      "</span></div>" : "") +
     "</span></div>") +
+    (about.staticOnly ? "" :
     '<div class="settings-row"><span class="settings-key">Rendering mode</span>' +
     '<span class="settings-val"><select class="settings-input" id="channelRendering" style="max-width:250px"' +
     (settings ? "" : " disabled") + ">" +
     '<option value="static"' + (html ? "" : " selected") + ">Static</option>" +
     '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
-    "</span></div>" +
+    "</span></div>") +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }
 
@@ -4039,9 +4095,32 @@ function wireChannelSettings(channel) {
     }
     render();
   };
-  document.getElementById("channelRendering").onchange = async (event) => {
+  const rendering = document.getElementById("channelRendering");
+  if (rendering && !CHANNELS[channel].staticOnly) rendering.onchange = async (event) => {
     try {
       info.settings = await session.conn.request("set_channel_rendering", { channel, rendering: event.target.value });
+      info.error = "";
+    } catch (error) {
+      info.error = errorText(error);
+    }
+    render();
+  };
+  const address = document.getElementById("channelServiceUrl");
+  if (address && CHANNELS[channel].serviceAddress) address.onchange = async () => {
+    try {
+      info.settings = await session.conn.request("set_channel_service_url", { channel, service_url: address.value });
+      info.error = "";
+    } catch (error) {
+      info.error = errorText(error);
+    }
+    render();
+  };
+  document.getElementById("channelMaxOpen").onchange = async (event) => {
+    const text = event.target.value.trim();
+    try {
+      info.settings = await session.conn.request("set_channel_max_open_chats", {
+        channel, max_open_chats: text === "" ? 0 : Number(text),
+      });
       info.error = "";
     } catch (error) {
       info.error = errorText(error);
@@ -4063,7 +4142,7 @@ function wireChannelSettings(channel) {
   const copy = document.getElementById("channelCopy");
   if (copy) copy.onclick = async () => {
     try {
-      await navigator.clipboard.writeText("/start " + channelInvite.code);
+      await navigator.clipboard.writeText((CHANNELS[channel].inviteCommand || "/start") + " " + channelInvite.code);
     } catch (error) {
       info.error = "Could not copy the invite command. Select the text to copy it.";
       render();

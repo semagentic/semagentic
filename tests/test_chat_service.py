@@ -1,0 +1,682 @@
+"""The ready-made chat service in ``chat/``, and the relay's chat server channel talking to it."""
+
+from __future__ import annotations
+
+import ast
+import base64
+import http.client
+import io
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+from socketserver import ThreadingMixIn
+from types import SimpleNamespace
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+import pytest  # noqa: E402
+
+from chat.app import COOKIE_NAME, PROTOCOL_VERSION, Config, check_public_url, make_app  # noqa: E402
+from semagentic import __version__  # noqa: E402
+from chat.store import Store  # noqa: E402
+from semagentic.relay.channel_http import ChannelHttp  # noqa: E402
+from semagentic.relay.message import OutboundImage, OutboundMessage  # noqa: E402
+from semagentic.relay.plugins import chat_server as chat_server_mod  # noqa: E402
+from semagentic.relay.plugins.chat_server import ChatServerChannel  # noqa: E402
+from semagentic.relay.spec import ChannelSpec  # noqa: E402
+
+VERSION = {"Semagentic-Chat-Server": PROTOCOL_VERSION}
+# Bytes that open the way a PNG file does, which is what the service checks.
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+
+def _image(data=PNG, image_type="image/png", alt="The route from the ferry") -> dict:
+    return {"type": image_type, "data": base64.b64encode(data).decode("ascii"), "alt": alt}
+
+
+class Service:
+    """A chat service called in process, as a WSGI host calls it."""
+
+    def __init__(self, tmp_path, **config):
+        self.app = make_app(Config(database=str(tmp_path / "chats.sqlite3"), **config))
+        self.token = self.app.store.make_token()
+
+    def call(self, method, path, *, body=None, headers=None, query="", address="203.0.113.5"):
+        data = json.dumps(body).encode("utf-8") if body is not None else b""
+        environ = {
+            "REQUEST_METHOD": method, "SCRIPT_NAME": "", "PATH_INFO": path, "QUERY_STRING": query,
+            "REMOTE_ADDR": address, "CONTENT_LENGTH": str(len(data)), "wsgi.input": io.BytesIO(data),
+            "wsgi.errors": io.StringIO(),
+        }
+        for name, value in (headers or {}).items():
+            environ["HTTP_" + name.upper().replace("-", "_")] = value
+        seen = {}
+
+        def start_response(status, response_headers):
+            seen["status"] = int(status.split()[0])
+            seen["headers"] = response_headers
+
+        raw = b"".join(self.app(environ, start_response))
+        answer = json.loads(raw) if raw and seen["headers"][0][1].startswith("application/json") else raw
+        return seen["status"], seen["headers"], answer
+
+    def relay(self, method, path, *, body=None, query="", token=None):
+        headers = {**VERSION, "Authorization": "Bearer " + (token or self.token)}
+        return self.call(method, "/chat/api/relay/" + path, body=body, headers=headers, query=query)
+
+    def visitor(self, address="203.0.113.5"):
+        return Visitor(self, address)
+
+
+class Visitor:
+    """One browser, holding the cookie the service gave it."""
+
+    def __init__(self, service: Service, address: str):
+        self.service = service
+        self.address = address
+        self.cookie = ""
+
+    def _headers(self):
+        return {**VERSION, **({"Cookie": f"{COOKIE_NAME}={self.cookie}"} if self.cookie else {})}
+
+    def send(self, text):
+        status, headers, answer = self.service.call("POST", "/chat/api/visitor/messages", body={"text": text},
+                                                    headers=self._headers(), address=self.address)
+        for name, value in headers:
+            if name == "Set-Cookie":
+                self.cookie = value.split(";", 1)[0].split("=", 1)[1]
+        return status, headers, answer
+
+    def chat(self, query=""):
+        return self.service.call("GET", "/chat/api/visitor/chat", headers=self._headers(), query=query,
+                                 address=self.address)
+
+
+def _ids(items):
+    return [int(item["id"]) for item in items]
+
+
+# -- the protocol, with two visitors -------------------------------------------
+
+def test_two_visitors_each_see_their_own_chat_and_the_relay_sees_both(tmp_path):
+    service = Service(tmp_path)
+    ana, ben = service.visitor(), service.visitor("198.51.100.7")
+
+    status, _, answer = service.relay("GET", "messages")
+    assert (status, answer) == (200, {"version": PROTOCOL_VERSION, "latest": "0", "messages": []})
+
+    assert ana.send("Do you ship to Canada?")[2]["id"] == "1"
+    assert ben.send("What is your return policy?")[2]["id"] == "2"
+    _, _, answer = service.relay("GET", "messages", query="after=0")
+    ana_chat, ben_chat = (message["chat"] for message in answer["messages"])
+    assert ana_chat != ben_chat
+    assert [message["id"] for message in answer["messages"]] == ["1", "2"]
+
+    service.relay("POST", "replies", body={"reply_id": "r_1", "chat": ana_chat, "text": "Yes, we ship to Canada."})
+    ana.send("How long does it take?")
+    service.relay("POST", "replies", body={"reply_id": "r_2", "chat": ben_chat, "text": "Within 30 days."})
+    service.relay("POST", "replies", body={"reply_id": "r_3", "chat": ana_chat, "text": "About a week."})
+
+    _, _, answer = service.relay("GET", "messages", query="after=2")
+    assert [message["id"] for message in answer["messages"]] == ["4"], "the relay is never sent replies"
+    assert answer["latest"] == "6"
+
+    _, _, ana_view = ana.chat()
+    _, _, ben_view = ben.chat()
+    assert _ids(ana_view["items"]) == [1, 3, 4, 6]
+    assert [item["from"] for item in ana_view["items"]] == ["visitor", "agent", "visitor", "agent"]
+    assert _ids(ben_view["items"]) == [2, 5]
+    assert _ids(ana.chat("after=4")[2]["items"]) == [6]
+
+
+def test_the_cookie_is_a_secret_apart_from_the_chat_id(tmp_path):
+    service = Service(tmp_path)
+    ana = service.visitor()
+    _, headers, _ = ana.send("Hello")
+    cookie = dict(headers)["Set-Cookie"]
+
+    assert {"HttpOnly", "Secure", "SameSite=Lax", "Path=/chat"} <= {part.strip() for part in cookie.split(";")}
+    chat = service.relay("GET", "messages", query="after=0")[2]["messages"][0]["chat"]
+    assert chat not in cookie
+    stranger = service.visitor()
+    stranger.cookie = chat
+    assert stranger.chat()[2]["items"] == [], "the chat id the relay sees does not open the chat"
+
+
+def test_a_browser_that_has_never_written_has_no_chat_and_none_is_made(tmp_path):
+    service = Service(tmp_path)
+
+    status, headers, answer = service.visitor().chat()
+
+    assert (status, answer) == (200, {"version": PROTOCOL_VERSION, "items": []})
+    assert "Set-Cookie" not in dict(headers)
+    assert service.app.store._db().execute("SELECT COUNT(*) FROM visitors").fetchone()[0] == 0
+
+
+def test_the_latest_id_never_goes_back_even_after_rows_are_deleted(tmp_path):
+    service = Service(tmp_path)
+    service.visitor().send("Hello")
+    service.visitor().send("Hello again")
+    with service.app.store._write() as db:
+        db.execute("DELETE FROM messages")
+
+    assert service.relay("GET", "messages")[2]["latest"] == "2"
+    assert service.visitor().send("A third")[2]["id"] == "3"
+
+
+def test_a_reply_sent_twice_under_one_reply_id_is_written_once(tmp_path):
+    service = Service(tmp_path)
+    ana = service.visitor()
+    ana.send("Hello")
+    chat = service.relay("GET", "messages", query="after=0")[2]["messages"][0]["chat"]
+
+    first = service.relay("POST", "replies", body={"reply_id": "r_9", "chat": chat, "text": "Hi"})
+    again = service.relay("POST", "replies", body={"reply_id": "r_9", "chat": chat, "text": "Hi"})
+
+    assert first[2]["id"] == again[2]["id"]
+    assert _ids(ana.chat()[2]["items"]) == [1, 2]
+
+
+@pytest.mark.parametrize("body, status, code", [
+    ({"reply_id": "r_1", "chat": "c_nobody", "text": "Hi"}, 404, "unknown_chat"),
+    ({"reply_id": "r 1", "chat": "c_nobody", "text": "Hi"}, 400, "bad_reply_id"),
+    ({"reply_id": "r_1", "chat": "../x", "text": "Hi"}, 400, "bad_chat"),
+    ({"reply_id": "r_1", "chat": "c_nobody", "text": "  "}, 400, "empty_text"),
+    ({"reply_id": "r_1", "chat": "c_nobody", "text": "x" * 32_001}, 413, "text_too_long"),
+])
+def test_a_reply_the_service_cannot_file_is_refused_with_a_code(tmp_path, body, status, code):
+    service = Service(tmp_path)
+
+    answer = service.relay("POST", "replies", body=body)
+
+    assert (answer[0], answer[2]["code"]) == (status, code)
+    assert answer[2]["error"]
+
+
+def _chat_of(service, visitor) -> str:
+    """The chat id the relay sees for ``visitor``, who has sent one message."""
+    messages = service.relay("GET", "messages", query="after=0")[2]["messages"]
+    return [message["chat"] for message in messages][-1]
+
+
+def _load_image(service, visitor, message_id, headers=None):
+    cookie = {"Cookie": f"{COOKIE_NAME}={visitor.cookie}"} if visitor and visitor.cookie else {}
+    return service.call("GET", f"/chat/api/visitor/images/{message_id}", headers={**cookie, **(headers or {})})
+
+
+def test_an_image_reply_is_named_in_the_chat_and_served_only_to_its_own_visitor(tmp_path):
+    service = Service(tmp_path)
+    ana, ben = service.visitor(), service.visitor("198.51.100.7")
+    ana.send("How do I get to your shop?")
+    ben.send("Hello")
+    chat = service.relay("GET", "messages", query="after=0")[2]["messages"][0]["chat"]
+
+    status, _, answer = service.relay("POST", "replies", body={"reply_id": "r_1", "chat": chat, "image": _image()})
+    assert status == 200
+    image_id = answer["id"]
+
+    item = ana.chat()[2]["items"][-1]
+    assert item == {"id": image_id, "from": "agent", "text": "", "at": item["at"],
+                    "image": {"alt": "The route from the ferry"}}
+    status, headers, body = _load_image(service, ana, image_id)
+    assert (status, body) == (200, PNG)
+    assert dict(headers)["Content-Type"] == "image/png"
+    assert dict(headers)["X-Content-Type-Options"] == "nosniff"
+    assert _load_image(service, ben, image_id)[0] == 404, "another visitor cannot load it"
+    assert _load_image(service, None, image_id)[0] == 404, "nor a browser with no cookie"
+    assert _load_image(service, ana, "1")[0] == 404, "a text row is not an image"
+    assert _load_image(service, ana, "../1")[0] == 404
+
+
+def test_an_image_reply_sent_twice_is_stored_once(tmp_path):
+    service = Service(tmp_path)
+    ana = service.visitor()
+    ana.send("Hello")
+    chat = _chat_of(service, ana)
+    reply = {"reply_id": "r_7", "chat": chat, "image": _image()}
+
+    assert service.relay("POST", "replies", body=reply)[2] == service.relay("POST", "replies", body=reply)[2]
+    assert _ids(ana.chat()[2]["items"]) == [1, 2]
+
+
+@pytest.mark.parametrize("change, status, code", [
+    ({"image": _image(image_type="image/svg+xml")}, 400, "bad_image_type"),
+    ({"image": _image(data=JPEG)}, 400, "bad_image"),
+    ({"image": {"type": "image/png", "data": "not base64!", "alt": ""}}, 400, "bad_image"),
+    ({"image": _image(alt="x" * 2001)}, 413, "alt_too_long"),
+    ({"image": _image(data=PNG + b"\x00" * (10 * 1024 * 1024))}, 413, "image_too_large"),
+    ({"image": _image(), "text": "and words"}, 400, "text_and_image"),
+    ({"image": "a picture"}, 400, "bad_image"),
+])
+def test_an_image_the_service_cannot_serve_safely_is_refused(tmp_path, change, status, code):
+    service = Service(tmp_path)
+    ana = service.visitor()
+    ana.send("Hello")
+
+    answer = service.relay("POST", "replies", body={"reply_id": "r_1", "chat": _chat_of(service, ana), **change})
+
+    assert (answer[0], answer[2]["code"]) == (status, code)
+    assert _ids(ana.chat()[2]["items"]) == [1]
+
+
+def test_a_reply_may_carry_an_image_larger_than_any_visitors_message(tmp_path):
+    service = Service(tmp_path)
+    ana = service.visitor()
+    ana.send("Hello")
+
+    big = _image(data=PNG + b"\x00" * (2 * 1024 * 1024))
+    assert service.relay("POST", "replies", body={"reply_id": "r_1", "chat": _chat_of(service, ana), "image": big})[0] == 200
+    status, _, answer = service.call("POST", "/chat/api/visitor/messages", body={"text": "x", "pad": "y" * 300_000},
+                                     headers={**VERSION, "Cookie": f"{COOKIE_NAME}={ana.cookie}"})
+    assert (status, answer["code"]) == (413, "body_too_large")
+
+
+def test_a_reply_is_accepted_for_a_signed_in_chat_that_has_written(tmp_path):
+    service = Service(tmp_path)
+    service.app.store.add_message("account:1234", "Where is my order?", name="Ana")
+
+    answer = service.relay("GET", "messages", query="after=0")[2]
+    assert answer["messages"][0] == {"id": "1", "chat": "account:1234", "name": "Ana", "text": "Where is my order?"}
+    assert service.relay("POST", "replies", body={"reply_id": "r_1", "chat": "account:1234", "text": "On its way."})[0] == 200
+
+
+# -- who may call what ----------------------------------------------------------
+
+@pytest.mark.parametrize("method, path", [
+    ("GET", "/chat/api/relay/messages"),
+    ("POST", "/chat/api/relay/replies"),
+    ("POST", "/chat/api/visitor/messages"),
+    ("GET", "/chat/api/visitor/chat"),
+])
+def test_every_endpoint_needs_the_protocol_version(tmp_path, method, path):
+    service = Service(tmp_path)
+
+    status, _, answer = service.call(method, path, headers={"Authorization": "Bearer " + service.token},
+                                     body={"text": "Hi"} if method == "POST" else None)
+
+    assert (status, answer["code"]) == (400, "version")
+    assert answer["version"] == PROTOCOL_VERSION, "a refusal says which version the service speaks"
+
+
+@pytest.mark.parametrize("caller, status, code", [
+    ("0.9.3", 200, None),
+    ("0.1.0rc2", 200, None),
+    ("0.0.1", 200, None),
+    ("1.0.0", 400, "incompatible_version"),
+    ("12.4.1", 400, "incompatible_version"),
+    ("1", 400, "version"),
+    ("0.1", 400, "version"),
+    ("latest", 400, "version"),
+])
+def test_a_caller_of_the_same_major_version_is_served_and_any_other_refused(tmp_path, caller, status, code):
+    """Within a major version the protocol only grows, so an older or newer relay of the same major works."""
+    service = Service(tmp_path)
+
+    answer = service.call("GET", "/chat/api/relay/messages",
+                          headers={"Semagentic-Chat-Server": caller, "Authorization": "Bearer " + service.token})
+
+    assert answer[0] == status
+    assert answer[2]["version"] == PROTOCOL_VERSION
+    if code:
+        assert answer[2]["code"] == code
+
+
+def test_the_service_and_its_page_speak_the_protocol_of_the_semagentic_release_they_ship_in():
+    page = (REPO / "chat" / "static" / "semagentic-chat.js").read_text(encoding="utf-8")
+
+    assert PROTOCOL_VERSION == __version__
+    assert f'const PROTOCOL_VERSION = "{PROTOCOL_VERSION}";' in page
+
+
+def test_the_relay_endpoints_need_the_current_service_token(tmp_path):
+    service = Service(tmp_path)
+    old = service.token
+
+    assert service.relay("GET", "messages", token="wrong")[0] == 401
+    new = service.app.store.make_token()
+    assert service.relay("GET", "messages", token=old)[2]["code"] == "token_refused"
+    assert service.relay("GET", "messages", token=new)[0] == 200
+    assert service.call("GET", "/chat/api/relay/messages", headers=VERSION)[0] == 401
+
+
+def test_no_answer_lets_another_site_call_the_service(tmp_path):
+    service = Service(tmp_path)
+    answers = [
+        service.visitor().send("Hello"),
+        service.relay("GET", "messages"),
+        service.call("OPTIONS", "/chat/api/visitor/messages", headers={"Origin": "https://evil.example"}),
+    ]
+
+    for _, headers, _ in answers:
+        assert not [name for name, _ in headers if name.lower().startswith("access-control-")]
+    assert answers[2][0] == 405
+
+
+def test_paths_outside_the_service_are_not_found(tmp_path):
+    service = Service(tmp_path)
+
+    assert service.call("GET", "/elsewhere/api/relay/messages", headers=VERSION)[0] == 404
+    assert service.call("GET", "/chat/api/nothing", headers=VERSION)[0] == 404
+    assert service.call("GET", "/chat/demo")[0] == 404, "the demo page is served only when asked for"
+    status, headers, body = service.call("GET", "/chat/semagentic-chat.js")
+    assert status == 200 and dict(headers)["Content-Type"].startswith("text/javascript")
+    assert b"renderMarkdown" in body
+
+
+# -- limits --------------------------------------------------------------------
+
+def test_a_visitors_message_must_have_text_within_the_installs_limit(tmp_path):
+    visitor = Service(tmp_path).visitor()
+
+    assert visitor.send("   ")[0] == 400
+    assert visitor.send("x" * 8001)[2]["code"] == "text_too_long"
+    assert visitor.send("x" * 8000)[0] == 200
+
+
+def test_a_visitor_sending_too_fast_is_told_how_long_to_wait(tmp_path):
+    visitor = Service(tmp_path, messages_per_minute=3).visitor()
+    for _ in range(3):
+        assert visitor.send("Hello")[0] == 200
+
+    status, headers, answer = visitor.send("Hello")
+
+    assert (status, answer["code"]) == (429, "too_many_messages")
+    assert 1 <= int(dict(headers)["Retry-After"]) <= 61
+
+
+def test_one_address_may_open_only_so_many_new_chats(tmp_path):
+    service = Service(tmp_path, new_chats_per_hour=2)
+
+    assert [service.visitor().send("Hi")[0] for _ in range(3)] == [200, 200, 429]
+    assert service.visitor("198.51.100.7").send("Hi")[0] == 200
+
+
+def test_the_forwarded_address_is_used_only_when_the_service_is_told_to_trust_it(tmp_path):
+    def opened(trust):
+        service = Service(tmp_path / str(trust), new_chats_per_hour=1, trust_forwarded_for=trust)
+        results = []
+        for forwarded in ("198.51.100.1", "198.51.100.2"):
+            status, _, _ = service.call("POST", "/chat/api/visitor/messages", body={"text": "Hi"},
+                                        headers={**VERSION, "X-Forwarded-For": f"10.0.0.9, {forwarded}"})
+            results.append(status)
+        return results
+
+    (tmp_path / "True").mkdir()
+    (tmp_path / "False").mkdir()
+    assert opened(True) == [200, 200]
+    assert opened(False) == [200, 429]
+
+
+def test_a_request_held_open_returns_as_soon_as_a_message_arrives(tmp_path):
+    service = Service(tmp_path)
+    service.visitor().send("first")
+    answers = []
+    asking = threading.Thread(target=lambda: answers.append(
+        service.relay("GET", "messages", query="after=1&wait=5")))
+    started = time.monotonic()
+    asking.start()
+    time.sleep(0.3)
+    service.visitor("198.51.100.7").send("second")
+    asking.join(timeout=5)
+
+    assert time.monotonic() - started < 3
+    assert [message["text"] for message in answers[0][2]["messages"]] == ["second"]
+
+
+def _an_install_takes(address: str) -> bool:
+    spec = ChannelSpec.from_dict({"channel": "chat_server", "secret_key": "CHAT_SERVER_TOKEN", "service_url": address})
+    return spec.service_url == address
+
+
+def test_make_token_prints_the_token_alone_and_the_service_address_an_install_takes(tmp_path, capsys):
+    from chat.__main__ import main
+
+    assert main(["make-token", "--database", str(tmp_path / "chats.sqlite3"),
+                 "--prefix", "/help/chat/", "--public-url", "https://Chat.Example.net/"]) == 0
+
+    printed = capsys.readouterr()
+    token = printed.out.strip()
+    assert Store(str(tmp_path / "chats.sqlite3")).token_matches(token)
+    address = next(word for word in printed.err.split() if word.startswith("https://"))
+    assert address == "https://chat.example.net/help/chat/api"
+    assert _an_install_takes(address)
+
+
+def test_without_a_public_address_no_service_address_is_printed(tmp_path, capsys):
+    from chat.__main__ import main
+
+    assert main(["make-token", "--database", str(tmp_path / "chats.sqlite3")]) == 0
+
+    assert "http" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("url", [
+    "http://chat.example.net", "https://localhost", "https://127.0.0.1", "https://[::1]",
+    "https://chat.example.net:8443", "https://chat.example.net/chat", "https://user@chat.example.net",
+])
+def test_a_public_address_an_install_would_refuse_is_refused(tmp_path, url):
+    from chat.__main__ import main
+
+    with pytest.raises(ValueError):
+        check_public_url(url)
+    with pytest.raises(SystemExit):
+        main(["make-token", "--database", str(tmp_path / "chats.sqlite3"), "--public-url", url])
+
+
+def test_the_demo_page_names_the_service_address_an_install_takes(tmp_path):
+    service = Service(tmp_path, demo=True, public_url="https://chat.example.net", prefix="/help")
+
+    status, _, page = service.call("GET", "/help/demo")
+
+    assert status == 200
+    assert b"<code>https://chat.example.net/help/api</code>" in page
+    assert _an_install_takes("https://chat.example.net/help/api")
+    _, _, page = Service(tmp_path / "none", demo=True).call("GET", "/chat/demo")
+    assert b"No service address yet" in page and b"https://" not in page
+
+
+# -- the quick tunnel for --demo ----------------------------------------------------
+
+CLOUDFLARED_BANNER = """
+2026-11-27T10:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...
+2026-11-27T10:00:02Z INF +--------------------------------------------------------------------------------------------+
+2026-11-27T10:00:02Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
+2026-11-27T10:00:02Z INF |  https://random-words-here.trycloudflare.com                                               |
+2026-11-27T10:00:02Z INF +--------------------------------------------------------------------------------------------+
+"""
+
+
+def _fake_cloudflared(tmp_path, body: str) -> list:
+    script = tmp_path / "fake_cloudflared.py"
+    script.write_text(body, encoding="utf-8")
+    return [sys.executable, str(script)]
+
+
+def test_a_quick_tunnel_gives_the_address_cloudflared_prints_and_is_stopped_on_close(tmp_path):
+    from chat.tunnel import open_tunnel
+
+    command = _fake_cloudflared(tmp_path, f"import sys, time\nsys.stderr.write({CLOUDFLARED_BANNER!r})\n"
+                                          "sys.stderr.flush()\ntime.sleep(60)\n")
+    tunnel = open_tunnel(8090, command=command, timeout=10)
+    try:
+        assert tunnel.url == "https://random-words-here.trycloudflare.com"
+        assert check_public_url(tunnel.url) == tunnel.url, "an install takes the service address made from it"
+    finally:
+        tunnel.close()
+    assert tunnel.process.poll() is not None
+
+
+@pytest.mark.parametrize("body, why", [
+    ("import sys\nsys.stderr.write('failed to request quick Tunnel\\n')\nsys.exit(1)\n", "it stopped"),
+    ("import time\ntime.sleep(60)\n", "no address after"),
+])
+def test_a_tunnel_that_gives_no_address_says_why_and_leaves_nothing_running(tmp_path, body, why):
+    from chat.tunnel import TunnelError, open_tunnel
+
+    with pytest.raises(TunnelError, match=why):
+        open_tunnel(8090, command=_fake_cloudflared(tmp_path, body), timeout=1)
+
+
+def test_a_missing_cloudflared_is_refused_with_how_to_get_it(tmp_path, monkeypatch):
+    from chat import tunnel
+
+    monkeypatch.setattr(tunnel.shutil, "which", lambda name: None)
+    with pytest.raises(tunnel.TunnelError, match="install cloudflared"):
+        tunnel.cloudflared_path("")
+    with pytest.raises(tunnel.TunnelError, match="install cloudflared"):
+        tunnel.cloudflared_path(str(tmp_path / "no-such-cloudflared"))
+
+
+def test_serve_stops_when_the_demo_tunnel_cannot_start_and_makes_no_token_it_could_not_show(tmp_path, capsys):
+    from chat.__main__ import main
+
+    database = tmp_path / "chats.sqlite3"
+    serve = ["serve", "--database", str(database), "--port", "0", "--demo",
+             "--cloudflared", str(tmp_path / "no-such-cloudflared")]
+
+    assert main(serve) == 1
+    assert "install cloudflared" in capsys.readouterr().err
+    assert not Store(str(database)).has_token(), "a token is made only on a start that shows it"
+
+
+def test_a_public_address_found_after_the_start_is_the_one_the_demo_page_names(tmp_path):
+    service = Service(tmp_path, demo=True)
+
+    service.app.set_public_url("https://random-words-here.trycloudflare.com")
+
+    assert b"<code>https://random-words-here.trycloudflare.com/chat/api</code>" in service.call("GET", "/chat/demo")[2]
+
+
+def test_the_database_folder_is_made_when_there_is_none(tmp_path):
+    path = tmp_path / "not" / "yet" / "chats.sqlite3"
+
+    Store(str(path)).make_token()
+
+    assert path.is_file()
+
+
+def test_old_chats_are_deleted_after_the_retention_period(tmp_path):
+    store = Store(str(tmp_path / "chats.sqlite3"), retention_days=30)
+    _, chat = store.new_visitor()
+    old = store.add_message(chat, "a month and more ago")
+    store.add_message(chat, "today")
+    with store._write() as db:
+        db.execute("UPDATE messages SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?", (old,))
+        db.execute("UPDATE visitors SET created_at = '2020-01-01T00:00:00Z'")
+    _, gone = store.new_visitor()
+    with store._write() as db:
+        db.execute("UPDATE visitors SET created_at = '2020-01-01T00:00:00Z' WHERE chat = ?", (gone,))
+
+    store.delete_old()
+
+    assert [row.text for row in store.chat_recent(chat, 50)] == ["today"]
+    assert store.chat_exists(chat), "a visitor who still has messages keeps their chat"
+    assert not store.chat_exists(gone)
+
+
+# -- the two sides stay apart ------------------------------------------------------
+
+def _imports(folder: Path) -> set:
+    found = set()
+    for path in folder.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                found |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                found.add(node.module.split(".")[0])
+    return found
+
+
+def test_the_chat_service_and_semagentic_share_no_code():
+    """They meet only through the protocol, so a store can run one without the other."""
+    assert "semagentic" not in _imports(REPO / "chat")
+    assert "chat" not in _imports(REPO / "semagentic")
+
+
+# -- the relay's channel against a running service -----------------------------------
+
+class _Server(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
+class _Quiet(WSGIRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def _http(port, method, path, *, body=None, cookie=""):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {**VERSION, "Content-Type": "application/json", **({"Cookie": cookie} if cookie else {})}
+    connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
+    response = connection.getresponse()
+    answer = json.loads(response.read())
+    set_cookie = response.getheader("Set-Cookie") or ""
+    connection.close()
+    return answer, set_cookie.split(";", 1)[0]
+
+
+def _until(condition, seconds=10.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_the_relay_channel_and_the_chat_service_carry_a_visitors_message_and_its_reply(tmp_path, monkeypatch):
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(chat_server_mod, "MIN_POLL_INTERVAL_SECONDS", 0.05)
+    app = make_app(Config(database=str(tmp_path / "chats.sqlite3"), max_wait=1))
+    token = app.store.make_token()
+    server = make_server("127.0.0.1", 0, app, server_class=_Server, handler_class=_Quiet)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    port = server.server_address[1]
+    events = SimpleNamespace(delivered=[], checkpoints=[], states=[])
+    stopping = threading.Event()
+    # Built directly: an install takes only an HTTPS address on port 443 that
+    # is not this machine's, and this test talks to the service on loopback.
+    spec = ChannelSpec(channel="chat_server", secret_key="CHAT_SERVER_TOKEN", provider_hosts=("127.0.0.1",),
+                       service_url=f"http://127.0.0.1:{port}/chat/api")
+    ctx = SimpleNamespace(
+        spec=spec, cursor=None, credential=token, proxy_url="", secrets={}, websocket=None,
+        deliver=events.delivered.append, checkpoint=events.checkpoints.append,
+        report=lambda state, detail: events.states.append((state, detail)),
+        http=ChannelHttp("").request, stopping=stopping, log=lambda line: None,
+    )
+    plugin = ChatServerChannel()
+    try:
+        plugin.start(ctx)
+        assert _until(lambda: events.checkpoints == ["0"])
+
+        sent, cookie = _http(port, "POST", "/chat/api/visitor/messages", body={"text": "Do you ship to Canada?"})
+        assert _until(lambda: events.delivered)
+        message = events.delivered[0]
+        assert (message.message_id, message.text) == (sent["id"], "Do you ship to Canada?")
+        assert events.states[0] == ("connected", "")
+
+        plugin.send(OutboundMessage(channel="chat_server", conversation=message.conversation, text="Yes, we do.",
+                                    images=(OutboundImage("image/png", base64.b64encode(PNG).decode("ascii"),
+                                                          "Our shipping map"),)))
+        chat, _ = _http(port, "GET", "/chat/api/visitor/chat", cookie=cookie)
+        assert [(item["from"], item["text"], item.get("image")) for item in chat["items"]] == [
+            ("visitor", "Do you ship to Canada?", None), ("agent", "Yes, we do.", None),
+            ("agent", "", {"alt": "Our shipping map"}),
+        ]
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        connection.request("GET", "/chat/api/visitor/images/" + chat["items"][-1]["id"], headers={"Cookie": cookie})
+        response = connection.getresponse()
+        assert (response.status, response.getheader("Content-Type"), response.read()) == (200, "image/png", PNG)
+        connection.close()
+    finally:
+        stopping.set()
+        plugin.stop()
+        server.shutdown()
+        server.server_close()

@@ -29,9 +29,11 @@ def default_registry() -> ChannelRegistry:
     from .plugins.discord import DiscordChannel
     from .plugins.slack import SlackChannel
     from .plugins.telegram import TelegramChannel
+    from .plugins.chat_server import ChatServerChannel
 
     registry = ChannelRegistry()
     registry.register(TelegramChannel.id, TelegramChannel)
     registry.register(DiscordChannel.id, DiscordChannel)
     registry.register(SlackChannel.id, SlackChannel)
+    registry.register(ChatServerChannel.id, ChatServerChannel)
     return registry

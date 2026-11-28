@@ -71,6 +71,7 @@ SECRET_NAMES = {
     "DISCORD_BOT_TOKEN": "discord_bot_token",
     "SLACK_BOT_TOKEN": "slack_bot_token",
     "SLACK_APP_TOKEN": "slack_app_token",
+    "CHAT_SERVER_TOKEN": "chat_server_token",
 }
 
 
@@ -80,7 +81,7 @@ SECRET_NAMES = {
 SECRET_GROUPS = {
     "Models": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "FIREWORKS_API_KEY", "MISTRAL_API_KEY"),
     "Tools": ("PARALLEL_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY"),
-    "Channels": ("TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"),
+    "Channels": ("TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "CHAT_SERVER_TOKEN"),
 }
 
 

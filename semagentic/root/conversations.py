@@ -212,6 +212,20 @@ class ConversationSupervisors:
         """
         return len(self._children)
 
+    def open_chats(self, channel: str) -> int:
+        """How many conversations on ``channel`` have a child supervisor running.
+
+        What a channel's cap on open chats counts. A conversation that went
+        idle and froze has none, so it stops counting.
+        """
+        with self._retiring_lock:
+            return sum(1 for on, _ in list(self._children) if on == channel)
+
+    def chat_open(self, channel: str, conversation: str) -> bool:
+        """Whether this chat's conversation has a child supervisor running."""
+        with self._retiring_lock:
+            return (channel, conversation) in self._children
+
     def jobs(self) -> list[dict]:
         with self._jobs_lock:
             return [{**job, "events": list(job["events"])} for job in self._jobs.values()]

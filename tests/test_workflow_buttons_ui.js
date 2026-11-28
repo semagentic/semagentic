@@ -137,7 +137,7 @@ test("the channel menu lists Chat and the supported chat services", () => {
   // A chat service without its bot token is offered as a link to set it up.
   const inputs = [...menu.matchAll(/data-(?:workflow-input|channel-setup)="([^"]+)"/g)].map((match) => match[1]);
 
-  assert.deepEqual(inputs, ["local", "telegram", "discord", "slack"]);
+  assert.deepEqual(inputs, ["local", "chat_server", "telegram", "discord", "slack"]);
   assert.match(menu, /data-workflow-input="local">Chat<\/button>/);
 });
 
@@ -178,6 +178,64 @@ test("each channel is shown by its label", () => {
   assert.equal(run('inputLabel("telegram")'), "Telegram");
   assert.equal(run('inputLabel("discord")'), "Discord");
   assert.equal(run('inputLabel("slack")'), "Slack");
+  assert.equal(run('inputLabel("chat_server")'), "Chat server");
+});
+
+test("the chat server channel can be chosen only once both its token and its service address are set", () => {
+  const run = editor();
+  const menu = () => {
+    run(`renderSettingsPanel(document.getElementById("panel"));`);
+    return run('document.getElementById("panel").innerHTML');
+  };
+
+  run(`channelInfo("chat_server").settings = {token_present: true, service_url: ""};`);
+  assert.doesNotMatch(menu(), /data-workflow-input="chat_server"/);
+  assert.equal(run('channelStatus("chat_server")'), "Address missing");
+
+  run(`channelInfo("chat_server").settings = {token_present: true, service_url: "https://shop.example/chat/api"};`);
+  assert.match(menu(), /data-workflow-input="chat_server"/);
+});
+
+test("the chat server channel's settings ask for its address and leave out the rendering choice", () => {
+  const run = editor();
+  run(`channelInfo("chat_server").settings = {token_present: true, running: false, admission: "invited",
+         rendering: "static", allow_from: [], credentials: {CHAT_SERVER_TOKEN: "CHAT_SERVER_TOKEN"},
+         service_url: "https://shop.example/chat/api", max_open_chats: 10};
+       channelInvite = {channel: "chat_server", code: "K7P2QX9M"};`);
+  const html = run('renderChannelSettings("chat_server")');
+
+  assert.match(html, /id="channelServiceUrl" value="https:\/\/shop.example\/chat\/api"/);
+  assert.match(html, /id="channelMaxOpen"[^>]*value="10"/);
+  assert.doesNotMatch(html, /id="channelRendering"/);
+  assert.match(html, /<code>\/invite K7P2QX9M<\/code>/);
+
+  run(`channelInfo("telegram").settings = {token_present: true, running: false, admission: "invited",
+         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 0};
+       channelInvite = {channel: "telegram", code: "K7P2QX9M"};`);
+  const telegram = run('renderChannelSettings("telegram")');
+  assert.doesNotMatch(telegram, /id="channelServiceUrl"/);
+  assert.match(telegram, /id="channelRendering"/);
+  assert.match(telegram, /<code>\/start K7P2QX9M<\/code>/);
+});
+
+test("the chat server channel's settings are sent to root by the names root takes", async () => {
+  const run = editor();
+  run(`var sent = [];
+       globalThis.render = () => {};
+       session.conn = { request: async (method, params) => { sent.push([method, params]); return {}; } };
+       channelInfo("chat_server").settings = {token_present: true, running: false, admission: "invited",
+         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 10};
+       wireChannelSettings("chat_server");
+       document.getElementById("channelServiceUrl").value = "https://shop.example/chat/api";`);
+  await run(`document.getElementById("channelServiceUrl").onchange()`);
+  await run(`document.getElementById("channelMaxOpen").onchange({target: {value: " 4 "}})`);
+  await run(`document.getElementById("channelMaxOpen").onchange({target: {value: ""}})`);
+
+  assert.equal(run("JSON.stringify(sent)"), JSON.stringify([
+    ["set_channel_service_url", {channel: "chat_server", service_url: "https://shop.example/chat/api"}],
+    ["set_channel_max_open_chats", {channel: "chat_server", max_open_chats: 4}],
+    ["set_channel_max_open_chats", {channel: "chat_server", max_open_chats: 0}],
+  ]));
 });
 
 test("a new connection is named after the task it leads to, numbered when that task already has one", () => {
