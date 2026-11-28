@@ -101,16 +101,29 @@ bundle. See the [build guide](docs/build/build.md).
 
 ### Running tests
 
-In the activated source environment, install pytest and run the Python suite.
+From the repository root, activate the source environment and install the
+`test` extra:
 
 ```bash
-python -m pip install pytest
-python -m pytest tests
+python -m pip install -e '.[test]'
 ```
 
-The tests use scripted providers to exercise agent turns and check tool
-permissions, workspace isolation, and log redaction. Docker-backed tests skip
-when their required local images are unavailable.
+If the environment has no `pip`, use `uv pip install -e '.[test]'` instead.
+
+To run the browser and Docker tests too, install Chromium, build the two
+development images shown above, and pull the egress probe image:
+
+```bash
+python -m playwright install chromium
+docker pull python:3.12-slim
+```
+
+On Linux (including WSL), use `python -m playwright install --with-deps chromium`
+instead to install Chromium's system libraries as well.
+
+Run the Python suite with `python -m pytest`. Use `python -m pytest -rs` to
+see why any tests were skipped. Tests skip when their platform or prerequisites
+are unavailable. No model API keys are needed; the tests use scripted providers.
 
 ## Documentation
 

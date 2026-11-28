@@ -27,6 +27,12 @@ dependencies = [
 	"telegramify-markdown>=1.4,<2",
 ]
 
+[project.optional-dependencies]
+test = [
+	"pytest",
+	"playwright",
+]
+
 [project.scripts]
 semagentic = "semagentic.root.server:main"
 
