@@ -35,7 +35,6 @@ import shutil
 import socket
 import threading
 from contextlib import ExitStack, nullcontext
-from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
@@ -43,7 +42,7 @@ from ..constants import HOME_DIR_NAME
 from ..graph import confined
 from ..graph.workflow_config import write_workflow
 from ..home import INSTANCE_FILE, project_root, semagentic_home, set_project
-from ..relay.spec import default_channel_spec
+from ..relay.spec import ChannelSpec, default_channel_spec
 from ..runtime.errors import EigenError
 from ..supervisor.channel_store import write_channel_config
 from ..supervisor.models import seed_known_models
@@ -141,7 +140,14 @@ def init_project_from_import(
         seed_known_models(root)
         for channel in sorted(project_file.channels):
             settings = project_file.channels[channel]
-            spec = replace(default_channel_spec(channel), admission=settings.admission, rendering=settings.rendering)
+            # Through ``from_dict``, which takes a chat server channel's one host from its address.
+            spec = ChannelSpec.from_dict({
+                **default_channel_spec(channel).to_dict(),
+                "admission": settings.admission,
+                "rendering": settings.rendering,
+                "service_url": settings.service_url,
+                "max_open_chats": settings.max_open_chats,
+            })
             write_channel_config(spec, home=state)
         for server in project_file.mcp_servers:
             write_server(server, home=state)

@@ -62,7 +62,9 @@ from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow
 from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_SUSPENDED_TIMEOUT_MINUTES
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
+from ..relay.spec import CHAT_SERVER
 from ..runtime.errors import EigenError
+from ..supervisor.channel_store import read_chats
 from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root, snapshot_graph
 from ..system_settings import system_settings
@@ -211,6 +213,20 @@ class ConversationSupervisors:
         counted: nothing of it is running.
         """
         return len(self._children)
+
+    def open_chats(self, channel: str) -> int:
+        """How many conversations on ``channel`` have a child supervisor running.
+
+        What a channel's cap on open chats counts. A conversation that went
+        idle and froze has none, so it stops counting.
+        """
+        with self._retiring_lock:
+            return sum(1 for on, _ in list(self._children) if on == channel)
+
+    def chat_open(self, channel: str, conversation: str) -> bool:
+        """Whether this chat's conversation has a child supervisor running."""
+        with self._retiring_lock:
+            return (channel, conversation) in self._children
 
     def jobs(self) -> list[dict]:
         with self._jobs_lock:
@@ -422,6 +438,10 @@ class ConversationSupervisors:
             rid = self.mint_rid()
         key = (message.channel, message.conversation)
         with self._idle_lock:
+            if wake and message.channel == CHAT_SERVER and not any(
+                chat["conversation"] == message.conversation for chat in read_chats(CHAT_SERVER)
+            ):
+                return
             self._disarm_idle(key)
             self._disarm_end(key)
             child = self._children.get(key)
@@ -653,8 +673,6 @@ class ConversationSupervisors:
     def end_job(self, job_id: str, rid: Optional[int] = None) -> None:
         """End the conversation ``job_id`` names, from the browser or a channel.
 
-        A chat service has no notion of a chat that ends, so this is how one of
-        its conversations is ended: the sender's next message starts a new one.
         A browser job is named after its conversation. A channel job is named
         after its folder, so its conversation is looked up.
         """

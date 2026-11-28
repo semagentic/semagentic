@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import Mapping, Optional
 
 from ..relay.message import InboundMessage, OutboundMessage
-from ..relay.spec import ADMIT_ANYONE, ChannelSpec, channel_key
-from ..runtime.errors import EigenError
-from .channel_store import read_channel_config, record_chat, redeem_invite
+from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, ChannelSpec, channel_key
+from ..runtime.errors import EigenError, error_code
+from .channel_store import forget_chat, read_channel_config, record_chat, redeem_invite
 from .memory import system_settings
 from .workspace import read_graph
+
+_LOG = logging.getLogger(__name__)
 
 
 class Admission(str, Enum):
@@ -80,9 +83,12 @@ class ChannelDriver:
         self.seen = SeenMessages()
 
     def on_event(self, event: dict) -> None:
-        if event.get("type") != "message":
+        if event.get("type") not in {"message", "chat_end"}:
             return
         message = InboundMessage.from_wire(event)
+        if message.ends_chat:
+            self._end_chat(message)
+            return
         invite_code = _invite_code(message.text)
         if invite_code:
             self._redeem_invite(message, invite_code)
@@ -111,6 +117,9 @@ class ChannelDriver:
         if len(inputs) != 1:
             self._refuse(message, "The server needs a workflow with exactly one open input.")
             return
+        if self._over_cap(message, spec):
+            self._refuse(message, "Too many people are chatting right now. Please try again in a few minutes.")
+            return
         # Admitted, so the chat is one an event is delivered in. A
         # list that cannot be written costs that, not this message.
         try:
@@ -118,6 +127,34 @@ class ChannelDriver:
         except EigenError:
             pass
         self.conversations.submit(message, inputs[0])
+
+    def _end_chat(self, message: InboundMessage) -> None:
+        # A visitor can stop their own chat even if they can no longer send to it.
+        if (message.channel != CHAT_SERVER or CHAT_SERVER not in self.specs or
+                not message.conversation or message.sender != message.conversation or
+                not message.message_id):
+            _LOG.warning("Ignored an invalid chat end event [supervisor.channel_driver.invalid_chat_end]")
+            return
+        if self.seen.seen(message):
+            return
+        self.seen.mark(message)
+        try:
+            forget_chat(message.channel, message.conversation)
+        except EigenError as error:
+            _LOG.error("Could not remove chat from event delivery [%s]: %s", error_code(error), error)
+        self.conversations.end(message.channel, message.conversation)
+
+    def _over_cap(self, message: InboundMessage, spec: ChannelSpec) -> bool:
+        """Whether this message would open one conversation more than the channel allows at once.
+
+        A message to a conversation already open never is, so nobody is cut
+        off mid-conversation.
+        """
+        if not spec.max_open_chats:
+            return False
+        if self.conversations.chat_open(message.channel, message.conversation):
+            return False
+        return self.conversations.open_chats(message.channel) >= spec.max_open_chats
 
     def _refuse(self, message: InboundMessage, reason: str) -> None:
         if not reason:

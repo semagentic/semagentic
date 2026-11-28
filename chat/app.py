@@ -1,0 +1,574 @@
+"""The chat service: endpoints between visitors' browsers and the Semagentic relay.
+
+A WSGI application. Under the prefix it is mounted at, by default ``/chat``:
+
+| Path | Called by | Proves who it is with |
+|---|---|---|
+| ``POST api/visitor/messages`` | the chat page | the visitor's cookie |
+| ``POST api/visitor/end`` | the chat page | the visitor's cookie |
+| ``GET api/visitor/chat`` | the chat page | the visitor's cookie |
+| ``GET api/visitor/images/<id>`` | the chat page's ``<img>`` | the visitor's cookie |
+| ``GET api/relay/messages`` | the relay | the service token |
+| ``POST api/relay/replies`` | the relay | the service token |
+| ``GET semagentic-chat.js`` | the store's pages | nothing: it is the chat page's script |
+
+The protocol is in Semagentic's ``docs/design/chat-server.md``, under "The
+protocol". Every API request carries ``Semagentic-Chat-Server: 1``. The service
+sends no CORS headers, so a browser will not send that header from another
+site's page, and another site cannot post as a visitor. The one request
+without it is an image's, because an ``<img>`` cannot send a header. It only
+reads, and only for the cookie's own chat, and the cookie is ``SameSite=Lax``,
+so another site's page cannot load it with the visitor's cookie.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import html
+import ipaddress
+import json
+import re
+import threading
+import time
+import traceback
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from typing import Callable, Iterable, List, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+from .store import Row, Store
+
+
+# The chat server protocol's version: the version of the Semagentic release
+# this service was made with, which a test keeps equal to Semagentic's own.
+# Two versions are compatible when their major numbers match: within a major
+# version the protocol only grows, and each side ignores fields it does not
+# know. A caller with another major version is refused. See "Versions" in
+# Semagentic's docs/design/chat-server.md.
+PROTOCOL_VERSION = "0.1.0"
+VERSION_HEADER = "HTTP_SEMAGENTIC_CHAT_SERVER"
+# MAJOR.MINOR.PATCH, and a pre-release or build part after it, such as ``0.1.0rc1``.
+_VERSION = re.compile(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})[0-9A-Za-z.+-]{0,40}")
+COOKIE_NAME = "semagentic_chat"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# What the service accepts.
+MAX_MESSAGE_CHARS = 8000          # the install refuses longer, too
+MAX_REPLY_CHARS = 32_000          # the relay sends at most 16,000 in one reply
+MAX_BODY_BYTES = 256 * 1024
+# A reply may be one image: up to 10 MiB, sent as base64.
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_REPLY_BODY_BYTES = 16 * 1024 * 1024
+MAX_ALT_CHARS = 2000
+# The image types a reply may be. SVG is not one: it is a document that can run script.
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+MAX_ROWS_PER_ANSWER = 100
+RECENT_ROWS = 50
+MAX_WAIT_SECONDS = 25
+# How many requests may be held open at once. Past this, they are answered at once.
+MAX_HELD_REQUESTS = 64
+
+_MESSAGE_ID = re.compile(r"[0-9]{1,20}")
+_CHAT_ID = re.compile(r"[A-Za-z0-9_:-]{1,128}")
+_REPLY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_IMAGE_ROUTE = "/api/visitor/images/"
+
+
+@dataclass(frozen=True)
+class Config:
+    """How one chat service runs."""
+
+    # The SQLite file that holds the chats.
+    database: str
+    # Where the service is mounted on the site. The relay's address is this plus ``/api``.
+    prefix: str = "/chat"
+    # The longest a request for new rows is held open. 0 answers every one at
+    # once, for a host that cannot spare a worker for that long.
+    max_wait: int = MAX_WAIT_SECONDS
+    # How many days chats are kept.
+    retention_days: int = 30
+    # How many messages one visitor may send in a minute.
+    messages_per_minute: int = 10
+    # How many new chats one address may open in an hour.
+    new_chats_per_hour: int = 30
+    # Whether the address of a visitor is the last one in ``X-Forwarded-For``,
+    # as a reverse proxy in front of the service writes it. Set only when one
+    # is, or a visitor could claim any address.
+    trust_forwarded_for: bool = False
+    # Whether ``demo`` serves a page with the bubble on it, for trying the service.
+    demo: bool = False
+    # The HTTPS address the service is reached at from outside, through the
+    # site's web server or a tunnel, such as ``https://shop.example``. The
+    # service listens behind it and cannot find it out. Empty when not given.
+    public_url: str = ""
+
+
+class HttpError(Exception):
+    """An answer with an error status, as ``{"error": ..., "code": ...}``."""
+
+    def __init__(self, status: int, error: str, code: str, headers: Optional[List[Tuple[str, str]]] = None):
+        super().__init__(error)
+        self.status = status
+        self.code = code
+        self.headers = headers or []
+
+
+@dataclass
+class _Answer:
+    status: int
+    body: bytes
+    content_type: str
+    headers: List[Tuple[str, str]]
+
+
+_REASONS = {
+    200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 405: "Method Not Allowed",
+    409: "Conflict", 413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error",
+}
+
+
+class ChatService:
+    """The WSGI application."""
+
+    def __init__(self, config: Config, store: Optional[Store] = None):
+        prefix = "/" + config.prefix.strip("/") if config.prefix.strip("/") else ""
+        self.config = config
+        self.prefix = prefix
+        # What a Semagentic install is given as the service address, or empty
+        # until the public address is known.
+        self.service_address = ""
+        if config.public_url:
+            self.set_public_url(config.public_url)
+        self.store = store or Store(config.database, retention_days=config.retention_days)
+        self._held = threading.BoundedSemaphore(MAX_HELD_REQUESTS)
+        # New chats opened by each address, as the times they were opened.
+        # In memory: a restart forgets them, which costs nothing worse than a
+        # fresh hour's allowance.
+        self._new_chats = defaultdict(deque)
+        self._new_chats_lock = threading.Lock()
+        self.store.delete_old_now_and_then()
+
+    def __call__(self, environ: dict, start_response: Callable) -> Iterable[bytes]:
+        try:
+            answer = self._route(environ)
+        except HttpError as e:
+            # With the service's version, so a caller refused for its own
+            # version learns which one this service speaks.
+            answer = _json(e.status, {"error": str(e), "code": e.code, "version": PROTOCOL_VERSION}, e.headers)
+        except Exception:  # noqa: BLE001 - one request's failure must not take the service down
+            errors = environ.get("wsgi.errors")
+            if errors is not None:
+                errors.write(traceback.format_exc())
+            answer = _json(500, {"error": "the chat service failed", "code": "internal", "version": PROTOCOL_VERSION})
+        headers = [
+            ("Content-Type", answer.content_type),
+            ("Content-Length", str(len(answer.body))),
+            ("X-Content-Type-Options", "nosniff"),
+            *answer.headers,
+        ]
+        start_response(f"{answer.status} {_REASONS.get(answer.status, '')}".strip(), headers)
+        return [answer.body]
+
+    # -- routing ------------------------------------------------------------
+
+    def _route(self, environ: dict) -> _Answer:
+        path = environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", "")
+        method = environ.get("REQUEST_METHOD", "GET")
+        if not path.startswith(self.prefix + "/"):
+            raise HttpError(404, "nothing here", "not_found")
+        route = path[len(self.prefix):]
+        if route == "/semagentic-chat.js":
+            _method(method, "GET")
+            return _file("semagentic-chat.js", "text/javascript; charset=utf-8")
+        if route == "/demo" and self.config.demo:
+            _method(method, "GET")
+            return self._demo()
+        if route.startswith(_IMAGE_ROUTE):
+            _method(method, "GET")
+            return self._visitor_image(environ, route[len(_IMAGE_ROUTE):])
+        handlers = {
+            "/api/visitor/messages": ("POST", self._send_message),
+            "/api/visitor/end": ("POST", self._end_chat),
+            "/api/visitor/chat": ("GET", self._get_chat),
+            "/api/relay/messages": ("GET", self._relay_messages),
+            "/api/relay/replies": ("POST", self._relay_reply),
+        }
+        if route not in handlers:
+            raise HttpError(404, "nothing here", "not_found")
+        wanted, handler = handlers[route]
+        _method(method, wanted)
+        caller = environ.get(VERSION_HEADER, "")
+        major = protocol_major(caller)
+        if major is None:
+            raise HttpError(400, "send the header Semagentic-Chat-Server with your protocol version, "
+                                 f"such as {PROTOCOL_VERSION}", "version")
+        if major != protocol_major(PROTOCOL_VERSION):
+            raise HttpError(400, f"this chat service speaks protocol {PROTOCOL_VERSION}, which is not compatible "
+                                 f"with {caller}: their major versions differ", "incompatible_version")
+        self.store.delete_old_now_and_then()
+        return handler(environ)
+
+    # -- the chat page's endpoints --------------------------------------------
+
+    def _send_message(self, environ: dict) -> _Answer:
+        body = _body(environ)
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise HttpError(400, "the message is empty", "empty_text")
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise HttpError(413, f"a message may be at most {MAX_MESSAGE_CHARS} characters", "text_too_long")
+        headers = []
+        chat = self._visitor_chat(environ)
+        if chat is None:
+            self._allow_new_chat(_client_address(environ, self.config.trust_forwarded_for))
+            cookie, chat = self.store.new_visitor()
+            headers.append(("Set-Cookie", self._cookie(cookie)))
+        self._allow_message(chat)
+        message_id = self.store.add_message(chat, text)
+        return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)}, headers)
+
+    def _end_chat(self, environ: dict) -> _Answer:
+        chat = self._visitor_chat(environ)
+        message_id = self.store.end_chat(chat) if chat else None
+        return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id) if message_id is not None else None})
+
+    def _get_chat(self, environ: dict) -> _Answer:
+        query = _query(environ)
+        after = _after(query)
+        chat = self._visitor_chat(environ)
+        if chat is None:
+            # A browser that has never written has no chat. Nothing is made for it.
+            return _json(200, {"version": PROTOCOL_VERSION, "items": []})
+        if after is None:
+            rows = self.store.chat_recent(chat, RECENT_ROWS)
+        else:
+            rows = self._held_open(query, lambda: self.store.chat_after(chat, after, MAX_ROWS_PER_ANSWER))
+        return _json(200, {"version": PROTOCOL_VERSION, "items": [_item(row) for row in rows]})
+
+    def set_public_url(self, url: str) -> None:
+        """Take the HTTPS address the service is reached at, once it is known: from the start, or from a tunnel."""
+        self.service_address = check_public_url(url) + self.prefix + "/api"
+
+    def _demo(self) -> _Answer:
+        """The demo page, saying the service address a Semagentic install is given."""
+        if self.service_address:
+            line = ("<p>Service address for Semagentic: <code>" + html.escape(self.service_address) +
+                    "</code></p>")
+        else:
+            line = ("<p>No service address yet. Start the chat service with <code>--public-url</code> "
+                    "and the HTTPS address it is reached at, or with <code>--demo</code> alone for a "
+                    "quick tunnel.</p>")
+        answer = _file("demo.html", "text/html; charset=utf-8")
+        answer.body = answer.body.replace(b"<!-- service address -->", line.encode("utf-8"))
+        return answer
+
+    def _visitor_image(self, environ: dict, message_id: str) -> _Answer:
+        """An image reply's bytes, for its own chat's visitor only."""
+        chat = self._visitor_chat(environ)
+        found = self.store.image(chat, int(message_id)) if chat and _MESSAGE_ID.fullmatch(message_id) else None
+        if found is None:
+            raise HttpError(404, "nothing here", "not_found")
+        image_type, data = found
+        return _Answer(status=200, body=data, content_type=image_type, headers=[
+            ("Cache-Control", "private, max-age=86400"),
+            ("Content-Security-Policy", "default-src 'none'"),
+        ])
+
+    # -- the relay's endpoints ------------------------------------------------
+
+    def _relay_messages(self, environ: dict) -> _Answer:
+        self._check_token(environ)
+        query = _query(environ)
+        after = _after(query)
+        if after is None:
+            # The relay's first question: where to start from, with no old chats.
+            return _json(200, {"version": PROTOCOL_VERSION, "latest": str(self.store.latest()), "messages": []})
+        rows = self._held_open(query, lambda: self.store.visitor_messages_after(after, MAX_ROWS_PER_ANSWER))
+        # Read after the rows, so it is never lower than an id it is sent with.
+        latest = self.store.latest()
+        return _json(200, {
+            "version": PROTOCOL_VERSION,
+            "latest": str(latest),
+            "messages": [_relay_item(row) for row in rows],
+        })
+
+    def _relay_reply(self, environ: dict) -> _Answer:
+        self._check_token(environ)
+        body = _body(environ, MAX_REPLY_BODY_BYTES)
+        reply_id, chat = body.get("reply_id"), body.get("chat")
+        if not isinstance(reply_id, str) or not _REPLY_ID.fullmatch(reply_id):
+            raise HttpError(400, "reply_id must be 1 to 64 letters, digits, _ or -", "bad_reply_id")
+        if not isinstance(chat, str) or not _CHAT_ID.fullmatch(chat):
+            raise HttpError(400, "chat must be a chat id", "bad_chat")
+        in_reply_to = body.get("in_reply_to")
+        if in_reply_to is not None and (not isinstance(in_reply_to, str) or not _MESSAGE_ID.fullmatch(in_reply_to)):
+            raise HttpError(400, "in_reply_to must be a message id", "bad_in_reply_to")
+        if "image" in body:
+            if body.get("text", "") != "":
+                raise HttpError(400, "a reply is text or one image, not both", "text_and_image")
+            text, image = "", _image(body["image"])
+        else:
+            text, image = body.get("text"), None
+            if not isinstance(text, str) or not text.strip():
+                raise HttpError(400, "the reply is empty", "empty_text")
+            if len(text) > MAX_REPLY_CHARS:
+                raise HttpError(413, f"a reply may be at most {MAX_REPLY_CHARS} characters", "text_too_long")
+        if not self.store.chat_exists(chat):
+            raise HttpError(404, "the service has no such chat", "unknown_chat")
+        message_id = self.store.add_reply(reply_id, chat, text, image,
+                                          in_reply_to=int(in_reply_to) if in_reply_to is not None else None)
+        if message_id is None:
+            raise HttpError(409, "this chat has ended", "chat_ended")
+        return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)})
+
+    # -- checks ---------------------------------------------------------------
+
+    def _check_token(self, environ: dict) -> None:
+        header = environ.get("HTTP_AUTHORIZATION", "")
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() != "bearer" or not token.strip() or not self.store.token_matches(token.strip()):
+            raise HttpError(401, "the service token is missing or wrong", "token_refused",
+                            [("WWW-Authenticate", "Bearer")])
+
+    def _visitor_chat(self, environ: dict) -> Optional[str]:
+        """The chat the request's cookie opens, or ``None`` for no cookie or one the service does not know."""
+        cookie = _cookie_value(environ.get("HTTP_COOKIE", ""))
+        return self.store.chat_for_cookie(cookie) if cookie else None
+
+    def _allow_message(self, chat: str) -> None:
+        times = self.store.recent_message_times(chat, 60)
+        if len(times) >= self.config.messages_per_minute:
+            # Until the oldest of them is a minute old, and the visitor may send one more.
+            oldest = datetime.strptime(times[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            wait = max(1, int(60 - (datetime.now(timezone.utc) - oldest).total_seconds()) + 1)
+            raise HttpError(429, "too many messages; wait a moment", "too_many_messages",
+                            [("Retry-After", str(wait))])
+
+    def _allow_new_chat(self, address: str) -> None:
+        now = time.monotonic()
+        with self._new_chats_lock:
+            opened = self._new_chats[address]
+            while opened and opened[0] <= now - 3600:
+                opened.popleft()
+            if len(opened) >= self.config.new_chats_per_hour:
+                wait = int(opened[0] + 3600 - now) + 1
+                raise HttpError(429, "too many new chats from this address; try again later", "too_many_chats",
+                                [("Retry-After", str(wait))])
+            opened.append(now)
+
+    def _cookie(self, value: str) -> str:
+        age = self.config.retention_days * 24 * 3600
+        path = self.prefix or "/"
+        return f"{COOKIE_NAME}={value}; Path={path}; Max-Age={age}; HttpOnly; Secure; SameSite=Lax"
+
+    def _held_open(self, query: dict, look: Callable[[], List[Row]]) -> List[Row]:
+        """``look``'s rows, waiting up to ``wait`` seconds for there to be some."""
+        wait = min(_wait(query), self.config.max_wait)
+        rows = look()
+        if rows or wait <= 0 or not self._held.acquire(blocking=False):
+            return rows
+        try:
+            deadline = time.monotonic() + wait
+            while not rows:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                # Woken by a write in this process; another process's write is
+                # seen within the second.
+                with self.store.changed:
+                    self.store.changed.wait(timeout=min(1.0, remaining))
+                rows = look()
+            return rows
+        finally:
+            self._held.release()
+
+
+# -- helpers --------------------------------------------------------------------
+
+def _method(method: str, wanted: str) -> None:
+    if method != wanted:
+        raise HttpError(405, f"use {wanted}", "method_not_allowed", [("Allow", wanted)])
+
+
+def _body(environ: dict, limit: int = MAX_BODY_BYTES) -> dict:
+    try:
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        raise HttpError(400, "the request's length is not a number", "bad_length")
+    if length > limit:
+        raise HttpError(413, "the request is too large", "body_too_large")
+    raw = environ["wsgi.input"].read(length) if length > 0 else b""
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HttpError(400, "the request body is not JSON", "bad_json")
+    if not isinstance(body, dict):
+        raise HttpError(400, "the request body is not a JSON object", "bad_json")
+    return body
+
+
+def _image(value) -> Tuple[str, bytes, str]:
+    """A reply's image as ``(type, bytes, what it shows)``, or the error that says what is wrong with it.
+
+    The bytes must be the type they are called, because the service serves
+    them under that type.
+    """
+    if not isinstance(value, dict):
+        raise HttpError(400, "image must be an object", "bad_image")
+    image_type, data, alt = value.get("type"), value.get("data"), value.get("alt", "")
+    if image_type not in IMAGE_TYPES:
+        raise HttpError(400, "an image is PNG, JPEG, WebP or GIF", "bad_image_type")
+    if not isinstance(data, str) or not isinstance(alt, str):
+        raise HttpError(400, "an image's data and alt must be text", "bad_image")
+    if len(alt) > MAX_ALT_CHARS:
+        raise HttpError(413, f"an image's alt may be at most {MAX_ALT_CHARS} characters", "alt_too_long")
+    if len(data) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
+        raise HttpError(413, f"an image may be at most {MAX_IMAGE_BYTES} bytes", "image_too_large")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HttpError(400, "an image's data must be base64", "bad_image")
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise HttpError(413, f"an image may be at most {MAX_IMAGE_BYTES} bytes", "image_too_large")
+    if _sniff(raw) != image_type:
+        raise HttpError(400, f"the image's bytes are not {image_type}", "bad_image")
+    return image_type, raw, alt
+
+
+def _sniff(data: bytes) -> Optional[str]:
+    """The type of image ``data`` holds, from its first bytes."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _query(environ: dict) -> dict:
+    return parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True)
+
+
+def _after(query: dict) -> Optional[int]:
+    values = query.get("after")
+    if values is None:
+        return None
+    if len(values) != 1 or not _MESSAGE_ID.fullmatch(values[0]):
+        raise HttpError(400, "after must be a message id", "bad_after")
+    return int(values[0])
+
+
+def _wait(query: dict) -> int:
+    values = query.get("wait")
+    if values is None:
+        return 0
+    if len(values) != 1 or not values[0].isdigit():
+        raise HttpError(400, "wait must be a whole number of seconds", "bad_wait")
+    return min(int(values[0]), MAX_WAIT_SECONDS)
+
+
+def _cookie_value(header: str) -> str:
+    try:
+        cookies = SimpleCookie()
+        cookies.load(header)
+    except CookieError:
+        return ""
+    morsel = cookies.get(COOKIE_NAME)
+    return morsel.value if morsel is not None else ""
+
+
+def _client_address(environ: dict, trust_forwarded_for: bool) -> str:
+    if trust_forwarded_for:
+        forwarded = [part.strip() for part in environ.get("HTTP_X_FORWARDED_FOR", "").split(",") if part.strip()]
+        if forwarded:
+            return forwarded[-1]
+    return environ.get("REMOTE_ADDR", "")
+
+
+def _item(row: Row) -> dict:
+    if row.ended:
+        return {"id": str(row.id), "type": "end"}
+    item = {
+        "id": str(row.id),
+        "from": "visitor" if row.direction == "in" else "agent",
+        "text": row.text,
+        "at": row.created_at,
+    }
+    if row.image_type:
+        # The page loads the image from api/visitor/images/<id>.
+        item["image"] = {"alt": row.alt}
+    return item
+
+
+def _relay_item(row: Row) -> dict:
+    if row.ended:
+        return {"id": str(row.id), "chat": row.chat, "type": "end"}
+    return {"id": str(row.id), "chat": row.chat, "name": row.name, "text": row.text}
+
+
+def _json(status: int, data: dict, headers: Optional[List[Tuple[str, str]]] = None) -> _Answer:
+    return _Answer(
+        status=status,
+        body=json.dumps(data).encode("utf-8"),
+        content_type="application/json; charset=utf-8",
+        headers=[("Cache-Control", "no-store"), *(headers or [])],
+    )
+
+
+def _file(name: str, content_type: str) -> _Answer:
+    return _Answer(
+        status=200,
+        body=(STATIC_DIR / name).read_bytes(),
+        content_type=content_type,
+        headers=[("Cache-Control", "max-age=300")],
+    )
+
+
+def protocol_major(version: object) -> Optional[int]:
+    """The major number of a protocol version such as ``0.1.0``, or ``None`` if it is not one."""
+    match = _VERSION.fullmatch(version) if isinstance(version, str) else None
+    return int(match.group(1)) if match else None
+
+
+def check_public_url(url: str) -> str:
+    """The service's public address as ``https://host``, or ``ValueError`` saying what is wrong with it.
+
+    The same rule a Semagentic install applies to the service address it is
+    given, so an address the service reports is one an install takes: HTTPS
+    on port 443, not ``localhost``, and nothing but the site's own address.
+    """
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError as e:
+        raise ValueError(f"the public address is not a web address: {e}") from e
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host:
+        raise ValueError("the public address must start with https://")
+    if port not in (None, 443):
+        raise ValueError("the public address must be on port 443, the one a Semagentic install connects to")
+    if host == "localhost" or _is_loopback(host):
+        raise ValueError("the public address must not be localhost: a Semagentic install reaches the service "
+                         "through its egress proxy, which cannot reach this machine's own address")
+    if parts.username or parts.password or parts.query or parts.fragment or parts.path.strip("/"):
+        raise ValueError("the public address is the site's address alone, such as https://shop.example")
+    return "https://" + (f"[{host}]" if ":" in host else host)
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def make_app(config: Config) -> ChatService:
+    """The chat service's WSGI application for ``config``."""
+    return ChatService(config)

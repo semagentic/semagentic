@@ -14,7 +14,20 @@ import re
 from typing import Optional
 
 from ..graph.rendering import RENDER_HTML, RENDERINGS
-from ..relay.spec import ADMISSIONS, DEFAULT_SECRET_KEYS, ChannelSpec, channel_secret_keys, check_channel_credential, default_channel_spec
+from ..graph.workflow_settings import INPUT_LOCAL
+from ..relay.spec import (
+    ADMISSIONS,
+    DEFAULT_SECRET_KEYS,
+    CHAT_SERVER,
+    ChannelSpec,
+    channel_secret_keys,
+    check_channel_credential,
+    check_channel_rendering,
+    check_max_open_chats,
+    check_service_url,
+    default_channel_spec,
+    service_hosts,
+)
 from ..runtime.errors import EigenError
 from .memory import semagentic_home
 
@@ -53,22 +66,6 @@ def channel_invites_path(channel: str) -> Path:
 
 def channel_chats_path(channel: str) -> Path:
     return channel_dir(channel) / CHATS_FILE
-
-
-def read_channel_configs() -> list[ChannelSpec]:
-    root = channels_dir()
-    if not root.is_dir():
-        return []
-    specs = []
-    for entry in sorted(root.iterdir()):
-        if not entry.is_dir():
-            continue
-        path = entry / CONFIG_FILE
-        if not path.is_file():
-            continue
-        data = _read_json(path)
-        specs.append(ChannelSpec.from_dict(data))
-    return specs
 
 
 def read_channel_config(channel: str) -> Optional[ChannelSpec]:
@@ -128,7 +125,31 @@ def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
     """Store how tasks show visuals on a built-in channel."""
     if rendering not in RENDERINGS:
         raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}", code="supervisor.channel_store.rendering_must")
+    check_channel_rendering(channel, rendering)
     updated = replace(ensure_channel(channel), rendering=rendering)
+    write_channel_config(updated)
+    return updated
+
+
+def set_channel_service_url(channel: str, url: str) -> ChannelSpec:
+    """Store the chat server channel's chat service address, which is also the one host its relay may reach."""
+    if channel != CHAT_SERVER:
+        raise EigenError(f"only the chat server channel has a chat service address, not {channel}",
+                         code="supervisor.channel_store.service_url_channel")
+    address = check_service_url(url)
+    spec = ensure_channel(channel)
+    updated = replace(spec, service_url=address, provider_hosts=service_hosts(address))
+    if updated != spec:
+        # A cursor is a message id of the service it was read from. Another
+        # service's ids would skip its messages, or hand on none at all.
+        _clear_channel_state(channel)
+        write_channel_config(updated)
+    return updated
+
+
+def set_channel_max_open_chats(channel: str, value) -> ChannelSpec:
+    """Store how many conversations on a channel may be open at once; 0 is no limit."""
+    updated = replace(ensure_channel(channel), max_open_chats=check_max_open_chats(value))
     write_channel_config(updated)
     return updated
 
@@ -144,13 +165,17 @@ def set_channel_credential(channel: str, role: str, name: str) -> ChannelSpec:
     updated = replace(spec, **{field: name})
     if updated != spec:
         # A provider cursor from a different bot can skip its first messages.
-        try:
-            channel_state_path(channel).unlink(missing_ok=True)
-        except OSError as e:
-            raise EigenError(f"could not clear the {channel} channel state: {e}",
-                             code="supervisor.channel_store.could_not_clear_state") from e
+        _clear_channel_state(channel)
         write_channel_config(updated)
     return updated
+
+
+def _clear_channel_state(channel: str) -> None:
+    try:
+        channel_state_path(channel).unlink(missing_ok=True)
+    except OSError as e:
+        raise EigenError(f"could not clear the {channel} channel state: {e}",
+                         code="supervisor.channel_store.could_not_clear_state") from e
 
 
 def rendering_for_input(workflow_input: str) -> str:
@@ -163,6 +188,19 @@ def rendering_for_input(workflow_input: str) -> str:
     if workflow_input not in DEFAULT_SECRET_KEYS:
         return RENDER_HTML
     return (read_channel_config(workflow_input) or default_channel_spec(workflow_input)).rendering
+
+
+def channel_problems(workflow_input: str) -> list[str]:
+    """What keeps a workflow whose input is ``workflow_input`` from starting, one line each."""
+    if workflow_input != INPUT_LOCAL and workflow_input not in DEFAULT_SECRET_KEYS:
+        # A channel this version does not have, such as one since renamed.
+        return [f"the workflow's channel {workflow_input} is not one this version has: "
+                "choose its channel under Workflow > Settings > Channel"]
+    if workflow_input != CHAT_SERVER:
+        return []
+    if (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).service_url:
+        return []
+    return ["the chat server channel has no chat service address: set it under Workflow > Channels > Chat server"]
 
 
 def read_channel_state(channel: str) -> dict:
@@ -185,8 +223,8 @@ def read_chats(channel: str) -> list[dict]:
 
     Each is ``{"conversation": <chat id>, "label": <what the plugin calls it>}``.
     An event wakes the tasks that listen to it in each of these. The list is
-    kept apart from the conversations, which come and go, so a chat whose
-    conversation was deleted is still on it.
+    kept apart from the conversations, which come and go. A web visitor's
+    explicit end request removes their chat until they write again.
     """
     path = channel_chats_path(channel)
     if not path.is_file():
@@ -210,6 +248,14 @@ def record_chat(channel: str, conversation: str, label: str = "") -> None:
     else:
         chats.append({"conversation": conversation, "label": label})
     _write_json(channel_chats_path(channel), {"chats": chats})
+
+
+def forget_chat(channel: str, conversation: str) -> None:
+    """Remove a chat from event delivery, without changing its visitor's admission."""
+    chats = read_chats(channel)
+    remaining = [chat for chat in chats if chat["conversation"] != conversation]
+    if len(remaining) != len(chats):
+        _write_json(channel_chats_path(channel), {"chats": remaining})
 
 
 @dataclass(frozen=True)

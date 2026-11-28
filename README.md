@@ -1,10 +1,8 @@
 # Semagentic
 
-An agentic workflow harness where every agent runs inside a secure sandbox with its own workspace, access, and granted capabilities — deployable locally or on a host you control.
+An agentic workflow harness designed with agent security as its first principle. An agent owns a task that runs in a container of its own, with only its own folders and network. API keys never enter a container. A separate tool gateway holds them and calls models and tools for the tasks. An egress proxy limits the hosts a task can reach. A chat channel determines who can chat and those who chat can't approve tools or change the workflow.
 
-Each user runs many agents (a researcher, a code reviewer, a bookkeeper…), each scoped to a declared set of folders, tools, and credentials. The sandbox keeps an agent inside its workspace; a tool gateway controls which capabilities it can invoke; an egress proxy controls what can leave. No agent can reach another agent's files, secrets, or session. Credentials live outside every agent process and are never visible to model-authored code.
-
-The adversary is not another customer — it is the agent itself, behaving badly on its owner's machine with its owner's credentials, through prompt injection in a page it fetched or a repo it cloned. The design bounds that damage, makes every write reviewable and revertible, and stops data leaving the workspace without approval.
+Semagentic is for building AI workflows that other people can use, they aren't just for the person who built them. A workflow is a graph of tasks, each an AI agent with its own model, prompt, tools and documents. People reach it through a chat in the browser, Telegram, Discord, Slack, or other supported channels. A workflow can also run on a schedule and take voice calls. It may run locally on a user's personal device or on a hosted server.
 
 <p align="center">
   <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic architecture" width="80%"/>
@@ -65,7 +63,7 @@ including the token.
    get-together. Suggest a simple menu that fits the group size and budget.
    Ask for any missing details.”*
 4. Under **Workflow > Settings > Channel**, select **Chat**.
-5. Press **Start server** to start the chat server that runs the workflow.
+5. Press **Start server** to start the server that runs the workflow.
 6. In **Conversations**, click **Begin chat**. Try *“I’m hosting six people
    with a $50 budget. What should I serve?”* and press **Enter**.
 
@@ -119,6 +117,7 @@ when their required local images are unavailable.
 | | |
 | --- | --- |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
+| [Chat service](chat/README.md) | Put a workflow on your own website as a chat bubble, through the Chat server channel. |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
