@@ -520,12 +520,13 @@ tools and connections it needs.
 | Control | What it changes |
 | --- | --- |
 | **Model** | Choose the model that runs this task. For a locally served model, enter its name and server address under **Local model…**. See [Choosing a model](#choosing-a-model). |
-| **Thinking** | Turn thinking off where supported or choose a **Level** for models that offer one. A new task uses the model's default. See [Thinking](#thinking). |
+| **Thinking** | Turn thinking off where supported. A new task uses the model's default. See [Thinking](#thinking). |
+| **Thinking level** | Choose a level for models that offer named levels. The menu is grayed out while thinking is off or when the model has no levels. |
 | **Interactive** | Choose **Yes** for the task that receives user messages and replies on the channel. |
 | **System prompt** | Give the task its instructions, including what to do with incoming messages and what to send back. |
 | **Depends on** | Choose which tasks send messages to this one. See [The graph](#the-graph). |
 | **Actions allowed** and **MCP tools** | Grant the built-in actions and external tools this task needs. See [Actions allowed](#actions-allowed) and [MCP servers](#mcp-servers). |
-| **Publishes files**, **Uses files from**, and **Listens to** | Share files, read files other tasks publish, or respond to a publish event. See [Publishing files](#publishing-files). |
+| **Uses files from** and **Listens to** | Read files other tasks publish, or take a turn when another task finishes one. To publish files, add **Publish files** under **Actions allowed**. See [Publishing files](#publishing-files). |
 
 On wider panes, the output, history, and timeout controls appear beside the
 main settings. On narrower panes, click **More options** to open them.
@@ -536,8 +537,8 @@ main settings. On narrower panes, click **More options** to open them.
 | **History budget (characters)** | Set how much conversation history to keep before compaction. The automatic value follows the model's context window and falls back to 120,000 characters. |
 | **Response timeout (seconds)** | Set how long to wait for each part of a streamed response, including the first. The default is 120 seconds. |
 
-**Max output tokens** and **Context window** show the model's limits. The
-editor reads hosted limits from the known models list, vLLM limits from
+**Max output tokens** and **Context window (tokens)** show the model's limits,
+in tokens. The editor reads hosted limits from the known models list, vLLM limits from
 `/models`, and Ollama limits from `/api/show`. Unavailable limits show
 **Unknown**. For a bare Ollama tag, choose the `ollama` engine to see its limits.
 
@@ -607,15 +608,19 @@ To choose how tool calls are approved, use **Tool's permission** under
 | Action in the editor | Internal tool name | Runs in |
 | --- | --- | --- |
 | Run shell commands | `Bash` | Sandbox |
-| Read files | `Read` | Sandbox |
-| Write files | `Write` | Sandbox |
+| Read files | `ReadFiles` | Sandbox |
+| Write files | `WriteFiles` | Sandbox |
 | Change files | `Edit` | Sandbox |
-| List files in folder | `Ls` | Sandbox |
+| List files in folder | `ListFiles` | Sandbox |
 | Find files | `Glob` | Sandbox |
 | Search content in files | `Grep` | Sandbox |
 | Keep to-do list | `TodoWrite` | Sandbox |
+| Publish files | `PublishFiles` | Sandbox |
 | Search web | `WebSearch` | Gateway |
 | Fetch web page content | `WebFetch` | Gateway |
+
+Adding **Publish files** also adds **Read files**, **Write files**, and
+**List files in folder**. See [Publishing files](#publishing-files).
 
 Choose external tools under **MCP tools**. They use names like
 `mcp__<server>__<tool>` in the workflow and run through the gateway.
@@ -627,7 +632,8 @@ with an [index](#searching-documents), and `CodeTool` when a task has
 gateway.
 
 The editor saves these grants in `config.allowed_tools`. In hand-authored YAML,
-an unset list offers all available tools, and `[]` starts with no grants.
+an unset list offers all available tools except `PublishFiles`, and `[]` starts
+with no grants. A task publishes only when its list names `PublishFiles`.
 Semagentic adds `CodeTool` to an explicit list for an agent with registered
 task code tools. `disallowed_tools` can withhold the whole `CodeTool` grant or an
 individual tool such as `CodeTool__prove`. The runtime refuses calls outside those
@@ -942,8 +948,9 @@ tool are sent to the model.
 
 ### Thinking
 
-The task editor shows a **Level** menu when its model lists named thinking
-levels. Choose **Default** to let the provider pick its own level. **Off** is
+The **Thinking level** menu lists the model's named thinking levels. It is
+grayed out while thinking is off, or when the model has no named levels.
+Choose **Default** to let the provider pick its own level. **Off** is
 available where the model has an off setting. Claude Sonnet 5.5 calls this
 **Between tools only** because it can still reason after a tool call.
 
@@ -1469,7 +1476,7 @@ the entry to that file, or type the name under **Local model…**.
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
   each appears in the chat.
 - **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under `permissions: ask`, that rules out `Bash`, `Write`, `Edit`, and registered task code
+  during one. Under `permissions: ask`, that rules out `Bash`, `WriteFiles`, `Edit`, and registered task code
   tools. Under `auto` the task has all its granted tools. If you turn one of these on
   under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
   it. A task with no `allowed_tools` is not checked: it has every tool that can run.
@@ -1607,7 +1614,7 @@ privileged intents are required.
   shared by everyone who addresses the bot there. Server replies are public
   to that channel. Use DMs for private data.
 - The bot posts without being asked only in chats where it has accepted a
-  message. A task that listens to a publish event takes a turn in each of
+  message. A task that listens to an event takes a turn in each of
   those DMs and server channels. To have updates posted in a server
   channel, @mention the bot there once.
 - An invite grants the sender access in DMs and every server containing the
@@ -1994,8 +2001,9 @@ the two parts with an edge.
    Adding a schedule turns Interactive off and disables it while scheduled. A task on
    a [voice model](#voice-models) has no **Schedule** tab, and choosing a voice model
    for a task deletes its schedule.
-4. Set **Publishes files** on tasks producing shared results. Configure
-   readers/listeners as described under [Publishing files](#publishing-files).
+4. Add **Publish files** under **Actions allowed** on tasks producing shared
+   results. Configure readers/listeners as described under
+   [Publishing files](#publishing-files).
 5. Press **Start server**. **Start now** runs the job immediately, including
    publishing. It keeps the next automatic run at the same time and also works
    for a paused schedule while the server is running.
@@ -2063,26 +2071,31 @@ results from earlier runs.
 Any task can publish files across conversations, whether scheduled or
 chat-driven. Reading files and receiving an event are separate choices:
 
-| Task | Publishes files | Uses files from | Listens to |
+| Task | Publish files | Uses files from | Listens to |
 | --- | --- | --- | --- |
 | Gatherer, scheduled | Yes | none | none |
-| Announcer, interactive | No | Gatherer | **Gatherer: publish files** |
+| Announcer, interactive | No | Gatherer | **Gatherer: finish turn** |
 | Question-answering worker | No | Gatherer | none |
 
-Set **Publishes files** to Yes, then write the shared results in `/publish`.
-The editor adds `Read`, `Write`, and `Ls` to help the task maintain that folder.
+To publish, add **Publish files** under **Actions allowed**. The editor also
+adds **Read files**, **Write files**, and **List files in folder**. The task
+writes a file in its workspace, then calls `PublishFiles` with the file's path.
+The file is published under its own name, and replaces a published file of
+that name. The task finds what it published in `/publish`. File tools can read
+that folder but not change it.
 
 Under a reader's **Uses files from**, select the publisher. Its files appear
 read-only at `/published/<task>/current/`; each turn identifies when they last
-changed. Selecting a publisher adds `Read` and `Ls`. Reading alone wakes no
+changed. Selecting a publisher adds `ReadFiles` and `ListFiles`. Reading alone wakes no
 task.
 
-Under **Listens to**, select **<task>: publish files** to give the listener a turn
-after successful publishing work. The workflow file stores it as
-`listens_to: [<task>:publish]`, where `<task>` is the publisher's name.
-The editor also adds the publisher under **Uses files from**. File and event
-selections cannot name the task itself or another task in its own background
-run. Invalid or stale references block startup. Click their tags to remove
+Under **Listens to**, select **<task>: finish turn** to give the listener a
+turn after that task finishes one. The workflow file stores it as
+`listens_to: [<task>:finish_turn]`, where `<task>` is the other task's name.
+Any task can be listened to, whether or not it publishes. Listening does not
+let the listener read the task's files. To read them, also select the task
+under **Uses files from**. File and event selections cannot name the task
+itself or another task in its own background run. Invalid or stale references block startup. Click their tags to remove
 them. The graph draws event subscriptions as dashed lines with a bolt.
 
 ### Versions and failures
@@ -2096,9 +2109,10 @@ version. Afterward:
 - If files did not change, no new version or file timestamp is created.
 - If any task failed, nothing is published, staging folders revert to the
   latest versions, and no event is raised.
-- Each publishing task that ran in a successful non-event pass raises
-  `publish`, **even when files did not change**. No separate `raises`
-  field is required.
+- Each task that took a turn in a successful pass raises `finish_turn`
+  once, after publishing, **even when files did not change**. A pass
+  started by an event raises no events. No separate `raises` field is
+  required.
 
 Each conversation stages its own files. Overlapping updates to the same
 publisher replace versions rather than merge them, so a later conversation
@@ -2108,9 +2122,9 @@ link, including in already running sandboxes.
 
 ### Sending chat updates
 
-In the example above, **Announcer** listens for **Gatherer: publish files**.
-After Gatherer's scheduled run succeeds, a publish event gives Announcer a
-turn and tells it who published and when. Announcer can read the latest
+In the example above, **Announcer** listens for **Gatherer: finish turn**.
+After Gatherer's scheduled run succeeds, the event gives Announcer a turn and
+tells it which task finished and when. Announcer can read the latest
 report in `/published/gatherer/current/` and use `Emit` to send a summary.
 The summary appears as a regular message in the chat, where people can
 reply to it.
@@ -2125,12 +2139,16 @@ While the server is running, the channel selected under
   ended or was deleted, Semagentic starts a fresh conversation in the same
   chat.
 
+A task that serves conversations raises `finish_turn` after each pass of
+every conversation it takes part in. Its listeners then take a turn in every
+chat, not only in the chat where it ran.
+
 The question-answering worker in the example has only **Uses files from**,
 so it reads the report during its usual turns. Scheduled tasks read
 published files when their own schedules run, even if they have a
 **Listens to** subscription.
 
-An event-triggered turn can publish its own files. Publish events come from
+An event-triggered turn can publish its own files. Events come only from
 successful passes started by chat messages or schedules, which prevents
 listeners from repeatedly triggering each other.
 
@@ -2238,7 +2256,7 @@ The choice is added to task instructions when a runtime starts; restart
 existing chats/tests to apply a change.
 
 An MCP tool's image is saved in the task's `media/` folder, and the model gets
-its path rather than the pixels. It can inspect the file with `Read`. To send
+its path rather than the pixels. It can inspect the file with `ReadFiles`. To send
 an image, the task must include its path in `Emit`'s `attachments` and refer
 to it in the message:
 
@@ -2319,8 +2337,7 @@ Scheduled tasks use **Auto**, so grant them only tools that can run unattended.
 
 Use **Documents** to make the relevant indexed passages available to the
 task. Under **Uses files from**, select the tasks whose published files it
-needs. Review **Listens to** as well, since choosing a publish event also
-grants access to the publisher's files. A task can send retrieved passages
+needs. A task can send retrieved passages
 to its model provider and quote them in replies. Give it data appropriate
 for the provider and the people who can receive its output. See
 [Searching documents](#searching-documents) and [Publishing files](#publishing-files).
@@ -2332,7 +2349,7 @@ Each task has its own container with these workspace paths.
 | `/workspace` | Its working files, with read and write access. File tools reject writes to the reserved `spec/` directory. |
 | `/code` | Its registered code bundle, mounted read-only. |
 | `/published/<task>` | Published files from each task selected under **Uses files from**, mounted read-only. |
-| `/publish` | Its own writable publishing folder, available when **Publishes files** is enabled. |
+| `/publish` | What it has published, available when it has **Publish files**. File tools can read it but not change it; `PublishFiles` puts files there. |
 
 File tools enforce the workspace and publishing paths. **Run shell commands**
 (`Bash`) gives a task a shell with access to its container's mounts and
@@ -2559,12 +2576,11 @@ apply across the execution.
 | `prompt` | Required, non-blank system objective for an agent. |
 | `can_interact` | `false` by default; `true` opens `input` and `output` to the outside. |
 | `schedules` | At most one [schedule](#running-on-a-schedule), written under the task it starts. |
-| `publishes` | `false` by default; gives the task `/publish` and raises `publish` after successful work. |
 | `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
-| `uses_files_from` | Publishing tasks whose files this task may read; defaults to none. |
+| `uses_files_from` | Publishing tasks, those granted `PublishFiles`, whose files this task may read; defaults to none. |
 | `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
 | `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
-| `listens_to` | Event references such as `researcher:publish`; defaults to none. Listening to `publish` also requires its task in `uses_files_from`. |
+| `listens_to` | Event references such as `researcher:finish_turn`; defaults to none. |
 
 Task, edge, and schedule names use lowercase letters, digits, `-` and `_`,
 start with a letter or digit, and are at most 64 characters. Schedule names
@@ -2673,8 +2689,8 @@ See [Gateway and egress](#gateway-and-egress).
 | Task finishes without answering | Inspect the full transcript. Grant `Emit`, use a real output port, and raise **Default output tokens** if reasoning exhausted the limit. |
 | WebSearch has no configured key | Store at least one Parallel, Brave, or Tavily key; a specifically chosen engine needs its own key. |
 | Schedule did not run | Unlock and **Start server** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
-| Published files look old | Every task in the pass must succeed. Check `/publish`, the `Write` grant, and whether the schedule says **Last run published nothing new**. |
-| Publish event reached no chat | Enable publishing, select the event and its files on a conversation task, and start the server on the selected channel. External chats must first send an admitted message. Unchanged successful runs still raise events. |
+| Published files look old | Every task in the pass must succeed. Check `/publish`, the `WriteFiles` grant, and whether the schedule says **Last run published nothing new**. |
+| An event reached no chat | Select the event under **Listens to** on a conversation task, and start the server on the selected channel. External chats must first send an admitted message. A failed pass raises no event, and neither does a pass an event started. |
 | Host is refused | Add it to **Workflow > Allowed hosts** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |
 | All gateway traffic fails with a proxy error | Gateway restarts normally re-point the managed proxy. If stale, stop this project's server, remove only `semagentic-proxy-<instance-id>` with `docker rm -f`, and restart the server. |
 

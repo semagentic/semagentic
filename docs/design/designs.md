@@ -606,14 +606,25 @@ leaves that run's record frozen, and `restore` marks it ended.
 
 **Root publishes, while no sandbox of the pass is working.** `root/published.py`
 does all of it, and no supervisor does, because what is published serves every
-conversation and a supervisor works for one. Any task whose
-`NodeSpec.publishes` is on publishes. Root stages `publishing/<task>/` in the
+conversation and a supervisor works for one. A task publishes when
+`NodeSpec.publishes` is true: it is an agent whose `allowed_tools` names
+`PublishFiles` (`PUBLISH_TOOL`). An absent `allowed_tools` gives every other tool
+but not this one, because what a task publishes is read in every conversation.
+Root stages `publishing/<task>/` in the
 folder of each conversation or scheduled run that runs the task, in
 `ConversationSupervisors._start`, before the child starts. It is mounted
 read-write at `/publish`, and starts as a copy of the current version, so a task
 can keep what it found from one pass to the next. Each conversation has its own,
 because several conversations may run the same task at once.
-`published/<task>/` holds the versions readers see. Six constraints shape it:
+`published/<task>/` holds the versions readers see.
+
+The runtime registers `PublishFilesTool` (`runtime/tools/publish.py`) only when
+the supervisor gave the node a `publish_dir`. The tool copies one file the node
+can read into `/publish` under the file's own name. `WorkspacePath` lets the
+file tools read `/publish` and refuses their writes there, so the tool is the
+one way a model puts a file in it. `Bash` can still write the folder, since the
+path check is a guardrail and not the boundary (architecture §2.2). The tool
+asks for approval under `ask`, like `WriteFiles`. Six constraints shape publishing:
 
 - A reader never sees a half-written file, so the task writes in a folder
   readers cannot see, and a version goes out whole. `publish` copies the folder
@@ -622,8 +633,7 @@ because several conversations may run the same task at once.
   message starts. When any task in it fails, nothing is published and `refresh`
   puts each folder back to the current version. A folder that matches the
   current version publishes nothing, and `publish` returns only the tasks
-  that put out a new version. The event is raised from a different set (see
-  below), so a pass that found nothing new still raises `publish`.
+  that put out a new version. Events are raised apart from this (see below).
 - A sandbox already running must see a new version. A reader mounts the whole
   `published/<task>/` folder. A version is a folder in it, named by its UTC
   publish time, and `current` is a relative link to the newest. Replacing the
@@ -634,7 +644,7 @@ because several conversations may run the same task at once.
   sandbox keeps running between a conversation's passes: it is copied from and
   refilled in place, never moved.
 - No sandbox may still be writing a folder when it is copied. A conversation
-  publishes in `_publish_pass` when its child reports `pass_complete`, before
+  publishes in `_finish_pass` when its child reports `pass_complete`, before
   `_run` starts its next pass, when every node's turn has ended.
   `_close_scheduled` publishes a scheduled run after `_stop_child` has stopped
   the chain's containers. The outcome reaches the scheduler only after that,
@@ -654,22 +664,19 @@ A scheduled run's folders are dropped with `discard` once it has published,
 and a conversation's are staged afresh whenever its child starts, so nothing
 left by a server that stopped is ever published.
 
-**An action raises its event, and nothing declares it.** `graph/events.py`
-holds the events there are, each named by the action that causes it and with
-the spec flag that turns that action on: `publish`, raised when a task that
-publishes has run and its pass succeeded, whether or not its files changed. A
-task raises the event of every action it
-has on (`raised_by`). Declaring it would add nothing: who is woken is decided by
-the listener's opt-in, and a declaration on the source could only make a
-listener that is never woken. A second event caused by an action is a new entry
-in `EVENT_KINDS`. An event a task chooses to raise itself, which no action
-implies, would need declaring; there is none yet.
+**Every task raises every event, and nothing declares it.** `graph/events.py`
+holds the events there are, in `EVENTS`. There is one: `finish_turn`, raised for
+each task that took a turn in a pass that succeeded. A task that took several
+turns in one pass raises it once, when the pass is over, because that is when
+what the pass wrote is published. Declaring it would add nothing: who is woken
+is decided by the listener's opt-in, and a declaration on the source could only
+make a listener that is never woken.
 
 **Using a task's files and listening to its events are separate grants.**
 The shared artifact is primary: a conversation uses what a scheduled run
 published whenever its own work calls for it, and an event only says that a new
 version is there. `NodeSpec.uses_files_from` names the tasks whose files a task
-reads. Each must be a task whose `publishes` is on, and not the task itself.
+reads. Each must be a task that publishes, and not the task itself.
 The runner gives a reader `AgentConfig.published_dirs` from that list, and the
 launcher mounts each at `/published/<task>`, read-only. Reading wakes nothing.
 The published folder is written by model output, so it is hostile input for
@@ -679,24 +686,23 @@ was last published, read from the `current` link's target, so the node can
 tell whether what it read earlier is still the latest.
 
 `NodeSpec.listens_to` holds the events a task listens to, as `EventRef`s
-written `<task>:<event>`. Each must name an event there is, which its task
-raises by having that event's action on, and not the task's own. Listening grants nothing to read. An event whose `EventKind` is
-`about_files`, as `publish` is, must come with a `uses_files_from` entry for
-its task, because the event points at files the listener could not otherwise
-read; `GraphSpec.problems` refuses one without it, and the editor adds the
-entry when the event is picked. A task in a chain may neither use nor listen to
-a task in its own chain, because it would read the last run's version while the
-run that replaces it is going; work within a chain travels on its edges.
+written `<task>:<event>`. Each must name an event there is, of a task there is,
+and not the task's own. Listening grants nothing to read, and a listener that
+reads the source's files names it in `uses_files_from` as well. A task in a
+chain may neither use nor listen to a task in its own chain, because it would
+read the last run's version while the run that replaces it is going; work
+within a chain travels on its edges.
 
 **Raising and delivering are apart.** `ConversationSupervisors` raises an
-`Event` (source, name, time) for what it carried out: after a pass or a
-scheduled run publishes, `publish` for each publishing task that ran in it,
-taken from the pass result's node list (`_ran`). A listener hears of every run
-of what it listens to, so it never has to infer a run from a version that did
-not change. A failed pass raises nothing. It hands the events to `on_events` on a thread of its own. `root/events.py`'s
+`Event` (source, name, time) for each task that ran in a pass, taken from the
+pass result's node list (`_ran`): `finish_turn`, after a conversation's pass in
+`_finish_pass`, or after a scheduled run in `_close_scheduled`, once what the
+pass wrote is published. Publishing comes first, so a listener woken by a
+publisher's `finish_turn` reads the version that pass put out. A failed pass
+raises nothing, and nor does one whose files could not be published. It hands
+the events to `on_events` on a thread of its own. `root/events.py`'s
 `EventDelivery` decides who hears it, the same way for every event: an event
-whose source no longer has its action on, in the authored workflow at
-delivery, reaches nobody.
+whose source is no longer in the authored workflow at delivery reaches nobody.
 `GraphSpec.listeners(task, event)` gives the conversation tasks listening to
 it; a background task that listens is not woken, because it runs only on its
 schedule. The chats are the workflow input's, from root's `event_targets`. A
@@ -2207,7 +2213,7 @@ store; a locked encrypted file is opened before its contents are read.
 
 ## Tools, split across the boundary
 
-Workspace tools (`Ls`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`,
+Workspace tools (`ListFiles`, `ReadFiles`, `WriteFiles`, `Edit`, `Glob`, `Grep`, `Bash`,
 `TodoWrite`) live in `semagentic.runtime.tools` and are registered by
 `ToolRegistry.default()`. Credentialed tools (`WebSearch`, `WebFetch`) live in
 `semagentic.gateway` and are registered by `semagentic.gateway.default()`.
@@ -3166,7 +3172,7 @@ leaves a window between the check and the use.
 **Producing output has two routes on purpose.** `Emit` is the structured one: it
 validates the port against the node's spec, so a wrong port name is a tool error
 the model reads and corrects rather than a message that goes nowhere. Anything
-else left in `outbox/<port>/` — a file written by `Write`, or by a shell command
+else left in `outbox/<port>/` — a file written by `WriteFiles`, or by a shell command
 — is harvested into an envelope, because that is a node producing something too
 and refusing to carry it would make a node's real output depend on which tool it
 happened to use.
@@ -3184,7 +3190,7 @@ conversation and every message after that names it.
   `MAX_IMAGE_BYTES`. The gateway holds no workspace, so it returns the block
   over the tool socket. `runtime/tool_media.py` writes it to the node's
   `media/` folder through `confined` and replaces it with a note naming the
-  path. The model is not shown the pixels; a node that wants to look can `Read`
+  path. The model is not shown the pixels; a node that wants to look can `ReadFiles`
   the file.
 - **A message names its images.** `Emit` takes `attachments`: paths in the
   workspace, or `media:<id>` references to images the node was given. The
@@ -3339,10 +3345,10 @@ definition is the authoritative port list. Each turn adds only newly arrived
 work. A single
 short message on an interactive node's external `input` port is passed through
 verbatim; internal, multiple, or shortened deliveries include only the metadata
-needed to distinguish them and a Read path when a preview is shortened. A
-message is shortened only for a node granted `Read`. A node without it is given
-every message whole, because a Read path is useless to a node that cannot call
-Read.
+needed to distinguish them and a `ReadFiles` path when a preview is shortened. A
+message is shortened only for a node granted `ReadFiles`. A node without it is given
+every message whole, because such a path is useless to a node that cannot call
+`ReadFiles`.
 Topology and lifecycle rules are not repeated in user-role context.
 
 **An Emit completes the turn, on any port.** A *turn* is one round of a node's work:
@@ -3542,7 +3548,7 @@ could then wipe an Emit that has not been collected. So `Call.feed` passes queue
 messages straight into the session, and `Call.forget_collected` removes only the
 outbox files it delivered. It collects envelopes and not loose files, because an Emit
 may be under way, and its payload is written before its envelope. A message in the
-session cannot be read back with the Read tool, and its images are not passed on.
+session cannot be read back with the ReadFiles tool, and its images are not passed on.
 
 **GPT-Live's tools are called by a second model, and `LiveCall` cannot tell.** GPT-Live has no tool
 calls of its own. Its session uses Responses delegation: it hands work to `_RESPONSES_MODEL` over the same
@@ -3569,7 +3575,7 @@ discard the audio and any hang-up. `LiveCall._offered` leaves out each tool `Age
 rules out because `asks_approval` says it would stop to ask. `_run_tool` refuses
 one that would ask if a model names it anyway, and `_dispatch` uses the same `asks_approval`, so the two
 cannot disagree. A task with `permissions: auto` therefore has all its tools, and one on `ask` has those
-that need no approval, such as `WebSearch` and `Read`. For a voice task, `RuntimeServer.status` reports the
+that need no approval, such as `WebSearch` and `ReadFiles`. For a voice task, `RuntimeServer.status` reports the
 same list as `tool_names`.
 
 **A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool

@@ -1,7 +1,7 @@
 """What `Bash` can still reach, asserted rather than commented.
 
 `WorkspacePath` resolves a path and confirms it stays under the root, which is
-a real guardrail for `Read`/`Write`/`Edit`/`Ls`/`Glob`/`Grep`. `Bash` does not
+a real guardrail for `ReadFiles`/`WriteFiles`/`Edit`/`ListFiles`/`Glob`/`Grep`. `Bash` does not
 go through it: it sets `cwd` and hands the string to a shell (architecture
 §2.2). Absolute paths, `..`, and every other way out are therefore open, and
 the process runs with the user's own privileges.

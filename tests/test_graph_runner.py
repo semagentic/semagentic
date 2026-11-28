@@ -463,7 +463,7 @@ def test_workflow_registers_document_indexes_without_passing_host_paths_to_the_r
     source = docs / "handbook"
     source.mkdir(parents=True)
     (source / "guide.md").write_text("Task documentation.\n", encoding="utf-8")
-    cfg = AgentConfig(allowed_tools=["Emit", "DocumentSearch", "Read", "Bash"])
+    cfg = AgentConfig(allowed_tools=["Emit", "DocumentSearch", "ReadFiles", "Bash"])
     recorder = Recorder()
 
     class Gateway(FakeGateway):

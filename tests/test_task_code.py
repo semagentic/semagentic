@@ -55,7 +55,7 @@ def _task(**changes):
         "tools": [ADD_REGISTRATION],
         **changes,
     }
-    spec = NodeSpec.from_dict("analyst", {"config": {"allowed_tools": ["Read"]}, "code": bundle})
+    spec = NodeSpec.from_dict("analyst", {"config": {"allowed_tools": ["ReadFiles"]}, "code": bundle})
     spec.prompt = "Use the task's math tools."
     return spec
 
@@ -72,7 +72,7 @@ def test_code_round_trips_with_the_workflow_and_the_automatic_grant(tmp_path):
     loaded = load_workflow(path).nodes[spec.name]
 
     assert loaded.code == spec.code
-    assert loaded.config["allowed_tools"] == ["Read", "CodeTool"]
+    assert loaded.config["allowed_tools"] == ["ReadFiles", "CodeTool"]
     assert _redact(loaded.to_dict())["code"]["files"] == "<redacted>"
     assert not (tmp_path / "imported.txt").exists()
 
@@ -189,7 +189,7 @@ def test_task_code_is_registered_without_execution_and_runs_only_after_approval(
     spec = _task(files={"tools.py": code, "helper.py": "offset = 1\n"},
                  tools=[{**ADD_REGISTRATION, "callStyle": call_style}])
     workspace = prepare_workspace(tmp_path / "task", spec)
-    cfg = AgentConfig(working_dir=str(workspace), code_dir=str(code_mount(spec)), permissions="ask", allowed_tools=["Read"])
+    cfg = AgentConfig(working_dir=str(workspace), code_dir=str(code_mount(spec)), permissions="ask", allowed_tools=["ReadFiles"])
     runtime = RuntimeServer()
     approvals = []
 
@@ -199,7 +199,7 @@ def test_task_code_is_registered_without_execution_and_runs_only_after_approval(
 
     runtime.start_session(cfg, approve, _Gateway(), rid=1)
     try:
-        assert runtime.status().tool_names == ["Read", "CodeTool__add"]
+        assert runtime.status().tool_names == ["ReadFiles", "CodeTool__add"]
         definition = runtime.registry.get("CodeTool__add").to_def()
         assert "Math operations for this workflow." in definition.description
         assert definition.input_schema["required"] == ["a", "b"]

@@ -843,9 +843,6 @@ option { background: var(--surface-2); color: var(--text-primary); }
   margin: 8px 0;
 }
 
-/* The level menu sits under the on/off menu in the Thinking card. */
-#thinkingLevelSelect { margin-top: 6px; }
-
 /* -- section headers and I/O rows ---------------------------------------- */
 
 .sect-hdr {

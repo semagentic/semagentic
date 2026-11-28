@@ -27,14 +27,14 @@ from semagentic.graph.spec import NodeSpec, Port  # noqa: E402
 
 def test_the_nodes_own_prompt_is_the_instruction():
     prompt = build_system_prompt(
-        "You are the bookkeeper. Reconcile ledgers.", ["Read"]
+        "You are the bookkeeper. Reconcile ledgers.", ["ReadFiles"]
     )
 
     assert prompt.startswith("You are the bookkeeper. Reconcile ledgers.")
 
 
 def test_the_node_objective_precedes_runtime_context():
-    prompt = build_system_prompt("Reconcile ledgers.", ["Read"])
+    prompt = build_system_prompt("Reconcile ledgers.", ["ReadFiles"])
 
     assert prompt.startswith("Reconcile ledgers.\n\n---\n\n# Runtime context")
 
@@ -51,14 +51,14 @@ def test_build_system_prompt_includes_runtime_context_date():
 
 
 def test_the_tools_a_node_has_are_named_and_no_others():
-    prompt = build_system_prompt("anything", ["Read", "Emit"])
+    prompt = build_system_prompt("anything", ["ReadFiles", "Emit"])
 
-    assert "Read, Emit" in prompt
+    assert "ReadFiles, Emit" in prompt
 
 
 @pytest.mark.parametrize("rendering, other", [("html", "static"), ("static", "html")])
 def test_a_node_is_given_the_directive_for_its_rendering_mode_and_not_the_other(rendering, other):
-    prompt = build_system_prompt("anything", ["Read"], rendering=rendering)
+    prompt = build_system_prompt("anything", ["ReadFiles"], rendering=rendering)
 
     assert _VISUALS[rendering] in prompt
     assert _VISUALS[other] not in prompt
@@ -66,7 +66,7 @@ def test_a_node_is_given_the_directive_for_its_rendering_mode_and_not_the_other(
 
 @pytest.mark.parametrize("rendering", ["", "video"])
 def test_a_runtime_given_no_known_rendering_gets_no_directive(rendering):
-    prompt = build_system_prompt("anything", ["Read"], rendering=rendering)
+    prompt = build_system_prompt("anything", ["ReadFiles"], rendering=rendering)
 
     assert not any(directive in prompt for directive in _VISUALS.values())
 
@@ -113,6 +113,7 @@ def test_nothing_the_model_reads_says_turn():
     from semagentic.graph.mailbox import Mailbox
     from semagentic.runtime.tools import ToolRegistry
     from semagentic.runtime.tools.emit import EmitTool
+    from semagentic.runtime.tools.publish import PublishFilesTool
 
     spec = NodeSpec(
         name="operator",
@@ -122,8 +123,9 @@ def test_nothing_the_model_reads_says_turn():
     )
     registry = ToolRegistry.default()
     tools = [registry.get(name) for name in registry.names()]
-    tools += [EmitTool(spec, Mailbox(Path("."), "operator")), WebSearchTool(), WebFetchTool()]
-    texts = [build_system_prompt("anything", ["Emit"], node_spec=spec)]
+    tools += [EmitTool(spec, Mailbox(Path("."), "operator")), WebSearchTool(), WebFetchTool(), PublishFilesTool()]
+    texts = [build_system_prompt("anything", ["Emit"], node_spec=spec,
+                                 published_dirs={"research": "/published/research"}, publish_dir="/publish")]
     for tool in tools:
         texts.append(tool.description)
         texts.append(json.dumps(tool.input_schema()))

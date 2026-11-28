@@ -198,8 +198,8 @@ const URL_ASK_NONE = "a URL, if this model is served here";
  * Hue alone would not do it at these steps, so tone carries half the work: the
  * deep ends alternate between the bottom of the ramp and a lighter, less
  * saturated shade of the same hue, and the pale ends alternate the other way.
- * That is also what keeps the light theme from being ten near-black labels
- * on ten near-white tags. Every pair holds at least 5:1 either way round.
+ * That is also what keeps the light theme from being eleven near-black labels
+ * on eleven near-white tags. Every pair holds at least 5:1 either way round.
  */
 // Written into every saved `allowed_tools` by `toConfig`, and never shown in the
 // picker. The runtime treats the list literally, so a task left out of this one
@@ -210,6 +210,9 @@ const EMIT_TOOL = "Emit";
 // having an index.
 const DOCUMENT_SEARCH_TOOL = "DocumentSearch";
 const CODE_TOOL = "CodeTool";
+// The tool a task publishes files with: `PUBLISH_TOOL` in `graph/spec.py`.
+// Granting it under Actions allowed is what makes a task publish.
+const PUBLISH_TOOL = "PublishFiles";
 // The kinds of workflow problem that are about a task's sources:
 // `source_problems` in `supervisor/workspace.py`.
 const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
@@ -218,16 +221,17 @@ const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
 // knows the tool by and the one saved in `allowed_tools`; `label` is what the
 // editor shows instead.
 const TOOLS = {
-  Bash:      { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
-  Read:      { label: "Read files",              icon: "file-search",  bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
-  Write:     { label: "Write files",             icon: "file-pencil",  bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
-  Edit:      { label: "Change files",            icon: "file-pencil",  bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
-  Ls:        { label: "List files in folder",    icon: "folder",       bg: "#57550a", fg: "#fbfae2", about: "List the contents of a folder." },
-  Glob:      { label: "Find files",              icon: "file-search",  bg: "#735d21", fg: "#f9eccb", about: "Find files by name pattern." },
-  Grep:      { label: "Search content in files", icon: "search",       bg: "#58692b", fg: "#eef3df", about: "Search the contents of files for a pattern." },
-  TodoWrite: { label: "Keep to-do list",         icon: "align-left",   bg: "#72243e", fg: "#fbeaf0", about: "Keep a checklist for work with several steps." },
-  WebSearch: { label: "Search web",              icon: "world-search", bg: "#0c447c", fg: "#e6f1fb", about: "Search the web for current information." },
-  WebFetch:  { label: "Fetch web page content",  icon: "file-text",    bg: "#246b7b", fg: "#d8f0f5", about: "Fetch a web page and return its text." },
+  Bash:         { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
+  ReadFiles:    { label: "Read files",              icon: "file-search",  bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
+  WriteFiles:   { label: "Write files",             icon: "file-pencil",  bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
+  Edit:         { label: "Change files",            icon: "file-pencil",  bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
+  ListFiles:    { label: "List files in folder",    icon: "folder",       bg: "#57550a", fg: "#fbfae2", about: "List the contents of a folder." },
+  Glob:         { label: "Find files",              icon: "file-search",  bg: "#735d21", fg: "#f9eccb", about: "Find files by name pattern." },
+  Grep:         { label: "Search content in files", icon: "search",       bg: "#58692b", fg: "#eef3df", about: "Search the contents of files for a pattern." },
+  TodoWrite:    { label: "Keep to-do list",         icon: "align-left",   bg: "#72243e", fg: "#fbeaf0", about: "Keep a checklist for work with several steps." },
+  PublishFiles: { label: "Publish files",           icon: "file",         bg: "#6e1f6a", fg: "#f9e3f6", about: "Publish a file for other tasks in this workflow to read." },
+  WebSearch:    { label: "Search web",              icon: "world-search", bg: "#0c447c", fg: "#e6f1fb", about: "Search the web for current information." },
+  WebFetch:     { label: "Fetch web page content",  icon: "file-text",    bg: "#246b7b", fg: "#d8f0f5", about: "Fetch a web page and return its text." },
 };
 
 /** What the editor calls built-in tool `name`. */
@@ -471,7 +475,6 @@ function addTask() {
       voice: null,
       usesFilesFrom: [],
       listensTo: [],
-      publishes: false,
       sources: [],
       code: null,
     },
@@ -603,18 +606,18 @@ function backgroundTasks() {
   return found;
 }
 
-/** The file tools a task needs to publish, granted when Publishes files is turned on.
+/** The file tools a task needs to publish, granted when Publish files is added.
  *
- * `Ls` because the folder starts holding the last version, and nothing else
- * names the files in it.
+ * `WriteFiles` to make a file to publish, `ReadFiles` and `ListFiles` because the publishing
+ * folder starts holding the last version, and nothing else names the files in it.
  */
-const PUBLISH_TOOLS = ["Read", "Write", "Ls"];
+const PUBLISH_TOOLS = ["ReadFiles", "WriteFiles", "ListFiles"];
 
 /** The file tools a task needs to read another's published files, granted when it starts using them.
  *
- * `Ls` because nothing else tells the reader what the files are called.
+ * `ListFiles` because nothing else tells the reader what the files are called.
  */
-const READ_TOOLS = ["Read", "Ls"];
+const READ_TOOLS = ["ReadFiles", "ListFiles"];
 
 /** Add each of `names` to `task`'s tools that it does not have yet. */
 function grantTools(task, names) {
@@ -627,17 +630,14 @@ function useFilesFrom(task, node) {
   grantTools(task, READ_TOOLS);
 }
 
-/** Whether `task` publishes files: an action, apart from the event it may raise. */
+/** Whether `task` publishes files: it may call Publish files. `NodeSpec.publishes`. */
 function publishes(task) {
-  return task.agent.publishes === true;
+  return task.agent.tools.includes(PUBLISH_TOOL);
 }
 
-/**
- * The events there are, each with whether a task has the action on that raises it,
- * and what Listens to calls it. `graph.events.EVENT_KINDS`.
- */
-const EVENT_KINDS = {
-  publish: { performs: publishes, aboutFiles: true, label: "publish files" },
+/** The events there are, each with what Listens to calls it. Every task raises each. `graph.events.EVENTS`. */
+const EVENTS = {
+  finish_turn: { label: "finish turn" },
 };
 
 /** One task's event as a task that listens names it, `<task>:<event>`. */
@@ -651,9 +651,9 @@ function splitEventRef(ref) {
   return at < 0 ? [ref, ""] : [ref.slice(0, at), ref.slice(at + 1)];
 }
 
-/** The events `task` raises: one for each action it has on. `graph.events.raised_by`. */
+/** The events `task` raises: every event there is. */
 function raisedEvents(task) {
-  return Object.keys(EVENT_KINDS).filter((event) => EVENT_KINDS[event].performs(task));
+  return Object.keys(EVENTS);
 }
 
 /** The tasks whose published files `task` may use: every publisher but itself and those in its own scheduled group. */
@@ -697,7 +697,7 @@ function eventChoices(task) {
 /** A `<task>:<event>` as Listens to shows it: the task's name, and the event's label. */
 function eventLabel(ref) {
   const [node, event] = splitEventRef(ref);
-  return (taskByNode(node) || { name: node }).name + ": " + (EVENT_KINDS[event]?.label || event);
+  return (taskByNode(node) || { name: node }).name + ": " + (EVENTS[event]?.label || event);
 }
 
 /** The Listens to field: a tag per event `task` listens to, and `+` to add one.
@@ -975,7 +975,6 @@ function nodeSpec(task) {
     schedules: workflow.schedules
       .filter((schedule) => schedule.task === task.node)
       .map(scheduleForFile),
-    publishes: publishes(task),
     uses_files_from: task.agent.usesFilesFrom.slice(),
     listens_to: task.agent.listensTo.slice(),
     ...(task.agent.sources.length ? { sources: task.agent.sources.map(sourceForFile) } : {}),
@@ -1158,13 +1157,14 @@ function taskFromNode(node) {
       // two must not both load as an empty picker — saving would then quietly
       // strip every tool from a workflow authored before this field was written.
       // An absent one is filled in with what the task actually has today, which
-      // puts the real grant in front of the author to prune.
+      // puts the real grant in front of the author to prune. That is every tool
+      // but Publish files, which only a list that names it grants.
       // An MCP tool's name is kept whether or not its server is approved
       // here: the grant is the author's, and dropping the name on load would
       // delete it from the file on the next save.
       tools: config.allowed_tools
         ? config.allowed_tools.filter((name) => name in TOOLS || isMcpTool(name))
-        : Object.keys(TOOLS),
+        : Object.keys(TOOLS).filter((name) => name !== PUBLISH_TOOL),
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
       // The task's `voice` block, kept whole: how it talks when on a voice model.
@@ -1173,8 +1173,6 @@ function taskFromNode(node) {
       usesFilesFrom: (spec.uses_files_from || []).slice(),
       // The events of other tasks this task listens to, each `<task>:<event>`.
       listensTo: (spec.listens_to || []).slice(),
-      // Whether it publishes files, which raises its `publish` event.
-      publishes: spec.publishes === true,
       // The source folders the task needs, and for each whether it is indexed and with which embedding model.
       sources: (spec.sources || []).map((source) => ({
         name: source.name, indexed: Boolean(source.index), embedding: (source.index && source.index.embedding) || "",
@@ -1819,15 +1817,17 @@ function thinkingLevelName(level) {
   return THINKING_LEVEL_NAMES[level] || level;
 }
 
-/** The level menu, for a model that lists levels while thinking is on. */
-function thinkingLevelControl(task, capability) {
+/** The Thinking level menu. Always drawn, and disabled while thinking is off or the model lists no levels. */
+function thinkingLevelControl(task) {
+  const capability = modelCapabilities(task.agent.model)?.thinking;
   const levels = capability?.levels || [];
-  if (!levels.length || !task.agent.thinking) return "";
   const chosen = task.agent.thinkingLevel || "";
-  return '<select class="prop-input" id="thinkingLevelSelect" title="How deeply the model thinks">' +
-    '<option value=""' + (chosen ? "" : " selected") + ">Level: default" +
-    (capability.default_level ? " (" + esc(thinkingLevelName(capability.default_level)) + ")" : "") + "</option>" +
-    levels.map((level) => '<option value="' + esc(level) + '"' + (chosen === level ? " selected" : "") + ">Level: " +
+  const disabled = !levels.length || !task.agent.thinking;
+  return '<select class="prop-input" id="thinkingLevelSelect"' + (disabled ? " disabled" : "") +
+    ' title="' + (levels.length ? "How deeply the model thinks" : "This model has no thinking levels") + '">' +
+    '<option value=""' + (chosen ? "" : " selected") + ">Default" +
+    (capability?.default_level ? " (" + esc(thinkingLevelName(capability.default_level)) + ")" : "") + "</option>" +
+    levels.map((level) => '<option value="' + esc(level) + '"' + (chosen === level ? " selected" : "") + ">" +
       esc(thinkingLevelName(level)) + "</option>").join("") +
     "</select>";
 }
@@ -1844,7 +1844,6 @@ function thinkingControls(task) {
         '<option value="off"' + (task.agent.thinking ? "" : " selected") + ">" +
         (capability?.off_mode === "between_tools" ? "Between tools only" : "off") + "</option>") +
     "</select>" +
-    thinkingLevelControl(task, capability) +
     (issue
       ? '<p class="thinking-warning" role="alert">' + esc(issue) +
         ' Choose model defaults before running.</p>' +
@@ -1854,12 +1853,12 @@ function thinkingControls(task) {
 
 function refreshThinkingControls(task) {
   document.getElementById("thinkingControls").innerHTML = thinkingControls(task);
+  document.getElementById("thinkingLevelControls").innerHTML = thinkingLevelControl(task);
   document.getElementById("thinkingSelect").onchange = (e) => {
     task.agent.thinking = e.target.value === "on";
     refreshThinkingControls(task);
   };
-  const level = document.getElementById("thinkingLevelSelect");
-  if (level) level.onchange = (e) => {
+  document.getElementById("thinkingLevelSelect").onchange = (e) => {
     task.agent.thinkingLevel = e.target.value || undefined;
     if (task.agent.thinkingLevel) task.agent.thinkingBudget = undefined;
     refreshThinkingControls(task);
@@ -1895,7 +1894,7 @@ function parseCount(text) {
 }
 
 function formatTokenLimit(value) {
-  return Number.isInteger(value) && value > 0 ? formatCount(value) + " tokens" : "Unknown";
+  return Number.isInteger(value) && value > 0 ? formatCount(value) : "Unknown";
 }
 
 /** Split a model id into the local engine that serves it and the bare name.
@@ -2081,12 +2080,8 @@ function renderAgentTab(task) {
     '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
     ">No — agent responds to internal messages</option>" +
     "</select></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("folder") + " Publishes files</div>" +
-    '<select class="prop-input" id="publishesSelect">' +
-    '<option value="no"' + (!publishes(task) ? " selected" : "") + ">No — agent doesn't publish any file</option>" +
-    '<option value="yes"' + (publishes(task) ? " selected" : "") +
-    ">Yes — agent publishes files</option>" +
-    "</select></div>" +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking level</div>" +
+    '<div id="thinkingLevelControls">' + thinkingLevelControl(task) + "</div></div>" +
     "</div>" +
 
     '<aside class="agent-more" aria-label="More options">' +
@@ -2103,7 +2098,7 @@ function renderAgentTab(task) {
     '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "max_output_tokens"))) + '"></div>' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " Context window</div>" +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " Context window (tokens)</div>" +
     '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "context_window") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "context_window") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
@@ -2360,14 +2355,6 @@ function renderAgentTab(task) {
     timeoutInput.value = formatCount(task.agent.responseTimeout);
   };
   refreshThinkingControls(task);
-  document.getElementById("publishesSelect").onchange = (e) => {
-    task.agent.publishes = e.target.value === "yes";
-    // Publishing is writing files into a folder, which a task without file
-    // tools cannot do, so turning it on also grants them, shown in Actions allowed.
-    // Turning it off leaves them, since the task may use them for other work.
-    if (task.agent.publishes) grantTools(task, PUBLISH_TOOLS);
-    renderAgentTab(task);
-  };
   document.getElementById("acceptUserSelect").onchange = (e) => {
     task.agent.canInteract = e.target.value === "yes";
     // Redrawn rather than patched: the flag opens two ports, and the ports this
@@ -2414,10 +2401,6 @@ function renderAgentTab(task) {
         .map((choice) => ({ value: choice.ref, label: eventLabel(choice.ref), markup: taskBadge(choice.task, 18) }));
       openDropdown(this, choices, (ref) => {
         task.agent.listensTo = [...task.agent.listensTo, ref];
-        // An event about a task's files is no use without them, so listening
-        // to one also uses that task's files, shown in its own field.
-        const [node, event] = splitEventRef(ref);
-        if (EVENT_KINDS[event] && EVENT_KINDS[event].aboutFiles) useFilesFrom(task, node);
         renderAgentTab(task);
       });
     };
@@ -2462,6 +2445,10 @@ function renderAgentTab(task) {
         .map((name) => ({ value: name, label: toolLabel(name), markup: icon(TOOLS[name].icon), title: toolDescription(name) }));
       openDropdown(this, choices, (name) => {
         task.agent.tools.push(name);
+        // A task publishes a file it made, so adding Publish files also grants
+        // the file tools that takes. Removing it later leaves them, since the
+        // task may use them for other work.
+        if (name === PUBLISH_TOOL) grantTools(task, PUBLISH_TOOLS);
         renderAgentTab(task);
       }, null, true);
     };
@@ -2664,6 +2651,16 @@ const EDGE_BACK_OUT = 40;
 const EDGE_BACK_LANE = 22;
 const EDGE_BACK_LABEL = 60;
 
+// The round plate an event's bolt sits on, and the space between it and the
+// names of the events beside it.
+const EVENT_PLATE = 16;
+const EVENT_NAME_GAP = 4;
+
+/** How wide the names of `events` are drawn beside a bolt, estimated from the character count as a port name's plate is. */
+function eventNamesWidth(events) {
+  return events.join(", ").length * 5.2;
+}
+
 // The clear space a name keeps from another name. A plate's own height would let
 // two touch exactly, which reads as crowded even where nothing overlaps.
 const EDGE_LABEL_GAP = 7;
@@ -2811,29 +2808,39 @@ function renderGraph(current) {
   // the depth and keeps a long one from having to reach round everything.
   const rightLanes = Math.ceil(backCount / 2);
   const leftLanes = Math.floor(backCount / 2);
-  const room = (lanes) =>
-    lanes ? EDGE_BACK_OUT + (lanes - 1) * EDGE_BACK_LANE + EDGE_BACK_LABEL : 0;
+  // How far out from the tasks the nth lane runs, and on which side. Even ones
+  // go right, odd ones left, each pair one lane further out than the last.
+  const laneAt = (n) => ({ out: EDGE_BACK_OUT + Math.floor(n / 2) * EDGE_BACK_LANE, side: n % 2 === 0 ? 1 : -1 });
+  // How far out from the tasks the names of events reach on each side. An
+  // event's names run outward from its bolt, so a long one reaches past the
+  // room a lane's own name needs. Events take their lanes after every feedback
+  // edge, in the order they are drawn below.
+  const eventReach = { 1: 0, [-1]: 0 };
+  listening.forEach(([, , events], k) => {
+    const lane = laneAt(backCount - listening.length + k);
+    const reach = lane.out + EVENT_PLATE / 2 + EVENT_NAME_GAP + eventNamesWidth(events) + EDGE_LABEL_GAP;
+    eventReach[lane.side] = Math.max(eventReach[lane.side], reach);
+  });
+  const room = (lanes, side) => Math.max(
+    lanes ? EDGE_BACK_OUT + (lanes - 1) * EDGE_BACK_LANE + EDGE_BACK_LABEL : 0, eventReach[side]);
 
   // The tasks are centred in what they need; the lanes are extra width beside
   // them, and the drawing is shifted right by whatever the left ones want.
   const rowWidest = widest * nodeW + (widest - 1) * gapX;
   const core = rowWidest + 60 + maxBow * 2;
-  const pad = Math.max(0, room(leftLanes) - (core - rowWidest) / 2);
+  const pad = Math.max(0, room(leftLanes, -1) - (core - rowWidest) / 2);
   // The outer edges of the widest row. A lane has to clear every task, not
   // merely the one it leaves, or it would run through whatever stands between
   // its two ends.
   const leftEdge = pad + (core - rowWidest) / 2;
   const rightEdge = pad + (core + rowWidest) / 2;
-  const width = Math.max(pad + core, rightEdge + room(rightLanes));
+  const width = Math.max(pad + core, rightEdge + room(rightLanes, 1));
   const height = (maxLevel + 1) * (nodeH + gapY) + 30;
 
-  // Where the nth feedback edge runs, and which way round it goes. Even ones go
-  // right, odd ones left, each pair one lane further out than the last.
+  // Where the nth feedback edge runs, and which way round it goes.
   const laneOf = (n) => {
-    const out = EDGE_BACK_OUT + Math.floor(n / 2) * EDGE_BACK_LANE;
-    return n % 2 === 0
-      ? { x: rightEdge + out, side: 1 }
-      : { x: leftEdge - out, side: -1 };
+    const { out, side } = laneAt(n);
+    return { x: side > 0 ? rightEdge + out : leftEdge - out, side };
   };
   // The viewBox is the drawing's own coordinates and does not change with the
   // zoom; the element's size does, so zooming in makes the drawing bigger than
@@ -2980,7 +2987,7 @@ function renderGraph(current) {
     const route = laneRoute(source, target);
     markup += '<path class="graph-event-line" d="' + route.d + '" ' +
       'style="' + line + ';stroke-width:0.75;stroke-dasharray:4 3" marker-end="url(#arrow)"/>';
-    const size = 16;
+    const size = EVENT_PLATE;
     markup +=
       '<g class="graph-event">' +
       `<rect x="${(route.lx - size / 2).toFixed(1)}" y="${(route.ly - size / 2).toFixed(1)}" ` +
@@ -2988,14 +2995,13 @@ function renderGraph(current) {
       'style="fill:var(--surface-1);stroke:var(--border-strong);stroke-width:0.5"/>' +
       `<svg class="ic" x="${(route.lx - 5).toFixed(1)}" y="${(route.ly - 5).toFixed(1)}" width="10" height="10" ` +
       'style="font-size:10px;color:var(--text-warning)"><use href="#i-bolt"/></svg>' +
-      `<text x="${(route.lx + route.side * (size / 2 + 4)).toFixed(1)}" y="${(route.ly + 3).toFixed(1)}" ` +
+      `<text x="${(route.lx + route.side * (size / 2 + EVENT_NAME_GAP)).toFixed(1)}" y="${(route.ly + 3).toFixed(1)}" ` +
       `text-anchor="${route.side > 0 ? "start" : "end"}" ` +
       'style="font-size:9px;font-family:var(--font-mono);fill:var(--text-secondary)">' +
       esc(events.join(", ")) + "</text></g>";
     taken.push({ x: route.lx, y: route.ly, w: size });
-    // Estimated from the character count, as a port name's plate is.
-    const nameW = events.join(", ").length * 5.2;
-    taken.push({ x: route.lx + route.side * (size / 2 + 4 + nameW / 2), y: route.ly, w: nameW });
+    const nameW = eventNamesWidth(events);
+    taken.push({ x: route.lx + route.side * (size / 2 + EVENT_NAME_GAP + nameW / 2), y: route.ly, w: nameW });
   }
 
   // Placed after every line is drawn, because where one name can go depends on

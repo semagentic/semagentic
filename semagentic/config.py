@@ -124,10 +124,10 @@ class AgentConfig:
     # serves every conversation, and only root replaces it.
     published_dirs: Dict[str, str] = field(default_factory=dict)
 
-    # The folder this node writes what it publishes in, assigned by the
-    # supervisor to a node whose ``publishes`` is on. Empty for every other
-    # node. Root makes it before the node starts and publishes it after each
-    # pass.
+    # The folder this node's ``PublishFiles`` puts what it publishes in,
+    # assigned by the supervisor to a node that publishes
+    # (``NodeSpec.publishes``). Empty for every other node. Root makes it
+    # before the node starts and publishes it after each pass.
     publish_dir: str = ""
 
     # How the conversation's channel shows visuals, one of

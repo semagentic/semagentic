@@ -25,7 +25,7 @@ from ..config import AgentConfig
 from ..graph.layout import PUBLISHED_CURRENT, read_memory, read_node_spec, write_memory
 from ..graph.mailbox import Mailbox
 from ..graph.rendering import RENDER_HTML, RENDER_STATIC
-from ..graph.spec import NodeKind, NodeSpec
+from ..graph.spec import PUBLISH_TOOL, NodeKind, NodeSpec
 from ..graph.task_code import CODE_TOOL
 from . import gateway_link
 from .agent import (
@@ -46,6 +46,7 @@ from .nodes import AgentNode, Node, build_node
 from .providers import Usage, build_provider, kind_from_model
 from .tools import ToolRegistry
 from .tools.emit import EmitTool
+from .tools.publish import PublishFilesTool
 from .workspace_path import WorkspacePath
 
 
@@ -193,13 +194,13 @@ def build_system_prompt(
     if publish_dir:
         parts.append(
             "# Publishing\n\n"
-            f"{publish_dir} holds the files you publish. Other nodes in this workflow read "
-            "them. Each message you are given finds it holding the latest version published. "
-            "When the work that message started has finished without an error, yours and that "
-            f"of every node it reached, what is in {publish_dir} is published in place of the "
-            "latest version, if it changed. If any of those nodes fails, nothing is published, "
-            f"and {publish_dir} goes back to the latest version. Keep in {publish_dir} "
-            "everything other nodes should read, and delete what they no longer should."
+            f"Publish a file with {PUBLISH_TOOL}. Other nodes in this workflow read what you "
+            f"publish. {publish_dir} holds the files you have published. You can read them "
+            "there, but not change them. Each message you are given finds it holding the latest "
+            "version published. When the work that message started has finished without an "
+            f"error, yours and that of every node it reached, what is in {publish_dir} is "
+            "published in place of the latest version, if it changed. If any of those nodes "
+            f"fails, nothing is published, and {publish_dir} goes back to the latest version."
         )
 
     visuals = _VISUALS.get(rendering)
@@ -310,6 +311,8 @@ class RuntimeServer:
         self.registry = ToolRegistry.default()
         if self.spec.outputs:
             self.registry.register(EmitTool(self.spec, mailbox))
+        if cfg.publish_dir:
+            self.registry.register(PublishFilesTool())
 
         # The gateway is the only process allowed to read the user's secrets,
         # which also makes it the authority on which credentialed tools exist.

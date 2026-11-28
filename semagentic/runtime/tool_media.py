@@ -4,7 +4,7 @@ The gateway holds no workspace, so it hands an image back over the tool socket
 and this saves it in the node's own ``media/`` folder. The model is told the
 path and not shown the pixels: what it needs to do with a map is send it, and
 looking at it would spend its context on an image it did not ask to see. A
-node that does want to look can ``Read`` the file.
+node that does want to look can ``ReadFiles`` the file.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """Published files: what a task publishes, and how every conversation reads it.
 
-A task whose ``publishes`` is on publishes into a folder of its own. The tasks
-listening to it read it through a read-only mount. These tests hold five
+A task granted ``PublishFiles`` publishes into a folder of its own. The tasks
+that use its files read them through a read-only mount. These tests hold six
 claims about it.
 
 **Root replaces a version whole.** A pass writes into a publishing folder, in
@@ -14,9 +14,12 @@ never follows a link the task left.
 folder it is granted at ``/published/<task>``, read-only. A publisher gets its
 staging folder at ``/publish``, read-write. Every other task gets neither.
 
+**PublishFiles is the one way in.** The file tools read the staging folder and
+never write it. ``PublishFiles`` copies a file into it.
+
 **A runner runs one part of the graph.** A conversation runs the tasks outside
 every chain. A scheduled run runs one chain and starts it with the schedule's
-text. A publish that notifies starts each listener with a turn of its own.
+text. An event starts each listener with a turn of its own.
 
 **The node is told what it has.** The system prompt names the folders, and
 every turn says when each was last published.
@@ -44,9 +47,10 @@ from semagentic.graph.spec import Edge, GraphSpec  # noqa: E402
 from semagentic.graph.workflow_config import load_workflow  # noqa: E402
 from semagentic.root import published  # noqa: E402
 from semagentic.runtime import nodes  # noqa: E402
-from semagentic.runtime.errors import SandboxError  # noqa: E402
+from semagentic.runtime.errors import SandboxError, ToolError  # noqa: E402
 from semagentic.runtime.server import build_system_prompt  # noqa: E402
 from semagentic.runtime.socket_gateway_link import GatewayEndpoint  # noqa: E402
+from semagentic.runtime.tools.publish import PublishFilesTool  # noqa: E402
 from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 from semagentic.supervisor.launcher import ContainerLauncher  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
@@ -304,10 +308,55 @@ def test_a_published_file_cannot_be_written(rooted):
         WorkspacePath.check(str(reading / PUBLISHED_CURRENT / "notes.md"), for_write=True)
 
 
-def test_the_folder_a_task_publishes_in_can_be_written(rooted):
+def test_the_folder_a_task_publishes_in_can_be_read_but_not_written_by_file_tools(rooted):
     _, publishing = rooted
+    (publishing / "brief.md").write_text("old", encoding="utf-8")
 
-    assert WorkspacePath.check(str(publishing / "brief.md"), for_write=True) == publishing / "brief.md"
+    assert WorkspacePath.check(str(publishing / "brief.md")) == publishing / "brief.md"
+    with pytest.raises(SandboxError):
+        WorkspacePath.check(str(publishing / "brief.md"), for_write=True)
+
+
+def test_publishfiles_copies_a_workspace_file_into_the_publishing_folder_under_its_name(rooted):
+    _, publishing = rooted
+    (publishing / "brief.md").write_text("old", encoding="utf-8")
+    (WorkspacePath.root / "drafts").mkdir()
+    (WorkspacePath.root / "drafts" / "brief.md").write_text("new", encoding="utf-8")
+
+    PublishFilesTool().call({"path": "drafts/brief.md"})
+
+    assert (publishing / "brief.md").read_text(encoding="utf-8") == "new"
+    assert (WorkspacePath.root / "drafts" / "brief.md").read_text(encoding="utf-8") == "new"
+
+
+def test_publishfiles_publishes_a_file_already_in_the_publishing_folder_as_it_is(rooted):
+    _, publishing = rooted
+    (publishing / "brief.md").write_text("old", encoding="utf-8")
+
+    PublishFilesTool().call({"path": str(publishing / "brief.md")})
+
+    assert (publishing / "brief.md").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize("path", ["missing.md", "."])
+def test_publishfiles_refuses_what_is_not_a_file(rooted, path):
+    with pytest.raises(ToolError):
+        PublishFilesTool().call({"path": path})
+
+
+def test_publishfiles_refuses_a_file_outside_what_the_node_was_given(rooted, tmp_path):
+    (tmp_path / "secret.md").write_text("no", encoding="utf-8")
+
+    with pytest.raises(SandboxError):
+        PublishFilesTool().call({"path": str(tmp_path / "secret.md")})
+
+
+def test_publishfiles_refuses_when_the_node_has_no_folder_to_publish_in(rooted):
+    (WorkspacePath.root / "brief.md").write_text("new", encoding="utf-8")
+    WorkspacePath.set_publish(None)
+
+    with pytest.raises(ToolError):
+        PublishFilesTool().call({"path": "brief.md"})
 
 
 # -- what the node is told -------------------------------------------------
@@ -368,7 +417,7 @@ def _chat_beside_chain() -> GraphSpec:
         nodes={
             "operator": _spec("operator", can_interact=True, uses_files_from=["summary"]),
             "research": _spec("research", schedules=[{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]),
-            "summary": _spec("summary", publishes=True),
+            "summary": _spec("summary", config={"allowed_tools": ["PublishFiles"]}),
         },
         edges=(Edge("notes", "research", "summary"),),
     ).derive_ports()
@@ -437,10 +486,10 @@ def _publisher_and_listener() -> GraphSpec:
     """A scheduled task that notifies, and a conversation where the listener is downstream of the entry task."""
     return GraphSpec(
         nodes={
-            "scout": _spec("scout", publishes=True,
+            "scout": _spec("scout", config={"allowed_tools": ["PublishFiles"]},
                            schedules=[{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]),
             "operator": _spec("operator", can_interact=True),
-            "writer": _spec("writer", uses_files_from=["scout"], listens_to=["scout:publish"]),
+            "writer": _spec("writer", uses_files_from=["scout"], listens_to=["scout:finish_turn"]),
         },
         edges=(Edge("draft", "operator", "writer"), Edge("reply", "writer", "operator")),
     ).derive_ports()
@@ -451,16 +500,17 @@ def test_a_woken_listener_takes_a_turn_of_its_own_with_nothing_on_its_ports():
     runner = _runner(graph, graph.conversation_tasks(), {"writer": [("reply", "new figures are out")],
                                                          "operator": [("output", "new figures are out")]})
 
-    result = runner.run(1, {}, {"writer": "scout published."})
+    result = runner.run(1, {}, {"writer": "scout finished."})
     runner.close(1)
 
-    assert _Recording.prompts["writer"] == ["scout published."]
+    assert _Recording.prompts["writer"] == ["scout finished."]
     assert sorted(node["node"] for node in result["nodes"]) == ["operator", "writer"]
     assert result["outputs"]
 
 
 def test_a_conversation_task_that_publishes_is_given_its_folder():
-    graph = GraphSpec(nodes={"operator": _spec("operator", can_interact=True, publishes=True)}).derive_ports()
+    graph = GraphSpec(nodes={"operator": _spec("operator", can_interact=True,
+                                               config={"allowed_tools": ["Emit", "PublishFiles"]})}).derive_ports()
     published.stage(graph.publishing_tasks(), _here())
     runner = _runner(graph, graph.conversation_tasks(), {"operator": [("output", "noted")]})
 
@@ -476,8 +526,8 @@ def _authored_chain() -> dict:
     return {
         "nodes": [
             {"name": "operator", "spec": {"can_interact": True, "uses_files_from": ["research"],
-                                          "listens_to": ["research:publish"]}, "prompt": "o"},
-            {"name": "research", "spec": {"publishes": True, "raises": ["publish"],
+                                          "listens_to": ["research:finish_turn"]}, "prompt": "o"},
+            {"name": "research", "spec": {"config": {"allowed_tools": ["PublishFiles"]},
                                           "schedules": [{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]},
              "prompt": "r"},
         ],
@@ -495,7 +545,7 @@ def test_renaming_a_task_moves_what_it_published_and_its_readers_follow(conv):
     assert (_current("scout") / "notes.md").read_text(encoding="utf-8") == "rates rose"
     operator = load_workflow(authored_graph_file()).nodes["operator"]
     assert operator.uses_files_from == ("scout",)
-    assert [str(ref) for ref in operator.listens_to] == ["scout:publish"]
+    assert [str(ref) for ref in operator.listens_to] == ["scout:finish_turn"]
 
 
 def test_removing_a_task_leaves_what_it_published_and_its_readers_stop_listening(conv):

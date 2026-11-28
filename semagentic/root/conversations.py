@@ -68,7 +68,7 @@ from ..supervisor.channel_store import read_chats
 from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root, snapshot_graph
 from ..system_settings import system_settings
-from ..graph.events import EVENT_PUBLISH
+from ..graph.events import EVENT_FINISH_TURN
 from . import published
 from .events import Event
 from .scheduler import OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT, OUTCOME_UNCHANGED
@@ -147,8 +147,8 @@ class ConversationSupervisors:
         # Told what became of each scheduled run, by schedule name, outcome and detail.
         self.on_scheduled_outcome = on_scheduled_outcome
         # Given the events raised by what a pass did, such as a task's
-        # ``publish``, after a pass that an event did not itself start (see
-        # :mod:`.events`). Called on a thread of its own.
+        # ``finish_turn``, after a pass that an event did not itself start
+        # (see :mod:`.events`). Called on a thread of its own.
         self.on_events = on_events
         # The tasks that publish in each running conversation, from the
         # workflow its child runs. Their folders are in the conversation's.
@@ -596,30 +596,30 @@ class ConversationSupervisors:
             return False
         return True
 
-    def _publish_pass(self, key: tuple[str, str], child: SupervisorProcess, pending: _Pending, result) -> None:
-        """Publish what a conversation's pass wrote, or put its folders back when the pass failed.
+    def _finish_pass(self, key: tuple[str, str], child: SupervisorProcess, pending: _Pending, result) -> None:
+        """Publish what a conversation's pass wrote, or put its folders back when the pass failed, then raise its events.
 
         Done before the conversation's next pass starts, while none of its
-        sandboxes is working. Each publishing task that ran in the pass raises
-        ``publish``, whether or not its files changed, unless an event started
-        the pass, so two tasks that listen to each other cannot keep waking
-        each other.
+        sandboxes is working. After a pass that succeeded and was published,
+        each task that ran in it raises ``finish_turn``, unless an event
+        started the pass, so two tasks that listen to each other cannot keep
+        waking each other.
         """
+        failed = bool(_pass_failure(result))
         publishers = self._publishers.get(key)
-        if not publishers:
-            return
-        folder = Path(child.execution_root)
-        try:
-            if _pass_failure(result):
-                published.refresh(publishers, folder)
+        if publishers:
+            folder = Path(child.execution_root)
+            try:
+                if failed:
+                    published.refresh(publishers, folder)
+                else:
+                    published.publish(publishers, folder, datetime.now(timezone.utc))
+            except OSError as e:
+                self._job_event(pending.message, {"type": "channel_notice",
+                                                  "text": f"What this pass wrote could not be published: {e}"})
                 return
-            changed = published.publish(publishers, folder, datetime.now(timezone.utc))
-        except OSError as e:
-            self._job_event(pending.message, {"type": "channel_notice",
-                                              "text": f"What this pass wrote could not be published: {e}"})
-            return
-        if not pending.wake:
-            self._raise(_published_events(changed | (publishers & _ran(result))))
+        if not failed and not pending.wake:
+            self._raise(_finish_turn_events(_ran(result)))
 
     def _raise(self, events: list) -> None:
         """Hand ``events`` to ``on_events``, on a thread of its own."""
@@ -991,7 +991,7 @@ class ConversationSupervisors:
                     outcome, detail = _scheduled_outcome(event.get("result"))
                     self._finish_scheduled(key, outcome, detail, ran=_ran(event.get("result")))
                     return
-                self._publish_pass(key, child, pending, event.get("result"))
+                self._finish_pass(key, child, pending, event.get("result"))
                 if _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
                 if pending.end_when_done:
@@ -1090,8 +1090,8 @@ class ConversationSupervisors:
         Its child stops on a thread of its own, as an ended conversation's
         does. That thread then publishes what the chain wrote, or drops it,
         and reports the outcome. ``ran`` is the tasks that ran in the run's
-        pass, each of which raises ``publish`` if it publishes and the run
-        succeeded.
+        pass, each of which raises ``finish_turn`` if the run succeeded and
+        what it wrote was published.
         """
         with self._idle_lock:
             run = self._scheduled.pop(key, None)
@@ -1119,10 +1119,9 @@ class ConversationSupervisors:
                 _stop_child(child, rid)
             if outcome == OUTCOME_PUBLISHED:
                 try:
-                    changed = published.publish(run.publishers, run.folder, datetime.now(timezone.utc))
-                    if not changed:
+                    if not published.publish(run.publishers, run.folder, datetime.now(timezone.utc)):
                         outcome = OUTCOME_UNCHANGED
-                    raised = changed | (run.publishers & ran)
+                    raised = ran
                 except OSError as e:
                     outcome, detail = OUTCOME_FAILED, f"what the run wrote could not be published: {e}"
             published.discard(run.publishers, run.folder)
@@ -1130,7 +1129,7 @@ class ConversationSupervisors:
             self._chain_done(run.task)
         if self.on_scheduled_outcome is not None:
             self.on_scheduled_outcome(run.schedule, outcome, detail)
-        self._raise(_published_events(raised))
+        self._raise(_finish_turn_events(raised))
 
     def _chain_done(self, task: str) -> None:
         with self._idle_lock:
@@ -1236,10 +1235,10 @@ def scheduled_message(schedule_name: str, text: str) -> InboundMessage:
     )
 
 
-def _published_events(tasks) -> list:
-    """The ``publish`` event of each of ``tasks``, which has just published."""
+def _finish_turn_events(tasks) -> list:
+    """The ``finish_turn`` event of each of ``tasks``, which took a turn in a pass that has just succeeded."""
     now = datetime.now(timezone.utc)
-    return [Event(task, EVENT_PUBLISH, now) for task in sorted(tasks)]
+    return [Event(task, EVENT_FINISH_TURN, now) for task in sorted(tasks)]
 
 
 def _ran(result) -> frozenset:

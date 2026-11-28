@@ -27,7 +27,6 @@ workflow:
       - DocumentSearch
     can_interact: true
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     sources:

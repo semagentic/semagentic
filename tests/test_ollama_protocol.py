@@ -82,7 +82,7 @@ def test_local_tags_route_here(model):
 
 def test_a_request_names_the_bare_tag_and_runs_at_the_models_full_context(monkeypatch):
     requests, shown = _script(monkeypatch, [DONE])
-    tool = ToolDef("Read", "read", {"type": "object", "properties": {}})
+    tool = ToolDef("ReadFiles", "read", {"type": "object", "properties": {}})
     _stream(StreamRequest(model=MODEL, messages=[Message.user("hi")], system="be brief", tools=[tool],
                           max_tokens=50, temperature=0.2))
 
@@ -133,7 +133,7 @@ def test_history_goes_back_with_reasoning_tool_names_and_results_before_text(mon
         Message(role=Role.ASSISTANT, content=[
             Thinking(content="look it up"),
             Thinking(content="from claude", signature="abc"),
-            ToolUse(id="call_x", name="Read", input={"path": "a"}),
+            ToolUse(id="call_x", name="ReadFiles", input={"path": "a"}),
         ]),
         Message(role=Role.USER, content=[
             Text(text="carry on"),
@@ -143,8 +143,8 @@ def test_history_goes_back_with_reasoning_tool_names_and_results_before_text(mon
 
     assert sent == [
         {"role": "assistant", "content": "", "thinking": "look it up",
-         "tool_calls": [{"function": {"name": "Read", "arguments": {"path": "a"}}}]},
-        {"role": "tool", "content": "file contents", "tool_name": "Read"},
+         "tool_calls": [{"function": {"name": "ReadFiles", "arguments": {"path": "a"}}}]},
+        {"role": "tool", "content": "file contents", "tool_name": "ReadFiles"},
         {"role": "user", "content": "carry on"},
     ]
 
@@ -152,7 +152,7 @@ def test_history_goes_back_with_reasoning_tool_names_and_results_before_text(mon
 def test_images_go_out_as_base64_from_the_user_and_from_a_tool(monkeypatch):
     source = ImageSource(media_type="image/png", data="AAAA")
     sent = _sent_for(monkeypatch, [
-        Message(role=Role.ASSISTANT, content=[ToolUse(id="call_x", name="Read", input={})]),
+        Message(role=Role.ASSISTANT, content=[ToolUse(id="call_x", name="ReadFiles", input={})]),
         Message(role=Role.USER, content=[
             ToolResult(tool_use_id="call_x", content=ToolResultContent([TextBlock(text="a.png"), ImageBlock(source=source)])),
             Image(source=source),
@@ -160,7 +160,7 @@ def test_images_go_out_as_base64_from_the_user_and_from_a_tool(monkeypatch):
     ])
 
     assert sent[1:] == [
-        {"role": "tool", "content": "a.png", "tool_name": "Read", "images": ["AAAA"]},
+        {"role": "tool", "content": "a.png", "tool_name": "ReadFiles", "images": ["AAAA"]},
         {"role": "user", "content": "", "images": ["AAAA"]},
     ]
 
@@ -170,14 +170,14 @@ def test_reasoning_text_and_calls_stream_with_the_servers_ids_and_usage(monkeypa
         _part(thinking="hm", content=""),
         _part(content="hel"),
         _part(content="lo"),
-        _part(content="", tool_calls=[{"id": "call_abc", "function": {"index": 0, "name": "Read", "arguments": {"path": "a"}}}]),
+        _part(content="", tool_calls=[{"id": "call_abc", "function": {"index": 0, "name": "ReadFiles", "arguments": {"path": "a"}}}]),
         {**DONE, "prompt_eval_count": 100, "prompt_eval_cached_count": 60, "eval_count": 20},
     ])
     events = _stream(StreamRequest(model=MODEL, messages=[]))
 
     assert [ev.text for ev in events if isinstance(ev, ThinkingDelta)] == ["hm"]
     assert [ev.text for ev in events if isinstance(ev, TextDelta)] == ["hel", "lo"]
-    assert [(ev.id, ev.name) for ev in events if isinstance(ev, ToolUseStart)] == [("call_abc", "Read")]
+    assert [(ev.id, ev.name) for ev in events if isinstance(ev, ToolUseStart)] == [("call_abc", "ReadFiles")]
     assert [json.loads(ev.partial_json) for ev in events if isinstance(ev, ToolUseDelta)] == [{"path": "a"}]
     stop = events[-1]
     assert isinstance(stop, MessageStop) and stop.stop_reason == "tool_use"
@@ -185,7 +185,7 @@ def test_reasoning_text_and_calls_stream_with_the_servers_ids_and_usage(monkeypa
 
 
 def test_calls_without_a_server_id_get_ids_that_do_not_repeat(monkeypatch):
-    call = _part(content="", tool_calls=[{"function": {"name": "Read", "arguments": {}}}])
+    call = _part(content="", tool_calls=[{"function": {"name": "ReadFiles", "arguments": {}}}])
     _script(monkeypatch, [call, DONE], [call, DONE])
     provider = build_provider(MODEL)
     ids = [ev.id for _ in range(2)
@@ -234,13 +234,13 @@ def test_agent_sends_its_reasoning_and_the_tools_name_back_on_a_followup(monkeyp
         monkeypatch,
         [
             _part(thinking="read the note", content=""),
-            _part(content="", tool_calls=[{"id": "call_1", "function": {"name": "Read", "arguments": {"path": "note.txt"}}}]),
+            _part(content="", tool_calls=[{"id": "call_1", "function": {"name": "ReadFiles", "arguments": {"path": "note.txt"}}}]),
             DONE,
         ],
         [_part(content="hello"), DONE],
     )
     agent = Agent(provider=build_provider(MODEL), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto", allowed_tools=["Read"])
+                  model=MODEL, permissions="auto", allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2
@@ -248,7 +248,7 @@ def test_agent_sends_its_reasoning_and_the_tools_name_back_on_a_followup(monkeyp
     call = next(item for item in replayed if item.get("tool_calls"))
     output = next(item for item in replayed if item["role"] == "tool")
     assert call["thinking"] == "read the note"
-    assert output["tool_name"] == "Read" and "hello" in output["content"]
+    assert output["tool_name"] == "ReadFiles" and "hello" in output["content"]
     assert replayed.index(output) == replayed.index(call) + 1
     assert "".join(ev.text for ev in events if isinstance(ev, ThinkingChunk)) == "read the note"
     assert "".join(ev.text for ev in events if isinstance(ev, TextChunk)) == "hello"

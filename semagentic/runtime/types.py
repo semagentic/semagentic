@@ -66,7 +66,7 @@ ToolResultBlock = Union[TextBlock, ImageBlock]
 
 class ToolResultContent:
     """A tool's returned content: either a plain string (the common case)
-    or a sequence of mixed text/image blocks (Read on an image file).
+    or a sequence of mixed text/image blocks (ReadFiles on an image file).
 
     Mirrors the original ``ToolResultContent`` enum (untagged)."""
 
@@ -89,7 +89,7 @@ class ToolResultContent:
     def to_text(self) -> str:
         """Plain-text rendering for callers that can't display images
         (history, compaction, non-vision providers). Image blocks render
-        as nothing — the Read tool always pairs each Image with a Text
+        as nothing — the ReadFiles tool always pairs each Image with a Text
         summary, so the summary still reaches the model."""
         if isinstance(self.value, str):
             return self.value

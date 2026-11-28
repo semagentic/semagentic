@@ -141,7 +141,7 @@ class AgentNode(Node):
         outward_in = {p.name for p in self.spec.open_inputs()}
         waiting = self.inputs()
         received = [(port, envelope) for port, envelopes in waiting.items() for envelope in envelopes]
-        can_read = "Read" in self.tool_names()
+        can_read = "ReadFiles" in self.tool_names()
         if len(received) == 1:
             port, envelope = received[0]
             text = self.mailbox.text_of(envelope, port)
@@ -160,7 +160,7 @@ class AgentNode(Node):
             )
             if cut:
                 lines.append(
-                    f"\nThe complete message is available through the Read tool at "
+                    f"\nThe complete message is available through the ReadFiles tool at "
                     f"inbox/{port}/{envelope.basename()}.json."
                 )
             note = _images_note(envelope)

@@ -1,14 +1,12 @@
 """Raised events, and delivering each to the tasks that listen to it in every chat.
 
-Root raises an event when an action it carries out for a task has happened:
-:mod:`semagentic.root.conversations` raises ``publish`` for each publishing
-task that ran in a pass that succeeded, whether or not its files changed. What
-happens next is the same for every event, and is here.
+:mod:`semagentic.root.conversations` raises ``finish_turn`` for each task
+that took a turn in a pass that succeeded, once what the pass wrote is
+published. What happens next is the same for every event, and is here.
 
-**Only an event its task still raises is delivered.** The task must have the
-event's action on in the authored workflow as it is when the event is
-delivered (``graph.events.raised_by``). An event from a task that no longer
-performs the action reaches nobody.
+**Only an event from a task still in the workflow is delivered.** The task is
+looked up in the authored workflow as it is when the event is delivered. An
+event from a task that is gone reaches nobody.
 
 **Its listeners take a turn in every chat.** They are the conversation tasks
 whose ``listens_to`` names the event (``GraphSpec.listeners``). The chats are
@@ -29,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Iterable, List, Tuple
 
-from ..graph.events import EVENT_PUBLISH, EventRef, raised_by
+from ..graph.events import EVENT_FINISH_TURN, EventRef
 from ..graph.spec import GraphSpec
 from ..relay.message import InboundMessage
 from ..runtime.errors import EigenError
@@ -49,12 +47,8 @@ class Event:
 
 
 # What a listener is told each event means, after which task raised it and when.
-# Every turn of a listener ends with the list of the published folders it
-# reads, so the text points there rather than naming a path, which depends on
-# how its sandbox was started.
 _MEANINGS = {
-    EVENT_PUBLISH: "It published its files, which may be unchanged. Its folder, and when its files last changed, "
-                   "are listed under Published files below.",
+    EVENT_FINISH_TURN: "It has finished working on the messages it was given, without an error.",
 }
 
 
@@ -95,8 +89,7 @@ class EventDelivery:
         except EigenError:
             return
         for event in events:
-            source = graph.nodes.get(event.source)
-            if source is None or event.name not in raised_by(source):
+            if event.source not in graph.nodes:
                 continue
             wake = tuple(sorted(graph.listeners(event.source, event.name)))
             if not wake:

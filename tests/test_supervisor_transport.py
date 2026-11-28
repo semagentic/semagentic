@@ -216,7 +216,7 @@ class FakeBackend(SandboxBackend):
             permissions="ask",
             provider_kind="openai",
             history_messages=0,
-            tool_names=["Read"],
+            tool_names=["ReadFiles"],
         )
 
     def list_models(self, rid: int) -> list[str]:
@@ -318,7 +318,7 @@ def test_supervisor_serve_uses_transport_contract():
     # supervisor holds: where on this machine the node works.
     status = {
         "model": "fake", "permissions": "ask", "provider_kind": "openai",
-        "history_messages": 0, "tool_names": ["Read"], "node": "", "kind": "",
+        "history_messages": 0, "tool_names": ["ReadFiles"], "node": "", "kind": "",
         "workspace": str(workspace_root() / "solo"),
     }
     assert transport.sent == [

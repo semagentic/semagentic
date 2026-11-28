@@ -1,13 +1,13 @@
 """What tasks publish, and how a new version replaces the last.
 
-A task whose ``publishes`` is on publishes files that the tasks listening to
-it read, in every conversation. Root does all of the publishing. No supervisor
+A task granted ``PublishFiles`` publishes files that the tasks using them
+read, in every conversation. Root does all of the publishing. No supervisor
 does, because a supervisor works for one conversation or one scheduled run,
 and what is published serves all of them.
 
 **Two folders per task.** ``published/<task>/`` holds the versions readers see,
-in the project's state folder. ``publishing/<task>/`` is where the task writes,
-in the folder of the conversation or scheduled run it is working in, so that
+in the project's state folder. ``publishing/<task>/`` is where the task's ``PublishFiles``
+puts each file, in the folder of the conversation or scheduled run it is working in, so that
 two conversations running the same task each have their own. The two are kept
 apart so that a reader never sees a file half-written.
 

@@ -418,10 +418,10 @@ test("a call is drawn in the chat, and none of its events shows as raw data", ()
 test("a tool a call cannot run is said as what it does, not by its internal name", () => {
   const page = appPage();
   page.run(`
-    globalThis.toolLabel = (name) => ({ Bash: "Run shell commands", Write: "Write files" })[name] || name;
+    globalThis.toolLabel = (name) => ({ Bash: "Run shell commands", WriteFiles: "Write files" })[name] || name;
   `);
   const said = page.run(`friendlyProblem({ code: "voice_tools_need_auto", text: "t",
-    params: { task: "front", tools: "Bash,Write", permissions: "ask" } })`);
+    params: { task: "front", tools: "Bash,WriteFiles", permissions: "ask" } })`);
   assert.ok(said.includes("run shell commands") && said.includes("write files"));
   assert.ok(!said.includes("Bash"));
 });

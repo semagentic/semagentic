@@ -127,7 +127,7 @@ class Mailbox:
 
         ``Emit`` is the structured way to produce a message and validates the
         port. It is not the only way work leaves a node: a shell command
-        redirecting into ``outbox/<port>/`` or a ``Write`` to a path there is a
+        redirecting into ``outbox/<port>/`` or a ``WriteFiles`` to a path there is a
         node producing something, and refusing to carry it would mean a node's
         real output depended on which tool it happened to use.
 

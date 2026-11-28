@@ -24,20 +24,19 @@ workflow:
       context_management: compaction
       allowed_tools:
       - Emit
-      - Read
-      - Ls
+      - ReadFiles
+      - ListFiles
     can_interact: true
     schedules: []
-    publishes: false
     uses_files_from:
     - publisher
     listens_to:
-    - publisher:publish
+    - publisher:finish_turn
     name: announcer
-    prompt: You are the announcer of the morning news update. You receive the latest update in a file
-      published by the Publisher agent to which you listen. You don't need to make further change to the
-      content in the file as it is already summarized and polished. You just need to announce them in
-      a clear way to your audience in the designated channel.
+    prompt: You are the announcer of the morning news update. When the Publisher agent finishes its work,
+      read the latest morning-news.md it published and announce it. You don't need to make further change
+      to the content in the file as it is already summarized and polished. You just need to announce them
+      in a clear way to your audience in the designated channel.
   - kind: agent
     description: Publisher
     entrypoint: ''
@@ -47,9 +46,10 @@ workflow:
       context_management: compaction
       allowed_tools:
       - Emit
-      - Read
-      - Write
-      - Ls
+      - ReadFiles
+      - WriteFiles
+      - ListFiles
+      - PublishFiles
       - mcp__hangingcontext__hc_about
       - mcp__hangingcontext__hc_ask
       - mcp__hangingcontext__hc_get_story
@@ -66,13 +66,12 @@ workflow:
       timezone: America/Los_Angeles
       message: ''
       enabled: true
-    publishes: true
     uses_files_from: []
     listens_to: []
     name: publisher
     prompt: Summarize the latest news from the MCP tool into stories for morning news update. Make sure
-      to cite the source, location, and date/time of the event. Put the summary in a file and publish
-      it.
+      to cite the source, location, and date/time of the event. Write the summary to morning-news.md in
+      your workspace, then publish it with PublishFiles.
   edges: []
 channels:
   discord:

@@ -57,7 +57,6 @@ workflow:
       - mcp__mapbox__union_tool
     can_interact: true
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: navigator

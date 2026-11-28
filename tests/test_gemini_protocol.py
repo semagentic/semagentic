@@ -143,7 +143,7 @@ def test_usage_keeps_cached_tokens_apart_and_counts_thoughts_as_output(monkeypat
 ])
 def test_how_an_interaction_ended_is_the_stop_reason(monkeypatch, status, called, expected):
     frames = [{"event_type": "step.start", "index": 0,
-               "step": {"type": "function_call", "id": "c", "name": "Read", "arguments": {}}},
+               "step": {"type": "function_call", "id": "c", "name": "ReadFiles", "arguments": {}}},
               {"event_type": "step.stop", "index": 0}] if called else []
     _script(monkeypatch, [*frames, {"event_type": "interaction.completed", "interaction": {"status": status}}])
 
@@ -183,7 +183,7 @@ def test_text_a_step_starts_with_is_not_lost(monkeypatch):
 def test_tool_arguments_arrive_once_however_they_are_sent(monkeypatch, start, deltas):
     _script(monkeypatch, [
         {"event_type": "step.start", "index": 0,
-         "step": {"type": "function_call", "id": "call-1", "name": "Read", "arguments": start}},
+         "step": {"type": "function_call", "id": "call-1", "name": "ReadFiles", "arguments": start}},
         *[{"event_type": "step.delta", "index": 0, "delta": delta} for delta in deltas],
         {"event_type": "step.stop", "index": 0},
         {"event_type": "interaction.completed", "interaction": {"status": "requires_action"}},
@@ -191,7 +191,7 @@ def test_tool_arguments_arrive_once_however_they_are_sent(monkeypatch, start, de
     events = _stream()
 
     tool = next(ev for ev in events if isinstance(ev, ToolUseStart))
-    assert (tool.id, tool.name) == ("call-1", "Read")
+    assert (tool.id, tool.name) == ("call-1", "ReadFiles")
     assert json.loads("".join(ev.partial_json for ev in events if isinstance(ev, ToolUseDelta))) == {"path": "a"}
 
 
@@ -255,7 +255,7 @@ def test_agent_replays_each_step_for_a_tool_followup(monkeypatch, tmp_path, summ
             {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "EvEF"}},
             {"event_type": "step.stop", "index": 0},
             {"event_type": "step.start", "index": 1,
-             "step": {"type": "function_call", "id": "read-1", "name": "Read", "arguments": {}}},
+             "step": {"type": "function_call", "id": "read-1", "name": "ReadFiles", "arguments": {}}},
             {"event_type": "step.delta", "index": 1,
              "delta": {"type": "arguments_delta", "arguments": '{"path":"note.txt"}'}},
             {"event_type": "step.stop", "index": 1},
@@ -269,7 +269,7 @@ def test_agent_replays_each_step_for_a_tool_followup(monkeypatch, tmp_path, summ
         ],
     )
     agent = Agent(provider=gemini_mod.GeminiProvider(), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto", allowed_tools=["Read"])
+                  model=MODEL, permissions="auto", allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2
@@ -280,8 +280,8 @@ def test_agent_replays_each_step_for_a_tool_followup(monkeypatch, tmp_path, summ
     if summary:
         expected_thought["summary"] = [{"type": "text", "text": summary}]
     assert replayed_thought == expected_thought
-    assert call == {"type": "function_call", "id": "read-1", "name": "Read", "arguments": {"path": "note.txt"}}
-    assert (result["type"], result["name"], result["call_id"]) == ("function_result", "Read", "read-1")
+    assert call == {"type": "function_call", "id": "read-1", "name": "ReadFiles", "arguments": {"path": "note.txt"}}
+    assert (result["type"], result["name"], result["call_id"]) == ("function_result", "ReadFiles", "read-1")
     assert "hello" in result["result"][0]["text"]
     assert "".join(ev.text for ev in events if isinstance(ev, ThinkingChunk)) == summary
     assert "".join(ev.text for ev in events if isinstance(ev, TextChunk)) == "hello"
@@ -295,7 +295,7 @@ def test_a_failed_tool_and_images_reach_the_model(monkeypatch):
         Message(role=Role.USER, content=[Text(text="look"), Image(source=picture)]),
         Message(role=Role.ASSISTANT, content=[
             Text(text="reading"),
-            ToolUse(id="a", name="Read", input={}),
+            ToolUse(id="a", name="ReadFiles", input={}),
             ToolUse(id="b", name="Bash", input={}),
         ]),
         Message(role=Role.USER, content=[
@@ -310,9 +310,9 @@ def test_a_failed_tool_and_images_reach_the_model(monkeypatch):
     assert requests[0]["body"]["input"] == [
         {"type": "user_input", "content": [{"type": "text", "text": "look"}, image]},
         {"type": "model_output", "content": [{"type": "text", "text": "reading"}]},
-        {"type": "function_call", "id": "a", "name": "Read", "arguments": {}},
+        {"type": "function_call", "id": "a", "name": "ReadFiles", "arguments": {}},
         {"type": "function_call", "id": "b", "name": "Bash", "arguments": {}},
-        {"type": "function_result", "name": "Read", "call_id": "a",
+        {"type": "function_result", "name": "ReadFiles", "call_id": "a",
          "result": [{"type": "text", "text": "a.png"}, image]},
         {"type": "function_result", "name": "Bash", "call_id": "b",
          "result": [{"type": "text", "text": "denied"}], "is_error": True},

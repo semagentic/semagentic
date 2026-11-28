@@ -1,4 +1,4 @@
-"""Write tool.
+"""WriteFiles tool.
 
 Creates or overwrites a file with the given content. Mutating, so it
 requires approval under ``ask`` mode. Parent directories are created as
@@ -13,7 +13,7 @@ from . import Tool, req_str
 
 
 class WriteTool(Tool):
-    name = "Write"
+    name = "WriteFiles"
     description = (
         "Write content to a file, creating it or overwriting it entirely. "
         "Parent directories are created automatically. Use Edit for in-place "

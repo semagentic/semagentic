@@ -32,9 +32,6 @@ function problemToolActions(names) {
   return actions.length > 1 ? actions.slice(0, -1).join(", ") + " or " + actions[actions.length - 1] : actions[0];
 }
 
-// What the editor calls each action an event is raised by, by its spec key.
-const ACTION_LABELS = { publishes: "Publishes files" };
-
 // What each kind of workflow problem says, by its code. Each is given the
 // problem's values and returns one or two short sentences: what is wrong, and
 // what to change in the editor to fix it.
@@ -104,22 +101,16 @@ const PROBLEM_MESSAGES = {
   listens_unknown_event: (p) =>
     `${problemTaskName(p.task)} listens to "${p.event}" from ${problemTaskName(p.source)}, but there is no such event. ` +
     "Remove it from Listens to.",
-  listens_event_not_raised: (p) =>
-    `${problemTaskName(p.task)} listens to "${p.event}" from ${problemTaskName(p.source)}, which does not raise it. ` +
-    `Turn on ${ACTION_LABELS[p.action] || p.action} for ${problemTaskName(p.source)}.`,
   listens_within_run: (p) =>
     `${problemTaskName(p.task)} listens to ${problemTaskName(p.source)}, but both run in the same scheduled run. ` +
     "Send what it needs over a connection instead.",
-  listens_without_files: (p) =>
-    `${problemTaskName(p.task)} listens to "${p.event}" from ${problemTaskName(p.source)} but does not use its files. ` +
-    `Add ${problemTaskName(p.source)} under Uses files from.`,
   files_no_task: (p) =>
     `${problemTaskName(p.task)} uses files from "${p.source}", which is not a task. Remove it from Uses files from.`,
   files_own: (p) =>
     `${problemTaskName(p.task)} lists itself under Uses files from. Remove it.`,
   files_not_published: (p) =>
     `${problemTaskName(p.task)} uses files from ${problemTaskName(p.source)}, which publishes none. ` +
-    `Turn on Publishes files for ${problemTaskName(p.source)}.`,
+    `Add Publish files under Actions allowed for ${problemTaskName(p.source)}.`,
   files_within_run: (p) =>
     `${problemTaskName(p.task)} uses files from ${problemTaskName(p.source)}, but both run in the same scheduled run. ` +
     "Send what it needs over a connection instead.",

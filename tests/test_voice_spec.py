@@ -356,11 +356,11 @@ def _voice_task_with_tools(permissions, **config):
 
 
 @pytest.mark.parametrize("permissions, expected", [
-    ("ask", "Bash,Write,Edit"),
+    ("ask", "Bash,WriteFiles,Edit"),
     ("auto", None),
 ])
 def test_a_tool_a_call_cannot_run_is_a_problem_that_names_it(permissions, expected):
-    tools = ["Emit", "WebSearch", "Read", "Bash", "Write", "Edit", "mcp__s__t"]
+    tools = ["Emit", "WebSearch", "ReadFiles", "Bash", "WriteFiles", "Edit", "mcp__s__t"]
     found = [p for p in _voice_task_with_tools(permissions, allowed_tools=tools).problems() if p.code == "voice_tools_need_auto"]
     if expected is None:
         assert found == []

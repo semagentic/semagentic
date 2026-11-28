@@ -1,4 +1,4 @@
-"""Read tool.
+"""ReadFiles tool.
 
 Reads a text file (optional 1-indexed ``offset`` + ``limit`` slice) or, for
 image files, returns an inline base64 image block so vision-capable models
@@ -39,7 +39,7 @@ def _sniff_image_mime(b: bytes):
 
 
 class ReadTool(Tool):
-    name = "Read"
+    name = "ReadFiles"
     description = (
         "Read the contents of a file. Optional `offset` (1-indexed line) and "
         "`limit` (max lines) select a slice; omit for the whole file. Image "
@@ -65,7 +65,7 @@ class ReadTool(Tool):
         path = WorkspacePath.check(req_str(input, "path"))
         if path.suffix.lower() in _IMAGE_EXTS:
             raise ToolError(
-                f"{path} is an image; invoke Read via the agent loop for the image branch"
+                f"{path} is an image; invoke ReadFiles via the agent loop for the image branch"
             )
         if not path.exists():
             raise ToolError(f"read {path}: no such file")
