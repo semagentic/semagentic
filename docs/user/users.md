@@ -1670,7 +1670,10 @@ anywhere.
    tunnel.
 4. Select **Chat server** as the workflow's channel and start the server.
 
-- Each visitor gets a chat of their own, and each chat is one conversation.
+- Each visitor gets a chat of their own. **×** hides the panel; **End chat**
+  clears it and ends the conversation on Semagentic. The next message starts
+  a fresh conversation without needing another invite. On larger screens,
+  drag the corner grip or focus it and use the arrow keys to resize the panel.
 - Any visitor can chat until you choose **Invited users only**. Then a
   visitor types `/invite CODE` into the bubble, or opens any page of your
   site with `?chat_invite=CODE` added to its address.
@@ -1681,9 +1684,9 @@ anywhere.
 - An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
   must let requests of about 14 MiB through to the chat service; the chat
   service's README says how.
-- Messages sent while the server is stopped wait in the chat service and
-  arrive when it starts. The first start begins from the service's latest
-  message, so earlier chats are not handed to the workflow.
+- Messages and end requests sent while the server is stopped wait in the chat
+  service and arrive when it starts. The first start begins from the service's
+  latest message, so earlier chats are not handed to the workflow.
 - The service address and the token name cannot change while the server
   runs. A new address or token name starts afresh from the service's latest
   message.

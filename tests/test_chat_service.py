@@ -7,6 +7,7 @@ import base64
 import http.client
 import io
 import json
+import platform
 import sys
 import threading
 import time
@@ -96,6 +97,10 @@ class Visitor:
         return self.service.call("GET", "/chat/api/visitor/chat", headers=self._headers(), query=query,
                                  address=self.address)
 
+    def end(self, body=None):
+        return self.service.call("POST", "/chat/api/visitor/end", headers=self._headers(), body=body,
+                                 address=self.address)
+
 
 def _ids(items):
     return [int(item["id"]) for item in items]
@@ -156,6 +161,35 @@ def test_a_browser_that_has_never_written_has_no_chat_and_none_is_made(tmp_path)
     assert (status, answer) == (200, {"version": PROTOCOL_VERSION, "items": []})
     assert "Set-Cookie" not in dict(headers)
     assert service.app.store._db().execute("SELECT COUNT(*) FROM visitors").fetchone()[0] == 0
+
+
+def test_ending_a_chat_is_cookie_scoped_and_orders_the_end_before_its_next_message(tmp_path):
+    service = Service(tmp_path)
+    ana, ben, stranger = (service.visitor() for _ in range(3))
+    ana.send("Hello")
+    ben.send("Hi")
+    ana_id, ben_id = (item["chat"] for item in service.relay("GET", "messages", query="after=0")[2]["messages"])
+
+    stranger.cookie = ana_id
+    assert stranger.end({"chat": ana_id})[2]["id"] is None
+    end = ana.end({"chat": ben_id})[2]["id"]
+    assert end is not None
+    assert ana.end()[2]["id"] == end
+    assert ana.chat("after=2")[2]["items"] == [{"id": end, "type": "end"}]
+    assert [item["text"] for item in ben.chat()[2]["items"]] == ["Hi"]
+
+    late_reply = {"chat": ana_id, "text": "Late", "reply_id": "r_late"}
+    status, _, error = service.relay("POST", "replies", body=late_reply)
+    assert (status, error["code"]) == (409, "chat_ended")
+
+    fresh = ana.send("New question")[2]["id"]
+    items = service.relay("GET", "messages", query="after=2")[2]["messages"]
+    assert items == [
+        {"id": end, "chat": ana_id, "type": "end"},
+        {"id": fresh, "chat": ana_id, "name": "", "text": "New question"},
+    ]
+    assert service.relay("POST", "replies", body={**late_reply, "in_reply_to": "1"})[0] == 409
+    assert service.relay("POST", "replies", body={**late_reply, "in_reply_to": fresh})[0] == 200
 
 
 def test_the_latest_id_never_goes_back_even_after_rows_are_deleted(tmp_path):
@@ -291,6 +325,7 @@ def test_a_reply_is_accepted_for_a_signed_in_chat_that_has_written(tmp_path):
     ("GET", "/chat/api/relay/messages"),
     ("POST", "/chat/api/relay/replies"),
     ("POST", "/chat/api/visitor/messages"),
+    ("POST", "/chat/api/visitor/end"),
     ("GET", "/chat/api/visitor/chat"),
 ])
 def test_every_endpoint_needs_the_protocol_version(tmp_path, method, path):
@@ -522,14 +557,29 @@ def test_a_tunnel_that_gives_no_address_says_why_and_leaves_nothing_running(tmp_
         open_tunnel(8090, command=_fake_cloudflared(tmp_path, body), timeout=1)
 
 
-def test_a_missing_cloudflared_is_refused_with_how_to_get_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("system, machine, asset", [
+    ("Linux", "x86_64", "cloudflared-linux-amd64"),
+    ("Linux", "aarch64", "cloudflared-linux-arm64"),
+    ("Linux", "riscv64", None),
+    ("Darwin", "x86_64", None),
+])
+def test_a_missing_cloudflared_is_refused_with_how_to_get_it(tmp_path, monkeypatch, system, machine, asset):
     from chat import tunnel
 
     monkeypatch.setattr(tunnel.shutil, "which", lambda name: None)
-    with pytest.raises(tunnel.TunnelError, match="install cloudflared"):
-        tunnel.cloudflared_path("")
-    with pytest.raises(tunnel.TunnelError, match="install cloudflared"):
-        tunnel.cloudflared_path(str(tmp_path / "no-such-cloudflared"))
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    releases = "https://github.com/cloudflare/cloudflared/releases"
+
+    for given in ("", str(tmp_path / "no-such-cloudflared")):
+        with pytest.raises(tunnel.TunnelError, match="install cloudflared") as error:
+            tunnel.cloudflared_path(given)
+        message = str(error.value)
+        assert releases in message
+        if asset:
+            assert f"{releases}/latest/download/{asset}" in message
+        else:
+            assert "/latest/download/" not in message
 
 
 def test_serve_stops_when_the_demo_tunnel_cannot_start_and_makes_no_token_it_could_not_show(tmp_path, capsys):
@@ -542,6 +592,26 @@ def test_serve_stops_when_the_demo_tunnel_cannot_start_and_makes_no_token_it_cou
     assert main(serve) == 1
     assert "install cloudflared" in capsys.readouterr().err
     assert not Store(str(database)).has_token(), "a token is made only on a start that shows it"
+
+
+@pytest.mark.parametrize("public_url, prefix, demo_url", [
+    ("", "/chat", "https://random-words-here.trycloudflare.com/chat/demo"),
+    ("https://Chat.Example.net/", "/help/chat/", "https://chat.example.net/help/chat/demo"),
+])
+def test_serve_prints_the_public_demo_page_url(tmp_path, capsys, monkeypatch, public_url, prefix, demo_url):
+    from chat import __main__ as cli
+
+    monkeypatch.setattr(cli._ThreadingServer, "serve_forever", lambda self: None)
+    monkeypatch.setattr(cli, "open_tunnel", lambda port, cloudflared: SimpleNamespace(
+        url="https://random-words-here.trycloudflare.com", close=lambda: None,
+    ))
+    serve = ["serve", "--database", str(tmp_path / "chats.sqlite3"), "--port", "0", "--demo",
+             "--prefix", prefix]
+    if public_url:
+        serve.extend(["--public-url", public_url])
+
+    assert cli.main(serve) == 0
+    assert f"demo page: {demo_url}" in capsys.readouterr().err.splitlines()
 
 
 def test_a_public_address_found_after_the_start_is_the_one_the_demo_page_names(tmp_path):
@@ -675,6 +745,11 @@ def test_the_relay_channel_and_the_chat_service_carry_a_visitors_message_and_its
         response = connection.getresponse()
         assert (response.status, response.getheader("Content-Type"), response.read()) == (200, "image/png", PNG)
         connection.close()
+
+        ended, _ = _http(port, "POST", "/chat/api/visitor/end", cookie=cookie)
+        assert _until(lambda: len(events.delivered) == 2 and events.checkpoints[-1] == ended["id"])
+        end = events.delivered[1].to_wire()
+        assert (end["type"], end["conversation"], end["text"]) == ("chat_end", message.conversation, "")
     finally:
         stopping.set()
         plugin.stop()

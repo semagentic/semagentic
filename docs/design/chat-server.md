@@ -85,7 +85,7 @@ an office server, or a laptop behind a home router.
 | chat | one visitor's conversation with the workflow |
 | chat id | the name the chat service gives a chat; every message carries one, so everyone can tell whose it is |
 | message id | the number the chat service gives each message and reply, from one counter shared by every chat |
-| chat service | the five endpoints and the table, running on the store's site |
+| chat service | the API endpoints and the table, running on the store's site |
 | row | one message or one reply, as the chat service keeps it in its table |
 | chat page | the script file that draws the bubble and talks to the chat service |
 | service token | the secret the relay shows the chat service to prove it is the owner's install |
@@ -193,10 +193,9 @@ whose.
 - **The relay only passes it along.** It never makes one up and never changes
   one. When the workflow answers, the relay sends the reply with the same chat
   id the question came with.
-- **The install keeps one conversation per chat id.** Root starts a
-  conversation the first time it sees a chat id, and continues it each time
-  that id comes back. So the workflow remembers what each visitor said
-  earlier, and never mixes two visitors up.
+- **The install keeps one active conversation per chat id.** Root starts a
+  conversation when the visitor writes, and continues it until it ends.
+  The next message then starts a new conversation under the same chat id.
 
 **How the service knows which browser is which.** The browser holds a cookie.
 The service keeps a mapping from the cookie to the chat id:
@@ -389,11 +388,12 @@ What makes that true:
 A version is `MAJOR.MINOR.PATCH`, and may carry a pre-release or build part
 after it, such as `0.1.0rc1`. Only the three numbers count.
 
-### The five endpoints
+### The endpoints
 
 | Endpoint | Called by | Proves who it is with |
 |---|---|---|
 | `POST /visitor/messages` — Send a message | the chat page | the cookie |
+| `POST /visitor/end` — End the chat | the chat page | the cookie |
 | `GET /visitor/chat` — Get the chat | the chat page | the cookie |
 | `GET /visitor/images/<id>` — Get an image | the chat page's `<img>` | the cookie |
 | `GET /relay/messages` — Get new messages | the relay | the service token |
@@ -429,6 +429,19 @@ The service:
 **Invites are ordinary messages.** The chat page sends `/invite K7P2QX9M`
 through this same endpoint, and the service stores it like any other text.
 Root recognises it ([The chat page](#the-chat-page)).
+
+#### End the chat: `POST /visitor/end`
+
+The page sends the protocol header and its cookie, with no request body. The
+service uses only the cookie to find the chat, never a caller-supplied chat id.
+It writes an end marker in the same ordered stream as visitor messages and
+returns `{"version": "0.1.0", "id": "45"}`. Repeating the request before the
+visitor sends another message returns the same end id. With no chat to end or
+no visitor messages, the id is `null` and nothing is written.
+
+The relay passes the marker to root as a control event. Root ends that
+conversation and stops delivering scheduled updates to the chat until the
+visitor writes again. The chat id, cookie and admission are unchanged.
 
 #### Get the chat: `GET /visitor/chat`
 
@@ -470,7 +483,8 @@ The service:
 | `at` | when the row was written, in UTC |
 
 The page remembers the highest id it has been given, and sends it as `after`
-next time.
+next time. An item `{"id": "45", "type": "end"}` clears the visible history.
+Earlier rows remain in the database until the normal retention cutoff.
 
 #### Get an image: `GET /visitor/images/<id>`
 
@@ -539,6 +553,10 @@ The service:
 When an answer holds 100 messages, the relay asks again at once, after the
 last id it got.
 
+An end is an item `{"id": "45", "chat": "c_ana", "type": "end"}` with no
+`text`, so a relay that does not understand it cannot pass it on as a prompt.
+The relay checkpoints its id in the same order as visitor messages.
+
 #### Post a reply: `POST /relay/replies`
 
 The relay calls it when the workflow answers a chat.
@@ -580,7 +598,10 @@ The service:
 4. If it already has a row with this `reply_id`, answers with that row's id
    and writes nothing.
 5. Refuses a chat id it has never had with 404 and code `unknown_chat`.
-6. Writes a row: a new message id, the chat id, direction `out`, the text or
+6. Refuses late replies to an ended chat with 409 and code `chat_ended`.
+   A reply can include `in_reply_to`, the originating visitor message id as
+   a string, so the service can refuse it even after a new conversation starts.
+7. Writes a row: a new message id, the chat id, direction `out`, the text or
    the image, and the `reply_id`.
 
 ```json
@@ -645,7 +666,7 @@ deletes rows after 30 days.
 
 1. Create the message table and the cookie mapping.
 2. Make the service token.
-3. Build the five endpoints.
+3. Build the API endpoints.
 4. Check the `Semagentic-Chat-Server` header on every request but **Get an image**:
    refuse a missing version, and one of another major version
    ([Versions](#versions)). Put the service's own version in every answer.
@@ -673,15 +694,17 @@ set the bubble's title, its first line, and its colour.
 **What it does:**
 
 - It draws a round button in a corner of the page. Clicking it opens the chat
-  panel.
+  panel. The panel fits small screens and can be resized with its corner grip
+  on larger screens.
 - It draws inside a shadow root, which keeps the store's styles from changing
   the bubble and the bubble's styles from changing the store's page.
 - While the panel is open, it asks **Get the chat** every 2 seconds. If the
   service holds requests open, it keeps one request waiting instead.
 - While the panel is closed, it asks every 60 seconds. If the workflow has said
-  something new, it shows a dot on the button.
-- After a reload it shows the last 50 items, so a visitor does not lose the
-  conversation by changing page.
+  something new, it shows a dot on the button. Hiding the panel does not end
+  the chat; **End chat** clears the panel and queues an explicit end.
+- After a reload it reads the last 50 items and shows those after the most
+  recent end marker, if any.
 - It makes no request to any other site, and it tracks nothing.
 
 **How it shows the workflow's text.** The workflow writes Markdown. The page
@@ -962,7 +985,7 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
   `relay/channel_http.py`, the two root requests, the start check, the cap in
   `supervisor/channel_driver.py`, the project file keys, and the editor's Web
   chat panel.
-- In `chat/`: the five endpoints (`app.py`), the SQLite store
+- In `chat/`: the API endpoints (`app.py`), the SQLite store
   (`store.py`), the chat page (`static/semagentic-chat.js`), a demo page, the
   `serve` and `make-token` commands.
   `serve --demo` without `--public-url` starts a Cloudflare quick tunnel

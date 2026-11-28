@@ -119,15 +119,16 @@ class ChatServerChannel(ChannelPlugin):
         # Checked because it is sent back to the service as the chat to file under.
         if not _CHAT_ID.fullmatch(message.conversation):
             raise ProviderError("a conversation on the chat server channel is named by a chat id", code="plugins.chat_server.conversation_not_chat_id")
+        origin = {"in_reply_to": message.reply_to} if _MESSAGE_ID.fullmatch(message.reply_to) else {}
         for text in chat_server_chunks(message.text):
-            self._post_reply(message.conversation, {"text": text}, SEND_TIMEOUT_SECONDS)
+            self._post_reply(message.conversation, {"text": text, **origin}, SEND_TIMEOUT_SECONDS)
         for image in message.images:
             # Root sends only these types; checked because the service is told
             # the type and serves the image under it.
             if image.content_type not in IMAGE_EXTENSIONS:
                 ctx.log(f"chat_server: left out an image of type {image.content_type!r}, which the chat server channel does not send")
                 continue
-            self._post_reply(message.conversation, {"image": chat_server_image(image)}, IMAGE_SEND_TIMEOUT_SECONDS)
+            self._post_reply(message.conversation, {"image": chat_server_image(image), **origin}, IMAGE_SEND_TIMEOUT_SECONDS)
 
     # -- asking for messages ------------------------------------------------
 
@@ -187,7 +188,7 @@ class ChatServerChannel(ChannelPlugin):
                 continue
             message = chat_server_message(raw, ctx.spec.channel)
             if message is None:
-                ctx.log(f"chat_server: dropped message {message_id}, whose chat id or text is not valid")
+                ctx.log(f"chat_server: dropped item {message_id}, whose chat id or content is not valid")
             else:
                 ctx.deliver(message)
             cursor = message_id
@@ -244,6 +245,8 @@ class ChatServerChannel(ChannelPlugin):
             except ProviderStatusError as e:
                 if e.status == 404:
                     raise ProviderError("the chat service has no such chat", code="plugins.chat_server.unknown_chat") from e
+                if e.status == 409:
+                    raise ProviderError("the chat has ended", code="plugins.chat_server.chat_ended") from e
                 wait = e.retry_after
                 if e.status != 429 or retried or wait is None or wait > MAX_SEND_RETRY_AFTER_SECONDS:
                     raise
@@ -294,7 +297,7 @@ class ChatServerChannel(ChannelPlugin):
 
 
 def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[InboundMessage]:
-    """One visitor's message from the chat service, or ``None`` if it is not one.
+    """One visitor's message or end request from the chat service, or ``None`` if it is invalid.
 
     The chat id is both the conversation and the sender, so root keeps one
     conversation per visitor's chat, and admits by it.
@@ -306,7 +309,10 @@ def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[Inb
         return None
     if not isinstance(chat, str) or not _CHAT_ID.fullmatch(chat):
         return None
-    if not isinstance(text, str):
+    ends_chat = raw.get("type") == "end"
+    if ends_chat:
+        text = ""
+    elif not isinstance(text, str):
         return None
     name = raw.get("name")
     label = _CONTROL.sub("", name).strip()[:MAX_NAME_CHARS].strip() if isinstance(name, str) else ""
@@ -320,6 +326,7 @@ def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[Inb
         message_id=message_id,
         reply_to=message_id,
         text=text,
+        ends_chat=ends_chat,
     )
 
 

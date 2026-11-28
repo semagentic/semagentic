@@ -234,8 +234,8 @@ def read_chats(channel: str) -> list[dict]:
 
     Each is ``{"conversation": <chat id>, "label": <what the plugin calls it>}``.
     An event wakes the tasks that listen to it in each of these. The list is
-    kept apart from the conversations, which come and go, so a chat whose
-    conversation was deleted is still on it.
+    kept apart from the conversations, which come and go. A web visitor's
+    explicit end request removes their chat until they write again.
     """
     path = channel_chats_path(channel)
     if not path.is_file():
@@ -259,6 +259,14 @@ def record_chat(channel: str, conversation: str, label: str = "") -> None:
     else:
         chats.append({"conversation": conversation, "label": label})
     _write_json(channel_chats_path(channel), {"chats": chats})
+
+
+def forget_chat(channel: str, conversation: str) -> None:
+    """Remove a chat from event delivery, without changing its visitor's admission."""
+    chats = read_chats(channel)
+    remaining = [chat for chat in chats if chat["conversation"] != conversation]
+    if len(remaining) != len(chats):
+        _write_json(channel_chats_path(channel), {"chats": remaining})
 
 
 @dataclass(frozen=True)

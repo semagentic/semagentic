@@ -19,10 +19,11 @@ class InboundMessage:
     # a one-to-one chat, the channel or group where several people write. Empty
     # when the plugin could not find out.
     conversation_label: str = ""
+    ends_chat: bool = False
 
     def to_wire(self) -> dict:
         return {
-            "type": "message",
+            "type": "chat_end" if self.ends_chat else "message",
             "channel": self.channel,
             "conversation": self.conversation,
             "sender": self.sender,
@@ -44,6 +45,7 @@ class InboundMessage:
             message_id=str(data.get("message_id") or ""),
             text=str(data.get("text") or ""),
             reply_to=str(data.get("reply_to") or ""),
+            ends_chat=data.get("type") == "chat_end",
         )
 
 

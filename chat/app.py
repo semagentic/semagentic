@@ -1,10 +1,11 @@
-"""The chat service: five endpoints between visitors' browsers and the Semagentic relay.
+"""The chat service: endpoints between visitors' browsers and the Semagentic relay.
 
 A WSGI application. Under the prefix it is mounted at, by default ``/chat``:
 
 | Path | Called by | Proves who it is with |
 |---|---|---|
 | ``POST api/visitor/messages`` | the chat page | the visitor's cookie |
+| ``POST api/visitor/end`` | the chat page | the visitor's cookie |
 | ``GET api/visitor/chat`` | the chat page | the visitor's cookie |
 | ``GET api/visitor/images/<id>`` | the chat page's ``<img>`` | the visitor's cookie |
 | ``GET api/relay/messages`` | the relay | the service token |
@@ -126,7 +127,7 @@ class _Answer:
 
 _REASONS = {
     200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 405: "Method Not Allowed",
-    413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error",
+    409: "Conflict", 413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error",
 }
 
 
@@ -191,6 +192,7 @@ class ChatService:
             return self._visitor_image(environ, route[len(_IMAGE_ROUTE):])
         handlers = {
             "/api/visitor/messages": ("POST", self._send_message),
+            "/api/visitor/end": ("POST", self._end_chat),
             "/api/visitor/chat": ("GET", self._get_chat),
             "/api/relay/messages": ("GET", self._relay_messages),
             "/api/relay/replies": ("POST", self._relay_reply),
@@ -228,6 +230,11 @@ class ChatService:
         self._allow_message(chat)
         message_id = self.store.add_message(chat, text)
         return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)}, headers)
+
+    def _end_chat(self, environ: dict) -> _Answer:
+        chat = self._visitor_chat(environ)
+        message_id = self.store.end_chat(chat) if chat else None
+        return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id) if message_id is not None else None})
 
     def _get_chat(self, environ: dict) -> _Answer:
         query = _query(environ)
@@ -286,7 +293,7 @@ class ChatService:
         return _json(200, {
             "version": PROTOCOL_VERSION,
             "latest": str(latest),
-            "messages": [{"id": str(row.id), "chat": row.chat, "name": row.name, "text": row.text} for row in rows],
+            "messages": [_relay_item(row) for row in rows],
         })
 
     def _relay_reply(self, environ: dict) -> _Answer:
@@ -297,6 +304,9 @@ class ChatService:
             raise HttpError(400, "reply_id must be 1 to 64 letters, digits, _ or -", "bad_reply_id")
         if not isinstance(chat, str) or not _CHAT_ID.fullmatch(chat):
             raise HttpError(400, "chat must be a chat id", "bad_chat")
+        in_reply_to = body.get("in_reply_to")
+        if in_reply_to is not None and (not isinstance(in_reply_to, str) or not _MESSAGE_ID.fullmatch(in_reply_to)):
+            raise HttpError(400, "in_reply_to must be a message id", "bad_in_reply_to")
         if "image" in body:
             if body.get("text", "") != "":
                 raise HttpError(400, "a reply is text or one image, not both", "text_and_image")
@@ -309,7 +319,10 @@ class ChatService:
                 raise HttpError(413, f"a reply may be at most {MAX_REPLY_CHARS} characters", "text_too_long")
         if not self.store.chat_exists(chat):
             raise HttpError(404, "the service has no such chat", "unknown_chat")
-        message_id = self.store.add_reply(reply_id, chat, text, image)
+        message_id = self.store.add_reply(reply_id, chat, text, image,
+                                          in_reply_to=int(in_reply_to) if in_reply_to is not None else None)
+        if message_id is None:
+            raise HttpError(409, "this chat has ended", "chat_ended")
         return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)})
 
     # -- checks ---------------------------------------------------------------
@@ -480,6 +493,8 @@ def _client_address(environ: dict, trust_forwarded_for: bool) -> str:
 
 
 def _item(row: Row) -> dict:
+    if row.ended:
+        return {"id": str(row.id), "type": "end"}
     item = {
         "id": str(row.id),
         "from": "visitor" if row.direction == "in" else "agent",
@@ -490,6 +505,12 @@ def _item(row: Row) -> dict:
         # The page loads the image from api/visitor/images/<id>.
         item["image"] = {"alt": row.alt}
     return item
+
+
+def _relay_item(row: Row) -> dict:
+    if row.ended:
+        return {"id": str(row.id), "chat": row.chat, "type": "end"}
+    return {"id": str(row.id), "chat": row.chat, "name": row.name, "text": row.text}
 
 
 def _json(status: int, data: dict, headers: Optional[List[Tuple[str, str]]] = None) -> _Answer:

@@ -13,6 +13,7 @@ address with ``--public-url``, and no tunnel is started.
 
 from __future__ import annotations
 
+import platform
 import re
 import shutil
 import subprocess
@@ -25,13 +26,24 @@ from typing import List, Optional
 # The address a quick tunnel is given, as ``cloudflared`` prints it.
 QUICK_TUNNEL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 START_TIMEOUT_SECONDS = 45.0
-INSTALL = (
-    "install cloudflared from https://github.com/cloudflare/cloudflared/releases, for example on Linux on ARM:\n"
-    "  curl -L -o ~/cloudflared "
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64\n"
-    "  chmod +x ~/cloudflared\n"
-    "then give its path with --cloudflared, or put it on PATH"
-)
+CLOUDFLARED_RELEASES = "https://github.com/cloudflare/cloudflared/releases"
+
+
+def _install_hint() -> str:
+    arch = None
+    if platform.system() == "Linux":
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    if arch is None:
+        return (
+            f"install cloudflared for your operating system and CPU from {CLOUDFLARED_RELEASES}, "
+            "then give its path with --cloudflared, or put it on PATH"
+        )
+    return (
+        f"install cloudflared for Linux ({arch}):\n"
+        f"  curl -fL -o ~/cloudflared {CLOUDFLARED_RELEASES}/latest/download/cloudflared-linux-{arch} &&\n"
+        "  chmod +x ~/cloudflared\n"
+        "then pass --cloudflared ~/cloudflared, or put it on PATH"
+    )
 
 
 class TunnelError(Exception):
@@ -61,10 +73,10 @@ def cloudflared_path(given: str = "") -> str:
         path = Path(given).expanduser()
         if path.is_file():
             return str(path)
-        raise TunnelError(f"there is no cloudflared at {path}; " + INSTALL)
+        raise TunnelError(f"there is no cloudflared at {path}; {_install_hint()}")
     found = shutil.which("cloudflared")
     if found is None:
-        raise TunnelError("cloudflared is not on PATH; " + INSTALL)
+        raise TunnelError(f"cloudflared is not on PATH; {_install_hint()}")
     return found
 
 

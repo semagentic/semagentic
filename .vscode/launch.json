@@ -135,66 +135,6 @@
       "justMyCode": true
     },
     {
-      "name": "Pytest: Debug Current File",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "pytest",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "${file}",
-        "-q",
-        "-s"
-      ],
-      "env": {
-        "PYTHONUNBUFFERED": "1"
-      },
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
-      "name": "Pytest: Debug Current Test",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "pytest",
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "${file}",
-        "-k",
-        "${selectedText}",
-        "-q",
-        "-s"
-      ],
-      "env": {
-        "PYTHONUNBUFFERED": "1"
-      },
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
-      "name": "Pytest: Remote server session",
-      "type": "debugpy",
-      "request": "launch",
-      "python": "${command:python.interpreterPath}",
-      "module": "pytest",
-      "subProcess": true,
-      "cwd": "${workspaceFolder}",
-      "args": [
-        "tests/test_supervisor_transport.py",
-        "-q",
-        "-s"
-      ],
-      "env": {
-        "PYTHONUNBUFFERED": "1"
-      },
-      "console": "integratedTerminal",
-      "redirectOutput": false,
-      "justMyCode": true
-    },
-    {
       "name": "Chat: serve with demo page",
       "type": "debugpy",
       "request": "launch",
@@ -209,6 +149,25 @@
         "--demo",
         "--cloudflared",
         "${userHome}/cloudflared"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "console": "integratedTerminal",
+      "redirectOutput": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Chat: make-token (replaces existing token)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${command:python.interpreterPath}",
+      "module": "chat",
+      "args": [
+        "make-token",
+        "--database",
+        "${userHome}/.semagentic-chat/chats.sqlite3"
       ],
       "cwd": "${workspaceFolder}",
       "env": {

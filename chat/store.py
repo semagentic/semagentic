@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at  TEXT NOT NULL,
     image_type  TEXT,
     image       BLOB,
-    alt         TEXT NOT NULL DEFAULT ''
+    alt         TEXT NOT NULL DEFAULT '',
+    ended       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS messages_by_chat ON messages (chat, id);
 CREATE INDEX IF NOT EXISTS messages_by_direction ON messages (direction, id);
@@ -74,6 +75,7 @@ class Row:
     # The image's type, on a reply that is an image, and what it shows.
     image_type: Optional[str] = None
     alt: str = ""
+    ended: bool = False
 
 
 class Store:
@@ -95,6 +97,9 @@ class Store:
         # ``executescript`` commits by itself, so it runs outside a transaction of ours.
         with self._write_lock:
             self._db().executescript(SCHEMA)
+        with self._write() as db:
+            if not any(column[1] == "ended" for column in db.execute("PRAGMA table_info(messages)")):
+                db.execute("ALTER TABLE messages ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
 
     # -- the service token --------------------------------------------------
 
@@ -148,9 +153,25 @@ class Store:
                 (chat, name, text, _now()))
             return int(cursor.lastrowid)
 
+    def end_chat(self, chat: str) -> Optional[int]:
+        """Record the end in the same stream as messages, or return the existing end id."""
+        with self._write() as db:
+            last = db.execute(
+                "SELECT id, ended FROM messages WHERE chat = ? AND direction = 'in' ORDER BY id DESC LIMIT 1",
+                (chat,)).fetchone()
+            if last is None:
+                return None
+            if last[1]:
+                return int(last[0])
+            cursor = db.execute(
+                "INSERT INTO messages (chat, direction, text, created_at, ended) VALUES (?, 'in', '', ?, 1)",
+                (chat, _now()))
+            return int(cursor.lastrowid)
+
     def add_reply(self, reply_id: str, chat: str, text: str,
-                  image: Optional[Tuple[str, bytes, str]] = None) -> int:
-        """Write a reply, or find the one already written under ``reply_id``. Returns its message id.
+                  image: Optional[Tuple[str, bytes, str]] = None, *,
+                  in_reply_to: Optional[int] = None) -> Optional[int]:
+        """Write a reply, find it by ``reply_id``, or return ``None`` for an ended chat.
 
         ``image`` is ``(type, bytes, what it shows)``, for a reply that is an image.
         """
@@ -159,6 +180,17 @@ class Store:
             row = db.execute("SELECT id FROM messages WHERE reply_id = ?", (reply_id,)).fetchone()
             if row:
                 return int(row[0])
+            last = db.execute(
+                "SELECT id, ended FROM messages WHERE chat = ? AND direction = 'in' ORDER BY id DESC LIMIT 1",
+                (chat,)).fetchone()
+            if last and last[1]:
+                return None
+            # A reply to an old prompt can arrive after the next conversation starts.
+            if last and in_reply_to is not None and in_reply_to < last[0] and db.execute(
+                "SELECT 1 FROM messages WHERE chat = ? AND ended AND id >= ? LIMIT 1",
+                (chat, in_reply_to),
+            ).fetchone():
+                return None
             cursor = db.execute(
                 "INSERT INTO messages (chat, direction, text, reply_id, created_at, image_type, image, alt) "
                 "VALUES (?, 'out', ?, ?, ?, ?, ?, ?)",
@@ -194,7 +226,8 @@ class Store:
         """When this chat's visitor sent each message in the last ``seconds``, oldest first."""
         since = _stamp(datetime.now(timezone.utc) - timedelta(seconds=seconds))
         return [row[0] for row in self._db().execute(
-            "SELECT created_at FROM messages WHERE chat = ? AND direction = 'in' AND created_at > ? ORDER BY id",
+            "SELECT created_at FROM messages WHERE chat = ? AND direction = 'in' AND NOT ended "
+            "AND created_at > ? ORDER BY id",
             (chat, since))]
 
     # -- keeping chats for a while, and no longer ------------------------------
@@ -219,8 +252,8 @@ class Store:
 
     def _rows(self, where: str, params: tuple) -> List[Row]:
         # Never the image's bytes: a listing names an image, and the page loads it apart.
-        query = "SELECT id, chat, direction, name, text, created_at, image_type, alt FROM messages " + where
-        return [Row(*row) for row in self._db().execute(query, params)]
+        query = "SELECT id, chat, direction, name, text, created_at, image_type, alt, ended FROM messages " + where
+        return [Row(*row[:-1], ended=bool(row[-1])) for row in self._db().execute(query, params)]
 
     def _db(self) -> sqlite3.Connection:
         db = getattr(self._local, "db", None)

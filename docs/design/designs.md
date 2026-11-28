@@ -408,15 +408,15 @@ message either reaches the old child or thaws the conversation once it has
 frozen, never meets one half frozen.
 
 **A frozen conversation is ended once it has stayed frozen too long.** A
-channel has no end-of-chat of its own, so without this a channel conversation
-would carry its whole history forever, and the model would slow down as it
-grew. Freezing arms a second timer, for the workflow's
+visitor may leave without ending the chat. Without a timeout, the next
+message could carry an indefinitely growing history into the model. Freezing
+arms a second timer, for the workflow's
 `suspended_timeout_minutes`, read from the same snapshot as the idle timeout
 and held to whole minutes from 60 to 300 the same way.
 When it expires, the conversation is ended as *End this chat* ends one: its
 folder is kept, and a channel user's next message starts a new conversation in
-a new folder. *End this chat* is offered on a channel conversation too, because
-a chat service has no end-of-chat of its own. The page sends `end_workflow` with
+a new folder. The editor offers *End this chat* on channel conversations too.
+It sends `end_workflow` with
 the job id, and `ConversationSupervisors.end_job` looks up the channel and chat
 that id names, since a channel job is named after its folder rather than its
 chat. A message that thaws the conversation first
@@ -855,7 +855,16 @@ through `ChannelContext.http`, the shape Telegram's polling has, so the service
 can run on any web host. The relay asks `relay/messages` for visitors' messages
 from every chat after its cursor, and posts each reply to `relay/replies` under
 the chat id its question came with. The chat id is both `conversation` and
-`sender`, so root keeps one conversation per visitor's chat and admits by it.
+`sender`, so root keeps one active conversation per visitor's chat and admits by it.
+
+**A web visitor can end their own conversation without losing admission.** The
+chat service uses the visitor's cookie to find the chat and writes an end
+marker into the ordered message stream. The relay passes it on as `chat_end`,
+not as model input. Root ends the conversation and removes the chat from event
+delivery until it next admits a message there. Root checks that list again
+before waking listeners, in case the chat ended after an event picked its
+targets. The cookie and chat id stay the same, so the next conversation starts
+fresh without requiring another invite.
 
 **The chat server channel's one host is its address's.** `ChannelSpec.service_url` is the
 chat service's base address. The relay reaches the service through its proxy

@@ -112,14 +112,23 @@ Discord or Slack, never at `localhost`. `--demo` gives a service on your
 machine one: it starts a Cloudflare quick tunnel, which needs no account, and
 uses the tunnel's `https://….trycloudflare.com` address.
 
-1. **Get `cloudflared`, once.** On Linux on ARM:
+1. **Get `cloudflared`, once.** On Linux, run `uname -m` and download the
+   matching binary as `~/cloudflared`:
+
+   | `uname -m` | Download |
+   | --- | --- |
+   | `x86_64` | [Linux AMD64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64) |
+   | `aarch64` | [Linux ARM64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64) |
+
+   Make it executable and verify it runs:
 
    ```
-   curl -L -o ~/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64
    chmod +x ~/cloudflared
+   ~/cloudflared --version
    ```
 
-   Other systems are on [its releases page](https://github.com/cloudflare/cloudflared/releases).
+   For other systems, choose a build for your operating system and CPU from
+   the [releases page](https://github.com/cloudflare/cloudflared/releases).
 
 2. **Start the service with the demo.**
 
@@ -129,9 +138,9 @@ uses the tunnel's `https://….trycloudflare.com` address.
    ```
 
    It prints the service token, the first time, and the service address, such
-   as `https://random-words.trycloudflare.com/chat/api`. The demo page, at
-   `http://localhost:8090/chat/demo`, shows the address too, with the
-   chat bubble in its corner.
+   as `https://random-words.trycloudflare.com/chat/api`. It also prints the
+   demo page URL, such as `https://random-words.trycloudflare.com/chat/demo`.
+   Open that URL in your browser to see the service address and the chat bubble.
 
 3. **Copy both into the install:** the token as `CHAT_SERVER_TOKEN` with
    **Manage secrets**, and the address under **Workflow > Channels > Web
@@ -163,6 +172,13 @@ The bubble draws itself apart from your page, so your styles do not change
 it and its styles do not change your page. It shows the workflow's replies
 as text, with simple formatting, and their images: PNG, JPEG, WebP or GIF, up
 to 10 MiB each. It never runs anything the workflow writes.
+
+On larger screens, drag the grip in the panel's top corner to resize it,
+or focus the grip and use the arrow keys. The **×** hides the panel without
+ending the chat. **End chat** clears the panel and tells Semagentic to end the
+conversation. The next message starts a fresh conversation without needing a
+new invite. Update both the chat service and the Semagentic install to use
+this feature.
 
 **Invites.** When the install admits invited visitors only, give a visitor
 an invite code from the editor. They type `/invite CODE` into the bubble. Or

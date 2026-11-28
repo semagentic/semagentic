@@ -132,7 +132,7 @@ def main(argv=None) -> int:
                       file=sys.stderr)
             _say_service_address(public, app.prefix)
             if args.demo:
-                print(f"demo page: http://localhost:{args.port}{app.prefix}/demo", file=sys.stderr)
+                print(f"demo page: {public}{app.prefix}/demo", file=sys.stderr)
             if tunnel:
                 print("  The tunnel's address changes each time the service starts. While it runs, anyone "
                       "with the address can reach the demo page and chat.", file=sys.stderr)

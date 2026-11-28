@@ -193,16 +193,34 @@
     .dot { position: absolute; top: 3px; right: 3px; width: 12px; height: 12px; border-radius: 50%;
       background: #e5484d; border: 2px solid #fff; }
     .dot[hidden], .panel[hidden], .status[hidden] { display: none; }
-    .panel { position: fixed; bottom: 88px; width: min(380px, calc(100vw - 40px));
-      height: min(560px, calc(100vh - 120px)); background: #fff; color: #1a1a1a; border-radius: 12px;
-      box-shadow: 0 8px 30px rgba(0,0,0,.25); display: flex; flex-direction: column; z-index: 2147483000;
+    .panel { --max-width: calc(100vw - 40px); --max-height: calc(100dvh - 108px);
+      position: fixed; bottom: 88px; box-sizing: border-box;
+      width: clamp(min(320px, var(--max-width)), var(--panel-width, 500px), var(--max-width));
+      height: clamp(min(300px, var(--max-height)), var(--panel-height, 580px), var(--max-height));
+      background: #fff; color: #1a1a1a; overflow: hidden; border-radius: 16px; border: 1px solid #e6e8eb;
+      box-shadow: 0 12px 36px rgba(0,0,0,.20); display: flex; flex-direction: column; z-index: 2147483000;
       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
     .right { right: 20px; } .left { left: 20px; }
-    header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px;
-      background: var(--accent); color: #fff; border-radius: 12px 12px 0 0; }
-    h2 { font-size: 15px; font-weight: 600; margin: 0; }
-    .close { background: none; border: none; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
-    .log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 24px;
+      background: var(--accent); color: #fff; }
+    h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 16px; font-weight: 650; margin: 0; }
+    .actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .end, .close, .resize { background: transparent; color: inherit; cursor: pointer; font: inherit; }
+    .end { border: 1px solid currentColor; border-radius: 7px; padding: 4px 8px; }
+    .end:disabled { opacity: .65; cursor: default; }
+    .close { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; font-size: 21px; line-height: 1; }
+    header button:not(:disabled):hover { background: rgba(0,0,0,.16); }
+    header :focus-visible { outline-color: #fff; }
+    .resize { position: absolute; top: 0; width: 22px; height: 22px; border: 0; touch-action: none; }
+    .resize::before { content: ""; position: absolute; top: 6px; width: 6px; height: 6px;
+      border-top: 2px solid currentColor; }
+    .right .resize { left: 0; cursor: nwse-resize; }
+    .right .resize::before { left: 6px; border-left: 2px solid currentColor; }
+    .left .resize { right: 0; cursor: nesw-resize; }
+    .left .resize::before { right: 6px; border-right: 2px solid currentColor; }
+    .log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px;
+      display: flex; flex-direction: column; gap: 8px; }
     .greeting { color: #555; font-size: 13px; margin: 0; }
     .msg { max-width: 85%; padding: 8px 11px; border-radius: 12px; overflow-wrap: anywhere; }
     .visitor { align-self: flex-end; background: var(--accent); color: #fff; white-space: pre-wrap; }
@@ -213,13 +231,20 @@
     .agent code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
     .agent a { color: inherit; }
     .agent img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
-    .status { color: #b42318; font-size: 12.5px; margin: 0; padding: 0 12px 6px; }
+    .status { color: #555; font-size: 12.5px; margin: 0; padding: 0 12px 6px; }
+    .status.error { color: #b42318; }
     form { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #e6e8eb; }
-    textarea { flex: 1; resize: none; font: inherit; padding: 8px; border: 1px solid #cfd3d8; border-radius: 8px; }
+    textarea { flex: 1; min-width: 0; resize: none; font: inherit; padding: 8px; border: 1px solid #cfd3d8; border-radius: 8px; }
     .send { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 0 14px;
       font: inherit; cursor: pointer; }
     .send:disabled { opacity: .6; cursor: default; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (max-width: 540px), (max-height: 440px) {
+      .panel { --max-height: calc(100dvh - 92px); width: calc(100vw - 24px); bottom: 78px; }
+      .panel.right { right: 12px; } .panel.left { left: 12px; }
+      header { padding-inline: 12px; }
+      .resize { display: none; }
+    }
   `;
 
   function start() {
@@ -287,11 +312,16 @@
       "aria-label": options.title, hidden: "",
     });
     const header = element("header");
-    header.appendChild(element("h2", {}, options.title));
-    const close = element("button", { class: "close", type: "button", "aria-label": "Close chat" }, "×");
-    header.appendChild(close);
+    const resize = element("button", { class: "resize", type: "button", "aria-label": "Resize chat with arrow keys",
+      title: "Drag to resize" });
+    const actions = element("div", { class: "actions" });
+    const end = element("button", { class: "end", type: "button", disabled: "" }, "End chat");
+    const close = element("button", { class: "close", type: "button", "aria-label": "Hide chat" }, "×");
+    actions.append(end, close);
+    header.append(resize, element("h2", {}, options.title), actions);
     const log = element("div", { class: "log", role: "log", "aria-live": "polite" });
-    if (options.greeting) log.appendChild(element("p", { class: "greeting" }, options.greeting));
+    const greeting = options.greeting ? element("p", { class: "greeting" }, options.greeting) : null;
+    if (greeting) log.appendChild(greeting);
     const status = element("p", { class: "status", role: "status", hidden: "" });
     const form = element("form");
     const input = element("textarea", {
@@ -302,11 +332,49 @@
     panel.append(header, log, status, form);
     root.append(bubble, panel);
 
-    const state = { open: false, loaded: false, lastId: null, seen: new Set(), timer: 0, controller: null };
+    const state = { open: false, loaded: false, lastId: null, active: false, busy: false, timer: 0, controller: null };
+    const edge = options.side === "left" ? 1 : -1;
+    let drag = null;
+    const sizePanel = (width, height) => {
+      panel.style.setProperty("--panel-width", width + "px");
+      panel.style.setProperty("--panel-height", height + "px");
+    };
+    resize.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const { width, height } = panel.getBoundingClientRect();
+      drag = { x: event.clientX, y: event.clientY, width, height };
+      resize.setPointerCapture(event.pointerId);
+    });
+    resize.addEventListener("pointermove", (event) => {
+      if (!drag || !resize.hasPointerCapture(event.pointerId)) return;
+      sizePanel(drag.width + edge * (event.clientX - drag.x), drag.height + drag.y - event.clientY);
+    });
+    resize.addEventListener("lostpointercapture", () => { drag = null; });
+    resize.addEventListener("keydown", (event) => {
+      const move = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[event.key];
+      if (!Array.isArray(move)) return;
+      event.preventDefault();
+      const { width, height } = panel.getBoundingClientRect();
+      sizePanel(width + edge * move[0], height - move[1]);
+    });
 
-    function say(text) {
+    function say(text, error = true) {
+      delete status.dataset.reach;
       status.textContent = text;
       status.hidden = !text;
+      status.classList.toggle("error", error && Boolean(text));
+    }
+
+    function updateButtons() {
+      send.disabled = state.busy;
+      end.disabled = state.busy || !state.active;
+    }
+
+    function clearChat() {
+      log.replaceChildren(...(greeting ? [greeting] : []));
+      dot.hidden = true;
+      state.active = false;
+      updateButtons();
     }
 
     async function request(method, path, body, signal) {
@@ -323,9 +391,11 @@
     }
 
     function show(item) {
-      if (!item || typeof item.id !== "string" || state.seen.has(item.id)) return;
-      state.seen.add(item.id);
-      if (later(item.id, state.lastId)) state.lastId = item.id;
+      if (!item || typeof item.id !== "string" || !later(item.id, state.lastId)) return;
+      state.lastId = item.id;
+      if (item.type === "end") { clearChat(); return; }
+      state.active = true;
+      updateButtons();
       const fromAgent = item.from === "agent";
       const message = element("div", { class: "msg " + (fromAgent ? "agent" : "visitor") });
       const image = fromAgent && item.image ? imagePath(options.api, item.id) : null;
@@ -345,9 +415,15 @@
       return state.open && !document.hidden;
     }
 
-    async function poll() {
+    function stopPoll() {
       clearTimeout(state.timer);
       if (state.controller) state.controller.abort();
+      state.controller = null;
+    }
+
+    async function poll() {
+      stopPoll();
+      if (state.busy) return;
       const controller = new AbortController();
       state.controller = controller;
       const started = Date.now();
@@ -355,24 +431,25 @@
       try {
         const query = state.lastId === null ? "" : "?after=" + state.lastId + (watching() ? "&wait=" + WAIT_SECONDS : "");
         const answer = await request("GET", "/visitor/chat" + query, null, controller.signal);
+        if (state.controller !== controller) return;
         (answer.items || []).forEach(show);
         state.loaded = true;
-        if (status.dataset.reach) { say(""); delete status.dataset.reach; }
+        if (status.dataset.reach) say("");
       } catch (error) {
-        if (error.name === "AbortError") return;
+        if (error.name === "AbortError" || state.controller !== controller) return;
         interval = Math.max(interval, ERROR_INTERVAL_MS);
         if (state.open) { say("Can't reach the chat right now."); status.dataset.reach = "1"; }
       }
-      if (state.controller !== controller) return;
       state.timer = setTimeout(poll, Math.max(0, interval - (Date.now() - started)));
     }
 
     async function submit(text) {
-      send.disabled = true;
+      state.busy = true;
+      updateButtons();
       try {
         await request("POST", "/visitor/messages", { text });
+        state.active = true;
         say("");
-        poll();
         return true;
       } catch (error) {
         if (error.status === 429) say("You're sending messages quickly. Please wait a moment.");
@@ -380,7 +457,32 @@
         else say("Could not send. Please try again.");
         return false;
       } finally {
-        send.disabled = false;
+        state.busy = false;
+        updateButtons();
+        poll();
+      }
+    }
+
+    async function endChat() {
+      state.busy = true;
+      updateButtons();
+      stopPoll();
+      try {
+        const answer = await request("POST", "/visitor/end");
+        if (answer.id !== null && (typeof answer.id !== "string" || !/^[0-9]{1,20}$/.test(answer.id))) {
+          throw new Error("Missing end marker in chat service response");
+        }
+        if (typeof answer.id === "string" && later(answer.id, state.lastId)) state.lastId = answer.id;
+        clearChat();
+        input.value = "";
+        say("Chat ended. Send a message to start a new one.", false);
+        if (state.open) input.focus();
+      } catch (error) {
+        say("Could not end the chat. Please try again.");
+      } finally {
+        state.busy = false;
+        updateButtons();
+        poll();
       }
     }
 
@@ -397,6 +499,7 @@
 
     bubble.addEventListener("click", () => setOpen(!state.open));
     close.addEventListener("click", () => { setOpen(false); bubble.focus(); });
+    end.addEventListener("click", endChat);
     panel.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { setOpen(false); bubble.focus(); }
     });

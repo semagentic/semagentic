@@ -18,11 +18,15 @@ from semagentic.graph import workflow_settings as workflow_settings_mod  # noqa:
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.graph.workflow_config import write_workflow  # noqa: E402
 from semagentic.relay.message import InboundMessage, OutboundMessage  # noqa: E402
+from semagentic.relay.spec import ChannelSpec  # noqa: E402
 from semagentic.root import conversations as conversations_mod  # noqa: E402
 from semagentic.root.conversations import ConversationSupervisors  # noqa: E402
 from semagentic.root.supervisor_process import SupervisorProcess  # noqa: E402
 from semagentic.runtime.errors import EigenError  # noqa: E402
+from semagentic.supervisor.channel_driver import ChannelDriver  # noqa: E402
+from semagentic.supervisor.channel_store import read_chats  # noqa: E402
 from semagentic.supervisor.workspace import authored_graph_file  # noqa: E402
+from support import declare_graph  # noqa: E402
 
 
 class FakeProcess:
@@ -119,6 +123,40 @@ def test_root_routes_child_output_only_to_its_conversation():
         OutboundMessage("telegram", "one", "Working on your request.", reply_to="reply"),
         OutboundMessage("telegram", "one", "answer", reply_to="reply"),
     ]
+
+
+def test_ending_web_chat_retires_its_supervisor_and_excludes_it_from_events_until_the_visitor_writes():
+    declare_graph({"operator": {"can_interact": True}}, input="chat_server")
+    spec = ChannelSpec(channel="chat_server", secret_key="CHAT_SERVER_TOKEN", allow_from=("c_ana", "c_ben"))
+    relay = FakeRelay()
+    FakeProcess.instances = []
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=relay, process_factory=FakeProcess)
+    driver = ChannelDriver(relay, {"chat_server": spec}, conversations=root)
+    ana = InboundMessage("chat_server", "c_ana", "c_ana", "1", "Hello")
+    ben = InboundMessage("chat_server", "c_ben", "c_ben", "2", "Hi")
+    end = replace(ana, message_id="3", text="", ends_chat=True).to_wire()
+    try:
+        driver.on_event(ana.to_wire())
+        driver.on_event(ben.to_wire())
+        original, other = FakeProcess.instances
+
+        driver.on_event(end)
+        root.wait_for_ended()
+        assert original.closed and not other.closed
+        assert [job["status"] for job in root.jobs()] == ["ended", "running"]
+        assert [chat["conversation"] for chat in read_chats("chat_server")] == ["c_ben"]
+        # A delivery thread may have read the target list just before the end.
+        root.submit(ana, "", wake=("operator",))
+        assert len(FakeProcess.instances) == 2
+
+        driver.on_event(replace(ana, message_id="4", text="New question").to_wire())
+        fresh = FakeProcess.instances[-1]
+        driver.on_event(end)
+        assert fresh.execution_root != original.execution_root
+        assert fresh.is_running()
+        assert [request["params"]["inputs"] for request in fresh.requests] == [{"operator:input": ["New question"]}]
+    finally:
+        root.close()
 
 
 def test_every_message_gets_its_own_rid_and_a_thaw_does_not_start_again():
