@@ -14,6 +14,7 @@ import re
 from typing import Optional
 
 from ..graph.rendering import RENDER_HTML, RENDERINGS
+from ..graph.workflow_settings import INPUT_LOCAL
 from ..relay.spec import (
     ADMISSIONS,
     DEFAULT_SECRET_KEYS,
@@ -65,22 +66,6 @@ def channel_invites_path(channel: str) -> Path:
 
 def channel_chats_path(channel: str) -> Path:
     return channel_dir(channel) / CHATS_FILE
-
-
-def read_channel_configs() -> list[ChannelSpec]:
-    root = channels_dir()
-    if not root.is_dir():
-        return []
-    specs = []
-    for entry in sorted(root.iterdir()):
-        if not entry.is_dir():
-            continue
-        path = entry / CONFIG_FILE
-        if not path.is_file():
-            continue
-        data = _read_json(path)
-        specs.append(ChannelSpec.from_dict(data))
-    return specs
 
 
 def read_channel_config(channel: str) -> Optional[ChannelSpec]:
@@ -207,6 +192,10 @@ def rendering_for_input(workflow_input: str) -> str:
 
 def channel_problems(workflow_input: str) -> list[str]:
     """What keeps a workflow whose input is ``workflow_input`` from starting, one line each."""
+    if workflow_input != INPUT_LOCAL and workflow_input not in DEFAULT_SECRET_KEYS:
+        # A channel this version does not have, such as one since renamed.
+        return [f"the workflow's channel {workflow_input} is not one this version has: "
+                "choose its channel under Workflow > Settings > Channel"]
     if workflow_input != CHAT_SERVER:
         return []
     if (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).service_url:

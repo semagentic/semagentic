@@ -2638,6 +2638,7 @@ See [Gateway and egress](#gateway-and-egress).
 | Symptom/message | What to check |
 | --- | --- |
 | `Server error: ... (code: ...)` | Include the code when reporting the failure; it identifies the server location that raised it. |
+| `the workflow's channel ... is not one this version has` | The workflow names a channel this version does not have, such as one saved before the channel was renamed. Choose its channel under **Workflow > Settings > Channel**. |
 | `graph.task_code.invalid_registration` | In **Code → Tool registration**, check the selected Python file, function names, descriptions, and input names and types. |
 | `graph.task_code.python_syntax` | Open **Errors** for the file, line, and column. Fix the Python file in **Code → Files**, then let it autosave. |
 | `keyring is not installed for /path/to/python` | Install dependencies into the interpreter named in the error, not another virtual environment. |

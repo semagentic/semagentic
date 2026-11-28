@@ -28,6 +28,7 @@ from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.supervisor.channel_driver import ChannelDriver  # noqa: E402
 from semagentic.supervisor.channel_store import (  # noqa: E402
     channel_problems,
+    channels_dir,
     read_channel_config,
     read_channel_state,
     set_channel_max_open_chats,
@@ -140,6 +141,30 @@ def test_a_web_chat_with_no_address_keeps_the_workflow_from_starting():
     assert channel_problems("local") == []
     set_channel_service_url("chat_server", SERVICE)
     assert channel_problems("chat_server") == []
+
+
+def test_a_workflow_on_a_channel_this_version_does_not_have_is_refused_by_name():
+    """Such as one saved before its channel was renamed."""
+    assert channel_problems("webchat")
+    assert "webchat" in channel_problems("webchat")[0]
+    for channel in ("local", "telegram", "discord", "slack"):
+        assert channel_problems(channel) == []
+
+
+def test_settings_left_from_another_channel_do_not_stop_the_workflows_own():
+    declare_graph({"operator": {"can_interact": True}}, input="telegram")
+    stale = channels_dir() / "webchat"
+    stale.mkdir(parents=True)
+    (stale / "config.json").write_text(json.dumps(
+        {"channel": "webchat", "secret_key": "WEBCHAT_TOKEN", "service_url": "https://shop.example/webchat/api"}),
+        encoding="utf-8")
+    configured = []
+    relay = SimpleNamespace(start=lambda: None, configure=lambda specs, **_: configured.append(specs))
+
+    specs = server._configure_relay(relay, None, {}, active=True)
+
+    assert [spec.channel for spec in specs] == ["telegram"]
+    assert [[spec.channel for spec in specs] for specs in configured] == [["telegram"]]
 
 
 def test_a_channel_with_no_host_to_reach_is_given_no_proxy_grant():

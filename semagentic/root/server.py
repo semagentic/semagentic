@@ -56,7 +56,7 @@ from ..supervisor.backends import (
 )
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
-    channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_configs, read_channel_state,
+    channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_state,
     read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_rendering,
     set_channel_service_url, write_channel_state,
 )
@@ -258,9 +258,9 @@ def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: 
     # keychains stay unlocked across server starts. Channel connections and
     # their proxy grants belong to the active server.
     channel = read_graph().settings.input if active else ""
-    if channel in DEFAULT_SECRET_KEYS:
-        ensure_channel(channel)
-    specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
+    # Only the workflow's own channel is read: a setting left from a channel it
+    # no longer uses, or one this version no longer has, does not stop it.
+    specs = [ensure_channel(channel)] if channel in DEFAULT_SECRET_KEYS else []
     if not specs:
         relay.configure([], cursors={}, proxies={})
         _end_relay_proxies(proxy, tokens)
@@ -1386,9 +1386,7 @@ def serve_clients(
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
         channel = read_graph().settings.input if server_active else ""
-        if channel in DEFAULT_SECRET_KEYS:
-            ensure_channel(channel)
-        specs = [spec for spec in read_channel_configs() if spec.channel == channel] if channel else []
+        specs = [ensure_channel(channel)] if channel in DEFAULT_SECRET_KEYS else []
         if specs:
             if session is None:
                 session = _new_served_session(
