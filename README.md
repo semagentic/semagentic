@@ -1,8 +1,8 @@
 # Semagentic
 
-An agentic workflow harness designed with agent security as its first principle. An agent owns a task that runs in a container of its own, with only its own folders and network. API keys never enter a container. A separate tool gateway holds them and calls models and tools for the tasks. An egress proxy limits the hosts a task can reach. A chat channel determines who can chat and those who chat can't approve tools or change the workflow.
+An agentic workflow harness designed with agent security first. An agent owns a task that runs in its own container with only its own folders and network. API keys are stored in the OS keychain and used only by a separate tool gateway outside of agent's containers. An egress proxy limits the external hosts a task can reach on the internet. 
 
-Semagentic is for building AI workflows that other people can use, they aren't just for the person who built them. A workflow is a graph of tasks, each an AI agent with its own model, prompt, tools and documents. People reach it through a chat in the browser, Telegram, Discord, Slack, or other supported channels. A workflow can also run on a schedule and take voice calls. It may run locally on a user's personal device or on a hosted server.
+Semagentic is for building AI workflows that other people can use and not just for the person who built them. A workflow is a graph of agentic tasks with its own model, prompt, tools and documents. A chat server can be set up as a relay channel for teams or customers to chat with the workflow. Other channels include popular messaging apps such as Telegram, Discord, Slack and others. A workflow can also run on a schedule and take voice calls. It may be set up to run locally on a user's personal device or on a hosted server in the cloud.
 
 <p align="center">
   <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic architecture" width="80%"/>

@@ -143,8 +143,8 @@ uses the tunnel's `https://….trycloudflare.com` address.
    Open that URL in your browser to see the service address and the chat bubble.
 
 3. **Copy both into the install:** the token as `CHAT_SERVER_TOKEN` with
-   **Manage secrets**, and the address under **Workflow > Channels > Web
-   chat > Service address**.
+   **Manage secrets**, and the address under **Workflow > Channels > Chat
+   server > Service address**.
 
 4. **Start the install's server**, and chat in the demo page's bubble.
 

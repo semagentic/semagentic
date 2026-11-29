@@ -1658,22 +1658,24 @@ channel-wide mentions. Images upload after text into the same thread.
 ### Chat server
 
 The **Chat server** channel puts the workflow on your own website, as a chat
-bubble your visitors type into. Your website runs a chat service, and the
+bubble your visitors type into. Your website runs a chat server, and the
 relay asks it for new messages. Nothing connects to the install, so it can run
 anywhere.
 
-1. Set up the chat service on your website, as
+![Chat server channel settings](images/chat_server.jpg)
+
+1. Set up the chat server on your website, as
    [Putting the chat on your website](#putting-the-chat-on-your-website)
    describes. It prints the service token and the service address.
 2. Store the token as `CHAT_SERVER_TOKEN` with **Manage secrets**.
 3. Under **Workflow > Channels > Chat server**, enter the **Service address**:
-   the chat service's API address, such as
-   `https://shop.example/chat/api`. The chat service prints it, and shows
+   the chat server's API address, such as
+   `https://shop.example/chat/api`. The chat server prints it, and shows
    it on its demo page, when it is started with `--public-url`. It must be
    HTTPS on port 443, with no user name, query or fragment. It cannot be this
    machine's own address, such as `localhost`: the relay reaches the chat
-   service through the egress proxy, as it reaches Discord or Slack. To test
-   with a chat service on this machine, give it a public HTTPS address with a
+   server through the egress proxy, as it reaches Discord or Slack. To test
+   with a chat server on this machine, give it a public HTTPS address with a
    tunnel.
 4. Select **Chat server** as the workflow's channel and start the server.
 
@@ -1689,40 +1691,21 @@ anywhere.
   any other; interactive maps are not shown, so the channel's rendering is
   always static.
 - An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
-  must let requests of about 14 MiB through to the chat service; the chat
-  service's README says how.
+  must let requests of about 14 MiB through to the chat server; the chat
+  server's README says how.
 - Messages and end requests sent while the server is stopped wait in the chat
-  service and arrive when it starts. The first start begins from the service's
-  latest message, so earlier chats are not handed to the workflow.
+  server. They arrive when the server starts. The first start begins from the
+  chat server's latest message, so earlier chats are not handed to the
+  workflow.
 - The service address and the token name cannot change while the server
-  runs. A new address or token name starts afresh from the service's latest
-  message.
+  runs. A new address or token name starts afresh from the chat server's
+  latest message.
 - Long replies split at 16,000 characters.
-
-**Running** means the chat service answered with the service token. These
-stop the channel until you fix them and restart the server:
-
-| Status | What to do |
-| --- | --- |
-| the chat service refused the service token | Make a new token with `make-token` and store it as `CHAT_SERVER_TOKEN`. |
-| the chat service address is wrong: nothing answers at /relay/messages | Check the **Service address**; it ends in `/api` for the ready-made service. |
-| the chat service refused the relay's request, so it may speak another version | Use a chat service and an install of the same major version. The relay's log has the chat service's own reason. |
-| the chat service speaks protocol …, which is not compatible with this install's …: their major versions differ | Use a chat service and an install of the same major version, such as both 0.x. Any two versions with the same major number work together. |
-| the chat service did not say which protocol version it speaks | The chat service does not follow the protocol; update it. |
-| the chat service's message ids went back | The chat service's database was replaced, and with it the token. Store its new token under a new name, such as `CHAT_SERVER_TOKEN_2`, and enter that name as the **Service token name**. The relay then starts from the service's latest message. |
-
-Other failures, such as the website being unreachable, are retried. The
-status shows the reason while it retries.
-
-Starting the server refuses a workflow on the Chat server channel with no
-service address:
-*the chat server channel has no chat service address: set it under Workflow > Channels >
-Chat server*.
 
 #### Putting the chat on your website
 
-This part is for the person who runs the website. When it is done, every page
-of the site shows a chat button, and the workflow answers what visitors type.
+To let multiple users such as your customers to individually chat with the workflow, 
+a chat server is set up and maintained, perhaps on a customer's business app or website. 
 
 The examples use `shop.example` as the website's address. Use your own
 address in its place.
@@ -1731,12 +1714,12 @@ address in its place.
 
 ```
 visitor's browser ──► https://shop.example          your pages, with the chat button
-                      https://shop.example/chat/ ──► chat service, on the same server
+                      https://shop.example/chat/ ──► chat server, on the same server
                                                          ▲
                                   Semagentic install ────┘ collects messages, sends replies
 ```
 
-The chat service is a small program that comes with Semagentic. It runs on
+The chat server is a small program that comes with Semagentic. It runs on
 the same server as the website and keeps the chats. The website hands it
 every address that starts with `https://shop.example/chat/`. The Semagentic
 install connects to that same address to collect visitors' messages and to
@@ -1746,12 +1729,12 @@ send the workflow's replies.
 
 - You need a server you can install programs on, with Python 3.10 or later.
 - The website must already be served over HTTPS, here by nginx. Another web
-  server works the same way; the chat service's
+  server works the same way; the chat server's
   [README](../../chat/README.md) has the details.
 - A site on a site builder such as Shopify or Wix cannot run programs, so this
   does not work there.
 
-**1. Copy the chat service to the server**
+**1. Copy the chat server code to your server**
 
 Copy the `chat` folder from the Semagentic repository to `/srv/chat` on the
 server.
@@ -1767,9 +1750,9 @@ python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 \
 | Part | What it is |
 | --- | --- |
 | `--database /srv/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
-| `--port 8080` | Where the chat service listens. Only the server itself can reach it there; visitors reach it through the website. |
+| `--port 8080` | Where the chat server listens. Only the server itself can reach it there; visitors reach it through the website. |
 | `--public-url https://shop.example` | The website's address, so it can tell you its own full address. |
-| `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit on messages per visitor needs it. |
+| `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit of 30 new chats an hour from one address needs it. |
 
 The first start prints two lines to save:
 
@@ -1779,7 +1762,18 @@ Enter https://shop.example/chat/api as the service address in Workflow > Channel
 ```
 
 The token is shown only this once. Copy it somewhere safe. Then press
-**Ctrl+C** to stop the chat service.
+**Ctrl+C** to stop the chat server.
+
+To make a new token later, such as when the old one is lost, run
+`make-token` in `/srv`:
+
+```
+python3 -m chat make-token --database /srv/chats.sqlite3
+```
+
+It prints the new token once. The old token stops working at once, and the
+chat server does not need a restart. Send the new token to the Semagentic
+owner, who stores it as `CHAT_SERVER_TOKEN`.
 
 **3. Keep it running**
 
@@ -1789,7 +1783,7 @@ make it a system service. Save this as
 
 ```
 [Unit]
-Description=Semagentic chat service
+Description=Semagentic chat server
 After=network.target
 
 [Service]
@@ -1807,10 +1801,10 @@ Then start it:
 sudo systemctl enable --now semagentic-chat
 ```
 
-**4. Send the website's `/chat/` addresses to the chat service**
+**4. Send the website's `/chat/` addresses to the chat server**
 
 nginx answers every address of the website. Tell it to hand the ones that
-start with `/chat/` to the chat service. In nginx's configuration for the
+start with `/chat/` to the chat server. In nginx's configuration for the
 website, inside its `server { … }` block, add:
 
 ```
@@ -1825,9 +1819,9 @@ location /chat/ {
 
 | Line | Why it is there |
 | --- | --- |
-| `proxy_pass http://127.0.0.1:8080;` | Hands the request to the chat service from step 2. |
-| `proxy_set_header X-Forwarded-For $remote_addr;` | Tells the chat service which visitor it is. |
-| `proxy_read_timeout 40s;` | The chat service may wait up to 25 seconds for a new message before it answers. nginx would give up sooner. |
+| `proxy_pass http://127.0.0.1:8080;` | Hands the request to the chat server from step 2. |
+| `proxy_set_header X-Forwarded-For $remote_addr;` | Tells the chat server which visitor it is. |
+| `proxy_read_timeout 40s;` | Waits up to 40 seconds for the chat server to answer. The chat server may wait up to 25 seconds for a new message before it answers, so this must be longer. |
 | `proxy_buffering off;` | Sends each answer on as soon as it is ready. |
 | `client_max_body_size 16m;` | Lets the workflow's images through. nginx refuses anything over 1 MB until told otherwise. |
 
@@ -1839,7 +1833,7 @@ sudo nginx -s reload
 
 To check, open `https://shop.example/chat/semagentic-chat.js` in a browser. It
 should show a page of JavaScript. An error page means nginx is not handing
-`/chat/` to the chat service.
+`/chat/` to the chat server.
 
 **5. Add the chat button to your pages**
 
@@ -1868,20 +1862,20 @@ into the chat button gets an answer.
 
 **Trying it on your own computer first**
 
-The chat service can run on your own computer, with a demo page, before it
+The chat server can run on your own computer, with a demo page, before it
 goes on the website. The install can only reach it at a public HTTPS address,
 so the demo gets a temporary one from Cloudflare, which needs no account. The
 README's "Try it on your own machine" has the steps.
 
 **Looking after it**
 
-- Keep the chat service running. When Semagentic publishes a newer `chat`
+- Keep the chat server running. When Semagentic publishes a newer `chat`
   folder, copy it over the old one and restart the service. It keeps working
   with any install of the same major version, such as any two 0.x versions.
 - The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
-  who may read the file. Chats are deleted after 30 days; add
-  `--retention-days` to the command to change that.
-- Keep the token secret. If it leaks, make a new one with
+  who may read the file. Messages are deleted 30 days after they are sent;
+  add `--retention-days` to the command to change that.
+- Keep the token secret. If it leaks, make a new one: in `/srv`, run
   `python3 -m chat make-token --database /srv/chats.sqlite3`. The old one
   stops working, and the Semagentic owner needs the new one.
 - Where the law asks for it, tell visitors they are talking to an automated
