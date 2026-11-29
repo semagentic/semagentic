@@ -1,12 +1,13 @@
 """Filesystem path guard — scopes file tools to what the supervisor mounted.
 
-File tools (Read/Write/Edit/Ls/Glob/Grep) route paths through
+File tools (ReadFiles/WriteFiles/Edit/ListFiles/Glob/Grep) route paths through
 ``WorkspacePath.check`` so a tool can't read or write outside what this node was
 given.
 
 The task's workspace is read-write. Each published folder it reads at
-``/published/<task>`` is read-only. A task that publishes has one more
-read-write root at ``/publish``.
+``/published/<task>`` is read-only. A task that publishes has one more root at
+``/publish``, which holds what it has published. File tools only read it: the
+``PublishFiles`` tool is what puts a file there.
 
 One directory inside the workspace is reserved: ``spec/``, which holds what the
 node *is* — the spec and prompt the supervisor wrote there for it to read. It is
@@ -39,8 +40,8 @@ class WorkspacePath:
     # publishes each. Empty for a node that reads none.
     published: Dict[str, Path] = {}
 
-    # The read-write folder this node publishes in, or ``None`` for a node that
-    # does not publish.
+    # The folder this node publishes in, or ``None`` for a node that does not
+    # publish. Read-only to file tools; ``PublishFiles`` writes it.
     publish: Optional[Path] = None
 
     @classmethod
@@ -78,6 +79,11 @@ class WorkspacePath:
         root = cls.root.resolve()
         if not _within(resolved, root):
             if cls.publish is not None and _within(resolved, cls.publish):
+                if for_write:
+                    raise SandboxError(
+                        f"{cls.publish} holds what this node has published and is read-only "
+                        f"to file tools: {raw_path}"
+                    )
                 return resolved
             for task, folder in sorted(cls.published.items()):
                 if _within(resolved, folder):

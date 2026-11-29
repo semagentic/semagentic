@@ -2,7 +2,7 @@
 
 Uses a scripted fake ``Provider`` that emits canonical ``ProviderEvent``s, so
 we exercise the full assemble → dispatch → tool_result → loop cycle with real
-tools (Write, Read) against a temp sandbox — no network, no API key.
+tools (WriteFiles, ReadFiles) against a temp sandbox — no network, no API key.
 
 Run: ``python -m pytest tests`` or just ``python tests/test_agent_loop.py``.
 """
@@ -126,7 +126,7 @@ def test_write_then_read_cycle():
         turns = [
             [  # turn 1: Write tool_use
                 MessageStart(model="fake"),
-                ToolUseStart(id="t1", name="Write"),
+                ToolUseStart(id="t1", name="WriteFiles"),
                 ToolUseDelta(
                     partial_json='{"path": "%s", "content": "hello semagentic"}' % target
                 ),
@@ -135,7 +135,7 @@ def test_write_then_read_cycle():
             ],
             [  # turn 2: Read tool_use
                 MessageStart(model="fake"),
-                ToolUseStart(id="t2", name="Read"),
+                ToolUseStart(id="t2", name="ReadFiles"),
                 ToolUseDelta(partial_json='{"path": "%s"}' % target),
                 ContentBlockStop(),
                 MessageStop(stop_reason="tool_use", usage=Usage(input_tokens=8, output_tokens=4)),
@@ -162,7 +162,7 @@ def test_write_then_read_cycle():
         # The Write actually happened in the sandbox.
         assert (Path(d) / target).read_text() == "hello semagentic"
         # Both tools ran without error.
-        assert [tr.name for tr in tool_results] == ["Write", "Read"]
+        assert [tr.name for tr in tool_results] == ["WriteFiles", "ReadFiles"]
         assert all(not tr.is_error for tr in tool_results)
         # The Read result surfaced the file content back to the loop.
         assert any("hello semagentic" in tr.output for tr in tool_results)
@@ -180,7 +180,7 @@ def test_denied_mutation_is_reported_to_model():
         turns = [
             [
                 MessageStart(model="fake"),
-                ToolUseStart(id="t1", name="Write"),
+                ToolUseStart(id="t1", name="WriteFiles"),
                 ToolUseDelta(partial_json='{"path": "x.txt", "content": "nope"}'),
                 ContentBlockStop(),
                 MessageStop(stop_reason="tool_use", usage=Usage()),
@@ -216,9 +216,9 @@ def test_asks_approval_says_what_dispatch_would_do():
             permissions=permissions,
         )
 
-    assert agent("ask").asks_approval("Write", {}) is True
-    assert agent("ask").asks_approval("Read", {}) is False
-    assert agent("auto").asks_approval("Write", {}) is False
+    assert agent("ask").asks_approval("WriteFiles", {}) is True
+    assert agent("ask").asks_approval("ReadFiles", {}) is False
+    assert agent("auto").asks_approval("WriteFiles", {}) is False
 
 
 def test_an_emit_on_any_port_ends_the_turn_without_a_follow_up_completion():

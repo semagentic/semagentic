@@ -431,21 +431,21 @@ def test_tools_run_one_at_a_time_in_the_order_asked(tmp_path):
 
     rig = Rig(tmp_path, FakeAgent(dispatch=dispatch)).start().ready()
     rig.first().say(toolCall={"functionCalls": [
-        {"id": "c1", "name": "Write", "args": {}},
-        {"id": "c2", "name": "Read", "args": {}},
+        {"id": "c1", "name": "WriteFiles", "args": {}},
+        {"id": "c2", "name": "ReadFiles", "args": {}},
     ]})
-    assert _until(lambda: running == ["Write"])
+    assert _until(lambda: running == ["WriteFiles"])
     time.sleep(0.05)
-    assert running == ["Write"]
+    assert running == ["WriteFiles"]
     release.set()
     rig.first().next("toolResponse")
     rig.first().next("toolResponse")
     rig.end()
-    assert ran == ["Write", "Read"]
+    assert ran == ["WriteFiles", "ReadFiles"]
 
 
 def test_a_model_told_it_has_tools_is_told_where_its_files_are(tmp_path):
-    agent = FakeAgent([_tool("Read")])
+    agent = FakeAgent([_tool("ReadFiles")])
     rig = Rig(tmp_path, agent)
     rig.call.runtime.cfg.published_dirs = {"research": "/published/research"}
     rig.start()
@@ -813,7 +813,7 @@ def _catalog():
 
 @pytest.mark.parametrize("permissions, unavailable", [
     ("auto", set()),
-    ("ask", {"Write", "Edit", "Bash"}),
+    ("ask", {"WriteFiles", "Edit", "Bash"}),
 ])
 def test_a_tool_that_cannot_run_unattended_is_not_offered_and_the_check_agrees(tmp_path, permissions, unavailable):
     agent = _real_agent(permissions, _catalog())

@@ -32,6 +32,7 @@ from semagentic.graph.spec import NodeSpec  # noqa: E402
 from semagentic.runtime.errors import GraphError, ToolError  # noqa: E402
 from semagentic.runtime.server import RuntimeServer  # noqa: E402
 from semagentic.runtime.tools.emit import EmitTool  # noqa: E402
+from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 from support import RunningGateway, SESSION_ID, TOKEN  # noqa: E402
 
 
@@ -81,7 +82,7 @@ def test_a_turn_carries_only_what_arrived(tmp_path):
     )
     mailbox.deliver(Envelope.new("drafter", "out", 1, text="the draft"), "draft")
 
-    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("ReadFiles", "Emit"))._turn("")
 
     assert "the draft" in turn
     assert "# Outputs" not in turn
@@ -97,7 +98,7 @@ def test_a_short_external_message_reaches_the_model_verbatim(tmp_path):
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="my microwave sparks"), "input")
 
-    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("ReadFiles", "Emit"))._turn("")
 
     assert turn == "my microwave sparks"
 
@@ -111,7 +112,7 @@ def test_an_interactive_turn_does_not_wrap_a_short_message(tmp_path):
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="i want your manager"), "input")
 
-    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("ReadFiles", "Emit"))._turn("")
 
     assert turn == "i want your manager"
 
@@ -132,9 +133,9 @@ def test_a_long_message_names_its_read_path(tmp_path):
     )
     mailbox.deliver(Envelope.new("user", "input", 1, text="x" * 2001), "input")
 
-    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("ReadFiles", "Emit"))._turn("")
 
-    assert "through the Read tool" in turn
+    assert "through the ReadFiles tool" in turn
     # And the path itself is still there, or a message longer than the preview
     # could not be read at all.
     assert "inbox/input/" in turn
@@ -154,7 +155,7 @@ def test_a_node_without_read_is_given_a_long_message_whole(tmp_path):
     turn = AgentNode(node, mailbox, agent=_Granted("Emit"))._turn("")
 
     assert briefing in turn
-    assert "Read tool" not in turn
+    assert "ReadFiles tool" not in turn
 
 
 def test_a_node_with_no_output_port_receives_only_its_input(tmp_path):
@@ -165,7 +166,7 @@ def test_a_node_with_no_output_port_receives_only_its_input(tmp_path):
     )
     mailbox.deliver(Envelope.new("drafter", "out", 1, text="the draft"), "draft")
 
-    turn = AgentNode(node, mailbox, agent=_Granted("Read", "Emit"))._turn("")
+    turn = AgentNode(node, mailbox, agent=_Granted("ReadFiles", "Emit"))._turn("")
 
     assert "the draft" in turn
     assert "Emit" not in turn
@@ -432,6 +433,27 @@ def test_a_node_with_no_output_ports_is_given_no_emit_tool(tmp_path):
         gw.close(rid=0)
 
     assert "Emit" not in names
+
+
+@pytest.mark.parametrize("publishes", [True, False])
+def test_only_a_node_given_a_folder_to_publish_in_is_given_publishfiles(tmp_path, publishes):
+    node, workspace, mailbox = _prepare(tmp_path, "scout", prompt="p", inputs=[{"name": "x", "required": False}])
+    publishing = tmp_path / "publishing"
+    publishing.mkdir()
+
+    gw = RunningGateway()
+    try:
+        runtime = RuntimeServer()
+        runtime.start_session(
+            AgentConfig(working_dir=str(workspace), model="gpt-4o", publish_dir=str(publishing) if publishes else ""),
+            _no_approval, gw.link, rid=1,
+        )
+        names = runtime.registry.names()
+    finally:
+        gw.close(rid=0)
+        WorkspacePath.set_publish(None)
+
+    assert ("PublishFiles" in names) is publishes
 
 
 def test_a_node_with_output_ports_is_given_one(tmp_path):

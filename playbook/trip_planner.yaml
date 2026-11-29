@@ -105,7 +105,6 @@ workflow:
       - mcp__mapbox__union_tool
     can_interact: false
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: balanced-planner
@@ -212,7 +211,6 @@ workflow:
       - mcp__mapbox__union_tool
     can_interact: false
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: budget-planner
@@ -243,7 +241,6 @@ workflow:
       - Emit
     can_interact: true
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: concierge
@@ -349,7 +346,6 @@ workflow:
       - mcp__mapbox__union_tool
     can_interact: false
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: splurge-planner

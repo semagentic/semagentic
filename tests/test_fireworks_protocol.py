@@ -91,7 +91,7 @@ def test_a_local_address_left_in_the_box_does_not_move_the_request():
 
 def test_a_request_goes_to_chat_completions_and_carries_no_credential(monkeypatch):
     requests = _script(monkeypatch, [FINISHED])
-    tool = ToolDef("Read", "read", {"type": "object", "properties": {}})
+    tool = ToolDef("ReadFiles", "read", {"type": "object", "properties": {}})
     req = StreamRequest(model=MODEL, messages=[Message.user("hi")], system="be brief", tools=[tool], max_tokens=50)
     list(build_provider(MODEL).stream(req, rid=1))
 
@@ -103,7 +103,7 @@ def test_a_request_goes_to_chat_completions_and_carries_no_credential(monkeypatc
     assert sent["body"]["messages"] == [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hi"}]
     assert sent["body"]["tools"] == [{
         "type": "function",
-        "function": {"name": "Read", "description": "read", "parameters": {"type": "object", "properties": {}}},
+        "function": {"name": "ReadFiles", "description": "read", "parameters": {"type": "object", "properties": {}}},
     }]
 
 
@@ -144,7 +144,7 @@ def test_a_tool_call_goes_back_with_its_reasoning_and_no_text(monkeypatch):
     sent = _sent_for(monkeypatch, [
         Message(role=Role.ASSISTANT, content=[
             Thinking(content="look it up"),
-            ToolUse(id="call_1", name="Read", input={"path": "a"}),
+            ToolUse(id="call_1", name="ReadFiles", input={"path": "a"}),
         ]),
     ])
 
@@ -155,7 +155,7 @@ def test_a_tool_call_goes_back_with_its_reasoning_and_no_text(monkeypatch):
         "tool_calls": [{
             "id": "call_1",
             "type": "function",
-            "function": {"name": "Read", "arguments": '{"path": "a"}'},
+            "function": {"name": "ReadFiles", "arguments": '{"path": "a"}'},
         }],
     }]
 
@@ -226,7 +226,7 @@ def _call_piece(index, **fields):
 
 def test_parallel_calls_in_pieces_come_out_whole_and_in_order(monkeypatch):
     _script(monkeypatch, [
-        _delta(tool_calls=[_call_piece(0, id="call_a", name="Read", arguments=""),
+        _delta(tool_calls=[_call_piece(0, id="call_a", name="ReadFiles", arguments=""),
                            _call_piece(1, id="call_b", name="Emit", arguments='{"x"')]),
         _delta(tool_calls=[_call_piece(0, arguments='{"path":"a"}')]),
         _delta(tool_calls=[_call_piece(1, arguments=":1}")]),
@@ -235,7 +235,7 @@ def test_parallel_calls_in_pieces_come_out_whole_and_in_order(monkeypatch):
     events = list(build_provider(MODEL).stream(StreamRequest(model=MODEL, messages=[]), rid=1))
 
     assert [(ev.id, ev.name) for ev in events if isinstance(ev, ToolUseStart)] == [
-        ("call_a", "Read"), ("call_b", "Emit"),
+        ("call_a", "ReadFiles"), ("call_b", "Emit"),
     ]
     assert [ev.partial_json for ev in events if isinstance(ev, ToolUseDelta)] == ['{"path":"a"}', '{"x":1}']
     assert events[-1].stop_reason == "tool_use"
@@ -243,7 +243,7 @@ def test_parallel_calls_in_pieces_come_out_whole_and_in_order(monkeypatch):
 
 def test_a_call_cut_off_at_the_limit_is_not_run(monkeypatch):
     _script(monkeypatch, [
-        _delta(tool_calls=[_call_piece(0, id="call_a", name="Read", arguments='{"pa')]),
+        _delta(tool_calls=[_call_piece(0, id="call_a", name="ReadFiles", arguments='{"pa')]),
         {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
     ])
     events = list(build_provider(MODEL).stream(StreamRequest(model=MODEL, messages=[]), rid=1))
@@ -316,7 +316,7 @@ def test_agent_sends_its_reasoning_back_on_a_tool_followup(monkeypatch, tmp_path
         monkeypatch,
         [
             _delta(reasoning_content="read the note"),
-            _delta(tool_calls=[_call_piece(0, id="call_1", name="Read", arguments='{"path":"note.txt"}')]),
+            _delta(tool_calls=[_call_piece(0, id="call_1", name="ReadFiles", arguments='{"path":"note.txt"}')]),
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
              "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}},
         ],
@@ -326,7 +326,7 @@ def test_agent_sends_its_reasoning_back_on_a_tool_followup(monkeypatch, tmp_path
         ],
     )
     agent = Agent(provider=build_provider(MODEL), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto", allowed_tools=["Read"])
+                  model=MODEL, permissions="auto", allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2

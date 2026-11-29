@@ -49,7 +49,7 @@ class BashTool(Tool):
     description = (
         "Run a shell command in the working directory and return its combined "
         "stdout/stderr. Shell defaults are OS-aware (PowerShell on Windows, "
-        "Bash/Sh on Unix). Prefer dedicated tools (Read/Grep/Glob/Edit/Write) "
+        "Bash/Sh on Unix). Prefer dedicated tools (ReadFiles/Grep/Glob/Edit/WriteFiles) "
         "when one fits. Long output is truncated."
     )
 

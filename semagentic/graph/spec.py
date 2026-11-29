@@ -37,7 +37,7 @@ from ..config import PERMISSION_AUTO
 from ..runtime.errors import GraphError
 from ..runtime.live_providers import live_provider_class
 from ..runtime.tools import ToolRegistry
-from .events import EVENT_KINDS, EVENT_PUBLISH, EventRef, raised_by
+from .events import EVENT_FINISH_TURN, EVENTS, EventRef
 from .problems import Problem, problem_details
 from .task_code import CODE_TOOL, TaskCode
 from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
@@ -139,6 +139,10 @@ EMIT_TOOL = "Emit"
 # it only to a task that has an index, so it is granted by an indexed entry in
 # ``sources`` and is not a tool an author picks.
 DOCUMENT_SEARCH_TOOL = "DocumentSearch"
+
+# The tool a task publishes files with. Granting it is what makes a task
+# publish: root gives the task a folder to publish in only when it has it.
+PUBLISH_TOOL = "PublishFiles"
 
 
 @dataclass(frozen=True)
@@ -253,10 +257,6 @@ class NodeSpec:
     # one is raised, a conversation task that listens takes a turn in every
     # chat (``GraphSpec.listeners``). Listening grants nothing to read.
     listens_to: Tuple[EventRef, ...] = ()
-    # Whether this task publishes files: an action. Root gives it a folder to
-    # write in, and publishes what is there when the work it was part of
-    # finishes. A task that publishes raises ``publish`` (``graph.events``).
-    publishes: bool = False
     # The folders of files this task needs, each by its name under the task's
     # sources, and whether it is indexed for search. Left out of the file when
     # empty. Whether each is on disk is the project's to say, not the graph's.
@@ -272,6 +272,23 @@ class NodeSpec:
     def indexed_sources(self) -> Tuple[SourceSpec, ...]:
         """The sources this task searches."""
         return tuple(source for source in self.sources if source.indexed)
+
+    @property
+    def publishes(self) -> bool:
+        """Whether this task publishes files: it is an agent whose ``allowed_tools`` names ``PublishFiles``.
+
+        Root gives it a folder to publish in, and publishes what is there when
+        the work it was part of finishes. Only a list that names the tool
+        counts. What a task publishes is read in every conversation, so an
+        absent ``allowed_tools``, which gives every other tool, does not turn
+        publishing on.
+        """
+        if self.kind is not NodeKind.AGENT:
+            return False
+        allowed = self.config.get("allowed_tools")
+        disallowed = self.config.get("disallowed_tools")
+        return (isinstance(allowed, list) and PUBLISH_TOOL in allowed
+                and not (isinstance(disallowed, list) and PUBLISH_TOOL in disallowed))
 
     @property
     def voice_model(self) -> str:
@@ -379,7 +396,6 @@ class NodeSpec:
             schedules=schedules_from(data.get("schedules"), f"task '{name}'"),
             uses_files_from=_uses_files_from(data.get("uses_files_from"), name),
             listens_to=_listens_to(data.get("listens_to"), name),
-            publishes=_publishes(data.get("publishes", False), name),
             sources=_sources(data.get("sources"), name),
             code=code,
             voice=VoiceSpec.from_data(data.get("voice"), name),
@@ -434,7 +450,6 @@ class NodeSpec:
             "config": self.config,
             "can_interact": self.can_interact,
             "schedules": [schedule.to_dict() for schedule in self.schedules],
-            "publishes": self.publishes,
             "uses_files_from": list(self.uses_files_from),
             "listens_to": [str(ref) for ref in self.listens_to],
         }
@@ -523,7 +538,9 @@ class NodeSpec:
         found = []
         for name in allowed:
             tool = registry.get(name)
-            refused = tool.requires_approval({}) if tool is not None else name == CODE_TOOL
+            # Neither is in the default registry: each is registered only for a
+            # task that has it. Both ask for approval.
+            refused = tool.requires_approval({}) if tool is not None else name in (CODE_TOOL, PUBLISH_TOOL)
             if refused and name not in disallowed:
                 found.append(name)
         return found
@@ -694,19 +711,12 @@ def _listens_to(raw, name: str) -> Tuple[EventRef, ...]:
         if not sep or not valid_node_name(task) or not valid_node_name(event):
             raise GraphError(
                 f"task '{name}': 'listens_to' entry {entry!r} is not an event. Name one as "
-                f"<task>:<event>, such as research:{EVENT_PUBLISH}", code="graph.spec.task_listens_entry_not"
+                f"<task>:<event>, such as research:{EVENT_FINISH_TURN}", code="graph.spec.task_listens_entry_not"
             )
         ref = EventRef(task, event)
         if ref not in refs:
             refs.append(ref)
     return tuple(refs)
-
-
-def _publishes(raw, name: str) -> bool:
-    """Whether a task publishes, refused rather than read loosely when it is not true or false."""
-    if not isinstance(raw, bool):
-        raise GraphError(f"task '{name}': 'publishes' must be true or false", code="graph.spec.task_publishes_must_true")
-    return raw
 
 
 def _node_end(raw, side: str) -> str:
@@ -827,8 +837,8 @@ class GraphSpec:
     def listeners(self, task: str, event: str) -> FrozenSet[str]:
         """The conversation tasks listening to ``task``'s ``event``: the ones it starts a turn for, in every chat.
 
-        A background task may listen too, to read the files, but it runs only
-        when its chain's schedule comes due, so an event does not start it.
+        A background task may listen too, but it runs only when its chain's
+        schedule comes due, so an event does not start it.
         """
         ref = EventRef(task, event)
         return frozenset(
@@ -1115,12 +1125,11 @@ class GraphSpec:
         return found
 
     def _event_problems(self) -> List[str]:
-        """Whether every event listened to is one its task raises, by having that event's action on.
+        """Whether every event listened to is an event there is, of another task.
 
         A task does not listen to itself: it is the one raising the event. A
         task in a scheduled chain does not listen to a task in the same chain:
-        within a chain, work travels on the connections. A task listening to an
-        event about a task's files uses those files.
+        within a chain, work travels on the connections.
         """
         found: List[str] = []
         background = self.background_tasks()
@@ -1140,33 +1149,18 @@ class GraphSpec:
                         "listens_own_event",
                         f"task '{name}' listens to its own event '{ref}'. Take it out of its 'listens_to'", **about,
                     ))
-                elif ref.event not in EVENT_KINDS:
-                    known = ", ".join(sorted(EVENT_KINDS))
+                elif ref.event not in EVENTS:
+                    known = ", ".join(sorted(EVENTS))
                     found.append(Problem(
                         "listens_unknown_event",
                         f"task '{name}' listens to '{ref}', but there is no event '{ref.event}' (there is: {known})",
                         known=known, **about,
-                    ))
-                elif ref.event not in raised_by(source):
-                    action = EVENT_KINDS[ref.event].action_key
-                    found.append(Problem(
-                        "listens_event_not_raised",
-                        f"task '{name}' listens to '{ref}', but '{ref.task}' does not raise '{ref.event}', "
-                        f"because its '{action}' is off. Turn on '{action}' for it",
-                        action=action, **about,
                     ))
                 elif name in background and ref.task in self._connected(name):
                     found.append(Problem(
                         "listens_within_run",
                         f"task '{name}' listens to '{ref}', but the two are connected and run "
                         "together. Send what it needs on a connection instead",
-                        **about,
-                    ))
-                elif EVENT_KINDS[ref.event].about_files and ref.task not in spec.uses_files_from:
-                    found.append(Problem(
-                        "listens_without_files",
-                        f"task '{name}' listens to '{ref}', which is about the files '{ref.task}' "
-                        f"publishes, but does not use them. Add '{ref.task}' to its 'uses_files_from'",
                         **about,
                     ))
         return found
@@ -1200,7 +1194,7 @@ class GraphSpec:
                     found.append(Problem(
                         "files_not_published",
                         f"task '{name}' uses the files of '{source}', but '{source}' publishes nothing. "
-                        "Turn on 'publishes' for it",
+                        f"Add '{PUBLISH_TOOL}' to its 'allowed_tools'",
                         task=name, source=source,
                     ))
                 elif name in background and source in self._connected(name):

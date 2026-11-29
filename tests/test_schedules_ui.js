@@ -97,15 +97,16 @@ function scheduleEditor(when = {}, overrides = {}) {
 }
 
 // A chat beside a scheduled chain: `research` has the schedule and sends to
-// `summary`. Both publish, which raises `publish`, and the chat's `operator`
-// uses `summary`'s files and listens to `summary:publish`.
+// `summary`. Both publish, by being granted Publish files, and the chat's
+// `operator` uses `summary`'s files and listens to `summary:finish_turn`.
+const PUBLISHES = { allowed_tools: ["Emit", "PublishFiles"] };
 const CHAIN_GRAPH = {
   nodes: [
-    { name: "research", spec: { description: "Research", publishes: true,
+    { name: "research", spec: { description: "Research", config: PUBLISHES,
       schedules: [{ name: "digest", repeat: "weekday", at: "07:00", timezone: "UTC", message: "", enabled: true }] }, prompt: "r" },
-    { name: "summary", spec: { description: "Summary", publishes: true }, prompt: "s" },
+    { name: "summary", spec: { description: "Summary", config: PUBLISHES }, prompt: "s" },
     { name: "operator", spec: { description: "Operator", can_interact: true, uses_files_from: ["summary"],
-      listens_to: ["summary:publish"] }, prompt: "o" },
+      listens_to: ["summary:finish_turn"] }, prompt: "o" },
   ],
   edges: [{ name: "notes", from: "research", to: "summary" }],
   input: "discord",
@@ -122,9 +123,10 @@ test("each schedule is saved under its task and read back naming that task", () 
   assert.deepEqual(specs.research.schedules,
     [{ name: "digest", repeat: "weekday", at: "07:00", timezone: "UTC", message: "", enabled: true }]);
   assert.deepEqual(specs.summary.schedules, []);
-  assert.deepEqual(specs.operator.listens_to, ["summary:publish"]);
+  assert.deepEqual(specs.operator.listens_to, ["summary:finish_turn"]);
   assert.deepEqual(specs.operator.uses_files_from, ["summary"]);
-  assert.equal(specs.summary.publishes, true);
+  assert.ok(specs.summary.config.allowed_tools.includes("PublishFiles"));
+  assert.equal(specs.summary.publishes, undefined);
 
   run(`workflow.schedules = []; graphIntoWorkflow(${JSON.stringify(graph)});`);
   assert.deepEqual(JSON.parse(run("JSON.stringify(workflow.schedules)")),
@@ -497,15 +499,29 @@ test("typing reaches a voice task only when the workflow's way in is on a voice 
 test("the graph draws a dashed line with a bolt from each task that raises an event to each task listening to it", () => {
   const { run, element } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       taskByNode("operator").agent.listensTo = ["summary:publish", "research:publish"];
-       taskByNode("research").agent.publishes = false;
+       taskByNode("operator").agent.listensTo = ["summary:finish_turn", "research:breaking"];
        renderGraph(taskByNode("operator"));`);
 
-  // `operator` listens to both, but only `summary` publishes.
+  // `operator` listens to both, but there is no event `breaking`.
   const html = element("graphSvg").innerHTML;
   assert.equal((html.match(/class="graph-event-line"[^>]*stroke-dasharray/g) || []).length, 1);
   assert.equal((html.match(/class="graph-event"[\s\S]*?#i-bolt/g) || []).length, 1);
-  assert.match(html, /class="graph-event"[\s\S]*?<text[^>]*>publish<\/text>/);
+  assert.match(html, /class="graph-event"[\s\S]*?<text[^>]*>finish_turn<\/text>/);
+});
+
+test("the graph is wide enough for the names of the events beside each bolt", () => {
+  const { run, element } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+       EVENTS.a_much_longer_event_name = { label: "a much longer event name" };
+       taskByNode("operator").agent.listensTo = ["summary:finish_turn", "summary:a_much_longer_event_name"];
+       renderGraph(taskByNode("operator"));`);
+
+  const width = Number(element("graphSvg").viewBox.split(" ")[2]);
+  const html = element("graphSvg").innerHTML;
+  const [, x, anchor, names] = html.match(/class="graph-event"[\s\S]*?<text x="([\d.]+)"[^>]*text-anchor="(\w+)"[^>]*>([^<]*)<\/text>/);
+  const drawn = Number(run(`eventNamesWidth(${JSON.stringify(names.split(", "))})`));
+  if (anchor === "start") assert.ok(Number(x) + drawn <= width, `${x} + ${drawn} > ${width}`);
+  else assert.ok(Number(x) - drawn >= 0, `${x} - ${drawn} < 0`);
 });
 
 test("the graph draws no line for a task that only uses another's files", () => {
@@ -564,40 +580,39 @@ test("a task is offered every event raised outside its own chain", () => {
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
 
   assert.deepEqual(JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("operator")).map((c) => c.ref))`)),
-    ["research:publish", "summary:publish"]);
+    ["research:finish_turn", "summary:finish_turn"]);
   const operator = run(`listensField(taskByNode("operator"))`);
-  assert.deepEqual([...operator.matchAll(/data-listen="([^"]+)"/g)].map((m) => m[1]), ["summary:publish"]);
+  assert.deepEqual([...operator.matchAll(/data-listen="([^"]+)"/g)].map((m) => m[1]), ["summary:finish_turn"]);
   assert.match(operator, /id="addListenBtn"/);
-  // Its own chain raises all there is, so it has nothing to choose and no field.
-  assert.equal(run(`listensField(taskByNode("summary"))`), "");
+  // Nothing from its own chain is offered.
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("summary")).map((c) => c.ref))`)),
+    ["operator:finish_turn"]);
 });
 
 test("an event is shown by its task's name and the event's label", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
 
-  assert.equal(run('eventLabel("summary:publish")'),
-    run('taskByNode("summary").name + ": " + EVENT_KINDS.publish.label'));
+  assert.equal(run('eventLabel("summary:finish_turn")'),
+    run('taskByNode("summary").name + ": " + EVENTS.finish_turn.label'));
 });
 
-test("a task raises publish exactly while it publishes, and listening to it then is marked", () => {
+test("every task raises finish_turn, whether or not it publishes, and listening to an event there is not is marked", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("summary")))`)), ["publish"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("summary")))`)), ["finish_turn"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("operator")))`)), ["finish_turn"]);
 
-  run(`taskByNode("summary").agent.publishes = false;`);
+  run(`taskByNode("operator").agent.listensTo = ["summary:breaking"];`);
 
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("summary")))`)), []);
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("operator")).map((c) => c.ref))`)),
-    ["research:publish"]);
   assert.match(run(`listensField(taskByNode("operator"))`),
-    /class="tool-tag tag-dep tool-unapproved"[^>]*data-listen="summary:publish"/);
+    /class="tool-tag tag-dep tool-unapproved"[^>]*data-listen="summary:breaking"/);
 });
 
 test("a task is offered the files of every task that publishes outside its own chain, but not its own", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       taskByNode("operator").agent.publishes = true;`);
+       taskByNode("operator").agent.tools = ["PublishFiles"];`);
 
   assert.deepEqual(JSON.parse(run(`JSON.stringify(fileChoices(taskByNode("operator")).map((t) => t.node))`)),
     ["research", "summary"]);
@@ -618,19 +633,29 @@ test("+ under Uses files from adds a task's files, and clicking a tag removes th
 
   element("filesList").onclick({ target: { closest: () => ({ dataset: { files: "summary" } }) } });
   assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["research"]);
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["summary:publish"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["summary:finish_turn"]);
 });
 
-test("Publishes files may be chosen on any task, and is saved true or false", () => {
+test("a task publishes while Publish files is under its Actions allowed, which is how it is saved", () => {
   const { run, element } = agentTabEditor();
+  run(`openDropdown = (_anchor, _choices, chosen) => chosen("PublishFiles");
+       renderAgentTab(taskByNode("operator"));`);
+  assert.equal(run(`publishes(taskByNode("operator"))`), false);
 
-  run(`renderAgentTab(taskByNode("operator"));`);
-  assert.doesNotMatch(element("tabContent").innerHTML, /id="publishesSelect" disabled/);
-  element("publishesSelect").onchange({ target: { value: "yes" } });
-  assert.equal(run(`nodeSpec(taskByNode("operator")).publishes`), true);
-  element("publishesSelect").onchange({ target: { value: "no" } });
-  assert.equal(run(`nodeSpec(taskByNode("operator")).publishes`), false);
-  assert.equal(JSON.parse(run(`JSON.stringify(nodeSpec(taskByNode("operator")))`)).raises, undefined);
+  element("addToolBtn").onclick({ stopPropagation() {} });
+  assert.equal(run(`publishes(taskByNode("operator"))`), true);
+  const spec = JSON.parse(run(`JSON.stringify(nodeSpec(taskByNode("operator")))`));
+  assert.ok(spec.config.allowed_tools.includes("PublishFiles"));
+  assert.equal(spec.publishes, undefined);
+});
+
+test("a task loaded without allowed_tools is given every tool but Publish files", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
+
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)),
+    JSON.parse(run(`JSON.stringify(Object.keys(TOOLS).filter((name) => name !== "PublishFiles"))`)));
+  assert.equal(run(`publishes(taskByNode("operator"))`), false);
 });
 
 test("More options groups the advanced settings and exposes the disclosure state", () => {
@@ -683,28 +708,31 @@ test("the system prompt grows by two lines on input and scrolls at double its re
   assert.equal(prompt.offsetHeight, 180);
 });
 
-test("adding a task under Uses files from grants Read and Ls once, whether by + or by listening to its publish", () => {
+test("adding a task under Uses files from grants ReadFiles and ListFiles once, and listening to it grants neither", () => {
   const { run, element } = agentTabEditor();
   run(`openDropdown = (_anchor, _choices, chosen) => chosen("research");
        taskByNode("operator").agent.usesFilesFrom = [];
        taskByNode("operator").agent.listensTo = [];
-       taskByNode("research").agent.publishes = true;
+       taskByNode("research").agent.tools = ["PublishFiles"];
        renderAgentTab(taskByNode("operator"));`);
 
   element("addFilesBtn").onclick({ stopPropagation() {} });
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["ReadFiles", "ListFiles"]);
 
   run(`taskByNode("operator").agent.usesFilesFrom = [];
        taskByNode("operator").agent.tools = [];
-       openDropdown = (_anchor, _choices, chosen) => chosen("research:publish");
+       openDropdown = (_anchor, _choices, chosen) => chosen("research:finish_turn");
        renderAgentTab(taskByNode("operator"));`);
   element("addListenBtn").onclick({ stopPropagation() {} });
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["research"]);
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), []);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), []);
+
+  run(`useFilesFrom(taskByNode("operator"), "research");`);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["ReadFiles", "ListFiles"]);
 
   // Using the same files again grants nothing twice.
   run(`useFilesFrom(taskByNode("operator"), "research");`);
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Read", "Ls"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["ReadFiles", "ListFiles"]);
 });
 
 test("Actions allowed holds the built-in tools and MCP tools each server's, each with a + of its own", () => {
@@ -738,47 +766,46 @@ test("Actions allowed holds the built-in tools and MCP tools each server's, each
 test("MCP tools is not shown while there is no MCP server and the task has none of their tools", () => {
   const { run, element } = agentTabEditor();
   run(`mcp.servers = [];
-       taskByNode("operator").agent.tools = ["Read"];
+       taskByNode("operator").agent.tools = ["ReadFiles"];
        renderAgentTab(taskByNode("operator"));`);
 
   assert.doesNotMatch(element("tabContent").innerHTML, /id="mcpToolList"/);
 });
 
-test("turning Publishes files on grants Read, Write and Ls once, and turning it off keeps them", () => {
+test("adding Publish files grants ReadFiles, WriteFiles and ListFiles once, and removing it keeps them", () => {
   const { run, element } = agentTabEditor();
-  run(`taskByNode("operator").agent.tools = ["Write"];
+  run(`openDropdown = (_anchor, _choices, chosen) => chosen("PublishFiles");
+       taskByNode("operator").agent.tools = ["WriteFiles"];
        renderAgentTab(taskByNode("operator"));`);
 
-  element("publishesSelect").onchange({ target: { value: "yes" } });
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Write", "Read", "Ls"]);
-  element("publishesSelect").onchange({ target: { value: "no" } });
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["Write", "Read", "Ls"]);
+  element("addToolBtn").onclick({ stopPropagation() {} });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)),
+    ["WriteFiles", "PublishFiles", "ReadFiles", "ListFiles"]);
+  element("toolList").onclick({ target: { closest: () => ({ dataset: { tool: "PublishFiles" } }) } });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)), ["WriteFiles", "ReadFiles", "ListFiles"]);
 });
 
 test("a task is not offered its own event to listen to", () => {
   const { run } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       taskByNode("operator").agent.publishes = true;`);
+  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
 
   assert.ok(!JSON.parse(run(`JSON.stringify(eventChoices(taskByNode("operator")).map((c) => c.ref))`))
-    .includes("operator:publish"));
+    .includes("operator:finish_turn"));
 });
 
 test("+ under Listens to adds an event not yet listened to, and clicking a tag removes it", () => {
   const { run, element } = agentTabEditor();
   run(`globalThis.offered = null;
-       openDropdown = (_anchor, choices, chosen) => { offered = choices.map((c) => c.value); chosen("research:publish"); };
+       openDropdown = (_anchor, choices, chosen) => { offered = choices.map((c) => c.value); chosen("research:finish_turn"); };
        renderAgentTab(taskByNode("operator"));`);
 
   element("addListenBtn").onclick({ stopPropagation() {} });
-  assert.deepEqual(JSON.parse(run("JSON.stringify(offered)")), ["research:publish"]);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(offered)")), ["research:finish_turn"]);
   assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)),
-    ["summary:publish", "research:publish"]);
-  // The event is about research's files, so listening to it uses them too.
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["summary", "research"]);
+    ["summary:finish_turn", "research:finish_turn"]);
 
-  element("listensList").onclick({ target: { closest: () => ({ dataset: { listen: "summary:publish" } }) } });
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["research:publish"]);
+  element("listensList").onclick({ target: { closest: () => ({ dataset: { listen: "summary:finish_turn" } }) } });
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["research:finish_turn"]);
 });
 
 test("renaming a task takes its schedules and its readers along", async () => {
@@ -788,7 +815,7 @@ test("renaming a task takes its schedules and its readers along", async () => {
   await run(`renameTask(taskByNode("research"), "Scout")`);
 
   assert.equal(run("workflow.schedules[0].task"), "scout");
-  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["brief:publish"]);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.listensTo)`)), ["brief:finish_turn"]);
   assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), ["brief"]);
 });
 

@@ -88,21 +88,34 @@ test("between-tools mode is labeled without promising no reasoning", () => {
 test("a model with levels offers each one beside its default", () => {
   const run = editor();
   run('var task = {agent: {model: "leveled", thinking: true}};');
-  const values = [...run("thinkingControls(task)").matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]);
-  assert.deepEqual(values.slice(-5), ["", "low", "medium", "high", "xhigh"]);
+  const values = [...run("thinkingLevelControl(task)").matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(values, ["", "low", "medium", "high", "xhigh"]);
+  assert.doesNotMatch(run("thinkingLevelControl(task)"), /disabled/);
   run("refreshThinkingControls(task); document.getElementById('thinkingLevelSelect').onchange({target: {value: 'xhigh'}});");
   assert.equal(run("task.agent.thinkingLevel"), "xhigh");
-  assert.match(run("thinkingControls(task)"), /<option value="xhigh" selected>/);
+  assert.match(run("thinkingLevelControl(task)"), /<option value="xhigh" selected>/);
   run("document.getElementById('thinkingLevelSelect').onchange({target: {value: ''}});");
   assert.equal(run("task.agent.thinkingLevel"), undefined);
 });
 
-test("models without levels show no level menu", () => {
+test("models without levels show the level menu disabled", () => {
   const run = editor();
   for (const model of ["always-on", "manual", "local/unknown"]) {
     run(`var task = {agent: {model: "${model}", thinking: true}};`);
-    assert.doesNotMatch(run("thinkingControls(task)"), /thinkingLevelSelect/);
+    assert.match(run("thinkingLevelControl(task)"), /id="thinkingLevelSelect" disabled/);
   }
+});
+
+test("the level menu is disabled while thinking is off, and keeps the chosen level", () => {
+  const run = editor();
+  run('var task = {agent: {model: "manual", thinking: false, thinkingLevel: undefined}};');
+  run('workflow.knownModels.push({model: "leveled-off", thinking: {mode: "adaptive", can_disable: true, ' +
+    'supports_budget: false, levels: ["low", "high"], default_level: "low"}});');
+  run('task.agent.model = "leveled-off"; task.agent.thinkingLevel = "high";');
+  assert.match(run("thinkingLevelControl(task)"), /id="thinkingLevelSelect" disabled/);
+  assert.match(run("thinkingLevelControl(task)"), /<option value="high" selected>/);
+  run("refreshThinkingControls(task); document.getElementById('thinkingSelect').onchange({target: {value: 'on'}});");
+  assert.doesNotMatch(run("thinkingLevelControl(task)"), /disabled/);
 });
 
 test("choosing a level replaces the saved numeric budget", () => {

@@ -32,7 +32,6 @@ from semagentic.graph.spec import (  # noqa: E402
     write_graph,
     write_node,
 )
-from semagentic.graph.events import raised_by  # noqa: E402
 from semagentic.graph.problems import Problem  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
@@ -200,18 +199,22 @@ def test_a_saved_conversations_limit_that_is_not_a_whole_number_to_256_is_refuse
 
 _DIGEST = {"name": "digest", "repeat": "weekday", "at": "07:00", "timezone": "America/Los_Angeles"}
 
+# What a task that publishes is granted.
+_PUBLISHES = {"config": {"allowed_tools": ["Emit", "PublishFiles"]}}
+
 
 def _scheduled(tasks=None, edges=None, **settings) -> GraphSpec:
     """A chat beside a scheduled chain, with nothing wrong with it.
 
     ``research`` runs on a schedule and sends its notes to ``summary``, which
-    publishes. The chat's ``operator`` listens to ``summary``. ``tasks`` replaces or
+    publishes. The chat's ``operator`` reads what ``summary`` publishes and listens
+    to it finishing a turn. ``tasks`` replaces or
     adds tasks by name, and ``edges`` replaces the connections.
     """
     nodes = {
         "research": {"schedules": [_DIGEST]},
-        "summary": {"publishes": True},
-        "operator": {"can_interact": True, "uses_files_from": ["summary"], "listens_to": ["summary:publish"]},
+        "summary": _PUBLISHES,
+        "operator": {"can_interact": True, "uses_files_from": ["summary"], "listens_to": ["summary:finish_turn"]},
     }
     nodes.update(tasks or {})
     authored = {
@@ -228,7 +231,7 @@ def test_each_problem_carries_the_code_of_its_kind_and_the_values_in_it():
     graph = _scheduled({
         "research": {"schedules": [_DIGEST], "can_interact": True},
         "operator": {"can_interact": True, "uses_files_from": ["research", "ghost"],
-                     "listens_to": ["summary:publish", "ghost:publish"]},
+                     "listens_to": ["summary:finish_turn", "ghost:finish_turn"]},
         "blank": {"can_interact": True},
     })
     graph.nodes["blank"].prompt = ""
@@ -241,7 +244,7 @@ def test_each_problem_carries_the_code_of_its_kind_and_the_values_in_it():
     assert ("scheduled_interactive", (("task", "research"),)) in found
     assert ("files_not_published", (("source", "research"), ("task", "operator"))) in found
     assert ("files_no_task", (("source", "ghost"), ("task", "operator"))) in found
-    assert ("listens_no_task", (("event", "publish"), ("source", "ghost"), ("task", "operator"))) in found
+    assert ("listens_no_task", (("event", "finish_turn"), ("source", "ghost"), ("task", "operator"))) in found
     # Still the sentence, for everything that reports problems as text.
     assert graph.describe()["problems"] == problems
     assert [d["code"] for d in graph.describe()["problem_details"]] == [p.code for p in problems]
@@ -265,7 +268,7 @@ def test_a_schedule_round_trips_through_the_authored_form_and_names_its_task():
     schedule = again.schedules()[0]
     assert (schedule.task, schedule.repeat, schedule.every, schedule.on, schedule.at, schedule.starting) == (
         "research", "week", 2, "monday", "07:00", "2026-11-02")
-    assert [str(ref) for ref in again.nodes["operator"].listens_to] == ["summary:publish"]
+    assert [str(ref) for ref in again.nodes["operator"].listens_to] == ["summary:finish_turn"]
 
 
 def test_a_schedule_is_written_with_only_the_fields_its_repeat_uses():
@@ -317,22 +320,39 @@ def test_two_schedules_on_one_task_with_one_name_are_refused():
         _scheduled({"research": {"schedules": [_DIGEST, {**_DIGEST, "at": "08:00"}]}})
 
 
-@pytest.mark.parametrize("publishes", ["yes", "notify", 1, None])
-def test_a_publishes_that_is_not_true_or_false_is_refused(publishes):
-    with pytest.raises(GraphError):
-        _scheduled({"summary": {"publishes": publishes}})
+@pytest.mark.parametrize("spec, publishes", [
+    ({"config": {"allowed_tools": ["PublishFiles"]}}, True),
+    ({"config": {"allowed_tools": ["ReadFiles", "WriteFiles"]}}, False),
+    # An absent allowed_tools gives every other tool, but not this one.
+    ({}, False),
+    ({"config": {"allowed_tools": ["PublishFiles"], "disallowed_tools": ["PublishFiles"]}}, False),
+    ({"kind": "function", "config": {"allowed_tools": ["PublishFiles"]}}, False),
+])
+def test_a_task_publishes_only_when_its_allowed_tools_names_publishfiles(spec, publishes):
+    assert NodeSpec.from_dict("summary", spec).publishes is publishes
 
 
-def test_a_task_raises_the_event_of_each_action_it_has_on():
-    graph = _scheduled()
+def test_a_task_may_listen_to_any_other_task_finishing_a_turn_whether_or_not_it_publishes():
+    graph = _scheduled({"operator": {"can_interact": True, "uses_files_from": ["summary"],
+                                     "listens_to": ["summary:finish_turn", "helper:finish_turn"]},
+                        "helper": {}},
+                       edges=[{"name": "notes", "from": "research", "to": "summary"},
+                              {"name": "help", "from": "operator", "to": "helper"},
+                              {"name": "back", "from": "helper", "to": "operator"}])
 
-    assert raised_by(graph.nodes["summary"]) == ("publish",)
-    assert raised_by(graph.nodes["research"]) == ()
+    assert graph.problems() == []
+    assert graph.listeners("helper", "finish_turn") == {"operator"}
+
+
+def test_a_task_may_listen_to_a_task_without_using_its_files():
+    graph = _scheduled({"operator": {"can_interact": True, "listens_to": ["summary:finish_turn"]}})
+
+    assert graph.problems() == []
 
 
 def test_every_task_that_says_so_publishes_including_a_conversation_s():
     graph = _scheduled({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                                     "listens_to": ["summary:publish"], "publishes": True}})
+                                     "listens_to": ["summary:finish_turn"], **_PUBLISHES}})
 
     assert graph.publishing_tasks() == {"summary", "operator"}
     assert graph.problems() == []
@@ -340,14 +360,14 @@ def test_every_task_that_says_so_publishes_including_a_conversation_s():
 
 def test_an_event_wakes_the_conversation_tasks_listening_to_it_and_no_background_task():
     graph = _scheduled({"watch": {"schedules": [{**_DIGEST, "name": "watch"}], "uses_files_from": ["summary"],
-                                  "listens_to": ["summary:publish"]},
-                        "helper": {"uses_files_from": ["summary"], "listens_to": ["summary:publish"]}},
+                                  "listens_to": ["summary:finish_turn"]},
+                        "helper": {"uses_files_from": ["summary"], "listens_to": ["summary:finish_turn"]}},
                        edges=[{"name": "notes", "from": "research", "to": "summary"},
                               {"name": "help", "from": "operator", "to": "helper"},
                               {"name": "back", "from": "helper", "to": "operator"}])
 
     assert graph.problems() == []
-    assert graph.listeners("summary", "publish") == {"operator", "helper"}
+    assert graph.listeners("summary", "finish_turn") == {"operator", "helper"}
     assert graph.listeners("summary", "other") == frozenset()
 
 
@@ -355,7 +375,7 @@ def test_a_task_may_use_a_task_s_files_without_listening_to_it():
     graph = _scheduled({"operator": {"can_interact": True, "uses_files_from": ["summary"]}})
 
     assert graph.problems() == []
-    assert graph.listeners("summary", "publish") == frozenset()
+    assert graph.listeners("summary", "finish_turn") == frozenset()
 
 
 @pytest.mark.parametrize("uses", ["summary", ["Summary"], [3]])
@@ -364,7 +384,7 @@ def test_a_uses_files_from_that_is_not_a_list_of_task_names_is_refused(uses):
         _scheduled({"operator": {"can_interact": True, "uses_files_from": uses}})
 
 
-@pytest.mark.parametrize("listens", ["summary:publish", ["summary"], ["Summary:publish"], ["summary:"], [3]])
+@pytest.mark.parametrize("listens", ["summary:finish_turn", ["summary"], ["Summary:finish_turn"], ["summary:"], [3]])
 def test_a_listens_to_that_is_not_a_list_of_events_is_refused(listens):
     with pytest.raises(GraphError):
         _scheduled({"operator": {"can_interact": True, "listens_to": listens}})
@@ -422,7 +442,7 @@ def test_a_workflow_that_is_only_a_scheduled_chain_needs_no_interactive_task():
     # The scheduled task is interactive.
     ({"research": {"schedules": [_DIGEST], "can_interact": True}}, None),
     # An interactive task in the chain, when the chat has one of its own.
-    ({"summary": {"publishes": True, "can_interact": True}}, None),
+    ({"summary": {**_PUBLISHES, "can_interact": True}}, None),
     # Two scheduled tasks in one chain.
     ({"watch": {"schedules": [{**_DIGEST, "name": "late"}]}},
      [{"name": "notes", "from": "research", "to": "summary"}, {"name": "tips", "from": "watch", "to": "summary"}]),
@@ -430,38 +450,30 @@ def test_a_workflow_that_is_only_a_scheduled_chain_needs_no_interactive_task():
     ({"watch": {"schedules": [_DIGEST]}}, None),
     # Two schedules on one task.
     ({"research": {"schedules": [_DIGEST, {**_DIGEST, "name": "late"}]}}, None),
-    # Listening to an event its task does not raise.
-    ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                   "listens_to": ["summary:publish", "helper:publish"]},
-      "helper": {}},
-     [{"name": "notes", "from": "research", "to": "summary"},
-      {"name": "help", "from": "operator", "to": "helper"}, {"name": "back", "from": "helper", "to": "operator"}]),
     # Listening to a task that is not there.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                   "listens_to": ["summary:publish", "gone:publish"]}}, None),
+                   "listens_to": ["summary:finish_turn", "gone:finish_turn"]}}, None),
     # Listening to a task in the listener's own chain.
-    ({"research": {"schedules": [_DIGEST], "publishes": True},
-      "summary": {"publishes": True, "listens_to": ["research:publish"]}}, None),
+    ({"research": {"schedules": [_DIGEST], **_PUBLISHES},
+      "summary": {**_PUBLISHES, "listens_to": ["research:finish_turn"]}}, None),
     # Listening to an event there is not.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                   "listens_to": ["summary:publish", "summary:breaking"]}}, None),
+                   "listens_to": ["summary:finish_turn", "summary:breaking"]}}, None),
     # A task that listens to its own event.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                   "listens_to": ["summary:publish", "operator:publish"],
-                   "publishes": True}}, None),
-    # Listening to an event about files without using them.
-    ({"operator": {"can_interact": True, "listens_to": ["summary:publish"]}}, None),
+                   "listens_to": ["summary:finish_turn", "operator:finish_turn"],
+                   **_PUBLISHES}}, None),
     # Using the files of a task that publishes nothing.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary", "helper"],
-                   "listens_to": ["summary:publish"]}, "helper": {}},
+                   "listens_to": ["summary:finish_turn"]}, "helper": {}},
      [{"name": "notes", "from": "research", "to": "summary"},
       {"name": "help", "from": "operator", "to": "helper"}, {"name": "back", "from": "helper", "to": "operator"}]),
     # Using its own files.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary", "operator"],
-                   "listens_to": ["summary:publish"], "publishes": True}}, None),
+                   "listens_to": ["summary:finish_turn"], **_PUBLISHES}}, None),
     # Using the files of a task in its own chain.
-    ({"research": {"schedules": [_DIGEST], "publishes": True},
-      "summary": {"publishes": True, "uses_files_from": ["research"]}}, None),
+    ({"research": {"schedules": [_DIGEST], **_PUBLISHES},
+      "summary": {**_PUBLISHES, "uses_files_from": ["research"]}}, None),
 ])
 def test_a_scheduled_chain_that_cannot_run_on_its_own_is_reported(tasks, edges):
     """Each change leaves exactly one thing wrong with a workflow that had nothing wrong."""
@@ -504,7 +516,7 @@ def test_a_task_granted_no_way_to_emit_is_reported():
     with no error in it. Checking the authored graph is the only moment anyone
     can be told.
     """
-    spec = NodeSpec.from_dict("op", {"kind": "agent", "config": {"allowed_tools": ["Read"]}})
+    spec = NodeSpec.from_dict("op", {"kind": "agent", "config": {"allowed_tools": ["ReadFiles"]}})
     spec.prompt = "do the work"
     spec.outputs = (Port(name="triage", description="to triage"),)
 
@@ -512,7 +524,7 @@ def test_a_task_granted_no_way_to_emit_is_reported():
     assert any("Emit" in p and "triage" in p for p in problems)
 
     # Naming it is enough, and so is granting everything by naming nothing.
-    spec.config["allowed_tools"] = ["Read", "Emit"]
+    spec.config["allowed_tools"] = ["ReadFiles", "Emit"]
     assert not spec.problems()
     spec.config.pop("allowed_tools")
     assert not spec.problems()

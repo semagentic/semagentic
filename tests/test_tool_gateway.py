@@ -97,8 +97,8 @@ def _collect(agent, prompt):
 
 def test_default_registry_keeps_workspace_tools_only():
     names = ToolRegistry.default().names()
-    assert "Read" in names
-    assert "Write" in names
+    assert "ReadFiles" in names
+    assert "WriteFiles" in names
     assert "WebSearch" not in names
     assert "WebFetch" not in names
 
@@ -118,7 +118,7 @@ def test_catalog_exposes_defs_and_names_for_the_model():
     assert [d.name for d in defs] == ["GatewayEcho"]
     assert defs[0].input_schema["type"] == "object"
 
-    assert catalog.defs(allowed=["Read"]) == []
+    assert catalog.defs(allowed=["ReadFiles"]) == []
     assert catalog.defs(disallowed=["GatewayEcho"]) == []
 
 
@@ -374,10 +374,10 @@ def test_what_a_node_is_told_it_has_is_what_it_is_given():
         system="test",
         model="fake",
         permissions="auto",
-        allowed_tools=["Read"],
+        allowed_tools=["ReadFiles"],
     )
 
-    assert agent.tool_names() == ["Read"]
+    assert agent.tool_names() == ["ReadFiles"]
     assert [d.name for d in agent._tool_defs()] == agent.tool_names()
 
 
@@ -398,7 +398,7 @@ def test_the_granted_list_is_taken_literally():
     registry.register(EmitTool(spec, None))
 
     assert registry.names(["Emit"]) == ["Emit"]
-    assert registry.names(["Read", "Emit"]) == ["Read", "Emit"]
+    assert registry.names(["ReadFiles", "Emit"]) == ["ReadFiles", "Emit"]
     assert registry.names([]) == []
     assert "Emit" not in registry.names(None, ["Emit"])
 
@@ -423,7 +423,7 @@ def test_a_tool_a_node_was_not_granted_does_not_run():
         allowed_tools=[],
     )
 
-    content, is_error = agent._dispatch(1, ToolUse(id="t", name="Ls", input={"path": "."}))
+    content, is_error = agent._dispatch(1, ToolUse(id="t", name="ListFiles", input={"path": "."}))
     assert is_error
     text = str(content.to_wire())
     assert "not one of this node's tools" in text
@@ -447,10 +447,10 @@ def test_a_granted_tool_still_runs(tmp_path):
         system="test",
         model="fake",
         permissions="auto",
-        allowed_tools=["Ls"],
+        allowed_tools=["ListFiles"],
     )
 
-    content, is_error = agent._dispatch(1, ToolUse(id="t", name="Ls", input={"path": "."}))
+    content, is_error = agent._dispatch(1, ToolUse(id="t", name="ListFiles", input={"path": "."}))
     assert not is_error
     assert "a.txt" in str(content.to_wire())
 
@@ -466,7 +466,7 @@ def test_agent_advertises_workspace_and_gateway_tools_together():
         permissions="auto",
     )
     names = agent.tool_names()
-    assert "Read" in names
+    assert "ReadFiles" in names
     assert "GatewayEcho" in names
 
 

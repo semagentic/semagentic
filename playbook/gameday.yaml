@@ -33,7 +33,6 @@ workflow:
       - WebFetch
     can_interact: false
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: expert
@@ -61,7 +60,6 @@ workflow:
       - Emit
     can_interact: true
     schedules: []
-    publishes: false
     uses_files_from: []
     listens_to: []
     name: operator

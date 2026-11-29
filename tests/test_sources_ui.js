@@ -206,19 +206,19 @@ test("the Code tab saves the task bundle with an internal tool grant outside the
   const { run, element, context } = workflowEditor();
   run(`workflow.tasks = [taskFromNode({
          name: "analyst", prompt: "p",
-         spec: {config: {allowed_tools: ["Read", "CodeTool"]},
+         spec: {config: {allowed_tools: ["ReadFiles", "CodeTool"]},
                 code: {folder: "math", files: {"tools.py": "pass"}, entrypoint: "tools.py", description: "Math",
                   tools: [{function: "add", description: "Add numbers", inputs: []}]}}
        })]; view.panel = "task"; view.taskId = "analyst"; view.tab = "code"; drawDetail();`);
 
   assert.equal(context.drawnCode, "analyst");
   assert.ok(element("tabBar").children.some((tab) => tab.innerHTML.endsWith("Code")));
-  assert.deepEqual(plain(run("workflow.tasks[0].agent.tools")), ["Read"]);
+  assert.deepEqual(plain(run("workflow.tasks[0].agent.tools")), ["ReadFiles"]);
   const spec = plain(run("nodeSpec(workflow.tasks[0])"));
-  assert.deepEqual(spec.config.allowed_tools, ["Emit", "CodeTool", "Read"]);
+  assert.deepEqual(spec.config.allowed_tools, ["Emit", "CodeTool", "ReadFiles"]);
   assert.equal(spec.code.description, "Math");
   run('workflow.tasks[0].agent.code = null;');
-  assert.deepEqual(plain(run("nodeSpec(workflow.tasks[0]).config.allowed_tools")), ["Emit", "Read"]);
+  assert.deepEqual(plain(run("nodeSpec(workflow.tasks[0]).config.allowed_tools")), ["Emit", "ReadFiles"]);
 });
 
 test("code folder uploads preserve relative Python paths and skip Markdown, hidden and unsupported files", async () => {

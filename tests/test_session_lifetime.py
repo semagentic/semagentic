@@ -806,8 +806,9 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
     from test_root_conversations import FakeProcess
 
     declare_graph({
-        "solo": {"can_interact": True, "uses_files_from": ["digest"], "listens_to": ["digest:publish"]},
-        "digest": {"publishes": True, "schedules": [{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]},
+        "solo": {"can_interact": True, "uses_files_from": ["digest"], "listens_to": ["digest:finish_turn"]},
+        "digest": {"config": {"allowed_tools": ["PublishFiles"]},
+                   "schedules": [{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]},
     }, input="local", permissions="ask")
     FakeProcess.instances = []
     monkeypatch.setattr(

@@ -216,7 +216,7 @@ def test_agent_preserves_signed_thinking_for_tool_followup(monkeypatch, tmp_path
                  "delta": {"type": "signature_delta", "signature": "thinking"}},
                 {"type": "content_block_stop", "index": 0},
                 {"type": "content_block_start", "index": 1,
-                 "content_block": {"type": "tool_use", "id": "read-1", "name": "Read", "input": {}}},
+                 "content_block": {"type": "tool_use", "id": "read-1", "name": "ReadFiles", "input": {}}},
                 {"type": "content_block_delta", "index": 1,
                  "delta": {"type": "input_json_delta", "partial_json": '{"path":"note.txt"}'}},
                 {"type": "content_block_stop", "index": 1},
@@ -236,7 +236,7 @@ def test_agent_preserves_signed_thinking_for_tool_followup(monkeypatch, tmp_path
     monkeypatch.setattr(anthropic_mod._requester, "post_stream", fake_post_stream)
     agent = Agent(provider=anthropic_mod.AnthropicProvider(),
                   registry=ToolRegistry.default(), system="test", model=MODEL,
-                  permissions="auto", allowed_tools=["Read"])
+                  permissions="auto", allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2

@@ -557,7 +557,7 @@ def test_an_approval_decision_is_logged_when_the_runtime_reads_it(monkeypatch, t
                 }
             ) + "\n"
 
-    assert _Session(AnsweringReader(), writer).approve(7, "Write", {"path": "x"}) is True
+    assert _Session(AnsweringReader(), writer).approve(7, "WriteFiles", {"path": "x"}) is True
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     asked = [e for e in entries if e["message"].get("type") == "approval_request"]

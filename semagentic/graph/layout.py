@@ -83,7 +83,7 @@ the tree belongs here first.
                                 edit or delete work before scheduling.
 
         publishing/<task>/      ROOT-PREPARED, written by the node. What <task>,
-                                whose `publishes` is on, is writing in this
+                                a task that publishes, is publishing in this
                                 conversation, started as a copy of its current
                                 version. Bind-mounted read-write at /publish
                                 into that node's sandbox. After each pass that
@@ -135,8 +135,8 @@ the tree belongs here first.
             sessions.json       SUPERVISOR-WRITTEN, PROXY-READ. The active
                                 per-session proxy credentials and node labels.
 
-    published/<task>/           ROOT-WRITTEN. What task <task>, whose
-                                `publishes` is on, last published from any
+    published/<task>/           ROOT-WRITTEN. What task <task>, a task that
+                                publishes, last published from any
                                 conversation. One folder per version, named by
                                 its UTC publish time, and `current`, a relative
                                 link to the newest. Bind-mounted READ-ONLY at

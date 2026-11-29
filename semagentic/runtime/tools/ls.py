@@ -1,4 +1,4 @@
-"""Ls tool.
+"""ListFiles tool.
 
 Lists a directory's entries (directories suffixed with ``/``). Read-only and
 parallelizable. Paths are sandbox-checked."""
@@ -11,7 +11,7 @@ from . import Tool
 
 
 class LsTool(Tool):
-    name = "Ls"
+    name = "ListFiles"
     description = "List the entries of a directory. Directories are suffixed with '/'."
 
     def parallelizable(self) -> bool:

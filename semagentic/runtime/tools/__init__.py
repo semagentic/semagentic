@@ -39,7 +39,7 @@ class Tool:
         raise NotImplementedError
 
     def call_multimodal(self, input: dict) -> ToolResultContent:
-        """Multimodal variant. Default wraps ``call`` as text; the Read tool
+        """Multimodal variant. Default wraps ``call`` as text; the ReadFiles tool
         overrides this to return inline image blocks."""
         return ToolResultContent.text(self.call(input))
 

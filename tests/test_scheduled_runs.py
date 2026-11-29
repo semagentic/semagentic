@@ -24,6 +24,10 @@ from semagentic.supervisor.workspace import authored_graph_file, published_dir, 
 _DAILY = {"name": "digest", "repeat": "day", "at": "07:00", "timezone": "UTC"}
 
 
+# What a task that publishes is granted.
+_PUBLISHES = {"config": {"allowed_tools": ["Emit", "PublishFiles"]}}
+
+
 def _node(name: str, **spec) -> NodeSpec:
     node = NodeSpec.from_dict(name, spec)
     node.prompt = name
@@ -35,9 +39,9 @@ def _workflow() -> GraphSpec:
     return GraphSpec(
         nodes={
             "operator": _node("operator", can_interact=True, uses_files_from=["summary"],
-                              listens_to=["summary:publish"]),
-            "research": _node("research", publishes=True, schedules=[_DAILY]),
-            "summary": _node("summary", publishes=True),
+                              listens_to=["summary:finish_turn"]),
+            "research": _node("research", schedules=[_DAILY], **_PUBLISHES),
+            "summary": _node("summary", **_PUBLISHES),
             "watch": _node("watch", schedules=[{**_DAILY, "name": "watch"}]),
         },
         edges=(Edge("notes", "research", "summary"),),
