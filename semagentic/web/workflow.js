@@ -2080,7 +2080,7 @@ function renderAgentTab(task) {
     '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
     ">No — agent responds to internal messages</option>" +
     "</select></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking level</div>" +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("stairs") + " Thinking level</div>" +
     '<div id="thinkingLevelControls">' + thinkingLevelControl(task) + "</div></div>" +
     "</div>" +
 
