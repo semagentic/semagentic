@@ -38,11 +38,11 @@ design and planned features, see
   - [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider)
 - [Channels](#channels)
   - [Admission and invites](#admission-and-invites)
+  - [Chat server](#chat-server)
+    - [Putting the chat on your website](#putting-the-chat-on-your-website)
   - [Telegram](#telegram)
   - [Discord](#discord)
   - [Slack](#slack)
-  - [Chat server](#chat-server)
-    - [Putting the chat on your website](#putting-the-chat-on-your-website)
   - [Relay destinations](#relay-destinations)
 - [Secrets](#secrets)
   - [API keys](#api-keys)
@@ -1581,80 +1581,6 @@ Invites can be created before starting the server.
 On Discord, redeem by direct message. On Slack, put a space before
 `/start CODE`, since Slack intercepts leading `/` as a slash command.
 
-### Telegram
-
-Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and start the server.
-
-![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
-
-Each Telegram chat, including a group, has one conversation. The bot
-acknowledges admitted work and queued messages, and reports a pass that
-finishes without an outward reply. Interactive tasks must send substantive
-answers through `Emit` on `output`.
-
-Replies use Telegram formatting for Markdown and split at 4096 characters.
-Telegram can deliver messages retained while the server was stopped
-(normally up to about a day). **Plugin running** means transport started,
-not that Telegram has verified the token; credential and connection failures
-are reported when it runs.
-
-### Discord
-
-Create an application and bot in the Discord Developer Portal, copy its token
-to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
-privileged intents are required.
-
-![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
-
-- The bot answers direct messages, or server messages mentioning the bot
-  itself or replying to one of its messages. A mention of the bot's role is
-  not a bot mention.
-- A direct-message channel is one conversation; a server channel is another,
-  shared by everyone who addresses the bot there. Server replies are public
-  to that channel. Use DMs for private data.
-- The bot posts without being asked only in chats where it has accepted a
-  message. A task that listens to an event takes a turn in each of
-  those DMs and server channels. To have updates posted in a server
-  channel, @mention the bot there once.
-- An invite grants the sender access in DMs and every server containing the
-  bot, not just the place it was redeemed.
-- **Running** means Discord accepted the token. A rejected token keeps the
-  channel stopped until you correct the token and restart the server; disconnected
-  transports retry and report the reason.
-- Messages sent while disconnected/stopped are not retained for later polling.
-- Markdown tables become aligned code blocks. Replies split at 2000
-  characters, preserving code fences, and cannot trigger user/role/everyone
-  mentions.
-
-### Slack
-
-Create an app at [api.slack.com/apps](https://api.slack.com/apps):
-
-1. Enable **Socket Mode** and create an app-level token with
-   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
-2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
-   `app_mention`; no request URL is needed.
-3. Under **App Home**, enable the **Messages Tab** and allow users to send
-   messages from it.
-4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
-   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
-   for conversation names, and `groups:read` for private-channel names.
-   Install the app to your workspace and store its Bot User OAuth Token as
-   `SLACK_BOT_TOKEN` (`xoxb-...`).
-
-![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
-
-Add the app to a channel before mentioning it there. It answers DMs and
-`@` mentions; channel answers go to the originating thread. A channel is one
-shared conversation, including all its threads.
-
-**Running** means both tokens were accepted and Socket Mode connected.
-Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
-server. Slack renders Markdown, including tables; replies split
-at 12,000 characters and suppress notifications to people, groups, and
-channel-wide mentions. Images upload after text into the same thread.
-
 ### Chat server
 
 The **Chat server** channel puts the workflow on your own website, as a chat
@@ -1880,6 +1806,80 @@ README's "Try it on your own machine" has the steps.
   stops working, and the Semagentic owner needs the new one.
 - Where the law asks for it, tell visitors they are talking to an automated
   assistant. `data-greeting` is one place to say so.
+
+### Telegram
+
+Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
+username to share with participants. Select Telegram and start the server.
+
+![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
+
+Each Telegram chat, including a group, has one conversation. The bot
+acknowledges admitted work and queued messages, and reports a pass that
+finishes without an outward reply. Interactive tasks must send substantive
+answers through `Emit` on `output`.
+
+Replies use Telegram formatting for Markdown and split at 4096 characters.
+Telegram can deliver messages retained while the server was stopped
+(normally up to about a day). **Plugin running** means transport started,
+not that Telegram has verified the token; credential and connection failures
+are reported when it runs.
+
+### Discord
+
+Create an application and bot in the Discord Developer Portal, copy its token
+to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
+privileged intents are required.
+
+![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
+
+- The bot answers direct messages, or server messages mentioning the bot
+  itself or replying to one of its messages. A mention of the bot's role is
+  not a bot mention.
+- A direct-message channel is one conversation; a server channel is another,
+  shared by everyone who addresses the bot there. Server replies are public
+  to that channel. Use DMs for private data.
+- The bot posts without being asked only in chats where it has accepted a
+  message. A task that listens to an event takes a turn in each of
+  those DMs and server channels. To have updates posted in a server
+  channel, @mention the bot there once.
+- An invite grants the sender access in DMs and every server containing the
+  bot, not just the place it was redeemed.
+- **Running** means Discord accepted the token. A rejected token keeps the
+  channel stopped until you correct the token and restart the server; disconnected
+  transports retry and report the reason.
+- Messages sent while disconnected/stopped are not retained for later polling.
+- Markdown tables become aligned code blocks. Replies split at 2000
+  characters, preserving code fences, and cannot trigger user/role/everyone
+  mentions.
+
+### Slack
+
+Create an app at [api.slack.com/apps](https://api.slack.com/apps):
+
+1. Enable **Socket Mode** and create an app-level token with
+   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
+2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
+   `app_mention`; no request URL is needed.
+3. Under **App Home**, enable the **Messages Tab** and allow users to send
+   messages from it.
+4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
+   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
+   for conversation names, and `groups:read` for private-channel names.
+   Install the app to your workspace and store its Bot User OAuth Token as
+   `SLACK_BOT_TOKEN` (`xoxb-...`).
+
+![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
+
+Add the app to a channel before mentioning it there. It answers DMs and
+`@` mentions; channel answers go to the originating thread. A channel is one
+shared conversation, including all its threads.
+
+**Running** means both tokens were accepted and Socket Mode connected.
+Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
+server. Slack renders Markdown, including tables; replies split
+at 12,000 characters and suppress notifications to people, groups, and
+channel-wide mentions. Images upload after text into the same thread.
 
 ### Relay destinations
 
