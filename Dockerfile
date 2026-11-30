@@ -21,6 +21,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+COPY LICENSE NOTICE.md /usr/share/semagentic/
+
 # The top-level modules a runtime process loads, and nothing else: `config` for
 # the session's knobs, `logger` for the entries it streams to its parent,
 # `constants` for what this build is fixed at, `home` for where this install

@@ -2,6 +2,7 @@
 # about never handing the daemon anything secret by accident.
 .env
 .env.*
+.secrets.local
 *.env
 logs/
 .git/

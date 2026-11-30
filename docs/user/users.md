@@ -2230,6 +2230,8 @@ image attachments to share maps on external channels.
 
 ![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
 
+Map data © [Mapbox](https://www.mapbox.com/about/maps) and © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). [Improve this map](https://apps.mapbox.com/feedback/).
+
 Review the server again if you approved it before its tool definitions included
 map metadata. Regenerate maps after changing the server configuration or
 approval. Semagentic saves up to 16 map resources and 4 MiB of map data with

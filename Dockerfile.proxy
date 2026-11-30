@@ -16,6 +16,7 @@ ENV PYTHONPATH=/opt/semagentic
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
+COPY LICENSE NOTICE.md /usr/share/semagentic/
 COPY semagentic/__init__.py /opt/semagentic/semagentic/__init__.py
 COPY semagentic/egress.py   /opt/semagentic/semagentic/egress.py
 COPY semagentic/proxy/      /opt/semagentic/semagentic/proxy/

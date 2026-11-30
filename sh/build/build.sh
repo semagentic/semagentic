@@ -166,7 +166,14 @@
         > "$source_dir/semagentic/images.json"
     uv build --python 3.12 --wheel --out-dir "$build_dir/wheel" "$source_dir"
     for wheel in "$build_dir/wheel/"*.whl; do
-        run_python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).getinfo("semagentic/images.json")' "$wheel"
+        run_python -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    wheel.getinfo("semagentic/images.json")
+    for name in ("LICENSE", "NOTICE.md"):
+        if not any(path.endswith(".dist-info/licenses/" + name) for path in wheel.namelist()):
+            raise SystemExit(f"Missing {name} from {sys.argv[1]}")
+' "$wheel"
     done
 
     if [[ -n "$release_tag" ]]; then

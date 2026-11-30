@@ -27,6 +27,9 @@ if tool == "uv" and args[0] == "build":
     wheel_dir.mkdir()
     with ZipFile(wheel_dir / "semagentic-0.0.0-py3-none-any.whl", "w") as wheel:
         wheel.write(Path(args[-1]) / "semagentic/images.json", "semagentic/images.json")
+        if not os.environ.get("SEMAGENTIC_BUILD_TEST_OMIT_NOTICES"):
+            for name in ("LICENSE", "NOTICE.md"):
+                wheel.writestr(f"semagentic-0.0.0.dist-info/licenses/{name}", name)
     with (state / "wheel-builds").open("a") as log:
         print("built", file=log)
 elif tool == "uv" and args == ["tool", "dir", "--bin"]:
@@ -158,6 +161,20 @@ def test_builds_create_their_builder_once(tmp_path, build_env):
             timeout=60,
         )
     assert len((tmp_path / "builders").read_text().splitlines()) == 1
+
+
+def test_build_rejects_a_wheel_without_its_license_files(tmp_path, build_env):
+    output_dir = tmp_path / "dist"
+    result = subprocess.run(
+        ["bash", str(BUILD_SCRIPT), "linux/arm64", "--out-dir", str(output_dir)],
+        env={**build_env, "SEMAGENTIC_BUILD_TEST_OMIT_NOTICES": "1"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "Missing LICENSE" in result.stderr
+    assert not list(output_dir.glob("*.whl"))
 
 
 def test_release_pushes_both_platforms_and_names_them_by_digest(tmp_path, build_env):
