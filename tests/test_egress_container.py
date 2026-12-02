@@ -86,7 +86,7 @@ def test_the_proxy_helpers_are_readable_by_an_unprivileged_uid():
         [
             "docker", "run", "--rm", "--network", "none", "--read-only",
             "--user", "65534:65534", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges", "--entrypoint", "/usr/bin/python3",
+            "--security-opt", "no-new-privileges", "--entrypoint", "/usr/local/bin/python3",
             DEFAULT_IMAGE, "-c", "from semagentic.proxy import session_acl, session_auth",
         ],
         capture_output=True, text=True, timeout=30,

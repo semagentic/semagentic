@@ -1,0 +1,142 @@
+# Every Debian binary package in the runtime and proxy images, reviewed for
+# what its license asks of a release that publishes the images.
+#
+# Most of these packages are under licenses that let the source be offered from
+# another server: GPL-3, GPL-2 or LGPL-2.1 "or later", or a permissive license.
+# NOTICE.md points to that source on snapshot.debian.org.
+#
+# A line marked "ship" names a package whose files include code under GPL-2,
+# LGPL-2 or LGPL-2.1 without "or later". Those versions require the source to be
+# offered from the same place as the binaries, so a release publishes the
+# source package it was built from beside the images, as
+# ghcr.io/semagentic/gpl-source.
+#
+# A release stops on an installed package that is not listed here. To add one,
+# read /usr/share/doc/<package>/copyright in the image. That file covers the
+# whole source package, so check which of its licenses apply to the files this
+# package installs (dpkg -L <package>). Debian's packaging files (debian/*),
+# scripts and manual pages are already in source form, so they don't count.
+
+adduser
+apt
+base-files
+base-passwd             ship  # GPL-2
+bash
+bsdutils
+ca-certificates
+coreutils
+cron
+cron-daemon-common
+dash
+debconf
+debian-archive-keyring
+debianutils
+diffutils
+dpkg
+findutils
+gcc-14-base
+grep
+gzip
+hostname                ship  # GPL-2
+init-system-helpers
+libacl1
+libapparmor1                  # LGPL-2.1+; the GPL-2 files are AppArmor profiles it does not install
+libapt-pkg7.0
+libattr1
+libaudit-common         ship  # libaudit.conf: GPL-2
+libaudit1               ship  # LGPL-2.1
+libblkid1
+libbsd0
+libbz2-1.0
+libc-bin                      # the GPL-2 header is MIPS only
+libc6                         # the GPL-2 header is MIPS only
+libcap-ng0
+libcap2
+libcom-err2                   # lib/et: Expat; the GPL-2 and LGPL-2 files are e2fsprogs tools and libext2fs
+libcrypt1
+libdb5.3t64
+libdbi-perl
+libdebconfclient0
+libecap3
+libffi8
+libgcc-s1
+libgdbm-compat4t64
+libgdbm6t64
+libgmp10
+libgnutls30t64
+libgssapi-krb5-2
+libhogweed6t64
+libidn2-0
+libk5crypto3
+libkeyutils1
+libkrb5-3
+libkrb5support0
+liblastlog2-2
+libldap2
+libltdl7
+liblz4-1
+liblzma5
+libmd0
+libmnl0                 ship  # LGPL-2.1
+libmount1
+libncursesw6
+libnetfilter-conntrack3
+libnettle8t64
+libnfnetlink0
+libp11-kit0
+libpam-modules
+libpam-modules-bin
+libpam-runtime
+libpam0g
+libpcre2-8-0
+libperl5.40
+libpopt0
+libreadline8t64
+libsasl2-2
+libsasl2-modules-db
+libseccomp2             ship  # LGPL-2.1
+libselinux1                   # the GPL-2 avcstat utility is not in this package
+libsemanage-common
+libsemanage2
+libsepol2
+libsmartcols1
+libsqlite3-0
+libssl3t64
+libstdc++6
+libsystemd-shared             # its GPL-2 kernel headers carry the Linux syscall note
+libsystemd0                   # its GPL-2 kernel headers carry the Linux syscall note
+libtasn1-6
+libtdb1
+libtinfo6
+libudev1                      # its GPL-2 kernel headers carry the Linux syscall note
+libunistring5
+libuuid1
+libxxhash0
+libzstd1
+login
+login.defs
+logrotate               ship  # GPL-2
+mawk                    ship  # GPL-2
+mount
+ncurses-base
+ncurses-bin
+netbase                 ship  # GPL-2
+openssl
+openssl-provider-legacy
+passwd
+perl
+perl-base
+perl-modules-5.40
+readline-common
+sed
+sensible-utils
+sqv
+squid
+squid-common
+squid-langpack
+systemd                       # its GPL-2 kernel headers carry the Linux syscall note
+sysvinit-utils          ship  # fstab-decode: GPL-2
+tar
+tzdata
+util-linux              ship  # chrt, ionice, lscpu, mkswap, nsenter, taskset: GPL-2
+zlib1g

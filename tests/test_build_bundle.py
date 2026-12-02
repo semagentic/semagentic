@@ -54,6 +54,23 @@ elif args[:2] == ["buildx", "create"]:
     assert args[args.index("--driver") + 1] == "docker-container"
     with (state / "builders").open("a") as log:
         print(args[args.index("--name") + 1], file=log)
+elif args[:2] == ["buildx", "build"] and "--output" in args:
+    assert args[args.index("--builder") + 1] in (state / "builders").read_text().split()
+    platform = args[args.index("--platform") + 1]
+    output = args[args.index("--output") + 1]
+    if output.startswith("type=local,dest="):
+        image = next(arg for arg in args if arg.startswith("IMAGE=")).removeprefix("IMAGE=")
+        with (state / "read-packages").open("a") as log:
+            print(image, platform, file=log)
+        for name in platform.split(","):
+            status = Path(output.removeprefix("type=local,dest=")) / name.replace("/", "_") / "status"
+            status.parent.mkdir(parents=True)
+            status.write_text(os.environ["SEMAGENTIC_BUILD_TEST_DPKG_STATUS"])
+    else:
+        assert output.startswith("type=registry,")
+        tag = args[args.index("--tag") + 1]
+        pushed = {"platforms": platform, "dockerfile": (Path(args[-1]) / "Dockerfile").read_text()}
+        (state / ("pushed-" + tag.replace("/", "-"))).write_text(json.dumps(pushed))
 elif args[:2] == ["buildx", "build"]:
     assert args[args.index("--builder") + 1] in (state / "builders").read_text().split()
     platform = args[args.index("--platform") + 1]
@@ -95,6 +112,7 @@ def build_env(tmp_path):
         **os.environ,
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
         "SEMAGENTIC_BUILD_TEST_STATE": str(tmp_path),
+        "SEMAGENTIC_BUILD_TEST_DPKG_STATUS": "Package: bash\nStatus: install ok installed\nVersion: 5.2.15-2\n",
         "TMPDIR": str(tmp_path),
         "UV_TOOL_DIR": str(tmp_path / "uv tools"),
         "UV_TOOL_BIN_DIR": str(tmp_path / "uv bin"),
@@ -195,6 +213,24 @@ def test_release_pushes_both_platforms_and_names_them_by_digest(tmp_path, build_
         assert tag.endswith(":v0.0.0")
         pushed = json.loads((tmp_path / ("pushed-" + tag.replace("/", "-"))).read_text())
         assert pushed == {"platforms": "linux/amd64,linux/arm64", "digest": digest}
+    read = (tmp_path / "read-packages").read_text().splitlines()
+    assert sorted(read) == sorted(f"{reference} linux/amd64,linux/arm64" for reference in images.values())
+    source = json.loads((tmp_path / "pushed-ghcr.io-semagentic-gpl-source:v0.0.0").read_text())
+    assert source["platforms"] == "linux/amd64,linux/arm64"
+
+
+def test_release_stops_on_a_debian_package_nobody_reviewed(tmp_path, build_env):
+    output_dir = tmp_path / "dist"
+    status = "Package: unreviewed\nStatus: install ok installed\nVersion: 1.0-1\n"
+    result = subprocess.run(
+        ["bash", str(BUILD_SCRIPT), "--release", "v0.0.0", "--out-dir", str(output_dir)],
+        env={**build_env, "SEMAGENTIC_BUILD_TEST_DPKG_STATUS": status},
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert not (tmp_path / "pushed-ghcr.io-semagentic-gpl-source:v0.0.0").exists()
+    assert not list(output_dir.glob("*.whl"))
 
 
 @pytest.mark.parametrize("extra_args", [["linux/amd64", "--out-dir", "dist"], []])

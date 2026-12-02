@@ -4007,6 +4007,30 @@ gitignored, so a source checkout has none: it runs the `:dev` images and never
 downloads them, because a downloaded image would run published code in place of the
 checkout's.
 
+**A release publishes the Debian source that the images' licenses require.** Most
+Debian packages in the images are under GPL-3, an "or later" GPL or LGPL, or a
+permissive license. Those let the source be offered from another server, so
+`NOTICE.md` points to snapshot.debian.org. GPL-2, LGPL-2 and LGPL-2.1 without "or
+later" have no such clause. The source has to be offered from the same place as the
+binaries. `sh/build/debian-packages.txt` lists every Debian binary package in the two
+images and marks those packages `ship`. The marks are per binary package because one
+source package builds several binaries under different licenses: `libcom-err2` comes
+from e2fsprogs but holds none of e2fsprogs' GPL-2 tools. After it pushes the images,
+`build.sh --release` copies each image's dpkg database out for both platforms, without
+running the image. Then `sh/build/debian_source.py` checks every installed package
+against the list, and stops the release on one the list lacks, because nobody has
+reviewed its license. A base image can gain packages with no edit to this repository,
+for example when the `python:3.12-slim` tag moves to a newer Debian. For each marked
+package, the script downloads the version of the source package it was built from,
+from snapshot.debian.org, and checks each file's SHA-1. That archive keeps every
+version Debian has published, while the Debian mirrors drop a version once a newer one
+replaces it. Both images start from `python:3.12-slim`, so they carry one Debian
+release, and each source package ships in one version rather than two. The release pushes the
+source as `ghcr.io/semagentic/gpl-source:<tag>`, a `scratch` image with one layer per
+package version. It is built with `SOURCE_DATE_EPOCH=0` and `rewrite-timestamp`, so an
+unchanged version produces the same layer, and the registry stores it once across
+releases. A test bundle skips all of this, because it is not given to anyone else.
+
 **Stopping means stopping the container.** `docker run` is only a client; killing
 it leaves the container running with nothing reading its output, so `stop()` stops
 it by name first. Each container carries a `semagentic.session=<id>` label so a

@@ -4,10 +4,14 @@
 # destination and answer OK or ERR out of a file the supervisor writes, which is
 # what lets the install allowlist use Semagentic's host syntax and keeps
 # `squid -k reconfigure` out of the node start path.
-FROM debian:bookworm-slim
+#
+# The base is the runtime image's base, so both images carry the same Debian
+# release. The helpers run on its Python, /usr/local/bin/python3. Debian's
+# python3 package is not installed.
+FROM python:3.12-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends squid python3 \
+ && apt-get install -y --no-install-recommends squid \
  && rm -rf /var/lib/apt/lists/*
 
 # The helpers import `semagentic.egress`, the matcher for proxy policy, so

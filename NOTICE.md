@@ -207,14 +207,45 @@ this repository does not contain.
 - The runtime image starts from `python:3.12-slim`, which is Debian plus
   CPython and pip. CPython's bundled license is under
   `/usr/local/lib/python3.12/LICENSE.txt`, and pip carries its own licenses.
-- The proxy image starts from `debian:bookworm-slim` and adds Debian's `squid`
-  and `python3` packages. Squid is under the GNU General Public License,
-  version 2 or later. Semagentic runs squid as a separate program and does not
-  link to it.
+- The proxy image also starts from `python:3.12-slim`, and adds Debian's
+  `squid` package. Squid is under the GNU General Public License, version 2 or
+  later. Semagentic runs squid as a separate program and does not link to it.
 
 Debian package notices are at `/usr/share/doc/<package>/copyright`, with
 shared license texts at `/usr/share/common-licenses`. Both images include
 Semagentic's license and notices in `/usr/share/semagentic/`.
+
+### Source of the Debian packages
+
+Debian keeps the source of every package version it has published at
+[snapshot.debian.org](https://snapshot.debian.org/). To find the source for an
+image, list its source packages and their versions. Replace `<tag>` with the
+release's tag, such as `v0.2.0`. For the proxy image, replace `runtime` with
+`proxy`.
+
+```bash
+docker run --rm --entrypoint dpkg-query ghcr.io/semagentic/runtime:<tag> \
+    -W -f '${source:Package} ${source:Version}\n'
+```
+
+The source of each version is at
+`https://snapshot.debian.org/package/<package>/<version>/`.
+
+Some packages include code under the GNU GPL version 2, or the GNU LGPL
+version 2 or 2.1, without the option of a later version.
+[sh/build/debian-packages.txt](sh/build/debian-packages.txt) marks them with
+`ship`. Their source is also published beside the images, as
+`ghcr.io/semagentic/gpl-source:<tag>`, with the release's tag. It holds the Debian
+source package of each version in the images, in `/source/<package>_<version>/`.
+To copy it out:
+
+```bash
+docker create --name semagentic-gpl-source ghcr.io/semagentic/gpl-source:<tag> none
+docker cp semagentic-gpl-source:/source ./source
+docker rm semagentic-gpl-source
+```
+
+`dpkg-source -x <file>.dsc` unpacks a source package.
 
 ## Dependencies installed separately
 

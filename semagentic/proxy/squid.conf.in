@@ -15,7 +15,7 @@ http_port @PORT@
 # Who is calling. The login is a session id, the password that run's proxy
 # token. Squid caches an accepted credential, so the TTL is short and the ACL
 # below re-checks the session on every request regardless.
-auth_param basic program /usr/bin/python3 /opt/semagentic/semagentic/proxy/session_auth.py @SESSIONS@
+auth_param basic program /usr/local/bin/python3 /opt/semagentic/semagentic/proxy/session_auth.py @SESSIONS@
 auth_param basic children 8 startup=2 idle=1
 auth_param basic realm semagentic
 auth_param basic credentialsttl 1 minute
@@ -23,7 +23,7 @@ auth_param basic credentialsttl 1 minute
 # What they may reach. ttl=0 and negative_ttl=0 because the answer changes when
 # a node run ends: the supervisor rewrites the session file and the next request
 # is refused, with no reconfigure and no restart.
-external_acl_type session_egress ttl=0 negative_ttl=0 children-max=8 children-startup=2 %LOGIN %>rd /usr/bin/python3 /opt/semagentic/semagentic/proxy/session_acl.py @SESSIONS@
+external_acl_type session_egress ttl=0 negative_ttl=0 children-max=8 children-startup=2 %LOGIN %>rd /usr/local/bin/python3 /opt/semagentic/semagentic/proxy/session_acl.py @SESSIONS@
 
 acl authenticated proxy_auth REQUIRED
 acl allowed_by_session external session_egress
