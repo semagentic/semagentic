@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "Agentic workflow harness designed for agent security and AI safety."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+# The wheel also contains SIL-licensed fonts and CC-licensed brand icons.
+license = "MIT AND OFL-1.1 AND CC-BY-4.0"
+license-files = ["LICENSE", "NOTICE.md"]
 keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
 # Runtime dependency for keychain-backed API-key storage.
 # pywin32-ctypes backs keyring's Windows Credential Manager backend, and

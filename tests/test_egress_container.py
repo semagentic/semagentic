@@ -40,23 +40,43 @@ from semagentic.supervisor.proxy_process import (  # noqa: E402
 PROBE_IMAGE = "python:3.12-slim"
 
 
-def _has(image: str) -> bool:
+def _docker(*args: str) -> str | None:
+    """What a docker command prints, or None when it fails or there is no docker."""
     try:
-        done = subprocess.run(["docker", "image", "inspect", image],
-                              capture_output=True, timeout=30)
+        done = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
 
 
-needs_containers = pytest.mark.skipif(
-    not (_has(DEFAULT_IMAGE) and _has(PROBE_IMAGE)),
-    reason=(
-        "needs the egress proxy image and a probe image; build with: "
-        "docker build -f Dockerfile.proxy -t semagentic/proxy:dev . "
-        f"&& docker pull {PROBE_IMAGE}"
-    ),
-)
+def _unrunnable() -> str | None:
+    """Why these tests cannot run on this machine, or None when they can.
+
+    Each image must be built for the platform this machine's Docker runs, such
+    as linux/amd64 or linux/arm64. A tag names one platform's build at a time,
+    and pulling or building the image for another platform moves the tag to
+    that build. Docker then starts binaries this machine cannot execute, and
+    the probe prints "exec format error" instead of its answer.
+    """
+    platform = _docker("version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
+    if platform is None:
+        return "needs a container runtime"
+    fixes = {
+        DEFAULT_IMAGE: f"docker build -f Dockerfile.proxy -t {DEFAULT_IMAGE} .",
+        PROBE_IMAGE: f"docker pull --platform {platform} {PROBE_IMAGE}",
+    }
+    problems = []
+    for image, fix in fixes.items():
+        found = _docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
+        if found != platform:
+            state = "is missing" if found is None else f"is built for {found}"
+            problems.append(f"{image} {state}, and this Docker runs {platform}; fix with: {fix}")
+    return "; ".join(problems) or None
+
+
+_UNRUNNABLE = _unrunnable()
+
+needs_containers = pytest.mark.skipif(_UNRUNNABLE is not None, reason=_UNRUNNABLE or "")
 
 pytestmark = needs_containers
 
@@ -66,7 +86,7 @@ def test_the_proxy_helpers_are_readable_by_an_unprivileged_uid():
         [
             "docker", "run", "--rm", "--network", "none", "--read-only",
             "--user", "65534:65534", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges", "--entrypoint", "/usr/bin/python3",
+            "--security-opt", "no-new-privileges", "--entrypoint", "/usr/local/bin/python3",
             DEFAULT_IMAGE, "-c", "from semagentic.proxy import session_acl, session_auth",
         ],
         capture_output=True, text=True, timeout=30,

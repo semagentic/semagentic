@@ -7,8 +7,8 @@
 #   and saved to images.tar, beside the wheel and setup.sh, so another machine
 #   can install them without a registry.
 # - A release, with --release TAG. The images are pushed to GHCR for both
-#   platforms, and only the wheel is written, for the release workflow to
-#   upload to PyPI.
+#   platforms, with a third image that holds the Debian source they require,
+#   and only the wheel is written, for the release workflow to upload to PyPI.
 #
 # Both run the same steps on the same exported source. They differ only in
 # where the images go and in how images.json names them.
@@ -124,13 +124,34 @@
     }
 
     if [[ -n "$release_tag" ]]; then
+        release_platforms="$(IFS=,; printf '%s' "${platforms[*]}")"
         printf 'Building commit %s for %s\n' "$commit" "${platforms[*]}"
-        build_images "$(IFS=,; printf '%s' "${platforms[*]}")" --push
+        build_images "$release_platforms" --push
         # The digest buildx records for the pushed image. It names the index
         # that lists both platforms.
         digest_script='import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])'
         runtime_ref="$runtime_image@$(run_python -c "$digest_script" "$build_dir/runtime.json")"
         proxy_ref="$proxy_image@$(run_python -c "$digest_script" "$build_dir/proxy.json")"
+
+        # Some Debian packages in the images are under licenses that require
+        # their source to be offered from where the images are published.
+        # debian-packages.txt names them. Copy each pushed image's dpkg database
+        # out for every platform, without running the image, then push the
+        # source of those packages beside the images. The fixed timestamps
+        # keep a package's layer the same in every release that ships it.
+        mkdir "$build_dir/empty"
+        for ref in "$runtime_ref" "$proxy_ref"; do
+            image_name="${ref##*/}"
+            printf 'ARG IMAGE\nFROM ${IMAGE} AS image\nFROM scratch\nCOPY --from=image /var/lib/dpkg/status /status\n' \
+                | docker buildx build --builder "$builder" --platform "$release_platforms" \
+                    --build-arg "IMAGE=$ref" --output "type=local,dest=$build_dir/packages/${image_name%%:*}" \
+                    --file - "$build_dir/empty"
+        done
+        run_python "$script_dir/debian_source.py" "$script_dir/debian-packages.txt" \
+            "$build_dir/debian-source" "$build_dir/packages/"*/*/status
+        docker buildx build --builder "$builder" --platform "$release_platforms" \
+            --build-arg SOURCE_DATE_EPOCH=0 --output type=registry,rewrite-timestamp=true \
+            --tag "ghcr.io/semagentic/gpl-source:$release_tag" "$build_dir/debian-source"
     else
         bundle_root="$build_dir/semagentic-test-$build_id"
         if [[ -n "$output_dir" ]]; then
@@ -166,7 +187,14 @@
         > "$source_dir/semagentic/images.json"
     uv build --python 3.12 --wheel --out-dir "$build_dir/wheel" "$source_dir"
     for wheel in "$build_dir/wheel/"*.whl; do
-        run_python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).getinfo("semagentic/images.json")' "$wheel"
+        run_python -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    wheel.getinfo("semagentic/images.json")
+    for name in ("LICENSE", "NOTICE.md"):
+        if not any(path.endswith(".dist-info/licenses/" + name) for path in wheel.namelist()):
+            raise SystemExit(f"Missing {name} from {sys.argv[1]}")
+' "$wheel"
     done
 
     if [[ -n "$release_tag" ]]; then

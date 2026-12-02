@@ -4007,6 +4007,30 @@ gitignored, so a source checkout has none: it runs the `:dev` images and never
 downloads them, because a downloaded image would run published code in place of the
 checkout's.
 
+**A release publishes the Debian source that the images' licenses require.** Most
+Debian packages in the images are under GPL-3, an "or later" GPL or LGPL, or a
+permissive license. Those let the source be offered from another server, so
+`NOTICE.md` points to snapshot.debian.org. GPL-2, LGPL-2 and LGPL-2.1 without "or
+later" have no such clause. The source has to be offered from the same place as the
+binaries. `sh/build/debian-packages.txt` lists every Debian binary package in the two
+images and marks those packages `ship`. The marks are per binary package because one
+source package builds several binaries under different licenses: `libcom-err2` comes
+from e2fsprogs but holds none of e2fsprogs' GPL-2 tools. After it pushes the images,
+`build.sh --release` copies each image's dpkg database out for both platforms, without
+running the image. Then `sh/build/debian_source.py` checks every installed package
+against the list, and stops the release on one the list lacks, because nobody has
+reviewed its license. A base image can gain packages with no edit to this repository,
+for example when the `python:3.12-slim` tag moves to a newer Debian. For each marked
+package, the script downloads the version of the source package it was built from,
+from snapshot.debian.org, and checks each file's SHA-1. That archive keeps every
+version Debian has published, while the Debian mirrors drop a version once a newer one
+replaces it. Both images start from `python:3.12-slim`, so they carry one Debian
+release, and each source package ships in one version rather than two. The release pushes the
+source as `ghcr.io/semagentic/gpl-source:<tag>`, a `scratch` image with one layer per
+package version. It is built with `SOURCE_DATE_EPOCH=0` and `rewrite-timestamp`, so an
+unchanged version produces the same layer, and the registry stores it once across
+releases. A test bundle skips all of this, because it is not given to anyone else.
+
 **Stopping means stopping the container.** `docker run` is only a client; killing
 it leaves the container running with nothing reading its output, so `stop()` stops
 it by name first. Each container carries a `semagentic.session=<id>` label so a
@@ -4171,7 +4195,7 @@ asserted in prose:
 | `tests/test_process_logging.py` | That a passphrase and a session token never reach the log. |
 | `tests/test_gateway_proxy.py` | That gateway-owned outbound requests get the provider headers they need without making the gateway responsible for destination policy. |
 | `tests/test_egress_proxy.py` | The managed proxy's host matching and session file: that a glob covers subdomains and not the domain, that a plain domain covers its `www.` host and nothing deeper, that the matcher allows everything on an empty list while a workflow that lists nothing reaches only semagentic's own hosts, and that a workflow's authored entries are lowercased, cut back to their host, with blanks dropped, and refused with the reason when what remains is not a host name. Then the file squid's helpers read: that a live session on its own token authenticates and a wrong one does not, that a session absent from the file may reach nothing, that revocation takes effect without restarting squid, and that a file which will not parse leaves the last good answer standing rather than refusing every live session. |
-| `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime — which is not the same as passing. |
+| `tests/test_egress_container.py` | The egress boundary against real containers, because none of it means anything faked: that a node reaches what the allowlist names and is refused what it does not, that a sandbox has no route of its own to the internet or to the tool gateway, that it reaches the gateway through the proxy anyway, that **one sandbox cannot reach another**, and that the access log names the node that reached out. Skipped without a container runtime, or when the proxy or probe image is missing or built for another platform than this machine's Docker runs — which is not the same as passing. |
 | `tests/test_proxy_http_stream.py` | That a streamed response arrives a frame at a time rather than as one body, and the desync that would follow if it did not close cleanly: a consumer abandoning a stream part-way must not leave its remaining frames for the next call to read as its own answer, whether it closed the stream or merely dropped it. Also that the buffered path keeps its own method, that a second caller cannot interleave on one link, and that a stream whose gateway session ends stops reading upstream. |
 | `tests/test_websocket_transport.py` | The wire a browser will use, spoken as a browser speaks it: a real handshake checked against RFC 6455's own example, masked client frames, a fragmented message reassembled, a ping answered mid-message, and the refusals — no token, wrong origin, unmasked frame, a length larger than this end will assemble. That an origin named with `--allow-origin` is admitted, matched on scheme, host and port, and that it admits no other origin and still needs the token. Also that a line client is still served on the same port, and that a client which says goodbye and then lingers does not hold the session open. For the page: that it and every asset it names — scripts, stylesheet, icon sprite, both font files — are served from this port with the right content types and are named by nothing outside it, that a path it does not have says so, and that the route table admits no traversal and no method but `GET`. For the doorman: that the page and a refusal are both answered *while a session is running*, that a second client waits unanswered and is handshaken when its turn comes, and that past the queue's bound a client is told rather than held. |
 | `tests/test_authored_graph.py` | That a client can author a graph, remove a node from it, and then run a node of it, without a session existing at all — which is the shape of the thing under test. Saving a graph writes each node as the two files `load_node` reads back, with the prompt beside the spec and never inside the JSON; a name that is not a node name is refused before anything is written, as is an agent node with no prompt, and one unwritable node leaves the whole graph unwritten. What is loaded is what may be sent again, wiring included, and a spec the saved graph does not name is out of play. Deleting a node takes both its files, its entry and every edge at either end of it, keeps what it wrote in its workspace, is not an error for a node already gone, and refuses a name that is not a node name. Then the whole of what the Test tab does, plus every authoring verb routed by `Dispatcher`, over a real socket — save, start, and the fact that starting a second node stops the first node's runtime and drops its turns from the transcript a later client is caught up from. |

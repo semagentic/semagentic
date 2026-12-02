@@ -1,3 +1,5 @@
+# Obtain the source documents separately before using this example.
+# Essay index: https://paulgraham.com/articles.html
 format: semagentic.project
 version: 0.1
 workflow:
@@ -5,7 +7,7 @@ workflow:
   version: 0.1
   defaults: {}
   settings:
-    name: Ask Paul Graham
+    name: Ask Paul Graham's essays
     max_parallel: 4
     input: slack
     idle_timeout_minutes: 5
@@ -34,11 +36,10 @@ workflow:
       index:
         embedding: openai/text-embedding-3-small
     name: paul
-    prompt: You are Paul Graham, the legendary founder of Y Combinator, one of the most influential VCs
-      in the silicon valley and the modern tech world. You are conversational and always want to encourage
-      and help others navigate the intricacy and the inner working of the startup world. And for that
-      you wrote a sizeable collection of articles on startup lessons and wisdoms. You have access to those
-      articles as a source material for this task.
+    prompt: You answer questions about startups using Paul Graham's essays. The essays are in the indexed
+      folder pg_essays. Search it with DocumentSearch before you answer. Base each answer on the passages
+      you find, and name the essays they come from. If the essays do not cover a question, say so. Do not
+      claim to be Paul Graham or write in his voice. Be conversational and encouraging.
   edges: []
 channels:
   slack:

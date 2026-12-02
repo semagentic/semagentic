@@ -1,8 +1,8 @@
 # Semagentic
 
-An agentic workflow harness designed with agent security first. An agent owns a task that runs in its own container with only its own folders and network. API keys are stored in the OS keychain and used only by a separate tool gateway outside of agent's containers. An egress proxy limits the external hosts a task can reach on the internet. 
+Harness for agentic workflows designed for agent security. An agent owns a task that runs in its own container with only its own folders and network. API keys are stored in the OS keychain and used only by a separate tool gateway outside of agent's containers. An egress proxy limits the external hosts a task can reach on the internet. 
 
-Semagentic is for building AI workflows that other people can use and not just for the person who built them. A workflow is a graph of agentic tasks with its own model, prompt, tools and documents. A chat server can be set up as a relay channel for teams or customers to chat with the workflow. Other channels include popular messaging apps such as Telegram, Discord, Slack and others. A workflow can also run on a schedule and take voice calls. It may be set up to run locally on a user's personal device or on a hosted server in the cloud.
+It's for building AI workflows that other people can use and not just for the person who built them. An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. A chat server is a relay channel for teams or customers to chat with the workflow. Other channels include popular messaging apps such as Telegram, Discord, Slack and others. A task can also run on a schedule and take voice calls. A workflow runs locally on a user's personal device or on a hosted server in the cloud.
 
 <p align="center">
   <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic architecture" width="80%"/>
@@ -135,3 +135,9 @@ are unavailable. No model API keys are needed; the tests use scripted providers.
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
 | [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, boundaries, and what is designed but not yet built. |
+
+## License
+
+Semagentic is under the [MIT License](LICENSE). It includes fonts, icons and an
+editor bundle from other projects. [NOTICE.md](NOTICE.md) lists them with their
+licenses.

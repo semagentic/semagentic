@@ -21,17 +21,24 @@ steps:
    `chat/static/semagentic-chat.js`.
 2. It runs `sh/build/build.sh --release` on the tagged commit. The script
    builds the runtime and proxy images for both platforms and pushes them to
-   GitHub Container Registry (GHCR). Then it builds a wheel that names those
-   two images.
+   GitHub Container Registry (GHCR). It also pushes a third image,
+   `ghcr.io/semagentic/gpl-source`. That image holds the source of the Debian
+   packages whose licenses require it to be published beside the images.
+   [NOTICE.md](../../NOTICE.md) describes it. Then the script builds a wheel
+   that names the runtime and proxy images.
 3. It uploads the wheel to PyPI.
 
 This is the same script that builds a test bundle, and it runs the same
-steps. A release differs in two ways:
+steps. A release differs in three ways:
 
 - It pushes the images to GHCR instead of saving them into a bundle.
 - The wheel names the images by their GHCR digest instead of by local tags.
+- It publishes the source image. A test bundle doesn't need one, because it
+  stays on your own machines.
 
-Your test bundle itself is not uploaded.
+Your test bundle itself is not uploaded. Don't give a test bundle to anyone
+else. To let someone else test, release a pre-release such as `0.1.0rc2`,
+which publishes the source with it.
 
 A release can't be taken back. PyPI never accepts the same version twice.
 
@@ -65,12 +72,14 @@ Release version `0.1.0rc1` by following [Release a version](#release-a-version).
 The `rc1` makes it a pre-release. Once a normal version exists,
 `uv tool install semagentic` skips pre-releases.
 
-Its run creates the two image packages on GHCR: `ghcr.io/semagentic/runtime`
-and `ghcr.io/semagentic/proxy`. They start private.
+Its run creates three image packages on GHCR: `ghcr.io/semagentic/runtime`,
+`ghcr.io/semagentic/proxy` and `ghcr.io/semagentic/gpl-source`. They start
+private.
 
 ### 3. Make the image packages public
 
-Users download the images without signing in. On the
+Users download the images without signing in, and the source image must be
+open to anyone who gets the images. On the
 [organization's packages page](https://github.com/orgs/semagentic/packages),
 open each package's **Package settings** and set its visibility to
 **Public**.
@@ -123,6 +132,10 @@ If the run fails, read its log.
   select **Re-run jobs** on the same run.
 - For a problem in the code, fix it in a new commit with a new version.
   Then test and release that commit.
+- If the run stops on Debian packages that `sh/build/debian-packages.txt`
+  does not list, a base image gained packages.
+  Review each one's license as that file describes, and add it. The list is
+  part of the code, so this also needs a new version.
 
 Once PyPI has accepted a wheel, its version is used up. Any change needs a
 new version.
@@ -132,13 +145,14 @@ new version.
 Use a machine that isn't signed in to GHCR. A signed-in machine can download
 private images, so it would hide a package that is still private.
 
-Check that both images can be downloaded, and that each lists `linux/amd64`
-and `linux/arm64`.
+Check that all three images can be downloaded, and that each lists
+`linux/amd64` and `linux/arm64`.
 
 ```bash
 version=0.2.0
 docker buildx imagetools inspect "ghcr.io/semagentic/runtime:v$version"
 docker buildx imagetools inspect "ghcr.io/semagentic/proxy:v$version"
+docker buildx imagetools inspect "ghcr.io/semagentic/gpl-source:v$version"
 ```
 
 Uninstall any Semagentic already on the machine, then install the release
