@@ -2593,7 +2593,7 @@ mount/<name>/
   spec/          task settings and prompt copied in by the supervisor
   inbox/<port>/  messages delivered for this turn
   outbox/<port>/ messages produced by this turn
-  state/         task's persistent working state
+  scratch/       task's private notes, such as its todo list
   ...            other working files
 ```
 

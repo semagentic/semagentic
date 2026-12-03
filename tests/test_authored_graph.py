@@ -205,14 +205,14 @@ def test_renaming_a_node_keeps_the_graph_defaults():
 def test_renaming_a_node_moves_its_workspace():
     """A node's mount folder is named for it, so its kept state follows the name."""
     save_graph(_graph(_node()))
-    kept = node_workspace("drafter") / "state" / "notes.md"
+    kept = node_workspace("drafter") / "scratch" / "notes.md"
     kept.parent.mkdir(parents=True)
     kept.write_text("what the last run left", encoding="utf-8")
 
     rename_node({"from": "drafter", "to": "writer"})
 
     assert not node_workspace("drafter").exists()
-    assert (node_workspace("writer") / "state" / "notes.md").read_text(
+    assert (node_workspace("writer") / "scratch" / "notes.md").read_text(
         encoding="utf-8"
     ) == "what the last run left"
 
@@ -235,7 +235,7 @@ def test_renaming_onto_a_workspace_left_behind_is_refused_before_anything_moves(
     workspace never moved.
     """
     save_graph(_graph(_node(), _node(name="writer", prompt="You write it.")))
-    orphan = node_workspace("writer") / "state" / "notes.md"
+    orphan = node_workspace("writer") / "scratch" / "notes.md"
     orphan.parent.mkdir(parents=True)
     orphan.write_text("somebody else's", encoding="utf-8")
     node_workspace("drafter").mkdir(parents=True)

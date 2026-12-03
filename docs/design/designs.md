@@ -3164,7 +3164,7 @@ workspace root with `O_NOFOLLOW`, reads a file only if it is a regular file, and
 writes to a fresh `O_EXCL` temporary name that is then renamed into place. A
 link in an outbox carries nothing. A link where a spec file goes is replaced. A
 mailbox that is a link is removed and made again. A FIFO is not opened, because
-opening one waits for a writer. `state/` is the one name the supervisor leaves
+opening one waits for a writer. `scratch/` is the one name the supervisor leaves
 alone, because it never writes inside it. Without `dir_fd` support (Windows),
 each component is checked with `lstat` instead, which refuses the same links but
 leaves a window between the check and the use.
@@ -3318,9 +3318,9 @@ carries on its conversation.
 
 So a turn loads `memory.json` from its own workspace before it runs and writes
 it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
-agent's history. The file sits beside the mailboxes rather than in `state/`
-because it has a lifetime of its own: `state/` is what the task made and outlives
-everything, the mailboxes are one turn, and this is one conversation.
+agent's history. The file sits beside the mailboxes rather than in `scratch/`
+because it has a lifetime of its own: `scratch/` is the task's and stays as long as
+the workspace does, the mailboxes are one turn, and this is one conversation.
 
 **A conversation is not a pass.** A pass is one `run_graph` — seed, run turns until
 no node can take one, return — which for a chat is one message. The conversation is the
@@ -3750,7 +3750,7 @@ it cannot write in.
 **Inside it**, four things, split by who writes them: `.semagentic/` holds what
 the node *is* — its spec and its prompt, written by the supervisor into the one
 directory `WorkspacePath` already refuses file-tool writes into; `inbox/<port>/`
-and `outbox/<port>/` are the two mailboxes; `state/` is whatever the node keeps
+and `outbox/<port>/` are the two mailboxes; `scratch/` is whatever the node keeps
 between runs, which exists because a node may be stateful and needs somewhere
 that is not wiped when the next run delivers new inputs.
 
@@ -3941,7 +3941,7 @@ child what to bind rather than anything a user chooses. A working tree bound
 over the image's source is a constructor argument to `ContainerLauncher`, passed
 by whoever is doing that.
 
-`tests/test_supervisor_memory.py` holds the rule rather than leaving it to care:
+`tests/test_supervisor_settings.py` holds the rule rather than leaving it to care:
 no module may read one of these names from `os.environ`, and no module may keep
 a constant naming one.
 
@@ -4183,7 +4183,7 @@ asserted in prose:
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. That the encrypted file's entries are read at the same time, a locked file is not read, and one unreadable entry leaves the others read. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. Also that a node run gets its own network rather than a name for this machine, and that the proxy credential never reaches the command line, which is the same property the session token has and for the same reason. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
-| `tests/test_supervisor_memory.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
+| `tests/test_supervisor_settings.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_scheduled_runs.py` | That a scheduled run runs its chain from the schedule's text, starts in a folder of its own with only what its chain published, publishes every task's files when it succeeds and none when a task fails or it times out, that two runs of one chain never overlap while two chains may, and that a run the server died in is ended. |
 | `tests/test_published.py` | That a version is staged as a copy, goes out by switching `current` only when it changed, keeps the one before it, and follows no link a task left; that a publishing folder is refilled in place and the later of two conversations wins; that readers get each folder read-only and publishers theirs read-write; that a conversation's runner runs no chain task and a chain's runs only its own; that a woken listener takes a turn with nothing on its ports; that the node is told the folders and when each was published; and that a rename moves the folder and its listeners. |
@@ -4230,7 +4230,7 @@ semagentic/
     backends.py     the container backend, which starts and drives the runtime
     runner.py       scheduling a graph, and carrying data along its edges
     call.py         a voice call, and the runner of a workflow that can hold one
-    memory.py       settings.yaml: the settings this install runs with
+    settings.py     settings.yaml: the settings this install runs with
     proxy_process.py  the egress proxy container: its lifetime, the session
                     file it is read from, and one network per node run
     models.py       the curated model ids, and last_models.json: what this install ran

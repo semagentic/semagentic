@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.runtime.socket_gateway_link import SocketGatewayLink  # noqa: E402
 from semagentic.supervisor.gateway_process import GatewayProcess  # noqa: E402
-from semagentic.supervisor.memory import config_path  # noqa: E402
+from semagentic.supervisor.settings import config_path  # noqa: E402
 
 
 def request_with_model_capabilities(request):

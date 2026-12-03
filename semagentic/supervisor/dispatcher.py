@@ -39,7 +39,9 @@ from ..graph.problems import problem_details
 from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, error_code
 from .gateway_process import GatewayProcess
-from .memory import (
+from .models import forget_model, known_models, recent_models
+from .session import Session
+from .settings import (
     SystemSettings,
     apply_system_settings,
     known_field_names,
@@ -47,8 +49,6 @@ from .memory import (
     semagentic_home,
     system_settings,
 )
-from .models import forget_model, known_models, recent_models
-from .session import Session
 from .transport import Transport
 from .workspace import check_graph, open_graph, rename_node, save_graph
 

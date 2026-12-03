@@ -439,14 +439,14 @@ def test_a_run_clears_the_mailboxes_and_keeps_the_working_area():
 
     workspace = node_workspace("researcher")
     (workspace / "inbox" / "input" / "0001-stale.json").write_text("{}", encoding="utf-8")
-    (workspace / "state").mkdir(exist_ok=True)
-    (workspace / "state" / "kept.txt").write_text("remembered", encoding="utf-8")
+    (workspace / "scratch").mkdir(exist_ok=True)
+    (workspace / "scratch" / "kept.txt").write_text("remembered", encoding="utf-8")
     (workspace / "notes.md").write_text("also kept", encoding="utf-8")
 
     _serve(CapturingBackend(), [_start(node="researcher")])
 
     assert not (workspace / "inbox" / "input" / "0001-stale.json").exists()
-    assert (workspace / "state" / "kept.txt").read_text(encoding="utf-8") == "remembered"
+    assert (workspace / "scratch" / "kept.txt").read_text(encoding="utf-8") == "remembered"
     assert (workspace / "notes.md").read_text(encoding="utf-8") == "also kept"
 
 

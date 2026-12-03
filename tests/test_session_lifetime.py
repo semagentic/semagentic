@@ -27,7 +27,7 @@ import pytest  # noqa: E402
 
 from semagentic.runtime.errors import EXIT_OK  # noqa: E402
 from semagentic.root import server  # noqa: E402
-from semagentic.supervisor.memory import (  # noqa: E402
+from semagentic.supervisor.settings import (  # noqa: E402
     config_path,
     semagentic_home,
     system_settings,

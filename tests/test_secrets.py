@@ -139,7 +139,7 @@ def test_no_config_or_settings_path_loads_a_dotenv_secret(monkeypatch):
     building a config are the two things a startup does that read files, and
     neither may pick a key up from one sitting in the working directory.
     """
-    from semagentic.supervisor.memory import load_system_settings
+    from semagentic.supervisor.settings import load_system_settings
 
     old, fake = _swap_keyring()
     monkeypatch.setattr(os, "environ", dict(os.environ))

@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from semagentic.root import Root  # noqa: E402
 from semagentic.supervisor.backends import build_backend  # noqa: E402
-from semagentic.supervisor.memory import load_system_settings, set_project  # noqa: E402
+from semagentic.supervisor.settings import load_system_settings, set_project  # noqa: E402
 from semagentic.supervisor.transport import ServerSideRemoteTransport  # noqa: E402
 
 

@@ -11,7 +11,7 @@ from ..relay.message import InboundMessage, OutboundMessage
 from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, ChannelSpec, channel_key
 from ..runtime.errors import EigenError, error_code
 from .channel_store import forget_chat, read_channel_config, record_chat, redeem_invite
-from .memory import system_settings
+from .settings import system_settings
 from .workspace import read_graph
 
 _LOG = logging.getLogger(__name__)

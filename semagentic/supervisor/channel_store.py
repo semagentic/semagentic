@@ -29,7 +29,7 @@ from ..relay.spec import (
     service_hosts,
 )
 from ..runtime.errors import EigenError
-from .memory import semagentic_home
+from .settings import semagentic_home
 
 CHANNELS_DIR = "channels"
 CONFIG_FILE = "config.json"

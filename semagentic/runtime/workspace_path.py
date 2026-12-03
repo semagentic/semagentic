@@ -13,7 +13,7 @@ One directory inside the workspace is reserved: ``spec/``, which holds what the
 node *is* — the spec and prompt the supervisor wrote there for it to read. It is
 readable like anything else and rejected for writes, so a node does not rewrite
 its own objective while carrying it out. Everything else in the workspace,
-including its ``state/`` and its mailboxes, is ordinary.
+including its ``scratch/`` and its mailboxes, is ordinary.
 """
 
 from __future__ import annotations

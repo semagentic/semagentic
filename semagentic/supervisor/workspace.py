@@ -56,8 +56,8 @@ from ..graph.workflow_settings import WorkflowSettings
 from ..index.store import index_path, index_root
 from ..runtime.errors import EigenError, GraphError
 from ..home import INSTANCE_FILE, project_root
-from .memory import semagentic_home
 from .models import seed_known_models
+from .settings import semagentic_home
 
 # The running server's lock in the state folder. Named here rather than in
 # :mod:`semagentic.root.project`, which imports this module.

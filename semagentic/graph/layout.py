@@ -117,9 +117,10 @@ the tree belongs here first.
                                 not depend on which tool produced it. The
                                 supervisor copies from here along outgoing edges.
 
-            state/              THE NODE'S. Whatever it wants to survive its next
-                                run — notes, a checklist, anything it chooses to
-                                keep. Nothing here is read by the system.
+            scratch/            THE NODE'S. Its private notes for this
+                                conversation, kept from one run to the next.
+                                TodoWrite writes its checklist here. Nothing
+                                here is read by the system.
 
     proxy/                      ROOT-OWNED, generated state for the
                                 managed egress proxy. It is not workflow
@@ -169,7 +170,7 @@ other host path is.
 ``inbox`` and ``outbox`` because they describe one run: a node re-run against a
 second set of inputs must not read the first set's, and its outbox must not
 report last run's work as this run's. ``spec/`` is rewritten from the authored
-file at the same moment. ``state/`` and the working area are left alone, which
+file at the same moment. ``scratch/`` and the working area are left alone, which
 is the whole difference between them.
 
 **One mount, so parts of this are a layout rather than a boundary.** Everything
@@ -223,7 +224,7 @@ PROMPT_FILE = "prompt.md"
 WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
-STATE = "state"
+SCRATCH = "scratch"
 MEMORY_FILE = "memory.json"
 
 
@@ -256,9 +257,9 @@ def outbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
 def memory_file(workspace: Path) -> Path:
     """Where a node's conversation is kept between turns.
 
-    Beside the mailboxes rather than in ``state/``, because it has a lifetime of
-    its own: ``state/`` is what the node made and outlives everything, the
-    mailboxes are one turn, and this is one conversation. It survives a
+    Beside the mailboxes rather than in ``scratch/``, because it has a lifetime
+    of its own: ``scratch/`` is the node's and stays as long as the workspace
+    does, the mailboxes are one turn, and this is one conversation. It survives a
     turn. A session ended on its own drops it; a workflow conversation keeps
     it, frozen or ended, until root deletes the conversation's folder.
     """
@@ -299,8 +300,8 @@ def clear_memory(workspace: Path) -> None:
     memory_file(workspace).unlink(missing_ok=True)
 
 
-def state_dir(workspace: Path) -> Path:
-    return Path(workspace) / STATE
+def scratch_dir(workspace: Path) -> Path:
+    return Path(workspace) / SCRATCH
 
 
 def prepare_workspace(
@@ -328,10 +329,10 @@ def prepare_workspace(
         # spec/ holds only what is written below, so it is made afresh, which
         # also drops anything the node left in its place.
         confined.empty_dir(workspace, spec_dir(workspace))
-        # state/ is the node's. It is created once and never written in here,
+        # scratch/ is the node's. It is created once and never written in here,
         # so whatever the node has put at that name instead is left alone.
-        if not os.path.lexists(state_dir(workspace)):
-            confined.make_dirs(workspace, state_dir(workspace))
+        if not os.path.lexists(scratch_dir(workspace)):
+            confined.make_dirs(workspace, scratch_dir(workspace))
 
         confined.empty_dir(workspace, inbox_dir(workspace))
         confined.empty_dir(workspace, outbox_dir(workspace))

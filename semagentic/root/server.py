@@ -62,13 +62,13 @@ from ..supervisor.channel_store import (
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.launcher import pull_published_images
-from ..supervisor.memory import load_system_settings
 from ..supervisor.models import local_model_info
 from ..supervisor.dispatcher import Dispatcher
 from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
+from ..supervisor.settings import load_system_settings
 from ..supervisor.workspace import (
     DOCS_DIR,
     prepare_workflow_code,
