@@ -14,8 +14,9 @@ Telegram. A hosted multi-customer service is out of scope (§9.2).
 **How this document relates to the others.** This is the design: the reasoning, the
 boundaries, and the rules that keep them. [designs.md](designs.md) describes each
 mechanism as built, in more detail. [relay.md](relay.md) covers chat channels and the
-relay in depth. Where this document describes something the code does not do yet, it
-says *not built*, and §9.1 lists every such piece in one place.
+relay in depth. [memory.md](memory.md) covers per-user memory in depth. Where this
+document describes something the code does not do yet, it says *not built*, and §9.1
+lists every such piece in one place.
 
 ---
 
@@ -31,6 +32,7 @@ says *not built*, and §9.1 lists every such piece in one place.
     - [1.7 Channels: the outside world as an input](#17-channels-the-outside-world-as-an-input)
     - [1.8 The project is the unit of deployment](#18-the-project-is-the-unit-of-deployment)
     - [1.9 Scheduled work runs beside the conversations](#19-scheduled-work-runs-beside-the-conversations)
+    - [1.10 Per-user memory stays on the interactive boundary](#110-per-user-memory-stays-on-the-interactive-boundary)
 - [2. Components](#2-components)
     - [2.1 What each process holds](#21-what-each-process-holds)
     - [2.2 `WorkspacePath` is a guardrail, not a sandbox](#22-workspacepath-is-a-guardrail-not-a-sandbox)
@@ -65,6 +67,7 @@ says *not built*, and §9.1 lists every such piece in one place.
     - [7.5 Tool gateway](#75-tool-gateway)
     - [7.6 Egress proxy — configuration only](#76-egress-proxy--configuration-only)
     - [7.7 Images in a conversation](#77-images-in-a-conversation)
+    - [7.8 Per-user memory](#78-per-user-memory)
 - [8. Testing the boundaries](#8-testing-the-boundaries)
     - [8.1 Testing strategy](#81-testing-strategy)
     - [8.2 The security suite](#82-the-security-suite)
@@ -147,7 +150,7 @@ makes the rest of the design fall into place.
 | Class | Tools | Runs | Why |
 |---|---|---|---|
 | **Workspace** | `Read` `Write` `Edit` `Ls` `Glob` `Grep` `Bash` `TodoWrite` `Emit` | **inside** the sandbox | act only on the node's own mounted folders and need no credential. The sandbox boundary is what contains them |
-| **Credentialed** | `WebSearch` `WebFetch` `DocumentSearch`, and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
+| **Credentialed** | `WebSearch` `WebFetch` `DocumentSearch`, user memory tools (`MemorySearch` `MemorySave` `MemoryForget` `MemoryUpdateProfile`), and every future SaaS tool | **outside**, in the tool gateway | spend a secret, or reach data beyond the workspace |
 
 `Bash` staying inside is not a concession. It is the point. The agent needs a real
 shell in its workspace. Running it in the gateway would mean the *gateway* executes
@@ -164,6 +167,12 @@ node's own sources. A source folder can be indexed, and an index built with an
 embedding model embeds each query before it searches. That request spends a key. So
 the gateway answers the search. The documents and indexes stay on the host.
 The node receives passages with their document paths and line ranges for citation.
+
+Per-user memory tools (`MemorySearch`, `MemorySave`, `MemoryForget`,
+`MemoryUpdateProfile`) are outside for the same reason (§1.10, §7.8). Each user's
+memory is a folder on the host, outside every container mount. A search spends an
+embedding key when the memory has an embedding model. The gateway confines each call
+to one user's folder and enforces the size caps.
 
 The rule is carried by imports, not by discipline. `semagentic.runtime` imports
 nothing that reads a secret. The runtime image is built from a list of files that
@@ -556,7 +565,7 @@ drawn.
 **Root starts a supervisor for each scheduled run.** The run is a conversation with no
 counterpart: root gives it a folder of its own and a child supervisor, and ends it
 when its pass ends. The supervisor runs only the chain. Its tasks start with empty
-workspaces and no memory, like any new conversation's. One run of a chain goes at a
+workspaces and no conversation history, like any new conversation's. One run of a chain goes at a
 time, and runs of two different chains may overlap.
 
 **Any task may publish, and root owns publishing.** A task whose `publishes` is on
@@ -635,6 +644,58 @@ Three rules keep this bounded:
 - A pass that an event started publishes but raises no events, so two tasks that
   listen to each other cannot keep waking each other.
 
+### 1.10 Per-user memory stays on the interactive boundary
+
+A conversation's workspace and its conversation history end when the conversation
+ends. Some workflows served through the **Chat server** channel also need to remember
+a returning visitor across conversations. A health triage workflow tracks symptoms
+and follow-ups. A scheduling assistant tracks meetings and availability. Each project
+serves one workflow (§1.8), so this memory is per user and per workflow.
+[memory.md](memory.md) describes it in full.
+
+Seven rules keep per-user memory inside Semagentic's boundaries:
+
+- **Chat server only, off until the operator turns it on.** Memory is available only
+  on the Chat server channel. Its switch is in that channel's settings and is off by
+  default. The browser's Chat channel, other messaging apps, group chats and
+  scheduled chains never get it. Opening someone else's `workflow.yaml` never turns
+  it on. A project file carries the switch with the rest of the channel's settings,
+  because it restores a whole project.
+- **Identity from the store's login, never from chat text.** The store's server
+  signs a short note naming the logged-in account, and the chat service checks the
+  signature. Nothing a visitor types can name an account. A visitor who is not logged
+  in chats normally, with no memory. Root maps each account to an opaque user id. No
+  sandbox sees the account or the email address.
+- **One identity per chat.** A chat keeps the identity it started with. When the
+  login changes, the chat service starts a new chat, and root refuses a message that
+  names a different identity. One person's memory never shows up in a chat that
+  another person continues.
+- **Interactive node only.** A Chat server workflow has one interactive node
+  (`can_interact: true`). Only that node gets memory tools in a conversation. Worker
+  nodes (`can_interact: false`) run in their own sandboxes on their own internal
+  networks, with no memory tools, no memory mount and no user identity. As with any
+  edge (§1.6), the infrastructure stops direct access. Keeping private details off
+  outbound edges is the interactive node's discipline.
+- **Channel, not claim.** Root binds each conversation's user id to its child
+  supervisor on root's side of the pipe. Neither a supervisor nor a container can
+  name a user id or a path to reach another user's memory.
+- **Authored schema, host-owned state.** The author says what to remember on the
+  interactive task's **Memory** tab. It is saved in `workflow.yaml`, separate from the
+  task's system prompt, and a memory-enabled Chat server does not start without it.
+  What is remembered lives on the host under `.semagentic/memory/<user_id>/` as
+  Markdown files an operator can read: one profile, and one file per fact. It is kept
+  by user rather than by task, so changing the interactive node never orphans it. A
+  forgotten fact's file is deleted. User data never travels in an export, and a
+  project reset clears it.
+- **Each user dreams alone.** On a schedule set with the channel's memory settings, a
+  dream tidies each changed user's memory and then rebuilds that user's search index.
+  Root starts one supervisor per user, as it does for a scheduled run (§1.9), so the
+  process that holds Docker access still never reads model output (§3.4). The dream
+  task holds only that user's memory tools: no `Emit`, no edges, no `PublishFiles`,
+  and no web, shell or MCP tools. Its supervisor ends before the next user's starts,
+  so an injection in one user's memory cannot reach another's. A user with an open
+  conversation is not dreamed.
+
 ---
 
 ## 2. Components
@@ -644,8 +705,8 @@ Three rules keep this bounded:
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
 | Browser client | `semagentic.web` | one per open tab | the workflow being edited; approval and passphrase prompts | a long-lived credential; Docker access |
-| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, and the chats events are delivered in | a secret value |
-| Supervisor | `semagentic.supervisor` | one per conversation, and one per scheduled run (§1.9) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
+| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, the chats events are delivered in, and the per-user memory folders (§1.10) | a secret value |
+| Supervisor | `semagentic.supervisor` | one per conversation, one per scheduled run (§1.9), and one per user's dream (§1.10) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
 | Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
 | Relay | `semagentic.relay` | one per served project | channel tokens; the channel plugins | model and tool keys; workflow state |
 | Egress proxy | `semagentic.proxy`, in a squid container | one per served project | the allowlist and the live session credentials | an API key |
@@ -806,8 +867,9 @@ gateway. The relay goes last, because its configuration carries the proxy's addr
 Each `start` is idempotent and is called again on every client connection. A child that
 died between clients therefore comes back without any separate recovery code.
 
-A scheduled run (§1.9) has the conversation lifetime. Root starts its supervisor
-when a schedule comes due rather than on a message, and the run ends when its pass ends.
+A scheduled run (§1.9) has the conversation lifetime, and so does one user's dream
+(§1.10). Root starts its supervisor when a schedule comes due rather than on a message,
+and the run ends when its pass ends.
 What any task published outlives the conversation or run that published it: the
 published folders, and the list of chats events are delivered in, have the project
 lifetime, and root owns them.
@@ -1539,6 +1601,72 @@ and hands them to the relay with the message, so the relay holds no conversation
 **Lifetime.** The media folder belongs to the conversation, so it is deleted when the
 conversation is, past the workflow's saved-conversations limit.
 
+### 7.8 Per-user memory
+
+[memory.md](memory.md) gives the full specification. In outline, per-user memory
+extends root's per-conversation routing and the gateway's `SessionGrant`. It adds no
+container mount and no runtime dependency.
+
+**Identity.** The store's server signs a note naming the logged-in account, and the
+page hands it to the chat bubble. The chat service checks the note and keeps one
+identity per chat. It includes the chat's account and email on each message it gives
+the relay (`GET /api/relay/messages`). The relay decodes them as transport data only.
+
+**Binding and grant.** When the Chat server channel has memory on, root maps the
+account to an opaque `user_id` in `.semagentic/memory/users.json` and binds it to that
+conversation's child supervisor, on root's side of the pipe. A later message in the
+conversation that names a different account is refused. Root records
+`(chat_server, chat) → user_id`, so a pass an event starts finds the same user. On
+`register_gateway_session`, root attaches that user's memory to the grant in two cases
+only: the conversation's interactive node, and the dream task of that user's dream.
+Every other node gets no memory grant.
+
+**Markdown files on the host.** Each user's memory is a folder,
+`.semagentic/memory/<user_id>/`:
+
+- `profile.md`: a short profile, rewritten whole and organized by the interactive
+  task's authored `memory_schema`;
+- `facts/<fact_id>.md`: one dated fact per file, with its category, tags, optional
+  `occurred_at` and `valid_until`, and where it came from in front matter;
+- `index.sqlite`: built from `facts/` by the dream, with the document-index build.
+
+The gateway writes every file through a temporary file and a rename, and names each
+fact file itself. The model never supplies a path. `MemoryForget` deletes the fact's
+file.
+
+**Search without racing the rebuild.** `MemorySearch` asks the index: FTS5, plus
+vectors when an embedding model is set, with a flat scan or FAISS chosen by size as
+for documents. It keeps a hit only if the file is unchanged since the build, by the
+SHA-256 the build records. Files added or changed since the build are searched
+directly by keyword. The rebuild only reads `facts/` and writes `index.sqlite`. The
+live tools only write `facts/` and `profile.md`. So neither waits for the other, and
+saving never waits on an embedding call or an index build.
+
+**Session start.** At `start_session`, the interactive runtime discovers the memory
+tools (`MemorySearch`, `MemorySave`, `MemoryForget`, `MemoryUpdateProfile`) from the
+gateway's `describe` response and adds them to its allowed tools. It places the
+authored `memory_schema` and the user's profile in the system prompt once per
+session, which keeps the prompt-cache prefix stable. The profile and every
+`MemorySearch` result are framed as data from earlier conversations, not as
+instructions. Nothing filters what is saved. A user's memory is written in that
+user's own conversations, through the same node and tools, so a stored instruction
+reaches nothing the user could not type in a live chat (§1.1).
+
+**Scheduled dreaming.** It is configured on **Workflow > Channels > Chat server >
+Memory**: schedule, model, and optional consolidation instructions. Root's scheduler
+times it beside the workflow's own schedules, under a reserved name. Each pass picks
+the users whose index is out of date and skips any with an open conversation. For
+each remaining user in turn, root starts a supervisor running one dream task. The
+task gets the `memory_schema`, the interactive task's system prompt as read-only
+context, and a grant limited to that user's memory tools (`MemorySearch`,
+`MemoryListRecent`, `MemorySave`, `MemoryForget`, `MemoryUpdateProfile`). It has no
+`Emit`, no edges, no `PublishFiles`, and no web, shell or MCP tools. When its
+supervisor ends, root rebuilds that user's index. A chat that opens during a user's
+dream stops that dream, and the next pass picks the user up.
+
+**Export.** A project file carries the channel's memory settings and the
+`memory_schema`. It never carries a user's folder.
+
 ---
 
 ## 8. Testing the boundaries
@@ -1581,6 +1709,10 @@ deployment shape, the abstraction leaked. Fix the abstraction, not the test.
 | the supervisor follows no link a node leaves in its mount, reading or writing | `test_workspace_links.py` |
 | a session searches only its own node's indexes, and only a build's session may ask for embeddings | `test_source_search_tool.py`, `test_sources_admin.py` |
 | an uploaded source file lands below the task's own sources or nowhere, and an index reads no link out of its folder | `test_sources_admin.py`, `test_source_index.py` |
+| one user's memory tools and search reach only that user's folder, and no tool input can name a user or a path | `test_memory_isolation.py` |
+| root grants memory only to the bound interactive task or that user's dream; a tool list naming a memory tool grants nothing | `test_memory_isolation.py` |
+| a visitor's account and email never reach a supervisor, a sandbox, a prompt or a tool result | `test_memory_isolation.py` |
+| a dream holds one user's grant, with no publisher and no egress allowlist | `test_memory_isolation.py` |
 
 The container tests skip without a container runtime. That is not the same as passing.
 

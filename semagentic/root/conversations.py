@@ -14,7 +14,7 @@ Freezing or ending stops the child and keeps the folder. *Thawing* starts a new
 child in that same folder, with the current authored workflow, and carries on
 from what the nodes remember. The folder holds:
 
-* ``mount/<node>/``, each node's workspace, including ``memory.json``, the
+* ``mount/<node>/``, each node's workspace, including ``history.json``, the
   history its runtime reads back when its session starts.
 * ``conversation.json``, which conversation the folder holds and whether it
   is frozen or ended.
@@ -52,18 +52,19 @@ import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from ..constants import WORKSPACE_DIR
 from ..graph import confined
 from ..graph.media import MAX_IMAGE_BYTES, MEDIA_DIR, Attachment, is_media_id, without_media_links
 from ..graph.spec import GraphSpec
-from ..graph.workflow_config import load_workflow
+from ..graph.workflow_config import load_workflow, write_workflow
 from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_SUSPENDED_TIMEOUT_MINUTES
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
 from ..relay.spec import CHAT_SERVER
-from ..runtime.errors import EigenError
+from ..runtime.errors import EigenError, MemoryIdentityError
 from ..supervisor.channel_store import read_chats
 from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root, snapshot_graph
@@ -71,6 +72,7 @@ from ..system_settings import system_settings
 from ..graph.events import EVENT_FINISH_TURN
 from . import published
 from .events import Event
+from .memory import MemoryBinding, memory_binding, memory_settings, user_for_message
 from .scheduler import OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_TIMED_OUT, OUTCOME_UNCHANGED
 from .supervisor_process import SupervisorProcess
 
@@ -132,6 +134,9 @@ class _ScheduledRun:
     folder: Path
     # Stops the run when it has gone on too long.
     timer: Optional[threading.Timer] = None
+    # A dream of one user's memory, which runs a workflow root wrote and is
+    # no task's chain: it publishes nothing and raises no event.
+    dream: bool = False
 
 
 class ConversationSupervisors:
@@ -164,6 +169,13 @@ class ConversationSupervisors:
         # its rid when root read it, and brings that one.
         self.mint_rid = mint_rid if mint_rid is not None else itertools.count(1).__next__
         self._children: dict[tuple[str, str], SupervisorProcess] = {}
+        # The memory user each running Chat server conversation is bound to,
+        # by conversation key. A conversation of a visitor who is not logged
+        # in, or with memory off, has none.
+        self._users: dict[tuple[str, str], str] = {}
+        # Told the user of each conversation that starts bound to one, so
+        # that user's dream can stop.
+        self.on_user_opened: Optional[Callable[[str], None]] = None
         self._pending: dict[SupervisorProcess, _Pending] = {}
         self._queues: dict[tuple[str, str], deque[_Pending]] = defaultdict(deque)
         # Every conversation root knows of, in the order they began: running,
@@ -227,6 +239,21 @@ class ConversationSupervisors:
         """Whether this chat's conversation has a child supervisor running."""
         with self._retiring_lock:
             return (channel, conversation) in self._children
+
+    def open_users(self) -> set:
+        """The memory users with a conversation running."""
+        with self._idle_lock:
+            return set(self._users.values())
+
+    def end_user(self, chats, rid: Optional[int] = None) -> None:
+        """End every Chat server conversation in ``chats``, running or frozen, and wait for them to stop."""
+        for chat in chats:
+            key = (CHAT_SERVER, chat)
+            with self._idle_lock:
+                known = key in self._children or key in self._job_of
+            if known:
+                self.end(*key, rid=rid)
+        self.wait_for_ended()
 
     def jobs(self) -> list[dict]:
         with self._jobs_lock:
@@ -442,9 +469,13 @@ class ConversationSupervisors:
                 chat["conversation"] == message.conversation for chat in read_chats(CHAT_SERVER)
             ):
                 return
+            user_id = self._memory_user(message, bool(wake))
+            child = self._children.get(key)
+            if child is not None and child.is_running() and self._users.get(key) != user_id:
+                raise MemoryIdentityError("this conversation started with another sign-in",
+                                          code="root.conversations.identity_changed")
             self._disarm_idle(key)
             self._disarm_end(key)
-            child = self._children.get(key)
             if child is None or not child.is_running():
                 if message.channel == "browser" and key not in self._job_of and message.conversation in self._jobs:
                     raise EigenError("this chat has ended; begin a new one", code="root.conversations.chat_ended_begin_new")
@@ -458,9 +489,13 @@ class ConversationSupervisors:
                     # A child that died on its own never ran its teardown, so
                     # root takes back what it was granted before the next one
                     # starts under the same log tag.
-                    child.close(forget_memory=False, rid=rid)
-                child = self._start(message, folder, rid)
+                    child.close(forget_history=False, rid=rid)
+                child = self._start(message, folder, rid, user_id=user_id)
                 self._children[key] = child
+                if user_id is not None:
+                    self._users[key] = user_id
+                    if self.on_user_opened is not None:
+                        self.on_user_opened(user_id)
                 if key not in self._job_of:
                     self._open_job(key, child)
                 else:
@@ -481,6 +516,13 @@ class ConversationSupervisors:
                 self._notice(message, "Your message is queued.")
             return
         self._run(child, pending)
+
+    @staticmethod
+    def _memory_user(message: InboundMessage, wake: bool) -> Optional[str]:
+        """The memory user a message is from: a Chat server visitor's, while memory is on."""
+        if message.channel != CHAT_SERVER or memory_settings() is None:
+            return None
+        return user_for_message(message, wake=wake)
 
     def _open_call(self, job_id: str) -> Optional[SupervisorProcess]:
         """The child of the browser conversation ``job_id`` if it has a voice call open."""
@@ -814,6 +856,7 @@ class ConversationSupervisors:
             if child is not None:
                 self._spawn(_stop_child, (child, rid), stops=Path(child.execution_root))
         self._publishers.pop(key, None)
+        self._users.pop(key, None)
         return child
 
     def _discard(self, folder: Path) -> None:
@@ -872,23 +915,38 @@ class ConversationSupervisors:
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int, chain: str = "") -> SupervisorProcess:
+    def _start(self, message: InboundMessage, folder: Optional[Path], rid: int, chain: str = "", *,
+               user_id: Optional[str] = None, workflow: Optional[GraphSpec] = None,
+               binding: Optional[MemoryBinding] = None) -> SupervisorProcess:
         """Start a child for ``message``'s conversation, in ``folder`` if it already has one.
 
         The authored workflow is copied in either way, so a thawed conversation
         runs what is authored now. Its nodes keep what they remember by name,
         and a node no longer in the workflow loses its folder. ``chain`` is a
-        scheduled run's scheduled task.
+        scheduled run's scheduled task. A dream runs ``workflow``, which root
+        wrote, in place of the authored one.
 
         Each task the child runs that publishes is given its folder to publish
         in, holding the current version, before the child starts.
+
+        ``user_id`` binds the conversation's interactive task to that user's
+        memory; ``binding`` is a dream's, made by its caller. Either way the
+        child's requests to root carry the binding, which the child never sees.
         """
         key = (message.channel, message.conversation)
         root = folder if folder is not None else self._new_execution_root()
         try:
-            graph = snapshot_graph(root / "workflow.yaml")
+            if workflow is not None:
+                write_workflow(workflow, root / "workflow.yaml")
+                graph = workflow
+            else:
+                graph = snapshot_graph(root / "workflow.yaml")
         except OSError as e:
             raise EigenError(f"could not snapshot authored workflow: {e}", code="root.conversations.could_not_snapshot_authored")
+        if user_id is not None:
+            config = memory_settings()
+            if config is not None:
+                binding = memory_binding(user_id, graph, config, message.conversation)
         if folder is not None:
             _drop_departed_nodes(root, graph)
         runs = graph.chain(chain) if chain else graph.conversation_tasks()
@@ -906,7 +964,7 @@ class ConversationSupervisors:
             str(root),
             audit_log_path=audit_log_path,
             log_path=settings.log_path,
-            service=self.service,
+            service=partial(self.service, memory=binding) if binding is not None else self.service,
             on_event=lambda event: self._event(child, event),
         )
         child.start(rid)
@@ -1079,6 +1137,33 @@ class ConversationSupervisors:
         self._run(child, _Pending(message, "", rid, config=config, chain=task))
         return True
 
+    def run_dream(self, message: InboundMessage, workflow: GraphSpec, binding: MemoryBinding,
+                  config: dict, limit_seconds: float) -> None:
+        """Start one user's dream: ``workflow``'s one scheduled task, bound to that user's memory.
+
+        ``message`` comes from the ``schedule`` channel, as a scheduled run's
+        does, and its outcome goes to ``on_scheduled_outcome`` under the
+        message's sender label. Raises ``EigenError`` when it cannot start.
+        """
+        key = (message.channel, message.conversation)
+        task = binding.node
+        rid = self.mint_rid()
+        with self._idle_lock:
+            child = self._start(message, None, rid, chain=task, workflow=workflow, binding=binding)
+            self._children[key] = child
+            self._publishers.pop(key, None)
+            run = _ScheduledRun(schedule=message.sender_label, task=task, publishers=frozenset(),
+                                folder=Path(child.execution_root), dream=True)
+            self._scheduled[key] = run
+            self._open_job(key, child)
+            timer = threading.Timer(limit_seconds, self._run_limit_reached, args=(key, limit_seconds))
+            timer.daemon = True
+            run.timer = timer
+            timer.start()
+        self._job_event(message, {"type": "workflow_prompt", "text": message.text,
+                        "origin": {"channel": message.channel, "sender_label": message.sender_label}})
+        self._run(child, _Pending(message, "", rid, config=config, chain=task))
+
     def _run_limit_reached(self, key: tuple[str, str], seconds: float) -> None:
         minutes = round(seconds / SECONDS_PER_MINUTE)
         self._finish_scheduled(key, OUTCOME_TIMED_OUT, f"the run was stopped after {minutes} minutes")
@@ -1117,7 +1202,7 @@ class ConversationSupervisors:
         try:
             if child is not None:
                 _stop_child(child, rid)
-            if outcome == OUTCOME_PUBLISHED:
+            if outcome == OUTCOME_PUBLISHED and not run.dream:
                 try:
                     if not published.publish(run.publishers, run.folder, datetime.now(timezone.utc)):
                         outcome = OUTCOME_UNCHANGED
@@ -1126,7 +1211,8 @@ class ConversationSupervisors:
                     outcome, detail = OUTCOME_FAILED, f"what the run wrote could not be published: {e}"
             published.discard(run.publishers, run.folder)
         finally:
-            self._chain_done(run.task)
+            if not run.dream:
+                self._chain_done(run.task)
         if self.on_scheduled_outcome is not None:
             self.on_scheduled_outcome(run.schedule, outcome, detail)
         self._raise(_finish_turn_events(raised))
@@ -1219,7 +1305,7 @@ def _outbound_images(folder: Path, attachments) -> tuple:
 
 
 def _stop_child(child: SupervisorProcess, rid: Optional[int]) -> None:
-    child.close(forget_memory=False, rid=rid)
+    child.close(forget_history=False, rid=rid)
 
 
 def scheduled_message(schedule_name: str, text: str) -> InboundMessage:

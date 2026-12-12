@@ -20,7 +20,7 @@ from semagentic.config import AgentConfig
 from semagentic.gateway import default as gateway_default, live as live_mod, worker as worker_mod
 from semagentic.gateway.search import WebSearchTool
 from semagentic.gateway.worker import ToolChannel, _Sessions
-from semagentic.graph.layout import read_memory
+from semagentic.graph.layout import read_history
 from semagentic.graph.mailbox import Mailbox
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec
 from semagentic.graph.layout import prepare_workspace
@@ -150,7 +150,7 @@ def test_one_spoken_exchange_from_end_to_end(stack):
     assert [envelope.text for envelope in outbox] == ["find flights"]
     assert [e["name"] for e in events if e.get("type") == "tool_call"] == ["Emit"]
 
-    assert [m["role"] for m in read_memory(workspace)] == ["user", "assistant"]
+    assert [m["role"] for m in read_history(workspace)] == ["user", "assistant"]
 
     setup = script.received[0]["setup"]
     assert setup["model"] == "models/gemini-3.8-live"

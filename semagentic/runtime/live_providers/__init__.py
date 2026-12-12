@@ -7,7 +7,7 @@ model holds a session open for a whole call, with audio going both ways.
 **One adapter for each API, and nothing about any of them anywhere else.** An
 adapter's single job is translation: it writes what :class:`~..live.LiveCall` wants
 to say in its API's messages, and reads that API's messages back as the events
-below. Threads, Emit, memory and turns are ``LiveCall``'s and are the same on every
+below. Threads, Emit, history and turns are ``LiveCall``'s and are the same on every
 model. To add a model, add an adapter here and its row in
 ``gateway/live.py``, which holds what a sandbox must not choose: where to connect
 and with which key.

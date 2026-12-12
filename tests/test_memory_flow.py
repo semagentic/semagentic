@@ -1,0 +1,213 @@
+"""Root binds a Chat server visitor's memory to their conversations (docs/design/memory.md §3, §6, §7)."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from semagentic.home import project_root, semagentic_home
+from semagentic.memory.files import FactFields, read_facts, save_fact, user_folder
+from semagentic.memory.users import get_user, list_users, user_for_chat
+from semagentic.relay.message import InboundMessage
+from semagentic.root import project, server
+from semagentic.root.conversations import ConversationSupervisors
+from semagentic.root.memory import forget_user_memory, user_for_message
+from semagentic.root.services import RootServices
+from semagentic.runtime.errors import MemoryIdentityError
+from semagentic.supervisor.channel_store import read_channel_config, record_chat, set_channel_memory
+from semagentic.supervisor.workspace import reset_project
+from support import declare_graph
+from test_root_conversations import FakeProcess, FakeRelay
+
+SCHEMA = {"profile_sections": ["Timezone"], "fact_categories": ["Meeting"]}
+
+
+def declare(memory=True, **graph):
+    declare_graph({
+        "assistant": {"can_interact": True, "memory_schema": SCHEMA},
+        "worker": {},
+    }, **{"input": "chat_server", **graph})
+    if memory:
+        set_channel_memory("chat_server", {"enabled": True})
+
+
+def message(chat, account="", email="", channel="chat_server", text="hello"):
+    return InboundMessage(channel, chat, chat, "1", text, user_account=account, user_email=email)
+
+
+class RecordingGateway:
+    """The gateway's side of a session registration: the memory grant it is given."""
+
+    def __init__(self):
+        self.grants = []
+
+    def register_session(self, *_args, memory=None, **_kwargs):
+        self.grants.append(memory)
+
+
+class Root:
+    """Root's conversations, serving their children with root's own services."""
+
+    def __init__(self):
+        FakeProcess.instances = []
+        self.gateway = RecordingGateway()
+        self.conversations = ConversationSupervisors(service=RootServices(self.gateway, None), relay=FakeRelay(),
+                                                     process_factory=FakeProcess)
+
+    def submit(self, msg, **kwargs):
+        self.conversations.submit(msg, "assistant:input", **kwargs)
+        return FakeProcess.instances[-1]
+
+    def grant(self, child, node="assistant"):
+        """The memory grant the gateway is given for ``node``'s session in ``child``."""
+        child.service("register_gateway_session", {"session_id": "s", "token": "t", "node": node})
+        return self.gateway.grants[-1]
+
+
+@pytest.fixture
+def root():
+    root = Root()
+    yield root
+    root.conversations.freeze_all()
+    root.conversations.wait_for_ended()
+
+
+def test_memory_lasts_across_ended_conversations(root):
+    declare()
+    first = root.submit(message("c_one", "acct-1", "ana@example.com"))
+    grant = root.grant(first)
+    save_fact(Path(grant.folder), FactFields(text="Weekly sync with Dana", category="Meeting"),
+              max_facts=10, source_conv="c_one")
+    root.conversations.end("chat_server", "c_one")
+    root.conversations.wait_for_ended()
+
+    second = root.submit(message("c_two", "acct-1", "ana@example.com"))
+
+    assert second is not first
+    assert root.grant(second).folder == grant.folder
+    assert [fact.text for fact in read_facts(Path(grant.folder))[0]] == ["Weekly sync with Dana"]
+
+
+def test_only_the_interactive_task_gets_the_users_memory(root):
+    declare()
+    child = root.submit(message("c_one", "acct-1"))
+
+    assert root.grant(child, "assistant") is not None
+    assert root.grant(child, "worker") is None
+
+
+def test_a_pass_an_event_starts_finds_the_user_of_its_chat(root):
+    declare()
+    record_chat("chat_server", "c_one")
+    first = root.submit(message("c_one", "acct-1"))
+    user = root.grant(first).folder
+    first.closed = True
+
+    woken = root.submit(message("c_one", text=""), wake=("worker:done",))
+
+    assert woken is not first
+    assert root.grant(woken).folder == user
+
+
+def test_root_refuses_a_message_with_another_identity(root):
+    declare()
+    root.submit(message("c_one", "acct-1"))
+
+    with pytest.raises(MemoryIdentityError):
+        root.submit(message("c_one", "acct-2"))
+    with pytest.raises(MemoryIdentityError):
+        root.submit(message("c_one"))
+    assert len(FakeProcess.instances) == 1
+
+
+def test_user_for_message_refuses_a_chat_that_changes_identity():
+    declare()
+    user_for_message(message("c_one", "acct-1"))
+
+    with pytest.raises(MemoryIdentityError):
+        user_for_message(message("c_one", "acct-2"))
+    assert user_for_message(message("c_one"), wake=True) == user_for_chat("c_one").user_id
+
+
+def test_an_anonymous_chat_gets_no_memory(root):
+    declare()
+    child = root.submit(message("c_one"))
+
+    assert root.grant(child) is None
+    assert list_users() == []
+
+
+def test_memory_off_gives_no_memory(root):
+    declare(memory=False)
+    child = root.submit(message("c_one", "acct-1"))
+
+    assert root.grant(child) is None
+    assert list_users() == []
+
+
+def test_another_channel_never_gets_memory(root):
+    declare(input="telegram")
+    child = root.submit(message("c_one", "acct-1", channel="telegram"))
+
+    assert root.grant(child) is None
+    assert list_users() == []
+
+
+def test_forget_user_ends_their_chats_and_deletes_their_folder(root):
+    declare()
+    child = root.submit(message("c_one", "acct-1"))
+    folder = Path(root.grant(child).folder)
+    save_fact(folder, FactFields(text="Weekly sync", category="Meeting"), max_facts=10, source_conv="c_one")
+    user_id = user_for_chat("c_one").user_id
+    stopped = []
+
+    forget_user_memory(user_id, end_conversations=lambda user: root.conversations.end_user(user.chats),
+                       stop_dream=stopped.append)
+
+    assert child.closed
+    assert stopped == [user_id]
+    assert not folder.exists()
+    assert get_user(user_id) is None
+
+
+def test_reset_deletes_every_users_memory():
+    declare()
+    user_id = user_for_message(message("c_one", "acct-1"))
+    save_fact(user_folder(user_id), FactFields(text="Weekly sync", category="Meeting"),
+              max_facts=10, source_conv="c_one")
+
+    reset_project()
+
+    assert not (semagentic_home() / "memory").exists()
+
+
+def test_export_and_import_round_trip_the_settings_and_carry_no_user_data(tmp_path):
+    declare()
+    settings = {
+        "enabled": True, "max_profile_chars": 6000, "max_facts": 300,
+        "dream": {"enabled": True, "model": "gpt-5.6-luna", "instructions": "Keep it short.",
+                  "schedule": {"repeat": "week", "on": "sunday", "at": "02:30", "timezone": "Europe/Berlin"}},
+    }
+    set_channel_memory("chat_server", settings)
+    user_id = user_for_message(message("c_one", "acct-1", "ana@example.com"))
+    save_fact(user_folder(user_id), FactFields(text="Weekly sync with Dana", category="Meeting"),
+              max_facts=10, source_conv="c_one")
+    exported = tmp_path / "out.zip"
+
+    assert server.main(["export", str(project_root()), "--to", str(exported)]) == 0
+    with zipfile.ZipFile(exported) as archive:
+        names = archive.namelist()
+        held = b"".join(archive.read(name) for name in names)
+    assert not any("memory/" in name for name in names)
+    for private in (b"acct-1", b"ana@example.com", b"Weekly sync with Dana", user_id.encode()):
+        assert private not in held
+
+    copy = project.init_project(tmp_path / "copy", exported)
+
+    stored = json.loads((copy / ".semagentic" / "channels" / "chat_server" / "config.json").read_text())
+    assert stored["memory"] == read_channel_config("chat_server").memory.to_dict()
+    assert stored["memory"]["dream"]["schedule"]["on"] == "sunday"
+    assert not (copy / ".semagentic" / "memory").exists()

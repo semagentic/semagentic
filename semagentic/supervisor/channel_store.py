@@ -20,6 +20,7 @@ from ..relay.spec import (
     DEFAULT_SECRET_KEYS,
     CHAT_SERVER,
     ChannelSpec,
+    MemoryConfig,
     channel_secret_keys,
     check_channel_credential,
     check_channel_rendering,
@@ -132,15 +133,15 @@ def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
 
 
 def set_channel_service_url(channel: str, url: str) -> ChannelSpec:
-    """Store the chat server channel's chat service address, which is also the one host its relay may reach."""
+    """Store the chat server channel's chat server address, which is also the one host its relay may reach."""
     if channel != CHAT_SERVER:
-        raise EigenError(f"only the chat server channel has a chat service address, not {channel}",
+        raise EigenError(f"only the chat server channel has a chat server address, not {channel}",
                          code="supervisor.channel_store.service_url_channel")
     address = check_service_url(url)
     spec = ensure_channel(channel)
     updated = replace(spec, service_url=address, provider_hosts=service_hosts(address))
     if updated != spec:
-        # A cursor is a message id of the service it was read from. Another
+        # A cursor is a message id of the chat server it was read from. Another
         # service's ids would skip its messages, or hand on none at all.
         _clear_channel_state(channel)
         write_channel_config(updated)
@@ -153,6 +154,15 @@ def set_channel_max_open_chats(channel: str, value) -> ChannelSpec:
     write_channel_config(updated)
     return updated
 
+
+def set_channel_memory(channel: str, data) -> ChannelSpec:
+    """Store the chat server channel's memory settings, checked as ``MemoryConfig`` reads them."""
+    if channel != CHAT_SERVER:
+        raise EigenError(f"only the chat server channel has memory, not {channel}",
+                         code="supervisor.channel_store.memory_channel")
+    updated = replace(ensure_channel(channel), memory=MemoryConfig.from_data(data))
+    write_channel_config(updated)
+    return updated
 
 def set_channel_credential(channel: str, role: str, name: str) -> ChannelSpec:
     """Set the keychain name for a channel token."""
@@ -200,7 +210,7 @@ def channel_problems(workflow_input: str) -> list[str]:
         return []
     if (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).service_url:
         return []
-    return ["the chat server channel has no chat service address: set it under Workflow > Channels > Chat server"]
+    return ["the chat server channel has no chat server address: set it under Workflow > Channels > Chat server"]
 
 
 def read_channel_state(channel: str) -> dict:

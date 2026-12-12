@@ -44,7 +44,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from ..graph.layout import write_memory
+from ..graph.layout import write_history
 from ..graph.spec import EMIT_TOOL, NodeSpec
 from ..logger import log_message
 from .agent import Agent, Notice, ToolResultEvent, ToolCallEvent
@@ -470,7 +470,7 @@ class LiveCall:
         if said:
             self.agent.history.append(Message.assistant(said + (" (The user cut this off.)" if interrupted else "")))
         if heard or said:
-            write_memory(self.runtime.cfg.working_dir, self.runtime.node.memory())
+            write_history(self.runtime.cfg.working_dir, self.runtime.node.history())
         if speech:
             self._event({"type": "call_said", "role": "user", "text": speech})
         if said:

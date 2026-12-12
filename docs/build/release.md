@@ -17,8 +17,8 @@ A release starts when a version tag such as `v0.2.0` reaches GitHub. The
 steps:
 
 1. It checks that the tag matches the version in `pyproject.toml`, in
-   `semagentic/__init__.py`, and in the chat service's `chat/app.py` and
-   `chat/static/semagentic-chat.js`.
+   `semagentic/__init__.py`, and in the chat server's `chat_serv/app.py` and
+   `chat_serv/static/semagentic-chat.js`.
 2. It runs `sh/build/build.sh --release` on the tagged commit. The script
    builds the runtime and proxy images for both platforms and pushes them to
    GitHub Container Registry (GHCR). It also pushes a third image,
@@ -98,7 +98,7 @@ Run these steps from your Semagentic checkout.
 
 The version appears in four files: `version` in `pyproject.toml`,
 `__version__` in `semagentic/__init__.py`, and `PROTOCOL_VERSION` in
-`chat/app.py` and in `chat/static/semagentic-chat.js`. All four must hold the
+`chat_serv/app.py` and in `chat_serv/static/semagentic-chat.js`. All four must hold the
 new version. The last two are the chat server protocol version the chat
 service speaks, which follows Semagentic's version.
 It must not be on [PyPI](https://pypi.org/project/semagentic/) yet.

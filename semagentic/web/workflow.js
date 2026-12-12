@@ -213,6 +213,19 @@ const CODE_TOOL = "CodeTool";
 // The tool a task publishes files with: `PUBLISH_TOOL` in `graph/spec.py`.
 // Granting it under Actions allowed is what makes a task publish.
 const PUBLISH_TOOL = "PublishFiles";
+// The channel memory works on, and the tools a task remembers its users with:
+// `MEMORY_TOOLS` in `graph/spec.py`. They are not in the picker and are never
+// saved in `allowed_tools`. Root gives them to the interactive task while
+// memory is on.
+const MEMORY_CHANNEL = "chat_server";
+const MEMORY_TOOLS = {
+  MemorySearch:        { label: "Search memory",       icon: "search",     bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemorySave:          { label: "Save to memory",      icon: "brain",      bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemoryForget:        { label: "Forget from memory",  icon: "trash",      bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemoryUpdateProfile: { label: "Update user profile", icon: "user-check", bg: "#1d4a3c", fg: "#ddf4ea" },
+};
+// The name root arms the dream's schedule under: `DREAM_SCHEDULE` in `root/dream.py`.
+const DREAM_SCHEDULE = ":dream";
 // The kinds of workflow problem that are about a task's sources:
 // `source_problems` in `supervisor/workspace.py`.
 const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
@@ -282,7 +295,7 @@ const MCP_TOOL = { icon: MCP_ICON, bg: "#1f5e36", fg: "#e1f3e6" };
  * and a tool that gained a colour in one would lose it in the other.
  */
 function toolSwatch(name) {
-  const tool = isMcpTool(name) ? MCP_TOOL : TOOLS[name];
+  const tool = isMcpTool(name) ? MCP_TOOL : TOOLS[name] || MEMORY_TOOLS[name];
   if (!tool) return { icon: "tool", bg: "var(--surface-1)", fg: "var(--text-primary)" };
   return activeTheme() === "light"
     ? { icon: tool.icon, bg: tool.fg, fg: tool.bg }
@@ -477,6 +490,7 @@ function addTask() {
       listensTo: [],
       sources: [],
       code: null,
+      memorySchema: memorySchemaFromFile(null),
     },
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -909,6 +923,8 @@ function selectPanel(panel) {
 
 function selectChannel(channel) {
   view.channel = channel;
+  // The users are asked for again each time the page is opened.
+  if (channel === MEMORY_CHANNEL) memoryPage.users = null;
   selectPanel("channel");
 }
 
@@ -980,6 +996,7 @@ function nodeSpec(task) {
     ...(task.agent.sources.length ? { sources: task.agent.sources.map(sourceForFile) } : {}),
     ...(task.agent.code ? { code: task.agent.code } : {}),
     ...(task.agent.voice ? { voice: task.agent.voice } : {}),
+    ...(memorySchemaSaved(task) ? { memory_schema: memorySchemaForFile(task) } : {}),
   };
 }
 
@@ -1020,6 +1037,68 @@ function sourcesFlag(task) {
   if (!mark) return "";
   return '<span class="sb-flag' + (mark.pulse ? " pulsing" : "") + '" data-task-tab="sources" title="' +
     mark.title + '">' + icon(mark.pulse ? "database" : "file-text") + "</span>";
+}
+
+/** A memory schema as the Memory tab edits it, from its file's `memory_schema` or null. Each list is lines of text. */
+function memorySchemaFromFile(schema) {
+  return {
+    profileSections: (schema?.profile_sections || []).join("\n"),
+    factCategories: (schema?.fact_categories || []).join("\n"),
+    captureRules: schema?.capture_rules || "",
+    exclusions: schema?.exclusions || "",
+  };
+}
+
+/** Lines of text as a schema's list of names: trimmed, without blanks or repeats. */
+function schemaNames(text) {
+  return [...new Set(text.split("\n").map((line) => line.trim()).filter(Boolean))];
+}
+
+/** `task`'s memory schema as its file holds it, with only what is filled in. `MemorySchemaSpec.to_dict`. */
+function memorySchemaForFile(task) {
+  const schema = task.agent.memorySchema;
+  const profile = schemaNames(schema.profileSections);
+  const categories = schemaNames(schema.factCategories);
+  return {
+    ...(profile.length ? { profile_sections: profile } : {}),
+    ...(categories.length ? { fact_categories: categories } : {}),
+    ...(schema.captureRules.trim() ? { capture_rules: schema.captureRules } : {}),
+    ...(schema.exclusions.trim() ? { exclusions: schema.exclusions } : {}),
+  };
+}
+
+/** Whether `task`'s file has a memory schema to write. */
+function memorySchemaSaved(task) {
+  return Object.keys(memorySchemaForFile(task)).length > 0;
+}
+
+/** Whether `task`'s schema says enough to remember anything: `MemorySchemaSpec.filled`. */
+function memorySchemaFilled(task) {
+  const schema = memorySchemaForFile(task);
+  return Boolean(schema.profile_sections && schema.fact_categories);
+}
+
+/** Whether memory is on: the workflow takes Chat server input and the channel's memory switch is on. */
+function memoryOn() {
+  return workflow.input === MEMORY_CHANNEL && channelInfo(MEMORY_CHANNEL).settings?.memory?.enabled === true;
+}
+
+/** Whether `task` remembers its users while memory is on: an interactive task authored here. */
+function remembers(task) {
+  return task.authored && task.agent.canInteract;
+}
+
+/** The mark on the Memory tab of an interactive task with no schema while memory is on, or null. */
+function memoryMark(task) {
+  if (!memoryOn() || !remembers(task) || memorySchemaFilled(task)) return null;
+  return { pulse: true, title: "Memory needs profile sections and fact categories" };
+}
+
+/** The mark on a task's sidebar row for its Memory tab, or "". */
+function memoryFlag(task) {
+  const mark = memoryMark(task);
+  if (!mark) return "";
+  return '<span class="sb-flag pulsing" data-task-tab="memory" title="' + mark.title + '">' + icon("brain") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1178,6 +1257,7 @@ function taskFromNode(node) {
         name: source.name, indexed: Boolean(source.index), embedding: (source.index && source.index.embedding) || "",
       })),
       code: spec.code || null,
+      memorySchema: memorySchemaFromFile(spec.memory_schema),
     },
     deps: [],
     saved: true,
@@ -1404,7 +1484,7 @@ function renderSidebar() {
     row.innerHTML =
       taskBadge(task) +
       '<span class="label">' + esc(task.name) + "</span>" +
-      (task.authored ? sourcesFlag(task) : "") +
+      (task.authored ? sourcesFlag(task) + memoryFlag(task) : "") +
       (registrationMark ? '<button class="icon-btn sb-flag" type="button" data-task-tab="code" title="' +
         esc(registrationMark) + '" aria-label="Open tool registration for ' + esc(task.name) + '">' + icon("tool") + "</button>" : "") +
       (task.status === "gate"
@@ -1644,6 +1724,13 @@ function drawDetail() {
     tabs.push({ key: "sources", icon: "file-text", label: "Documents" },
       { key: "code", icon: "code", label: "Code" });
   }
+  // Whether memory is on is one of the Chat server channel's settings.
+  if (workflow.input === MEMORY_CHANNEL) ensureChannelSettings(MEMORY_CHANNEL);
+  // The interactive task's while memory is on, and any task's whose file has a
+  // schema, so the schema can be seen and cleared.
+  if (task.authored && ((remembers(task) && memoryOn()) || memorySchemaSaved(task))) {
+    tabs.push({ key: "memory", icon: "brain", label: "Memory" });
+  }
   // A schedule is saved under the task it starts, so only a task authored here can
   // have one. A task on a voice model cannot, unless its file was edited by hand, and
   // then the tab stays so the schedule can be deleted.
@@ -1662,7 +1749,8 @@ function drawDetail() {
       if (typeof codeBusy === "function" && codeBusy(task)) button.setAttribute("aria-busy", "true");
       if (typeof codeRegistrationMark === "function") setCodeRegistrationMark(button, codeRegistrationMark(task));
     }
-    const mark = tab.key === "sources" ? sourcesMark(task) : null;
+    if (tab.key === "memory") button.id = "memoryTabBtn";
+    const mark = tab.key === "sources" ? sourcesMark(task) : tab.key === "memory" ? memoryMark(task) : null;
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.pulse ? " pulsing" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
     button.onclick = () => {
@@ -1677,6 +1765,7 @@ function drawDetail() {
   else if (view.tab === "graph") renderGraphTab(task);
   else if (view.tab === "sources") renderSourcesTab(task);   // in app.js: it talks to the server
   else if (view.tab === "schedules") renderSchedulesTab(task);
+  else if (view.tab === "memory") renderMemoryTab(task);
   else renderTestTab(task);   // in app.js: the one tab with a session behind it
 }
 
@@ -1991,6 +2080,7 @@ function renderAgentTab(task) {
     );
   }).join("");
   const mcpTags = servers.map((server) => mcpServerTag(task, server)).join("");
+  const memoryTags = remembers(task) ? memoryToolTags() : "";
   // The MCP servers the `+` under MCP tools offers: an approved one opens a
   // menu of its tools, and one that is not approved opens its page.
   const mcpOffered = (mcp.servers || []).filter((server) => server.approved && server.tools.length);
@@ -2133,8 +2223,8 @@ function renderAgentTab(task) {
     "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("hand-click") + " Actions allowed</div>" +
-    '<div class="tool-list" id="toolList">' + toolTags +
-    (builtIn.length ? "" : '<span class="empty">' +
+    '<div class="tool-list" id="toolList">' + toolTags + memoryTags +
+    (builtIn.length || memoryTags ? "" : '<span class="empty">' +
       (task.agent.tools.length ? "none" : "none — this task can only answer") + "</span>") +
     (builtIn.length < Object.keys(TOOLS).length
       ? '<button class="add-dep-btn" id="addToolBtn" title="Add an action this task may take">+</button>'
@@ -2581,6 +2671,54 @@ function renderExistingNodeTab(task) {
 }
 
 /* -- Graph tab ----------------------------------------------------------- */
+
+/** The memory tools on an interactive task's Agent tab. They cannot be removed, and are grayed out while memory is off. */
+function memoryToolTags() {
+  const on = memoryOn();
+  const title = on ? "Memory is on" : "Turn on memory in Workflow &gt; Channels &gt; Chat server";
+  return Object.keys(MEMORY_TOOLS).map((name) => {
+    const tool = toolSwatch(name);
+    return '<span class="tool-tag' + (on ? "" : " tool-off") + '" data-memory-tool="' + name + '" title="' + title + '" ' +
+      'style="background:' + tool.bg + ";color:" + tool.fg + '">' + icon(tool.icon) + esc(MEMORY_TOOLS[name].label) + "</span>";
+  }).join("");
+}
+
+/** The Memory tab: what the task remembers about each user. `MemorySchemaSpec`. */
+function renderMemoryTab(task) {
+  const schema = task.agent.memorySchema;
+  const field = (key, label, placeholder, note) =>
+    '<div class="field"><label class="field-label" for="memory-' + key + '">' + label + "</label>" +
+    '<textarea class="field-textarea auto-textarea" id="memory-' + key + '" data-memory-field="' + key +
+    '" spellcheck="false" placeholder="' + esc(placeholder) + '">' + esc(schema[key]) + "</textarea>" +
+    (note ? '<div class="field-note">' + note + "</div>" : "") + "</div>";
+  const off = workflow.input !== MEMORY_CHANNEL
+    ? "Memory works with Chat server input."
+    : memoryOn() ? "" : "Memory is off. Turn it on in Workflow &gt; Channels &gt; Chat server.";
+  document.getElementById("tabContent").innerHTML =
+    '<div class="panel-note">' + (off ? icon("alert-triangle") + " " + off : "What this task remembers about each signed-in visitor.") + "</div>" +
+    field("profileSections", "Profile sections", "Timezone\nAvailability\nUpcoming meetings", "One per line. Kept up to date for each user.") +
+    field("factCategories", "Fact categories", "Meeting\nPreference\nContact", "One per line. The kinds of dated facts to save.") +
+    field("captureRules", "Capture rules", "When to save a fact, and when to set its dates.", "") +
+    field("exclusions", "Exclusions (optional)", "What must never be stored, such as card numbers or passwords.", "");
+  document.querySelectorAll("[data-memory-field]").forEach((box) => {
+    resizeFieldTextarea(box);
+    box.oninput = () => {
+      schema[box.dataset.memoryField] = box.value;
+      resizeFieldTextarea(box);
+      paintMemoryMarks(task);
+    };
+  });
+}
+
+/** Redraw the marks a schema edit changes, in place, so the box being typed in keeps its caret. */
+function paintMemoryMarks(task) {
+  renderSidebar();
+  const button = document.getElementById("memoryTabBtn");
+  if (!button) return;
+  const mark = memoryMark(task);
+  button.innerHTML = icon("brain", mark ? "tab-mark pulsing" : "") + "Memory";
+  button.title = mark ? mark.title : "";
+}
 
 function renderGraphTab(task) {
   document.getElementById("tabContent").innerHTML =
@@ -3816,25 +3954,25 @@ function paintScheduleStatus() {
  * one that differs between services, and `secrets` the keychain entries it
  * needs. `start`, where present, is said about sending an invite.
  *
- * The rest are where a service differs from a chat bot: `account` is what the
+ * The rest are where a chat server differs from a chat bot: `account` is what the
  * participants talk to and `token` what its credential is called, a bot and
  * its bot token unless said otherwise. `inviteCommand` is what an invite code
  * is sent with, `/start` otherwise; `invite` replaces the step that says how,
  * and `inviteShare` the line beside a new code. `serviceAddress` asks for the
- * address of the service, and `staticOnly` leaves out the rendering choice for
- * a service that shows text and images but no interactive visuals. */
+ * address of the chat server, and `staticOnly` leaves out the rendering choice for
+ * a chat server that shows text and images but no interactive visuals. */
 const CHANNELS = {
   chat_server: {
     label: "Chat server",
     icon: "world",
     secrets: ["CHAT_SERVER_TOKEN"],
-    account: "chat service",
-    token: "service token",
+    account: "chat server",
+    token: "token",
     inviteCommand: "/invite",
     serviceAddress: true,
     staticOnly: true,
-    create: "Run the Semagentic Chat service on your website, " +
-      "make a service token and enter the service's URL address below.",
+    create: "Run the Semagentic chat server on your website, " +
+      "make a token and enter its URL address below.",
     invite: "Create an invite for each visitor and have them type <code>/invite</code> and the invite code " +
       "into the chat bubble. Any page of your site also takes it as <code>?chat_invite=CODE</code>.",
     inviteShare: "The visitor types it into the chat bubble.",
@@ -3895,6 +4033,7 @@ function channelInfo(channel) {
 
 function forgetChannelSettings() {
   for (const channel of Object.keys(channelSettings)) delete channelSettings[channel];
+  Object.assign(memoryPage, newMemoryPage());
 }
 
 /** One channel in the workflow's input picker: selectable once its bot token is stored.
@@ -3953,10 +4092,38 @@ function renderChannelsPanel(panel) {
 function renderChannelPanel(panel, channel) {
   const about = CHANNELS[channel];
   const settings = channelInfo(channel).settings;
+  const memory = channel === MEMORY_CHANNEL ? settings?.memory : null;
+  const tabs = [["channel", "Channel", about.icon], ["memory", "Memory", "brain"]];
+  const tab = memory?.enabled ? memoryPage.tab : "channel";
+  const page = channelSetupHtml(channel);
   panel.innerHTML = panelHeader(about.icon, about.label) +
     '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
     icon("arrow-left") + ' Channels</button>' +
-    '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
+    (memory ? memorySwitchHtml(memory) : "") +
+    (memory?.enabled
+      ? fileTabBar("channelPage", about.label, tabs, tab) +
+        fileTabPanel("channelPage", "channel", tab === "channel", page) +
+        fileTabPanel("channelPage", "memory", tab === "memory", tab === "memory" ? memoryPageHtml() : "")
+      : page) +
+    "</div>";
+  document.getElementById("backToChannels").onclick = () => selectPanel("channels");
+  wireChannelSettings(channel);
+  if (memory) wireMemorySwitch();
+  if (memory?.enabled) {
+    wireFileTabs("channelPage", tabs, (key) => {
+      memoryPage.tab = key;
+      render();
+      document.getElementById("channelPageTab-" + key)?.focus();
+    });
+    if (tab === "memory") wireMemoryPage();
+  }
+}
+
+/** A channel's setup steps and its settings. */
+function channelSetupHtml(channel) {
+  const about = CHANNELS[channel];
+  const settings = channelInfo(channel).settings;
+  return '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
     "<ol><li>" + about.create + "</li>" +
     '<li>Use <strong>Manage secrets</strong> to store the ' +
       (about.secrets.length > 1 ? "tokens" : channelToken(channel)) + " as " +
@@ -3969,9 +4136,7 @@ function renderChannelPanel(panel, channel) {
         "command with the invite code to your bot." + (about.start ? " " + about.start : "")) + "</li>") + "</ol>" +
     '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>' +
     '<div class="panel-hdr">Channel settings</div>' +
-    '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + '</div></div>';
-  document.getElementById("backToChannels").onclick = () => selectPanel("channels");
-  wireChannelSettings(channel);
+    '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div>";
 }
 
 function renderChannelSettings(channel) {
@@ -3997,7 +4162,7 @@ function renderChannelSettings(channel) {
       (!settings || settings.running ? " disabled" : "") + '></span></label>'
     ).join("") +
     (about.serviceAddress ?
-    '<label class="settings-row"><span class="settings-key">Service address</span><span class="settings-val">' +
+    '<label class="settings-row"><span class="settings-key">Chat server address</span><span class="settings-val">' +
       '<input class="settings-input mono" id="channelServiceUrl" value="' + esc(settings?.service_url || "") +
       '" placeholder="HTTPS address of its API" maxlength="2048" spellcheck="false"' +
       (!settings || settings.running ? " disabled" : "") + "></span></label>" : "") +
@@ -4052,16 +4217,19 @@ async function loadChannelSettings(channel) {
     info.error = errorText(error);
   } finally {
     info.loading = false;
-    if (view.panel === "channel" || view.panel === "channels" || view.panel === "settings") render();
+    // A task's Memory tab and memory tools follow the Chat server's memory switch.
+    if (["channel", "channels", "settings", "task"].includes(view.panel)) render();
   }
 }
 
-/** Ask for each channel root has not answered about, and leave a failed one alone. */
+/** Ask about `channel` if root has not answered about it, and leave a failed one alone. */
+function ensureChannelSettings(channel) {
+  const info = channelInfo(channel);
+  if (!info.settings && !info.error) loadChannelSettings(channel);
+}
+
 function loadMissingChannelSettings() {
-  for (const channel of Object.keys(CHANNELS)) {
-    const info = channelInfo(channel);
-    if (!info.settings && !info.error) loadChannelSettings(channel);
-  }
+  for (const channel of Object.keys(CHANNELS)) ensureChannelSettings(channel);
 }
 
 /** Ask again about each channel root has already answered about. */
@@ -4073,7 +4241,7 @@ function reloadChannelSettings() {
 
 function wireChannelSettings(channel) {
   const info = channelInfo(channel);
-  if (!info.settings && !info.error) loadChannelSettings(channel);
+  ensureChannelSettings(channel);
   document.getElementById("channelRefresh").onclick = () => loadChannelSettings(channel);
   document.getElementById("channelSecrets").onclick = async () => {
     await manageSecrets();
@@ -4153,6 +4321,345 @@ function wireChannelSettings(channel) {
       info.error = "Could not copy the invite command. Select the text to copy it.";
       render();
     }
+  };
+}
+
+/* -- per-user memory on the Chat server channel --------------------------- */
+
+// What each outcome root records of a dream pass is called on screen.
+const DREAM_OUTCOMES = {
+  running: "Running now",
+  done: "Last pass finished",
+  failed: "Last pass failed",
+  stopped: "Last pass was stopped",
+  skipped: "Last pass skipped",
+  missed: "Last pass missed",
+};
+
+/** The Chat server's Memory page: the sub-tab shown, the users root listed
+ * (null until it answers), the user opened and their memory, the profile as
+ * typed and not yet saved (null for none), the fact filter, and the last error. */
+function newMemoryPage() {
+  return { tab: "channel", users: null, loading: false, open: "", detail: null, profile: null, filter: "", error: "" };
+}
+const memoryPage = newMemoryPage();
+
+/** The schedule dreaming starts with when it has none: every day at 3 AM in the browser's time zone. */
+function newDreamSchedule() {
+  return { repeat: "day", at: "03:00", timezone: browserTimeZone() };
+}
+
+/** The dream's schedule as root holds it, or the one it starts with. */
+function dreamSchedule() {
+  return channelInfo(MEMORY_CHANNEL).settings.memory.dream.schedule || newDreamSchedule();
+}
+
+/** A dream schedule as the channel's file holds it: only the timing fields its repeat uses. */
+function dreamScheduleForFile(schedule) {
+  const { name: _name, message: _message, enabled: _enabled, ...timing } =
+    scheduleForFile({ every: 1, starting: "", ...schedule, name: "", message: "", enabled: true });
+  return timing;
+}
+
+/** The switch above the Chat server's sub-tabs, and the Memory page's last error. */
+function memorySwitchHtml(memory) {
+  return '<div class="panel-card"><div class="settings-row"><label class="settings-key" for="memoryEnabled">' +
+    icon("brain") + " Enable memory</label>" +
+    '<span class="settings-val"><input id="memoryEnabled" type="checkbox"' + (memory.enabled ? " checked" : "") +
+    (session.serverActive ? ' disabled title="Stop the server to turn memory on or off"' : "") + "> " +
+    '<span class="panel-note">Remember each signed-in visitor across chats.</span></span></div></div>' +
+    (memoryPage.error ? '<p class="secrets-error">' + esc(memoryPage.error) + "</p>" : "");
+}
+
+function wireMemorySwitch() {
+  document.getElementById("memoryEnabled").onchange = (event) => saveMemorySettings({ enabled: event.target.checked });
+}
+
+function settingsRow(key, value) {
+  return '<div class="settings-row"><span class="settings-key">' + key + '</span><span class="settings-val">' + value + "</span></div>";
+}
+
+/** The Memory sub-tab: memory settings, dreaming, and the users. */
+function memoryPageHtml() {
+  const settings = channelInfo(MEMORY_CHANNEL).settings;
+  const memory = settings.memory;
+  const dream = memory.dream;
+  const option = (value, selected, label) =>
+    '<option value="' + esc(value) + '"' + (String(value) === String(selected) ? " selected" : "") + ">" + esc(label) + "</option>";
+  const embedding = '<select class="settings-input" id="memoryEmbedding" style="max-width:320px">' +
+    option("", memory.embedding || "", "None (keyword search only)") +
+    (settings.embedding_models || []).map((model) =>
+      option(model.id, memory.embedding, model.label + (model.secret_present ? "" : " (needs " + model.secret + ")"))).join("") +
+    "</select>";
+  const models = '<datalist id="dreamModels">' +
+    workflow.knownModels.map((known) => '<option value="' + esc(known.model) + '">' + esc(known.label || known.model) + "</option>").join("") +
+    "</datalist>";
+  return '<div class="panel-hdr">Memory settings</div><div class="panel-card">' +
+    settingsRow("Embedding model", embedding) +
+    settingsRow("Profile size", '<input class="settings-input" id="memoryMaxProfile" type="number" min="500" max="20000" ' +
+      'style="max-width:110px" value="' + esc(String(memory.max_profile_chars)) + '"> <span class="panel-note">characters per user</span>') +
+    settingsRow("Facts per user", '<input class="settings-input" id="memoryMaxFacts" type="number" min="10" max="100000" ' +
+      'style="max-width:110px" value="' + esc(String(memory.max_facts)) + '">') +
+    "</div>" +
+    '<div class="panel-hdr">Dreaming</div><div class="panel-card">' +
+    settingsRow("Dreaming", '<input id="dreamEnabled" type="checkbox"' + (dream.enabled ? " checked" : "") + "> " +
+      '<span class="panel-note">Tidies each user\'s memory and rebuilds its index.</span>') +
+    settingsRow("Schedule", dreamScheduleHtml(dreamSchedule(), option)) +
+    settingsRow("Model", '<input class="settings-input mono" id="dreamModel" list="dreamModels" spellcheck="false" ' +
+      'style="max-width:320px" value="' + esc(dream.model || "") + '">' + models) +
+    settingsRow("Instructions", '<textarea class="field-textarea auto-textarea" id="dreamInstructions" spellcheck="false" ' +
+      'placeholder="Optional. Added to what the dream is told.">' + esc(dream.instructions || "") + "</textarea>") +
+    settingsRow("Last pass", '<span id="dreamStatus">' + dreamStatusHtml() + "</span> " +
+      '<button class="btn" id="dreamRun" type="button"' +
+      (session.serverActive ? "" : ' disabled title="Start the server to run a dream pass"') + ">" +
+      icon("player-play") + " Run now</button>") +
+    "</div>" +
+    '<div class="panel-hdr">Users</div><div class="panel-card">' +
+    settingsRow("Users", (memoryPage.users ? memoryPage.users.length : "…") +
+      ' <button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh users">' + icon("refresh") + "</button>") +
+    memoryUsersHtml() + "</div>";
+}
+
+function dreamScheduleHtml(schedule, option) {
+  return '<select class="settings-input" id="dreamRepeat" aria-label="Repeat" style="max-width:170px">' +
+    SCHEDULE_REPEATS.map(([value, one]) => option(value, schedule.repeat, "Every " + one)).join("") + "</select>" +
+    (schedule.repeat === "week"
+      ? ' on <select class="settings-input" id="dreamDay" aria-label="Day of the week" style="max-width:140px">' +
+        SCHEDULE_WEEKDAYS.map((day) => option(day, schedule.on, weekdayLabel(day))).join("") + "</select>"
+      : "") +
+    (schedule.repeat === "month"
+      ? ' on day <select class="settings-input" id="dreamDate" aria-label="Day of the month" style="max-width:80px">' +
+        Array.from({ length: SCHEDULE_LAST_MONTH_DAY }, (_, day) => option(day + 1, schedule.on, String(day + 1))).join("") + "</select>"
+      : "") +
+    (scheduleUsesTime(schedule)
+      ? ' at <input class="settings-input" id="dreamAt" type="time" aria-label="Time" style="max-width:130px" value="' +
+        esc(schedule.at || "") + '">'
+      : "") +
+    ' in <input class="settings-input" id="dreamZone" list="dreamZones" aria-label="Time zone" spellcheck="false" ' +
+    'style="max-width:220px" value="' + esc(schedule.timezone) + '">' +
+    '<datalist id="dreamZones">' + timeZoneOptions().map((zone) => '<option value="' + esc(zone) + '">').join("") + "</datalist>";
+}
+
+/** What root last recorded of the dream's schedule: when it next comes due, and how the last pass went. */
+function dreamStatusHtml() {
+  const row = scheduleStatus(DREAM_SCHEDULE);   // in app.js
+  if (!row) return "Passes run while the server is running.";
+  const zone = dreamSchedule().timezone;
+  const parts = [];
+  if (row.disabled) {
+    parts.push('<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " +
+      esc(row.disabled.charAt(0).toUpperCase() + row.disabled.slice(1)) + ".</span> " +
+      '<button class="btn" type="button" id="dreamResume">' + icon("refresh") + " Resume</button>");
+  } else if (row.next) {
+    parts.push("Next pass " + esc(scheduleTime(row.next, zone)) + ".");
+  }
+  if (row.outcome) {
+    parts.push(esc(DREAM_OUTCOMES[row.outcome] || row.outcome) +
+      (row.detail ? ": " + esc(row.detail) : "") + (row.at ? " · " + esc(whenText(row.at)) : "") + ".");
+  }
+  return parts.join(" ");
+}
+
+function wireDreamStatus() {
+  const resume = document.getElementById("dreamResume");
+  if (resume) resume.onclick = () => resumeSchedule(DREAM_SCHEDULE);   // in app.js
+}
+
+/** Redraw the dream's status in place, for an update root pushed. */
+function paintDreamStatus() {
+  const line = document.getElementById("dreamStatus");
+  if (!line || !line.isConnected) return;
+  line.innerHTML = dreamStatusHtml();
+  wireDreamStatus();
+}
+
+function memoryUsersHtml() {
+  if (memoryPage.users === null) return '<div class="empty" style="padding:6px 0">Loading…</div>';
+  if (!memoryPage.users.length) return '<div class="empty" style="padding:6px 0">No users yet.</div>';
+  return memoryPage.users.map((user) => {
+    const open = memoryPage.open === user.user_id;
+    return '<div class="memory-user"><button class="memory-user-row" type="button" data-memory-user="' + esc(user.user_id) +
+      '" aria-expanded="' + open + '">' + icon(open ? "minus" : "plus") +
+      '<span class="memory-user-email">' + esc(user.email || user.user_id) + "</span>" +
+      '<span class="panel-note">' + user.facts + (user.facts === 1 ? " fact" : " facts") + "</span></button>" +
+      (open ? memoryUserHtml() : "") + "</div>";
+  }).join("");
+}
+
+/** The opened user's profile and facts, and Forget user. */
+function memoryUserHtml() {
+  const detail = memoryPage.detail;
+  if (!detail) return '<div class="memory-user-detail empty">Loading…</div>';
+  return '<div class="memory-user-detail">' +
+    '<div class="field"><label class="field-label" for="memoryProfile">Profile</label>' +
+    '<textarea class="field-textarea auto-textarea" id="memoryProfile" spellcheck="false">' +
+    esc(memoryPage.profile ?? detail.profile) + "</textarea>" +
+    '<div><button class="btn" id="memorySaveProfile" type="button">Save profile</button></div></div>' +
+    '<div class="field"><div class="field-label">Facts</div>' +
+    '<input class="settings-input memory-filter" id="memoryFilter" placeholder="Filter facts" spellcheck="false" value="' +
+    esc(memoryPage.filter) + '">' +
+    (detail.facts.length ? detail.facts.map(memoryFactHtml).join("") : '<div class="empty">No facts.</div>') +
+    (detail.unreadable.length
+      ? '<div class="panel-note">' + icon("alert-triangle") + " Could not read: " + esc(detail.unreadable.join(", ")) + "</div>"
+      : "") +
+    "</div>" +
+    '<button class="btn danger" id="memoryForget" type="button">' + icon("trash") + " Forget user</button></div>";
+}
+
+function memoryFactHtml(fact) {
+  const dates = [fact.occurred_at && "on " + fact.occurred_at, fact.valid_until && "until " + fact.valid_until]
+    .filter(Boolean).join(", ");
+  const about = [fact.category, fact.tags.join(", "), dates].filter(Boolean).join(" · ");
+  const search = [fact.text, fact.category, ...fact.tags].join(" ").toLowerCase();
+  return '<div class="memory-fact" data-fact-search="' + esc(search) + '"' + (memoryFactShown(search) ? "" : " hidden") + ">" +
+    '<div class="memory-fact-body"><div class="memory-fact-text">' + esc(fact.text) + "</div>" +
+    '<div class="panel-note">' + esc(about) + "</div></div>" +
+    '<button class="icon-btn" type="button" data-memory-fact="' + esc(fact.id) + '" title="Delete this fact" ' +
+    'aria-label="Delete this fact">' + icon("trash") + "</button></div>";
+}
+
+function memoryFactShown(search) {
+  const query = memoryPage.filter.trim().toLowerCase();
+  return !query || search.includes(query);
+}
+
+/**
+ * Send `method` to root, and keep what went wrong to show. Null when it failed.
+ * `unlogged` keeps the request out of the log, for one carrying a user's profile.
+ */
+async function memoryRequest(method, params, unlogged = false) {
+  try {
+    const result = await session.conn.request(method, params, unlogged);
+    memoryPage.error = "";
+    return result;
+  } catch (error) {
+    memoryPage.error = errorText(error);
+    return null;
+  }
+}
+
+/** Save the Chat server's memory settings with `change` applied, then show what root holds. */
+async function saveMemorySettings(change) {
+  const memory = channelInfo(MEMORY_CHANNEL).settings.memory;
+  const listing = await memoryRequest("set_channel_memory", { memory: { ...memory, ...change } });
+  if (listing) {
+    memoryPage.users = listing.users;
+    await loadChannelSettings(MEMORY_CHANNEL);
+  }
+  render();
+}
+
+function saveDreamSettings(change) {
+  return saveMemorySettings({ dream: { ...channelInfo(MEMORY_CHANNEL).settings.memory.dream, ...change } });
+}
+
+function saveDreamSchedule(change) {
+  const schedule = { ...dreamSchedule(), ...change };
+  if (change.repeat) setScheduleRepeat(schedule, change.repeat);
+  return saveDreamSettings({ schedule: dreamScheduleForFile(schedule) });
+}
+
+async function loadMemoryUsers() {
+  if (memoryPage.loading || !session.conn) return;
+  memoryPage.loading = true;
+  const listing = await memoryRequest("list_memory_users", {});
+  memoryPage.loading = false;
+  if (listing) memoryPage.users = listing.users;
+  render();
+}
+
+async function openMemoryUser(userId) {
+  const closing = memoryPage.open === userId;
+  Object.assign(memoryPage, { open: closing ? "" : userId, detail: null, profile: null, filter: "" });
+  render();
+  if (closing) return;
+  const detail = await memoryRequest("get_user_memory", { user_id: userId });
+  if (memoryPage.open === userId) memoryPage.detail = detail;
+  render();
+}
+
+/** Take up root's answer about the opened user, and refresh the users' fact counts. */
+function showMemoryUser(detail) {
+  if (!detail) return render();
+  memoryPage.detail = detail;
+  memoryPage.profile = null;
+  loadMemoryUsers();
+}
+
+function wireMemoryPage() {
+  const byId = (id) => document.getElementById(id);
+  if (memoryPage.users === null && !memoryPage.error) loadMemoryUsers();
+  byId("memoryEmbedding").onchange = (event) => saveMemorySettings({ embedding: event.target.value });
+  byId("memoryMaxProfile").onchange = (event) => saveMemorySettings({ max_profile_chars: Number(event.target.value) });
+  byId("memoryMaxFacts").onchange = (event) => saveMemorySettings({ max_facts: Number(event.target.value) });
+  byId("dreamEnabled").onchange = (event) => {
+    const dream = channelInfo(MEMORY_CHANNEL).settings.memory.dream;
+    saveDreamSettings(event.target.checked
+      ? { enabled: true, schedule: dreamScheduleForFile(dreamSchedule()),
+          model: dream.model || workflow.tasks.find(remembers)?.agent.model || DEFAULT_MODEL }
+      : { enabled: false });
+  };
+  byId("dreamRepeat").onchange = (event) => saveDreamSchedule({ repeat: event.target.value });
+  const day = byId("dreamDay");
+  if (dreamSchedule().repeat === "week") day.onchange = (event) => saveDreamSchedule({ on: event.target.value });
+  const date = byId("dreamDate");
+  if (dreamSchedule().repeat === "month") date.onchange = (event) => saveDreamSchedule({ on: Number(event.target.value) });
+  const at = byId("dreamAt");
+  if (scheduleUsesTime(dreamSchedule())) at.onchange = (event) => {
+    if (event.target.value) saveDreamSchedule({ at: event.target.value });
+  };
+  byId("dreamZone").onchange = (event) => saveDreamSchedule({ timezone: event.target.value.trim() });
+  byId("dreamModel").onchange = (event) => saveDreamSettings({ model: event.target.value.trim() });
+  const instructions = byId("dreamInstructions");
+  resizeFieldTextarea(instructions);
+  instructions.oninput = () => resizeFieldTextarea(instructions);
+  instructions.onchange = () => saveDreamSettings({ instructions: instructions.value });
+  byId("dreamRun").onclick = async () => {
+    const result = await memoryRequest("run_schedule_now", { name: DREAM_SCHEDULE });
+    if (result) setState("idle", result.started ? "dream pass started" : "the last dream pass is still going");   // in app.js
+    render();
+  };
+  wireDreamStatus();
+  byId("memoryUsersRefresh").onclick = () => {
+    memoryPage.users = null;
+    memoryPage.error = "";
+    loadMemoryUsers();
+  };
+  document.querySelectorAll("[data-memory-user]").forEach((row) => {
+    row.onclick = () => openMemoryUser(row.dataset.memoryUser);
+  });
+  if (!memoryPage.detail) return;
+  const userId = memoryPage.open;
+  const profile = byId("memoryProfile");
+  resizeFieldTextarea(profile);
+  profile.oninput = () => {
+    memoryPage.profile = profile.value;
+    resizeFieldTextarea(profile);
+  };
+  byId("memorySaveProfile").onclick = async () =>
+    showMemoryUser(await memoryRequest("set_user_memory_profile", { user_id: userId, profile: profile.value }, true));
+  const filter = byId("memoryFilter");
+  filter.oninput = () => {
+    memoryPage.filter = filter.value;
+    document.querySelectorAll("[data-fact-search]").forEach((fact) => {
+      fact.hidden = !memoryFactShown(fact.dataset.factSearch);
+    });
+  };
+  document.querySelectorAll("[data-memory-fact]").forEach((button) => {
+    button.onclick = async () =>
+      showMemoryUser(await memoryRequest("delete_user_memory_fact", { user_id: userId, fact_id: button.dataset.memoryFact }));
+  });
+  byId("memoryForget").onclick = async () => {
+    const sure = await confirmByTyping({   // in app.js
+      title: "Forget user",
+      body: "Ends this user's open chats, then deletes their profile and facts. There is no going back.",
+      word: "forget",
+      action: "Forget user",
+    });
+    if (!sure) return;
+    const listing = await memoryRequest("forget_user_memory", { user_id: userId });
+    if (listing) Object.assign(memoryPage, { users: listing.users, open: "", detail: null, profile: null, filter: "" });
+    render();
   };
 }
 

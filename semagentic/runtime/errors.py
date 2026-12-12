@@ -162,6 +162,24 @@ class SourceIndexError(EigenError):
     recoverable = True
 
 
+class MemoryStoreError(EigenError):
+    """A memory file could not be read or written, or a request to change one is not allowed.
+
+    Recoverable: it fails one request, and the user's other files are intact.
+    """
+
+    recoverable = True
+
+
+class MemoryIdentityError(EigenError):
+    """A message's identity differs from the one its chat started with.
+
+    Recoverable: the message is refused, and the conversation goes on.
+    """
+
+    recoverable = True
+
+
 class SecretStoreError(EigenError):
     """Raised when the OS keychain cannot be accessed.
 

@@ -248,7 +248,7 @@ admission remain install-owned. The built-in channels are the keys of
 chat. That table names each channel's keychain secret, and
 `DEFAULT_PROVIDER_HOSTS` beside it names the hosts its proxy identity may
 reach. The chat server channel has no entry there: its one host is the host of its chat
-service's address (see below). A channel that spends more than
+server's address (see below). A channel that spends more than
 one secret lists the others in `EXTRA_SECRET_KEYS`. Slack opens its connection
 with an app-level token and posts with its bot token, so `SLACK_APP_TOKEN` is
 there and `SLACK_BOT_TOKEN` is the spec's `secret_key`. The stored spec keeps
@@ -434,7 +434,7 @@ freezing and ending each stop the child and keep `conv/<id>/` whole, because a
 conversation is everything its nodes made, files included, not only what was
 said. The cutoff acts only with nothing running or queued, so the folder then
 holds everything the conversation has: each node's workspace, with its
-`memory.json` written after every turn. No runtime keeps anything in its
+`history.json` written after every turn. No runtime keeps anything in its
 process between calls (`bash` starts a process per call). Root always sends the
 child `stop` with `forget: false`, which skips the `Session.forget()` an
 ordinary stop runs; only `_trim` deletes what a conversation remembers. Root
@@ -450,7 +450,7 @@ as a run kept for audit, is not taken up.
 conversation's job, waits for the freezing child to finish stopping so two
 children never share a folder, copies in the authored workflow as it is now,
 and deletes the mount of any node no longer in it. Each runtime reads its
-node's `memory.json` back when its session starts. A thawed conversation keeps
+node's `history.json` back when its session starts. A thawed conversation keeps
 its job id, so it is one entry in Conversations for as long as it is kept. A
 child that died is restarted in its own folder the same way.
 
@@ -465,7 +465,7 @@ root drops its saved records afterwards (`drop_saved`).
 
 **Stopping a child is a handshake.** Root sends `stop`, and the child first
 cancels the pass it is running, then tears its session down, keeping its nodes'
-memory when the frame says `forget: false`. That teardown asks root to end the gateway grant and release the
+conversation history when the frame says `forget: false`. That teardown asks root to end the gateway grant and release the
 proxy network, so it needs root's answers. The child runs it on its own thread,
 and its stdin loop keeps delivering `root_response` frames meanwhile. Root keeps
 its writer up until the child replies `stopped`, then closes the child's stdin,
@@ -482,8 +482,8 @@ so `GraphRunner.cancel` kills the container of each node that is in a turn
 `docker stop`: the runtime is the container's first process and ignores SIGTERM,
 so a stop always waits out its five seconds and then kills anyway. The worker reading that turn sees the runtime's output
 end, the node fails with "the run was stopped", no node takes another turn, and
-the pass ends. The cut-short turn is not remembered: a runtime writes its memory
-when a turn ends. Earlier turns are already on disk. The cancel is sticky. A
+the pass ends. The cut-short turn is not remembered: a runtime writes its
+conversation history when a turn ends. Earlier turns are already on disk. The cancel is sticky. A
 session cancelled before its pass has made a runner cancels the runner when it
 is made, so a pass queued behind the stop never starts.
 
@@ -596,7 +596,7 @@ a running scheduled run rather than freezing it, because the next run starts
 afresh anyway.
 
 **Each run starts empty, apart from what its chain published.** A run's tasks
-start with empty workspaces and no memory, like any new conversation's. Runs are
+start with empty workspaces and no conversation history, like any new conversation's. Runs are
 as isolated from each other as two people's chats, except through the published
 folders, which are what a chain chose to keep. `run_scheduled` refuses to start
 a run of a chain while that chain's last run is going or still being published,
@@ -854,17 +854,17 @@ a code block crossing a split is closed and reopened the same way. Slack has no
 nothing the model wrote can notify anyone. The pattern is that narrow so
 `<!DOCTYPE` and other code are left as written.
 
-**The chat server channel is polled, from a chat service on the owner's own site.** The
+**The chat server channel is polled, from a chat server on the owner's own site.** The
 protocol is in [chat-server.md](chat-server.md), under "The protocol", and
 `relay/plugins/chat_server.py` is the relay's half. Every request is one HTTPS call
-through `ChannelContext.http`, the shape Telegram's polling has, so the service
+through `ChannelContext.http`, the shape Telegram's polling has, so the chat server
 can run on any web host. The relay asks `relay/messages` for visitors' messages
 from every chat after its cursor, and posts each reply to `relay/replies` under
 the chat id its question came with. The chat id is both `conversation` and
 `sender`, so root keeps one active conversation per visitor's chat and admits by it.
 
 **A web visitor can end their own conversation without losing admission.** The
-chat service uses the visitor's cookie to find the chat and writes an end
+chat server uses the visitor's cookie to find the chat and writes an end
 marker into the ordered message stream. The relay passes it on as `chat_end`,
 not as model input. Root ends the conversation and removes the chat from event
 delivery until it next admits a message there. Root checks that list again
@@ -873,7 +873,7 @@ targets. The cookie and chat id stay the same, so the next conversation starts
 fresh without requiring another invite.
 
 **The chat server channel's one host is its address's.** `ChannelSpec.service_url` is the
-chat service's base address. The relay reaches the service through its proxy
+chat server's base address. The relay reaches the chat server through its proxy
 identity, as every channel reaches its provider. So `check_service_url` takes
 HTTPS on port 443 only, because the managed proxy's `CONNECT` reaches no other
 port, and refuses `localhost` and loopback addresses, because the proxy runs in
@@ -881,7 +881,7 @@ a container where they are the container's own. It also refuses a user name,
 query or fragment, because the endpoints' paths are added to the address and
 the token travels in a header. `ChannelSpec.from_dict` derives
 `provider_hosts` from the address and ignores any list stored beside it, so the
-proxy grant always names exactly the service the relay talks to. A chat server channel is
+proxy grant always names exactly the chat server the relay talks to. A chat server channel is
 stored before its address is set, by `ensure_channel`, so an empty host list is
 possible, and an empty list lets a proxy session reach any host
 (`host_allowed`). Three things keep that from mattering: `channel_problems`
@@ -892,32 +892,32 @@ server runs, as a credential change is, because it decides the grant.
 
 **The protocol's version is Semagentic's, and compatibility is by major number.**
 The relay sends `semagentic.__version__` in the `Semagentic-Chat-Server`
-header, and the chat service puts its own version in every answer, errors
+header, and the chat server puts its own version in every answer, errors
 included. Each side refuses a version whose major number differs from its own,
-the service with code `incompatible_version` and the relay with a failed
+the chat server with code `incompatible_version` and the relay with a failed
 channel (`plugins.chat_server.incompatible_version`). Any other version is
 compatible, because within a major version the protocol only grows and each
-side ignores fields it does not know. So the ready-made chat service carries
-Semagentic's version too: `PROTOCOL_VERSION` in `chat/app.py` and in its chat
+side ignores fields it does not know. So the ready-made chat server carries
+Semagentic's version too: `PROTOCOL_VERSION` in `chat_serv/app.py` and in its chat
 page. A test and the release workflow's version check keep all four equal.
 
-**The chat server channel's cursor is a message id of one service.** The first request
-carries no `after`, and the service answers with `latest` alone, so a new
+**The chat server channel's cursor is a message id of one chat server.** The first request
+carries no `after`, and the chat server answers with `latest` alone, so a new
 install is not handed the store's old chats. After that the plugin checkpoints
 each message's id as it hands it on, and root stores it as for Telegram.
 Changing the address or the token name clears the channel's state, cursor
-included, because another service's ids would skip its messages.
-A `latest` lower than the cursor means the service's ids went back, which its
+included, because another chat server's ids would skip its messages.
+A `latest` lower than the cursor means the chat server's ids went back, which its
 rules forbid. The plugin reports `failed` with `ProviderRefused` rather than
 starting over, because it cannot tell a new database, whose every message is
 unread, from a restored backup, whose messages were answered once already. So
 do a refused token, an address with nothing at it, a 400, an unknown protocol
 version and an answer whose shape is wrong. Anything else is retried as
-`degraded`, waiting from one second, doubling to thirty, or for the service's
+`degraded`, waiting from one second, doubling to thirty, or for the chat server's
 `Retry-After` up to a minute. An answer that arrives after the plugin was
 stopped is not handed on; the next start asks again from the stored cursor.
 
-**The chat server channel's service is code nobody has reviewed, so its answers are
+**The chat server is code nobody has reviewed, so its answers are
 bounded.** `ChannelHttp.request` takes `max_bytes`, and the plugin passes a
 mebibyte: a longer answer is read no further. The plugin uses at most 100
 messages of an answer, and asks again at once when it got that many. A message
@@ -927,10 +927,10 @@ A name is cut to 120 characters with control characters removed. The text is
 passed on whole, for root to refuse past `channel_message_max_chars`, because a
 shortened question can mean something else. A reply is sent in pieces of at
 most 16,000 characters, each under its own `reply_id`, and a piece sent again
-after no answer keeps its id, so the service writes it once. A reply's images
+after no answer keeps its id, so the chat server writes it once. A reply's images
 follow its text, each posted as a reply of its own with its own `reply_id`, so
 one request carries at most one image of root's ten-MiB limit. The plugin
-sends only the types in `IMAGE_EXTENSIONS`, checked again because the service
+sends only the types in `IMAGE_EXTENSIONS`, checked again because the chat server
 serves the image under the type it is told, and cuts `alt` to 1,000
 characters. The page shows images and no interactive visuals, so
 `check_channel_rendering` holds the chat server channel's rendering at `static`, and the
@@ -951,8 +951,8 @@ so a chat stops counting when it goes idle. The check runs on the relay's event
 thread, and an event woken in a chat meanwhile is not admitted through it, so
 the count can pass the cap by the chats an event started.
 
-**The chat server channel's service is not part of the package.** The ready-made one is
-`chat/` at the top of the repository: a WSGI application, its chat
+**The chat server is not part of the package.** The ready-made one is
+`chat_serv/` at the top of the repository: a WSGI application, its chat
 page, and a command that runs it and makes its token. It uses Python's
 standard library and SQLite only. It is not in the wheel, and it imports
 nothing from `semagentic`, nor `semagentic` from it, because the two meet only
@@ -963,14 +963,14 @@ and every write takes the database's write lock first (`BEGIN IMMEDIATE`), so
 no row becomes visible after a higher id was returned, across processes too.
 A visitor's cookie is stored hashed and maps to a chat id that is a different
 random value, so a chat id seen in the install's records opens nothing. The
-service is told its public HTTPS address (`--public-url`), checked by the
-install's own rule, and reports the service address made from it.
-`serve --demo` without one starts a Cloudflare quick tunnel (`chat/tunnel.py`)
+chat server is told its public HTTPS address (`--public-url`), checked by the
+install's own rule, and reports the chat server address made from it.
+`serve --demo` without one starts a Cloudflare quick tunnel (`chat_serv/tunnel.py`)
 and uses its address, so a copy on a developer's machine is reached through
 the egress proxy at a public address, as a real site is. The
 chat page builds every element itself and never parses the workflow's text as
 HTML. An image reply's bytes are kept in its row, and listing a chat never
-reads them. The service takes PNG, JPEG, WebP and GIF only, never SVG, and
+reads them. The chat server takes PNG, JPEG, WebP and GIF only, never SVG, and
 refuses bytes that are not the type named, because it serves them under that
 type with `nosniff`. `visitor/images/<id>` is the one endpoint without the
 version header, because an `<img>` cannot send one. It only reads, and only
@@ -2219,7 +2219,8 @@ Workspace tools (`ListFiles`, `ReadFiles`, `WriteFiles`, `Edit`, `Glob`, `Grep`,
 `semagentic.gateway` and are registered by `semagentic.gateway.default()`.
 `DocumentSearch` is a credentialed tool too, but it is not in that registry: the
 gateway offers it to a session from the session's grant ([Source
-indexes](#source-indexes)).
+indexes](#source-indexes)). The memory tools are offered the same way, from a
+memory grant ([Per-user memory](#per-user-memory)).
 
 `ToolRegistry` deliberately offers no way to build the credentialed registry.
 Constructing one of those tools inside the runtime would put the code that reads
@@ -2714,6 +2715,184 @@ resolves both below `docs/`, checks each part of the file's path, and writes
 with `graph.confined`, which follows no link. A source name follows the rule for
 node names, because it is a folder name. The file's text travels in a request
 marked `unlogged`, which keeps it out of the log at both ends.
+
+## Per-user memory
+
+The interactive task of a workflow that takes Chat server input can remember
+each signed-in visitor across conversations. The design, with its reasons, is
+[memory.md](memory.md). This section records how it is built.
+
+| Piece | Module | Process |
+| --- | --- | --- |
+| Profile and fact files: ids, front matter, caps, atomic writes | `memory/files.py` | root and the gateway |
+| `users.json`: each account's user id, email and chats | `memory/users.py` | root |
+| Searching one user's facts | `memory/search.py` | gateway |
+| Showing memory to a model as data, and the `# User memory` prompt section | `memory/framing.py` | gateway |
+| `MemoryGrant`: one user's folder, schema and caps | `memory/grant.py` | root makes it, the gateway holds it |
+| The memory tools | `gateway/memory.py` | gateway |
+| Identity to user, the binding, the editor's requests, Forget user | `root/memory.py` | root |
+| Dream passes | `root/dream.py` | root |
+
+**Memory is never mounted.** It lives in `.semagentic/memory/`: `users.json`
+and one folder per user. Root and the gateway read and write it. The
+`semagentic/memory/` package is not copied into the runtime image. The runtime
+imports only the tool names, from `graph/spec.py`.
+
+**Memory is on in the channel, not in the workflow.** `MemoryConfig` is on the
+Chat server's `ChannelSpec` and nowhere else. The interactive task's
+`memory_schema` says what to remember: profile sections, fact categories,
+capture rules and exclusions. `GraphSpec.problems` refuses a schema on a task
+that is not interactive (`memory_schema_not_interactive`).
+`memory_problems(graph)`, in `supervisor/workspace.py`, reports an interactive
+task with no profile sections or fact categories while memory is on
+(`memory_schema_missing`). It sits beside `source_problems` because it reads
+the channel's settings from disk. `check_graph`, `save_graph` and
+`start_server` report it. Memory cannot be turned on or off while the server
+runs, because each conversation is bound with the setting as it was at the
+start.
+
+### Whose memory a session gets
+
+**Root decides, from the message.** The chat server checks the store's signed
+note and puts `account` and `email` on each relay item ([The identity
+note](chat-server.md#signed-in-shoppers-the-identity-note)). The relay puts
+them on `InboundMessage` as `user_account` and `user_email`.
+`user_for_message` maps the account to a user id in `users.json`, making one
+the first time, and records the chat under that user. A pass an event starts
+has no account, so it uses the user recorded for its chat. A message whose
+identity differs from the one its chat started with is refused
+(`MemoryIdentityError`). So is a message whose user differs from that of the
+running conversation it goes to.
+
+**Root binds the user to one task of one supervisor.** `memory_binding`
+returns a `MemoryBinding` for the workflow's one interactive task. Root passes
+it beside each of that child's service requests (`partial(service,
+memory=binding)`). `RootServices.register_gateway_session` adds the grant only
+when the request names the bound task. A child's request carries no memory
+field, so a supervisor or a sandbox cannot ask for memory or name a user.
+
+**The account and email stay in root.** The grant names the user's folder, the
+schema, the caps, the embedding model, and the conversation id that each saved
+fact records. No account and no email cross to a supervisor, the gateway, a
+prompt or a tool result.
+
+### The gateway enforces the grant
+
+**`SessionGrant.memory` is set only by registration on the control pipe.**
+`permits()` allows a memory tool only through the grant. A tool list that
+names one grants nothing, and `allowed_tools` never holds one. A conversation's
+grant holds `MEMORY_TOOLS`. A dream's grant holds `DREAM_TOOLS`, which add
+`MemoryListRecent`.
+
+**The worker describes the tools only to a session with a grant.** It also
+answers `memory_context`: the `# User memory` section of the system prompt,
+which holds the schema, the profile framed as data, and how to use the tools.
+The gateway writes it because the profile is in the memory folder, which the
+runtime cannot read. A session without a grant gets
+`gateway.worker.no_memory_grant`. A call to a memory tool without one gets
+`gateway.worker.tool_not_granted`.
+
+**The runtime adds what the gateway offered.** When a session starts, the
+runtime looks for the memory tools in the gateway's catalog. If any are there,
+it adds them to the session's allowed tools, removes them from its disallowed
+tools, and fetches `memory_context` once. `build_system_prompt` puts that
+section after the task's own prompt. The memory tools never ask for approval.
+
+### The files
+
+**The store names every file.** A fact is `facts/<fact_id>.md`, with YAML
+front matter for its category, tags, dates and source conversation. The store
+makes each id: `f_` and 16 hex digits for a fact, `u_` and 16 for a user. An id
+from a tool's input must match that pattern, so it can never be a path. Each
+write goes to a temporary file and is renamed over the old one.
+
+- **Caps are checked on write.** A user may have at most `max_facts` facts. A
+  save beyond that is refused, unless it replaces a fact. The profile may have
+  at most `max_profile_chars` characters. A fact's text, category and tags
+  have fixed limits.
+- **Forgetting a fact deletes its file.** Nothing is marked deleted.
+- **A file that cannot be read is reported and skipped.** The user's other
+  facts are still read.
+
+**Memory is shown as data, never as instructions.** Everything read from
+memory goes between `<user-memory>` tags. A tag of that name inside the memory
+is changed so it cannot close them early.
+
+### Search and the index
+
+**A user's index is `index.sqlite` in their folder.** `index/store.py` builds
+it from `facts/`, in the same format as a source index. It is rebuilt only
+after a dream. A live write never touches it, so a write and a build never
+race over one file. A build writes a new file and renames it over the old one,
+and leaves out a fact deleted while it reads the folder.
+
+**Search never waits on a build.** `search_memory` asks the index for more
+hits than it needs. A hit counts only if its file's SHA-256 still matches the
+one the build recorded. Facts missing from the index, or changed since the
+build, are searched directly by keyword. The two lists are merged by
+reciprocal rank fusion with a constant of 60, as document search does. With
+an embedding model, the gateway embeds the query with the user's key. When that
+fails, the index is searched by keyword and the result says so.
+
+### Dreaming
+
+**The dream's schedule is armed on root's `Scheduler`, under `:dream`.** A
+task's schedule name starts with a letter or digit, so no task can have that
+name. `dream_schedule` arms it only while memory and dreaming are on.
+`list_schedules` includes it, which is how the editor shows the last pass and
+offers Resume. `run_schedule_now` with `:dream` runs a pass. When it comes
+due, root calls `Dreamer.start_pass` instead of starting a chain. Only the
+timer is shared: a dream is not a chain.
+
+**A pass runs on a thread of its own, one at a time.**
+
+- It picks each user whose index is missing or out of date (`index_status`).
+- It skips anyone with a conversation running.
+- It dreams the rest one at a time. `ConversationSupervisors.run_dream` starts
+  a supervisor for each, with a dream grant for that user.
+- After a dream that succeeded, root rebuilds the user's index with
+  `build_embedded_index`, through the gateway as for a source index.
+
+**A dream's workflow is one task root writes.** `dream_workflow` gives it the
+dream's model, and a prompt that quotes the interactive task's prompt as
+context not to follow, then the operator's instructions. Its tool lists are
+empty, so it has only the memory tools its grant gives. It has no egress
+allowlist and publishes nothing. It runs for at most 30 minutes. It appears in
+Conversations like a scheduled run.
+
+**A chat that opens stops its user's dream.** `ConversationSupervisors` calls
+`on_user_opened` when it starts a conversation bound to a user, and
+`Dreamer.chat_opened` ends that user's dream. The rebuild is skipped. The user
+stays out of date, so the next pass picks them up.
+
+**A pass ends done, failed or stopped.** It fails when any user's dream fails,
+or when memory is off. The Scheduler records it like a scheduled run, so a
+dream that keeps failing stops the schedule. It is stopped when the server
+stops during it.
+
+### Forgetting, reset and export
+
+**Forget user** ends the user's chats, stops their dream and waits until the
+pass has moved past them, deletes their folder, and removes them from
+`users.json`. A project reset deletes `memory/`. A project file carries the
+Chat server's memory settings and no user data.
+
+### The editor
+
+- **The Memory tab** shows on the interactive task while memory is on, and on
+  any task whose saved schema is not empty. `memoryMark` and `memoryFlag`
+  pulse until the profile sections and fact categories are filled.
+- **The Agent tab** shows the memory tools as pills on the interactive task.
+  They are never written to `allowed_tools`. They are grayed out while memory
+  is off.
+- **The Chat server channel page** has the memory switch, and while it is on,
+  Channel and Memory sub-tabs. `get_channel` returns the memory settings, and
+  the embedding models with whether each key is stored.
+- **The Memory page's requests** are `set_channel_memory`,
+  `list_memory_users`, `get_user_memory`, `set_user_memory_profile`,
+  `delete_user_memory_fact` and `forget_user_memory`. Their replies carry
+  users' emails, profiles and facts, so root sends them unlogged and keeps
+  them out of the transcript. The page sends a profile it saves unlogged too.
 
 ## Providers
 
@@ -3268,8 +3447,8 @@ the node from its real spec and prompt, but runs no graph runner or neighbouring
 task. The session reads every emitted output after the turn: open outputs are
 replies to the tester, and wired outputs are sent to the client as explicitly
 undelivered notes. The harness never invents a destination or a Test-only port,
-so the node behaves as it would in a workflow. It clears persisted memory before
-starting the runtime and when the test ends, so a test neither restores nor
+so the node behaves as it would in a workflow. It clears persisted conversation
+history before starting the runtime and when the test ends, so a test neither restores nor
 leaves behind conversation state.
 
 Task Test sessions are keyed by node name. Their status and transcript are
@@ -3309,16 +3488,16 @@ the only one it will get.
 **A task remembers the conversation, not the turn.** A workflow starts a node
 runtime lazily on its first turn and retains it until the workflow ends, so a
 task carries its in-memory conversation through later user messages and graph
-deliveries. The supervisor still writes `memory.json` after each turn, so a
+deliveries. The supervisor still writes `history.json` after each turn, so a
 workflow restart or later resource-driven runtime eviction can restore it. A
 runtime that has ended, after a fatal error or a crash, is not given another
 turn. `GraphRunner._run_node` asks the backend whether it has `ended()`, and if
-so releases it and starts a new one, which reads the node's `memory.json` and
+so releases it and starts a new one, which reads the node's `history.json` and
 carries on its conversation.
 
-So a turn loads `memory.json` from its own workspace before it runs and writes
-it back after, and `Node.memory()` / `Node.remember()` are how that reaches the
-agent's history. The file sits beside the mailboxes rather than in `scratch/`
+So a turn loads `history.json` from its own workspace before it runs and writes
+it back after, and `Node.history()` / `Node.restore_history()` are how that
+reaches the agent. The file sits beside the mailboxes rather than in `scratch/`
 because it has a lifetime of its own: `scratch/` is the task's and stays as long as
 the workspace does, the mailboxes are one turn, and this is one conversation.
 
@@ -3326,7 +3505,7 @@ the workspace does, the mailboxes are one turn, and this is one conversation.
 no node can take one, return — which for a chat is one message. The conversation is the
 identity minted on the first prompt and dropped by `end_workflow`, which is what
 the *End this chat* button calls; `Dispatcher.close_workflow` forgets it, and
-`Session.forget` clears every task's memory with it. Every task, not only the one
+`Session.forget` clears every task's conversation history with it. Every task, not only the one
 holding the counterpart: a workflow whose front door started clean while its back
 room still held the last caller's case would be worse than one that forgot
 nothing. A dropped connection is deliberately not an ending — a session outlives
@@ -3594,7 +3773,7 @@ run there would silence the model until it finished. Any tool but Emit runs on t
 one at a time in the order asked, as a typed turn runs anything that changes something. Emit stays on the
 reading thread because it only writes a file, and a request for a worker should not wait behind a slow
 tool. So an Emit asked for after a slow tool can go out before that tool finishes. A result does not end a turn, because it leaves
-nothing to collect. It is not written to the node's memory either, which holds the transcript, so the next
+nothing to collect. It is not written to the node's conversation history either, which holds the transcript, so the next
 call has what was said about it. A tool still running when a call ends finishes, and what it found goes
 nowhere: `LiveCall.send` drops it and the connection is closed.
 
@@ -3638,7 +3817,7 @@ waits is speech that arrives late, and transport does not give it a rid, because
 rid is a write to disk. `Call` drops audio past `_OUTGOING_FRAMES`, so a stall on the
 way to the model loses a moment of speech rather than building up a delay or blocking the
 wire to root, which also carries root's answers. What is said is recorded as
-`call_said` events, and each turn's transcript is written to the node's memory.
+`call_said` events, and each turn's transcript is written to the node's conversation history.
 
 **The gateway dials, and only for a granted session.** The supervisor grants one provider
 over the pipe when it starts the runtime of a voice task (`grant_voice`), the one that
@@ -3660,7 +3839,7 @@ that proxy decides.
 **A connection may not last a call.** When an adapter says `MoveConnection`, or a
 connection ends and `can_resume` says it can carry on, `LiveCall` opens a new one. A close
 code that says the request was refused (`_NOT_RETRIED`) ends the call instead. How a call
-resumes, how much memory it starts with, and how a message arrives without cutting off
+resumes, how much conversation history it starts with, and how a message arrives without cutting off
 what the model is saying all differ by API, so each is the adapter's.
 
 ## A node's prompt
@@ -3671,7 +3850,8 @@ runs several with different scopes: a bookkeeping node told it is a coding
 assistant is being told something false, and every node would carry instructions
 about work that is not theirs. `build_system_prompt` adds context rather than instruction
 — the date, and the tools this node actually has — both facts about the run that
-a node cannot look up.
+a node cannot look up. A task given one user's memory also gets the `# User
+memory` section the gateway writes ([Per-user memory](#per-user-memory)).
 
 **A prompt is a file, at both ends.** It is authored as `prompts/<name>.md`,
 paired with `nodes/<name>.json` by name alone — no key points either way, so
@@ -4205,8 +4385,10 @@ asserted in prose:
 | `tests/test_gateway_mcp.py` | That a session may call only what its grant names, built-in tools included; that an MCP tool is described only to a node granted it; that the live tools are compared with the approved fingerprint before the first call and a changed server is refused; that a built-in secret is never sent to a server; and that `mcp_review` serves only a session registered to review. |
 | `tests/test_mcp_store.py` | That editing a server's URL or secret withdraws its approval, that a hand-edited hash vouches for nothing, what a node's session is granted, the two-request approval, the review's proxy identity and allowlist rule, and the whole path through a real gateway process. |
 | `tests/test_unattended.py` | That a credential file gives its one line and is refused when missing, empty, longer than a line, or readable by others; that a token file refuses a guessable token or one a URL would have to escape; that unlocking from a file gives the gateway the passphrase before the relay, gives a wrong one to the relay never, and reads nothing when no store is locked; that the running record follows start and stop; and that the status file is written at start, kept current, readable by others, and removed at close. |
-| `tests/test_chat_service.py` | That two visitors each see only their own chat while the relay sees both in one stream; that the cookie is a secret apart from the chat id; that `latest` never goes back after rows are deleted; that a reply sent twice under one `reply_id` is written once; that every endpoint needs the protocol version, the relay's need the current token, and no answer carries CORS headers; the per-visitor and per-address limits; and that `chat` and `semagentic` import nothing from each other. Then the relay's chat server plugin against the service over a real socket, carrying a visitor's message in and its reply back out. |
+| `tests/test_chat_server.py` | That two visitors each see only their own chat while the relay sees both in one stream; that the cookie is a secret apart from the chat id; that `latest` never goes back after rows are deleted; that a reply sent twice under one `reply_id` is written once; that every endpoint needs the protocol version, the relay's need the current token, and no answer carries CORS headers; the per-visitor and per-address limits; and that `chat_serv` and `semagentic` import nothing from each other. Then the relay's chat server plugin against the chat server over a real socket, carrying a visitor's message in and its reply back out. |
 | `tests/test_chat_page.js` | That the chat page shows HTML the workflow writes as text and makes no element of it, links only `http` and `https` addresses, and contains no call that parses text as HTML or runs it as code. |
+| `tests/test_memory_isolation.py` | That one user's search and tools cannot reach another user's facts; that a tool's input cannot name a folder, a user or a path, and a path-like fact id is refused; that root grants memory only from its own binding and only to the bound task; that a session with no grant is described no memory tool and refused one, and a tool list naming one grants nothing; that a conversation's grant lacks the dream's tool; that the account and email never reach a child's request, a file, the grant on the wire or the prompt section; and that a dream holds one user's grant, no tools of its own, no publisher and no egress allowlist. |
+| `tests/test_chat_server_identity.py` | That the chat server accepts a note signed with its secret and refuses a bad signature, an expired note, or any note when it has no secret; that logging in, logging out and switching accounts each start a new chat; that account and email reach the relay's items; and that the relay refuses malformed ones. |
 | `tests/test_session_lifetime.py` | That a session belongs to the server and not to the page watching it: that closing a tab leaves it running and tears nothing down, that the next tab is served without waiting and is caught up on the turns and prompts it missed, that it continues the same runtime rather than a fresh one, that a second tab displaces the first and says so, and that ending a session is something a client has to ask for. |
 
 Adding a module to `ALLOWED_SECRET_READERS` is a security decision, not a refactor:
@@ -4223,6 +4405,9 @@ semagentic/
     unattended.py   serve's options for running with nobody at the editor:
                     credential files, unlocking from a file, --start, the status file
     sources.py      a client's source requests: list, upload, build an index
+    memory.py       whose memory a message is, the binding to one task, the
+                    editor's memory requests, and Forget user
+    dream.py        dream passes: tidy each user's memory, then rebuild its index
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
@@ -4259,6 +4444,13 @@ semagentic/
     egress_opener.py  the opener a request is made with: the caller's, not this
                     process's, so the proxy log names the node that caused it
     doc_search.py     the DocumentSearch tool: a task's search of its indexed sources
+    memory.py         the memory tools: one user's profile and facts, for one session
+  memory/           per-user memory; left out of the runtime image
+    files.py        profile and fact files: ids, front matter, caps, atomic writes
+    users.py        users.json: each signed-in account's user id, email and chats (root)
+    search.py       one user's search: the index's current hits and the facts since
+    framing.py      memory shown to a model as data, and the # User memory section
+    grant.py        the memory grant root gives one gateway session
   index/            search indexes over a task's source folders
     chunk.py        Markdown and text, split into chunks that name their lines
     store.py        one SQLite file per folder: build, search, and whether it is current
@@ -4304,6 +4496,6 @@ docs/
   design/           this file, the architecture doc, its diagrams and PDF build
   user/             the user guide
 tools/              keychain import, log-to-CSV
-chat/               the ready-made chat service a chat server channel polls; outside the package
+chat_serv/          the ready-made chat server a chat server channel polls; outside the package
 tests/
 ```

@@ -259,6 +259,8 @@ function agentTabOn(run, name) {
        loadMissingMcpServers = () => {};
        ensureLocalModelInfo = () => {};
        refreshThinkingControls = () => {};
+       // Tool tags are coloured by theme.js, which this harness does not load.
+       activeTheme = () => "dark";
        for (const task of workflow.tasks) task.agent.tools = [];
        view.taskId = "${name}"; view.tab = "agent";
        renderAgentTab(taskByNode("${name}"));`);

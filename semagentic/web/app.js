@@ -4609,6 +4609,7 @@ function scheduleStatus(name) {
 function updateSchedules(listing) {
   session.schedules = (listing && listing.schedules) || [];
   paintScheduleStatus();   // in workflow.js
+  paintDreamStatus();      // in workflow.js
 }
 
 async function refreshSchedules() {

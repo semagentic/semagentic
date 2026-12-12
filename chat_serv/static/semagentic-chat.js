@@ -1,26 +1,28 @@
-/* The chat page: a chat bubble that talks to the store's chat service.
+/* The chat page: a chat bubble that talks to the store's chat server.
  *
  * Add one line to each page of the site:
  *
  *   <script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
  *
- *   data-api       the chat service's API address, on this site (required)
+ *   data-api       the chat server's API address, on this site (required)
  *   data-title     the panel's title (default "Chat with us")
  *   data-greeting  a line shown at the top of the panel
  *   data-color     the bubble's colour (default #2f6fed)
  *   data-side      "right" or "left" (default "right")
+ *   data-identity  the sign-in note the store's server signed, on a page for a
+ *                  logged-in visitor (omit it for a visitor who is not)
  *
  * It draws inside a shadow root, so the site's styles do not change the bubble
  * and the bubble's styles do not change the site. It never inserts the
  * workflow's text as HTML: it builds every element itself, so nothing the
  * workflow writes can run as code on the site. Only http and https links are
- * made clickable. An image the workflow sends is loaded from the chat service,
+ * made clickable. An image the workflow sends is loaded from the chat server,
  * which serves it only to this visitor.
  */
 (function () {
   "use strict";
 
-  // The chat service's protocol version. The page ships with the service, so
+  // The chat server's protocol version. The page ships with the chat server, so
   // the two are always the same version.
   const PROTOCOL_VERSION = "0.1.0";
   // How often the page asks for new rows: while the panel is open and the tab
@@ -33,6 +35,9 @@
   const MAX_MESSAGE_CHARS = 8000;
   const INVITE_PARAM = "chat_invite";
   const INVITE_CODE = /^[A-Za-z0-9]{4,32}$/;
+  // The chat server's answers that refuse the page's sign-in note. Only a
+  // page the store's server renders again carries a new one.
+  const REFUSED_NOTE = new Set(["identity_refused", "identity_expired", "no_identity_secret"]);
 
   /* -- Markdown, built as elements ---------------------------------------- */
 
@@ -251,12 +256,12 @@
     const script = document.currentScript;
     if (!script) return;
     if (!script.dataset.api) {
-      console.error("semagentic-chat: set data-api to the chat service's address");
+      console.error("semagentic-chat: set data-api to the chat server's address");
       return;
     }
     const address = new URL(script.dataset.api, document.baseURI);
     if (address.origin !== location.origin) {
-      // The visitor's cookie belongs to this site, and the service allows no other.
+      // The visitor's cookie belongs to this site, and the chat server allows no other.
       console.error("semagentic-chat: data-api must be on this site, " + location.origin);
       return;
     }
@@ -266,6 +271,7 @@
       greeting: script.dataset.greeting || "",
       color: script.dataset.color && CSS.supports("color", script.dataset.color) ? script.dataset.color : "#2f6fed",
       side: script.dataset.side === "left" ? "left" : "right",
+      identity: script.dataset.identity || "",
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => mount(options));
     else mount(options);
@@ -332,7 +338,8 @@
     panel.append(header, log, status, form);
     root.append(bubble, panel);
 
-    const state = { open: false, loaded: false, lastId: null, active: false, busy: false, timer: 0, controller: null };
+    const state = { open: false, loaded: false, lastId: null, active: false, busy: false, refused: false,
+      timer: 0, controller: null };
     const edge = options.side === "left" ? 1 : -1;
     let drag = null;
     const sizePanel = (width, height) => {
@@ -365,6 +372,12 @@
       status.classList.toggle("error", error && Boolean(text));
     }
 
+    // Polling stops: every request would be refused until the page is reloaded.
+    function askToReload() {
+      state.refused = true;
+      say("Please reload the page to keep chatting.");
+    }
+
     function updateButtons() {
       send.disabled = state.busy;
       end.disabled = state.busy || !state.active;
@@ -380,6 +393,7 @@
     async function request(method, path, body, signal) {
       const headers = { "Semagentic-Chat-Server": PROTOCOL_VERSION };
       if (body) headers["Content-Type"] = "application/json";
+      if (options.identity) headers["Semagentic-Identity"] = options.identity;
       const response = await fetch(options.api + path, {
         method, headers, body: body ? JSON.stringify(body) : undefined,
         credentials: "same-origin", cache: "no-store", signal,
@@ -423,7 +437,7 @@
 
     async function poll() {
       stopPoll();
-      if (state.busy) return;
+      if (state.busy || state.refused) return;
       const controller = new AbortController();
       state.controller = controller;
       const started = Date.now();
@@ -437,6 +451,7 @@
         if (status.dataset.reach) say("");
       } catch (error) {
         if (error.name === "AbortError" || state.controller !== controller) return;
+        if (REFUSED_NOTE.has(error.code)) { askToReload(); return; }
         interval = Math.max(interval, ERROR_INTERVAL_MS);
         if (state.open) { say("Can't reach the chat right now."); status.dataset.reach = "1"; }
       }
@@ -452,7 +467,8 @@
         say("");
         return true;
       } catch (error) {
-        if (error.status === 429) say("You're sending messages quickly. Please wait a moment.");
+        if (REFUSED_NOTE.has(error.code)) askToReload();
+        else if (error.status === 429) say("You're sending messages quickly. Please wait a moment.");
         else if (error.status === 413) say("That message is too long.");
         else say("Could not send. Please try again.");
         return false;
@@ -470,7 +486,7 @@
       try {
         const answer = await request("POST", "/visitor/end");
         if (answer.id !== null && (typeof answer.id !== "string" || !/^[0-9]{1,20}$/.test(answer.id))) {
-          throw new Error("Missing end marker in chat service response");
+          throw new Error("Missing end marker in chat server response");
         }
         if (typeof answer.id === "string" && later(answer.id, state.lastId)) state.lastId = answer.id;
         clearChat();
@@ -478,7 +494,8 @@
         say("Chat ended. Send a message to start a new one.", false);
         if (state.open) input.focus();
       } catch (error) {
-        say("Could not end the chat. Please try again.");
+        if (REFUSED_NOTE.has(error.code)) askToReload();
+        else say("Could not end the chat. Please try again.");
       } finally {
         state.busy = false;
         updateButtons();

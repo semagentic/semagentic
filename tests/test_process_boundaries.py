@@ -190,9 +190,10 @@ def test_the_runtime_view_of_the_gateway_carries_no_lifecycle():
         if not name.startswith("_") and callable(value)
     }
     # ``http_stream`` is the same outbound request as ``http_request`` in the
-    # shape a streaming provider needs. Both are calls; neither is lifecycle,
-    # which is the property this test exists to hold.
-    assert declared == {"describe", "invoke", "http_request", "http_stream"}
+    # shape a streaming provider needs. ``memory_context`` reads the prompt
+    # section of the session's own memory grant. All are calls; none is
+    # lifecycle, which is the property this test exists to hold.
+    assert declared == {"describe", "invoke", "http_request", "http_stream", "memory_context"}
 
     for verb in ("close", "start", "stop", "register_session", "end_session"):
         assert not hasattr(GatewayLink, verb), (

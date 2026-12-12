@@ -23,6 +23,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Optional
 
 try:
@@ -57,8 +58,8 @@ from ..supervisor.backends import (
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
     channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_state,
-    read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_rendering,
-    set_channel_service_url, write_channel_state,
+    read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_memory,
+    set_channel_rendering, set_channel_service_url, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.launcher import pull_published_images
@@ -71,6 +72,7 @@ from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # 
 from ..supervisor.settings import load_system_settings
 from ..supervisor.workspace import (
     DOCS_DIR,
+    memory_problems,
     prepare_workflow_code,
     read_graph,
     reset_project as clear_project,
@@ -82,9 +84,20 @@ from ..graph.workflow_settings import INPUT_LOCAL, Schedule
 from . import recurrence
 from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser_job_id, scheduled_message
 from .events import EventDelivery
+from .dream import DREAM_SCHEDULE, Dreamer, dream_schedule
+from .memory import (
+    delete_user_memory_fact,
+    forget_user_memory,
+    get_user_memory,
+    list_memory_users,
+    memory_settings,
+    set_user_memory_profile,
+)
 from .scheduler import Scheduler
+from ..index.embed import embedding_model
+from ..memory.files import facts_folder, index_file
 from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
-from .sources import METHODS as SOURCE_METHODS, SourcesAdmin
+from .sources import METHODS as SOURCE_METHODS, SourcesAdmin, build_embedded_index, embedding_model_choices
 from .project_file import open_project_import, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
@@ -99,7 +112,7 @@ from .unattended import (
     was_running,
 )
 from ..relay.message import InboundMessage
-from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, default_channel_spec
+from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -121,6 +134,9 @@ SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
 _PREVIEW_COUNT = 3
 CALL_METHODS = frozenset({"call_info", "start_call", "end_call"})
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
+# The editor's requests about per-user memory: its settings, and the users it keeps.
+MEMORY_METHODS = frozenset({"set_channel_memory", "list_memory_users", "get_user_memory", "set_user_memory_profile",
+                            "delete_user_memory_fact", "forget_user_memory"})
 
 
 def scheduled_prompt(schedule: Schedule, started_at: float) -> str:
@@ -206,7 +222,7 @@ def _relay_proxies(proxy: Optional[EgressProxy], specs, tokens: dict[str, str]) 
     for spec in specs:
         if not spec.provider_hosts:
             # An empty list would let the channel reach any host. Only a web
-            # chat with no chat service address has none, and it refuses to
+            # chat with no chat server address has none, and it refuses to
             # start without one, so it is given no grant at all.
             proxies[spec.key] = ""
             continue
@@ -321,6 +337,7 @@ def _new_served_session(
     call_handler: Optional[Callable[[dict], None]] = None,
     call_audio: Optional[Callable[[dict], None]] = None,
     on_detach: Optional[Callable[[], None]] = None,
+    memory_handler: Optional[Callable[[dict], None]] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -348,6 +365,7 @@ def _new_served_session(
         workflow_saved=workflow_saved,
         call_handler=call_handler,
         call_audio=call_audio,
+        memory_handler=memory_handler,
     )
     session.dispatcher.on_detach = on_detach
     session.start()
@@ -397,6 +415,7 @@ class Root:
         media: Optional[Callable[[str, str], dict]] = None,
         app: Optional[Callable[[str, str, str], dict]] = None,
         schedule_handler: Optional[Callable[[dict], None]] = None,
+        memory_handler: Optional[Callable[[dict], None]] = None,
         server_running: Optional[Callable[[], bool]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
         call_handler: Optional[Callable[[dict], None]] = None,
@@ -441,6 +460,9 @@ class Root:
         # Answers the requests in SCHEDULE_METHODS, which are about the
         # schedules root runs rather than about any session.
         self.schedule_handler = schedule_handler
+        # Answers the requests in MEMORY_METHODS, which need the conversations
+        # and the dream that root runs.
+        self.memory_handler = memory_handler
         self._server_active = False
         self.server_running = server_running or (lambda: self._server_active)
         # Root rearms schedules when their saved definitions change.
@@ -541,6 +563,9 @@ class Root:
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
             self.schedule_handler(request)
             return
+        if request.get("method") in MEMORY_METHODS and self.memory_handler is not None:
+            self.memory_handler(request)
+            return
         if request.get("method") in CALL_METHODS and self.call_handler is not None:
             self.call_handler(request)
             return
@@ -638,10 +663,10 @@ class Root:
             if method == "set_channel_service_url":
                 url = params.get("service_url")
                 if not isinstance(url, str):
-                    raise EigenError("the chat service address must be text", code="root.server.service_url_type")
+                    raise EigenError("the chat server address must be text", code="root.server.service_url_type")
                 if running:
                     # The address decides the host the relay's proxy grant names.
-                    raise EigenError("stop the server before changing its chat service address",
+                    raise EigenError("stop the server before changing its chat server address",
                                      code="root.server.service_url_running")
                 spec = set_channel_service_url(channel, url)
             if method == "set_channel_max_open_chats":
@@ -663,6 +688,10 @@ class Root:
                 "running": running,
                 "state": state.get("last_state", ""),
                 "detail": state.get("detail", ""),
+                **({
+                    "memory": channel_spec.memory.to_dict(),
+                    "embedding_models": embedding_model_choices(self.gateway, rid),
+                } if channel == CHAT_SERVER else {}),
             })
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
@@ -1118,6 +1147,8 @@ def serve_clients(
     server_active = False
 
     def start_scheduled_run(schedule: Schedule, started_at: float) -> bool:
+        if schedule.name == DREAM_SCHEDULE:
+            return dreamer.start_pass()
         # Read from the authored workflow at each run, the same document the
         # run's folder is given a copy of.
         graph = read_graph()
@@ -1153,7 +1184,8 @@ def serve_clients(
 
     def schedule_listing() -> dict:
         try:
-            schedules = read_graph().schedules()
+            dream = current_dream_schedule()
+            schedules = read_graph().schedules() + ([dream] if dream is not None else [])
         except EigenError:
             schedules = []
         return {"active": server_active, "schedules": scheduler.status(schedules)}
@@ -1163,22 +1195,46 @@ def serve_clients(
             session.dispatcher.send_job_event({"type": "schedules", **schedule_listing()})
 
     scheduler = Scheduler(start_scheduled_run, semagentic_home() / SCHEDULES_FILE, on_change=push_schedules)
-    conversations.on_scheduled_outcome = scheduler.record
+
+    def rebuild_memory_index(folder: Path, embedding: str) -> None:
+        model = embedding_model(embedding) if embedding else None
+        build_embedded_index(gateway, proxy, facts_folder(folder), index_file(folder), model, request_ids.next())
+
+    dreamer = Dreamer(conversations, read_graph=read_graph, rebuild=rebuild_memory_index, record=scheduler.record)
+    conversations.on_user_opened = dreamer.chat_opened
+
+    def scheduled_outcome(name: str, outcome: str, detail: str) -> None:
+        # A dream's run is one user's, and the pass it belongs to reports the outcome.
+        if name == DREAM_SCHEDULE:
+            dreamer.dream_finished(outcome, detail)
+        else:
+            scheduler.record(name, outcome, detail)
+
+    conversations.on_scheduled_outcome = scheduled_outcome
+
+    def current_dream_schedule() -> Optional[Schedule]:
+        """The dream's schedule, while the workflow takes Chat server input with memory and dreaming on."""
+        if read_graph().settings.input != CHAT_SERVER:
+            return None
+        return dream_schedule(memory_settings())
 
     def arm_schedules() -> None:
-        """Arm the authored workflow's schedules if it has any.
+        """Arm the authored workflow's schedules and the dream's, if there are any.
 
         Raises :class:`WorkflowRefused` when the workflow itself cannot run, and
         :class:`GraphError` when a schedule cannot be armed.
         """
         graph = read_graph()
-        if not graph.schedules():
+        dream = current_dream_schedule()
+        schedules = graph.schedules() + ([dream] if dream is not None else [])
+        if not schedules:
             scheduler.disarm()
             return
-        problems = graph.problems()
-        if problems:
-            raise WorkflowRefused(problems)
-        scheduler.arm(graph.schedules())
+        if graph.schedules():
+            problems = graph.problems()
+            if problems:
+                raise WorkflowRefused(problems)
+        scheduler.arm(schedules)
 
     def workflow_saved() -> None:
         if server_active:
@@ -1224,7 +1280,10 @@ def serve_clients(
                 if not server_active:
                     raise EigenError("start the server before running a schedule", code="root.server.start_workflow_before_running")
                 name = str(params.get("name") or "")
-                schedule = next((s for s in read_graph().schedules() if s.name == name), None)
+                if name == DREAM_SCHEDULE:
+                    schedule = current_dream_schedule()
+                else:
+                    schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
                     raise EigenError(f"this workflow has no schedule called '{name}'", code="root.server.workflow_no_schedule_called")
                 problem = recurrence.problem(schedule)
@@ -1234,6 +1293,54 @@ def serve_clients(
             elif method == "resume_schedule":
                 scheduler.resume(str(params.get("name") or ""))
                 session.dispatcher.send_result(rid, schedule_listing())
+        except EigenError as e:
+            session.dispatcher.send_error(rid, str(e), code=error_code(e))
+
+    def memory_listing() -> dict:
+        """The users the editor's Memory page lists."""
+        return {"active": server_active, "users": list_memory_users()}
+
+    def handle_memory(request: dict) -> None:
+        rid = request.get("rid")
+        method = request.get("method")
+        params = request.get("params") or {}
+        try:
+            if not isinstance(params, dict):
+                raise EigenError("a memory request must be an object", code="root.server.memory_request_object")
+            user_id = params.get("user_id")
+            if method == "set_channel_memory":
+                data = params.get("memory")
+                was = (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).memory
+                if server_active and MemoryConfig.from_data(data).enabled != was.enabled:
+                    # The start check and every conversation's binding are
+                    # made with memory on or off as it was at the start.
+                    raise EigenError("stop the server before turning memory on or off",
+                                     code="root.server.memory_switch_running")
+                set_channel_memory(CHAT_SERVER, data)
+                if server_active:
+                    arm_schedules()
+                result = memory_listing()
+            elif method == "list_memory_users":
+                result = memory_listing()
+            elif method == "get_user_memory":
+                result = get_user_memory(user_id)
+            elif method == "set_user_memory_profile":
+                set_user_memory_profile(user_id, params.get("profile"))
+                result = get_user_memory(user_id)
+            elif method == "delete_user_memory_fact":
+                delete_user_memory_fact(user_id, params.get("fact_id"))
+                result = get_user_memory(user_id)
+            else:
+                forget_user_memory(
+                    user_id,
+                    end_conversations=lambda user: conversations.end_user(user.chats, rid),
+                    stop_dream=lambda user: dreamer.stop_user(user, wait=True),
+                )
+                result = memory_listing()
+            # Not logged and not recorded: each reply carries users' emails,
+            # profiles or facts, and Forget user must leave no copy of them.
+            session.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result},
+                                     record=False)
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
 
@@ -1410,6 +1517,7 @@ def serve_clients(
                     call_handler=handle_call,
                     call_audio=call_audio,
                     on_detach=conversations.deny_unattended_approvals,
+                    memory_handler=handle_memory,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1433,7 +1541,7 @@ def serve_clients(
         # author gave it, and nothing in its answers would say so. A channel
         # that cannot connect would take no messages, and say so only in its
         # status line.
-        missing = source_problems(graph) + channel_problems(graph.settings.input)
+        missing = source_problems(graph) + memory_problems(graph) + channel_problems(graph.settings.input)
         if missing:
             raise WorkflowRefused(missing)
         conversations.wait_for_ended()
@@ -1451,6 +1559,7 @@ def serve_clients(
         # Disarm schedules before freezing conversations so no run starts
         # during server shutdown.
         scheduler.disarm()
+        dreamer.stop()
         if channel_driver is not None:
             channel_driver.specs = {}
         # Frozen rather than ended, browser and channel alike, so each carries
@@ -1624,6 +1733,7 @@ def serve_clients(
                             call_handler=handle_call,
                             call_audio=call_audio,
                             on_detach=conversations.deny_unattended_approvals,
+                            memory_handler=handle_memory,
                         )
                         signals.serving(session)
                     configure_channels()
@@ -1855,7 +1965,7 @@ def main(argv=None) -> int:
                     who = "anyone who can message the bot" if anyone else "invited senders only"
                     print(f"  channel {channel} admits {who}", file=sys.stderr)
                     if settings.service_url:
-                        print(f"    it reads its messages from the chat service at {settings.service_url}",
+                        print(f"    it reads its messages from the chat server at {settings.service_url}",
                               file=sys.stderr)
                 for server in imported.mcp_servers:
                     sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"

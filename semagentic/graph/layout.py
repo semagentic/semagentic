@@ -52,7 +52,8 @@ the tree belongs here first.
 
     channels/<channel>/         ROOT-MANAGED channel configuration and state.
 
-        config.json             secret_key, allow_from and provider hosts.
+        config.json             secret_key, allow_from and provider hosts;
+                                for chat_server, the memory settings too.
         state.json              cursor and last channel state.
         invites.json            pending participant invite hashes.
 
@@ -153,6 +154,19 @@ the tree belongs here first.
                                 index. Never mounted: the gateway answers the
                                 node's searches of it.
 
+    memory/                     ROOT- AND GATEWAY-WRITTEN. Each Chat server
+                                user's memory, kept while memory is on in that
+                                channel. Never mounted: the gateway reads and
+                                writes it for the one session root granted it.
+
+        users.json              Each signed-in account's user id, email and
+                                chats. Root only.
+        <user_id>/profile.md    The user's profile.
+        <user_id>/facts/<fact_id>.md
+                                One fact each, with YAML front matter.
+        <user_id>/index.sqlite  The facts' search index, rebuilt by root after
+                                each dream.
+
     logs/<id>_log.jsonl         ROOT-WRITTEN execution audit log. The root
                                 routes the child supervisor's stream and its
                                 own workflow frames here, outside the ephemeral
@@ -225,7 +239,7 @@ WORKFLOW_SETTINGS_FILE = "workflow.json"
 INBOX = "inbox"
 OUTBOX = "outbox"
 SCRATCH = "scratch"
-MEMORY_FILE = "memory.json"
+HISTORY_FILE = "history.json"
 
 
 def spec_dir(workspace: Path) -> Path:
@@ -254,7 +268,7 @@ def outbox_dir(workspace: Path, port: Optional[str] = None) -> Path:
     return base if port is None else base / port
 
 
-def memory_file(workspace: Path) -> Path:
+def history_file(workspace: Path) -> Path:
     """Where a node's conversation is kept between turns.
 
     Beside the mailboxes rather than in ``scratch/``, because it has a lifetime
@@ -263,17 +277,17 @@ def memory_file(workspace: Path) -> Path:
     turn. A session ended on its own drops it; a workflow conversation keeps
     it, frozen or ended, until root deletes the conversation's folder.
     """
-    return Path(workspace) / MEMORY_FILE
+    return Path(workspace) / HISTORY_FILE
 
 
-def read_memory(workspace: Path) -> List[dict]:
+def read_history(workspace: Path) -> List[dict]:
     """The messages a node has exchanged so far in this conversation.
 
-    An unreadable file reads as no memory rather than as a failure. A node that
+    An unreadable file reads as no history rather than as a failure. A node that
     has lost its history can still answer what is in front of it, which is a
     better outcome than a conversation that cannot continue at all.
     """
-    path = memory_file(workspace)
+    path = history_file(workspace)
     if not path.is_file():
         return []
     try:
@@ -283,21 +297,21 @@ def read_memory(workspace: Path) -> List[dict]:
     return held if isinstance(held, list) else []
 
 
-def write_memory(workspace: Path, messages: List[dict]) -> None:
+def write_history(workspace: Path, messages: List[dict]) -> None:
     """Keep what the node has said, for the next turn to carry on from."""
     try:
-        memory_file(workspace).write_text(
+        history_file(workspace).write_text(
             json.dumps(messages, indent=2) + "\n", encoding="utf-8"
         )
     except (OSError, ValueError):
-        # A node that could not save its memory has still done its work. The
+        # A node that could not save its history has still done its work. The
         # next turn starts cold, which is the behaviour without any of this.
         pass
 
 
-def clear_memory(workspace: Path) -> None:
+def delete_history(workspace: Path) -> None:
     """Forget the conversation. Called when one ends, and never between turns."""
-    memory_file(workspace).unlink(missing_ok=True)
+    history_file(workspace).unlink(missing_ok=True)
 
 
 def scratch_dir(workspace: Path) -> Path:

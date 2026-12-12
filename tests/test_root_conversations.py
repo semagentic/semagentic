@@ -60,8 +60,8 @@ class FakeProcess:
         self.rids.append(rid)
         return True
 
-    def close(self, *, forget_memory=True, rid=None):
-        self.forgot = forget_memory
+    def close(self, *, forget_history=True, rid=None):
+        self.forgot = forget_history
         self.stopped_rid = rid
         self.closed = True
 
@@ -393,9 +393,9 @@ def test_a_channel_conversation_waiting_on_its_user_freezes_after_the_cutoff(mon
 
     root.submit(_message("one"), "operator:input")
     child = FakeProcess.instances[0]
-    memory = child.execution_root / "mount" / "operator" / "memory.json"
-    memory.parent.mkdir(parents=True)
-    memory.write_text("[]\n", encoding="utf-8")
+    history = child.execution_root / "mount" / "operator" / "history.json"
+    history.parent.mkdir(parents=True)
+    history.write_text("[]\n", encoding="utf-8")
     _pass_complete(child)
 
     assert _wait_until(lambda: root.active_count() == 0)
@@ -403,7 +403,7 @@ def test_a_channel_conversation_waiting_on_its_user_freezes_after_the_cutoff(mon
     assert child.closed
     # Told to keep what its nodes remember, and its folder is kept with it.
     assert child.forgot is False
-    assert memory.is_file()
+    assert history.is_file()
     assert [job["status"] for job in root.jobs()] == ["frozen"]
     assert updates[-1]["status"] == "frozen"
     record = json.loads((child.execution_root / conversations_mod.CONVERSATION_FILE).read_text(encoding="utf-8"))
@@ -494,7 +494,7 @@ def test_a_thawed_conversation_runs_the_workflow_as_authored_now(monkeypatch):
     first = FakeProcess.instances[0]
     for name in ("operator", "departed"):
         (first.execution_root / "mount" / name).mkdir(parents=True)
-        (first.execution_root / "mount" / name / "memory.json").write_text("[]\n", encoding="utf-8")
+        (first.execution_root / "mount" / name / "history.json").write_text("[]\n", encoding="utf-8")
     _pass_complete(first)
     assert _wait_until(lambda: root.active_count() == 0)
 
@@ -504,7 +504,7 @@ def test_a_thawed_conversation_runs_the_workflow_as_authored_now(monkeypatch):
 
     folder = FakeProcess.instances[1].execution_root
     assert (folder / "workflow.yaml").read_text(encoding="utf-8") == authored_graph_file().read_text(encoding="utf-8")
-    assert (folder / "mount" / "operator" / "memory.json").is_file()
+    assert (folder / "mount" / "operator" / "history.json").is_file()
     assert not (folder / "mount" / "departed").exists()
     root.close()
 

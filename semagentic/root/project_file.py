@@ -74,6 +74,7 @@ from ..relay.spec import (
     ADMISSIONS,
     DEFAULT_SECRET_KEYS,
     CHAT_SERVER,
+    MemoryConfig,
     check_channel_rendering,
     check_max_open_chats,
     check_service_url,
@@ -90,7 +91,7 @@ ARCHIVE_VERSION = 0.2
 MANIFEST = "project.yaml"
 
 _KEYS = ("format", "version", "workflow", "channels", "mcp_servers")
-_CHANNEL_KEYS = ("admission", "rendering", "service_url", "max_open_chats")
+_CHANNEL_KEYS = ("admission", "rendering", "service_url", "max_open_chats", "memory")
 
 
 @dataclass(frozen=True)
@@ -99,10 +100,13 @@ class ChannelSettings:
 
     admission: str
     rendering: str
-    # The chat server channel's chat service address. Not secret: its token is.
+    # The chat server channel's chat server address. Not secret: its token is.
     service_url: str = ""
     # How many conversations may be open at once; 0 is no limit.
     max_open_chats: int = 0
+    # The chat server channel's per-user memory settings, the switch included.
+    # A user's memory itself is never in a project file.
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,8 @@ def _channel_document(channel: str, settings: ChannelSettings) -> dict:
         document["service_url"] = settings.service_url
     if settings.max_open_chats != default_channel_spec(channel).max_open_chats:
         document["max_open_chats"] = settings.max_open_chats
+    if settings.memory != MemoryConfig():
+        document["memory"] = settings.memory.to_dict()
     return document
 
 
@@ -319,7 +325,7 @@ def read_project() -> ProjectFile:
         spec = read_channel_config(channel) or default_channel_spec(channel)
         channels[channel] = ChannelSettings(
             admission=spec.admission, rendering=spec.rendering,
-            service_url=spec.service_url, max_open_chats=spec.max_open_chats,
+            service_url=spec.service_url, max_open_chats=spec.max_open_chats, memory=spec.memory,
         )
     return ProjectFile(graph=graph, channels=channels, mcp_servers=tuple(read_servers()))
 
@@ -459,13 +465,18 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
             raise EigenError(f"{where}: channel {channel}: only the chat server channel has a service_url",
                              code="root.project_file.channel_service_url")
         max_open_chats = settings.get("max_open_chats", default_channel_spec(channel).max_open_chats)
+        if "memory" in settings and channel != CHAT_SERVER:
+            raise EigenError(f"{where}: channel {channel}: only the chat server channel has memory",
+                             code="root.project_file.channel_memory")
         try:
             check_channel_rendering(channel, rendering)
             if service_url:
                 service_url = check_service_url(service_url)
             check_max_open_chats(max_open_chats)
+            memory = MemoryConfig.from_data(settings.get("memory"))
         except EigenError as e:
             raise EigenError(f"{where}: channel {channel}: {e}", code=error_code(e)) from e
         channels[channel] = ChannelSettings(admission=admission, rendering=rendering,
-                                            service_url=service_url, max_open_chats=max_open_chats)
+                                            service_url=service_url, max_open_chats=max_open_chats,
+                                            memory=memory)
     return channels

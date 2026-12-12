@@ -71,9 +71,11 @@ OUTCOME_STOPPED = "stopped"
 OUTCOME_SKIPPED = "skipped"
 # It came due while nothing was running, too long ago to run now.
 OUTCOME_MISSED = "missed"
+# A pass of the memory dream ended, and each user it tidied has a new index.
+OUTCOME_DONE = "done"
 
 _FAILURES = frozenset({OUTCOME_FAILED, OUTCOME_TIMED_OUT})
-_SUCCESSES = frozenset({OUTCOME_PUBLISHED, OUTCOME_UNCHANGED})
+_SUCCESSES = frozenset({OUTCOME_PUBLISHED, OUTCOME_UNCHANGED, OUTCOME_DONE})
 
 
 class Scheduler:

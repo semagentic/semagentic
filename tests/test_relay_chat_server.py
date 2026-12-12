@@ -31,14 +31,14 @@ from semagentic.relay.registry import default_registry  # noqa: E402
 from semagentic.relay.spec import ChannelSpec, default_channel_spec  # noqa: E402
 from semagentic.runtime.errors import EigenError, ProviderError, ProviderRefused, ProviderStatusError  # noqa: E402
 
-SERVICE = "https://shop.example/chat/api"
+ADDRESS = "https://shop.example/chat/api"
 
 
 def _spec(**changes) -> ChannelSpec:
-    return ChannelSpec.from_dict({"channel": "chat_server", "secret_key": "CHAT_SERVER_TOKEN", "service_url": SERVICE, **changes})
+    return ChannelSpec.from_dict({"channel": "chat_server", "secret_key": "CHAT_SERVER_TOKEN", "service_url": ADDRESS, **changes})
 
 
-class FakeService:
+class FakeChatServer:
     """Answers the relay's requests from a script, and records what it was asked."""
 
     def __init__(self, answers, stopping: threading.Event):
@@ -67,7 +67,7 @@ def _status(status: int, retry_after=None) -> ProviderStatusError:
     return ProviderStatusError(f"HTTP {status}", status=status, retry_after=retry_after, code="test.status")
 
 
-def _context(service, *, cursor=None, spec=None, stopping=None):
+def _context(chat_server, *, cursor=None, spec=None, stopping=None):
     events = SimpleNamespace(delivered=[], checkpoints=[], states=[], logs=[])
     ctx = SimpleNamespace(
         spec=spec or _spec(),
@@ -76,7 +76,7 @@ def _context(service, *, cursor=None, spec=None, stopping=None):
         proxy_url="",
         deliver=events.delivered.append,
         checkpoint=events.checkpoints.append,
-        http=service,
+        http=chat_server,
         websocket=None,
         report=lambda state, detail: events.states.append((state, detail)),
         stopping=stopping or threading.Event(),
@@ -91,12 +91,12 @@ def _poll(answers, *, cursor=None, monkeypatch):
     monkeypatch.setattr(chat_server_mod, "MIN_POLL_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(chat_server_mod, "BACKOFF_START_SECONDS", 0.0)
     stopping = threading.Event()
-    service = FakeService(answers, stopping)
-    ctx, events = _context(service, cursor=cursor, stopping=stopping)
+    chat_server = FakeChatServer(answers, stopping)
+    ctx, events = _context(chat_server, cursor=cursor, stopping=stopping)
     plugin = ChatServerChannel()
     plugin._ctx = ctx
     plugin._poll_loop()
-    return service, events
+    return chat_server, events
 
 
 def _visitor(message_id: str, chat: str = "c_ana", text: str = "Do you ship to Canada?", name: str = "") -> dict:
@@ -106,9 +106,9 @@ def _visitor(message_id: str, chat: str = "c_ana", text: str = "Do you ship to C
 # -- asking for messages ------------------------------------------------------
 
 def test_the_first_request_starts_from_the_latest_id_and_hands_on_no_old_chats(monkeypatch):
-    service, events = _poll([_answer(latest="40", messages=[_visitor("12")])], monkeypatch=monkeypatch)
+    chat_server, events = _poll([_answer(latest="40", messages=[_visitor("12")])], monkeypatch=monkeypatch)
 
-    first = service.calls[0]
+    first = chat_server.calls[0]
     assert urlsplit(first["url"]).path == "/chat/api/relay/messages"
     assert urlsplit(first["url"]).query == ""
     assert first["headers"]["Semagentic-Chat-Server"] == __version__
@@ -119,11 +119,11 @@ def test_the_first_request_starts_from_the_latest_id_and_hands_on_no_old_chats(m
 
 
 def test_messages_from_every_chat_are_handed_on_in_order_and_each_is_recorded_as_read(monkeypatch):
-    service, events = _poll([_answer(latest="44", messages=[
+    chat_server, events = _poll([_answer(latest="44", messages=[
         _visitor("41", "c_ana"), _visitor("42", "c_ben", "What is your return policy?"), _visitor("44", "c_ana"),
     ])], cursor="40", monkeypatch=monkeypatch)
 
-    query = parse_qs(urlsplit(service.calls[0]["url"]).query)
+    query = parse_qs(urlsplit(chat_server.calls[0]["url"]).query)
     assert query == {"after": ["40"], "wait": ["25"]}
     assert [(m.conversation, m.sender, m.message_id) for m in events.delivered] == [
         ("c_ana", "c_ana", "41"), ("c_ben", "c_ben", "42"), ("c_ana", "c_ana", "44"),
@@ -132,12 +132,12 @@ def test_messages_from_every_chat_are_handed_on_in_order_and_each_is_recorded_as
 
 
 def test_the_next_request_asks_after_the_last_message_handed_on(monkeypatch):
-    service, events = _poll([
+    chat_server, events = _poll([
         _answer(latest="41", messages=[_visitor("41")]),
         _answer(latest="41", messages=[]),
     ], cursor="40", monkeypatch=monkeypatch)
 
-    assert parse_qs(urlsplit(service.calls[1]["url"]).query)["after"] == ["41"]
+    assert parse_qs(urlsplit(chat_server.calls[1]["url"]).query)["after"] == ["41"]
 
 
 def test_a_message_already_read_is_not_handed_on_again(monkeypatch):
@@ -159,13 +159,13 @@ def test_a_message_with_a_bad_chat_id_is_dropped_but_still_read_past(monkeypatch
 
 def test_a_full_answer_is_followed_at_once_by_a_request_for_the_rest(monkeypatch):
     first = [_visitor(str(100 + i)) for i in range(MAX_MESSAGES_PER_ANSWER + 5)]
-    service, events = _poll([
+    chat_server, events = _poll([
         _answer(latest="300", messages=first),
         _answer(latest="300", messages=[]),
     ], cursor="99", monkeypatch=monkeypatch)
 
     assert len(events.delivered) == MAX_MESSAGES_PER_ANSWER
-    assert parse_qs(urlsplit(service.calls[1]["url"]).query)["after"] == [str(99 + MAX_MESSAGES_PER_ANSWER)]
+    assert parse_qs(urlsplit(chat_server.calls[1]["url"]).query)["after"] == [str(99 + MAX_MESSAGES_PER_ANSWER)]
 
 
 @pytest.mark.parametrize("answer, code", [
@@ -184,9 +184,9 @@ def test_a_full_answer_is_followed_at_once_by_a_request_for_the_rest(monkeypatch
      "plugins.chat_server.messages_not_list"),
 ])
 def test_an_answer_retrying_cannot_fix_stops_the_channel(answer, code, monkeypatch):
-    service, events = _poll([answer, _answer(latest="50", messages=[])], cursor="40", monkeypatch=monkeypatch)
+    chat_server, events = _poll([answer, _answer(latest="50", messages=[])], cursor="40", monkeypatch=monkeypatch)
 
-    assert len(service.calls) == 1, "the channel stops rather than asking again"
+    assert len(chat_server.calls) == 1, "the channel stops rather than asking again"
     assert events.states[-1][0] == "failed"
     assert events.delivered == []
 
@@ -201,8 +201,8 @@ def test_an_answer_retrying_cannot_fix_stops_the_channel(answer, code, monkeypat
     ("0.1.0 ", "plugins.chat_server.no_version"),
     (None, "plugins.chat_server.no_version"),
 ])
-def test_a_service_of_the_same_major_version_is_spoken_to_and_any_other_refused(version, code):
-    """Within a major version the protocol only grows, so a newer or older service of the same major works."""
+def test_a_chat_server_of_the_same_major_version_is_spoken_to_and_any_other_refused(version, code):
+    """Within a major version the protocol only grows, so a newer or older chat server of the same major works."""
     body = {"latest": "50", "messages": [], **({"version": version} if version is not None else {})}
     plugin, _ = _plugin(Replies([HttpResponse(200, {}, json.dumps(body))]))
 
@@ -231,7 +231,7 @@ def test_the_relay_retries_through_a_failure_it_can_recover_from(monkeypatch):
     assert [m.message_id for m in events.delivered] == ["41"]
 
 
-def test_a_rate_limit_is_waited_out_for_as_long_as_the_service_asks(monkeypatch):
+def test_a_rate_limit_is_waited_out_for_as_long_as_the_chat_server_asks(monkeypatch):
     waits = []
     monkeypatch.setattr(threading.Event, "wait", lambda self, timeout=None: waits.append(timeout) or self.is_set())
     _poll([_status(429, retry_after=7), _answer(latest="40", messages=[])], cursor="40", monkeypatch=monkeypatch)
@@ -239,7 +239,7 @@ def test_a_rate_limit_is_waited_out_for_as_long_as_the_service_asks(monkeypatch)
     assert waits[0] == 7
 
 
-def test_a_message_from_the_service_becomes_a_bounded_inbound_message():
+def test_a_message_from_the_chat_server_becomes_a_bounded_inbound_message():
     message = chat_server_message({"id": "42", "chat": "account:1234", "name": " Ana\x07 Lee ", "text": "Hi"})
 
     assert message.channel == "chat_server"
@@ -331,7 +331,7 @@ def test_a_short_rate_limit_on_a_reply_is_waited_out_once(monkeypatch):
         plugin.send(OutboundMessage(channel="chat_server", conversation="c_ana", text="About a week."))
 
 
-def test_a_reply_to_a_chat_the_service_does_not_have_fails_by_name():
+def test_a_reply_to_a_chat_the_chat_server_does_not_have_fails_by_name():
     plugin, _ = _plugin(Replies([_status(404)]))
 
     with pytest.raises(ProviderError) as raised:
@@ -401,7 +401,7 @@ def test_an_image_of_a_type_the_web_chat_does_not_send_is_left_out_and_logged():
     assert events.logs
 
 
-def test_an_images_description_is_cut_to_what_the_service_accepts():
+def test_an_images_description_is_cut_to_what_the_chat_server_accepts():
     replies = Replies()
     plugin, _ = _plugin(replies)
 
@@ -428,7 +428,7 @@ def test_chunks_leave_out_whitespace_and_cut_a_line_with_no_break():
     assert [len(part) for part in chat_server_chunks("b" * (MAX_REPLY_CHARS + 10))] == [MAX_REPLY_CHARS, 10]
 
 
-def test_the_channel_does_not_start_without_a_chat_service_address():
+def test_the_channel_does_not_start_without_a_chat_server_address():
     ctx, _ = _context(Replies(), spec=default_channel_spec("chat_server"))
 
     with pytest.raises(ProviderError):
@@ -444,7 +444,7 @@ def test_the_relay_has_the_web_chat_built_in():
 def test_the_web_chat_reaches_the_host_of_its_address_and_no_other():
     spec = _spec(provider_hosts=["evil.example"])
 
-    assert spec.service_url == SERVICE
+    assert spec.service_url == ADDRESS
     assert spec.provider_hosts == ("shop.example",)
     assert ChannelSpec.from_dict(spec.to_dict()) == spec
 
@@ -489,7 +489,7 @@ def test_an_address_the_relay_cannot_use_is_refused(url, code):
 
 def test_only_the_web_chat_takes_an_address_and_it_shows_no_interactive_visuals():
     with pytest.raises(EigenError):
-        ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "service_url": SERVICE})
+        ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "service_url": ADDRESS})
     with pytest.raises(EigenError):
         _spec(rendering="html")
 

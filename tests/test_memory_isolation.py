@@ -1,0 +1,181 @@
+"""What keeps one user's memory from another, and from everything but the task it is granted to (architecture §8.2)."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from semagentic.gateway import memory as user_memory
+from semagentic.gateway import worker as worker_mod
+from semagentic.graph.spec import DREAM_TOOLS, MEMORY_LIST_RECENT_TOOL, MEMORY_TOOLS, MemorySchemaSpec
+from semagentic.mcp.tools import SessionGrant
+from semagentic.memory.files import FactFields, fact_path, read_facts, save_fact, user_folder, write_profile
+from semagentic.memory.grant import MemoryGrant
+from semagentic.memory.users import get_user, resolve_user, user_for_chat
+from semagentic.relay.message import InboundMessage
+from semagentic.root.dream import dream_binding, dream_workflow
+from semagentic.root.memory import MemoryBinding, memory_settings
+from semagentic.root.services import RootServices
+from semagentic.runtime.errors import ToolError
+from semagentic.runtime.tools import ToolRegistry
+from semagentic.supervisor.channel_store import set_channel_memory
+from semagentic.supervisor.workspace import read_graph
+from support import declare_graph
+from test_memory_flow import Root
+
+ANA = "u_" + "a" * 16
+BEN = "u_" + "b" * 16
+SCHEMA = MemorySchemaSpec(profile_sections=("Timezone",), fact_categories=("Meeting",))
+
+
+def grant(user_id, dream=False):
+    return MemoryGrant(folder=str(user_folder(user_id)), schema=SCHEMA, max_profile_chars=1000, max_facts=50,
+                       source_conv="c_" + user_id, dream=dream)
+
+
+def fact(user_id, text):
+    return save_fact(user_folder(user_id), FactFields(text=text, category="Meeting"), max_facts=50, source_conv="c")
+
+
+def call(memory, tool, **input):
+    return user_memory.invoke(memory, tool, input, post=None).to_wire()
+
+
+def frame(session, method="invoke", **fields) -> dict:
+    out = io.StringIO()
+    worker_mod._serve_tool_frame(ToolRegistry(), {"rid": 1, **fields}, 1, method, out, lambda: True, session)
+    return json.loads(out.getvalue().strip())
+
+
+# -- one user cannot reach another's folder ----------------------------------------------
+
+def test_a_users_search_finds_only_their_own_facts():
+    fact(BEN, "Weekly sync with Dana")
+
+    assert "No fact matched" in json.dumps(call(grant(ANA), "MemorySearch", query="Dana"))
+
+
+@pytest.mark.parametrize("tool, input", [
+    ("MemoryForget", {"id": "BEN_FACT"}),
+    ("MemorySave", {"text": "x", "category": "Meeting", "replaces_id": "BEN_FACT"}),
+])
+def test_a_users_tools_cannot_change_another_users_fact(tool, input):
+    theirs = fact(BEN, "Weekly sync with Dana")
+    input = {key: theirs.id if value == "BEN_FACT" else value for key, value in input.items()}
+
+    with pytest.raises(ToolError):
+        call(grant(ANA), tool, **input)
+    assert fact_path(user_folder(BEN), theirs.id).is_file()
+    assert [kept.text for kept in read_facts(user_folder(BEN))[0]] == ["Weekly sync with Dana"]
+
+
+@pytest.mark.parametrize("key", ["folder", "user_id", "path"])
+def test_a_tool_input_cannot_name_a_user_or_a_path(key):
+    named = {"folder": str(user_folder(BEN)), "user_id": BEN, "path": "../" + BEN}[key]
+
+    call(grant(ANA), "MemorySave", text="Weekly sync", category="Meeting", **{key: named})
+
+    assert len(read_facts(user_folder(ANA))[0]) == 1
+    assert read_facts(user_folder(BEN))[0] == []
+
+
+@pytest.mark.parametrize("fact_id", ["../" + BEN + "/facts/f_" + "0" * 16, "/etc/passwd", "f_" + "0" * 15])
+def test_a_fact_id_that_is_a_path_is_refused(fact_id):
+    with pytest.raises(ToolError):
+        call(grant(ANA), "MemoryForget", id=fact_id)
+
+
+def test_the_root_services_give_memory_only_from_roots_binding():
+    class Gateway:
+        grants = []
+
+        def register_session(self, *_args, memory=None, **_kwargs):
+            self.grants.append(memory)
+
+    gateway = Gateway()
+    services = RootServices(gateway, None)
+    smuggled = {"session_id": "s", "token": "t", "node": "assistant",
+                "memory": grant(BEN).to_wire(), "user_id": BEN, "folder": str(user_folder(BEN))}
+    binding = MemoryBinding(user_id=ANA, node="assistant", grant=grant(ANA))
+
+    services("register_gateway_session", smuggled)
+    services("register_gateway_session", {**smuggled, "node": "worker"}, memory=binding)
+    services("register_gateway_session", smuggled, memory=binding)
+
+    assert gateway.grants == [None, None, binding.grant]
+
+
+# -- a task without a grant has no memory tools ------------------------------------------
+
+def test_a_session_without_a_memory_grant_is_offered_and_given_no_memory_tool():
+    session = SessionGrant()
+
+    names = [row["name"] for row in frame(session, "describe")["tools"]]
+    assert not set(names) & set(DREAM_TOOLS)
+    for tool in DREAM_TOOLS:
+        refused = frame(session, tool=tool, input={"query": "x"})
+        assert (refused["ok"], refused["code"]) == (False, "gateway.worker.tool_not_granted")
+    assert frame(session, "memory_context")["ok"] is False
+
+
+def test_naming_a_memory_tool_in_a_tool_list_grants_nothing():
+    session = SessionGrant(allowed=list(DREAM_TOOLS))
+
+    assert not any(session.permits(tool) for tool in DREAM_TOOLS)
+
+
+def test_a_live_session_has_the_memory_tools_but_not_the_dreams_listing():
+    session = SessionGrant(memory=grant(ANA))
+
+    names = [row["name"] for row in frame(session, "describe")["tools"]]
+    assert set(MEMORY_TOOLS) <= set(names)
+    assert MEMORY_LIST_RECENT_TOOL not in names
+    assert frame(session, tool=MEMORY_LIST_RECENT_TOOL, input={})["code"] == "gateway.worker.tool_not_granted"
+    assert frame(session, tool="MemorySearch", input={"query": "x"})["ok"] is True
+
+
+# -- the account and email stay in root ---------------------------------------------------
+
+def test_the_account_and_email_never_reach_a_child_a_grant_or_a_prompt():
+    declare_graph({"assistant": {"can_interact": True, "memory_schema": SCHEMA.to_dict()}}, input="chat_server")
+    set_channel_memory("chat_server", {"enabled": True})
+    root = Root()
+    child = root.submit(InboundMessage("chat_server", "c_one", "c_one", "1", "hello",
+                                       user_account="acct-secret-1", user_email="ana@example.com"))
+    memory = root.grant(child)
+    write_profile(memory.path, "## Timezone\nEurope/Berlin", 1000)
+    try:
+        sent = json.dumps(child.requests) + json.dumps(memory.to_wire()) + user_memory.session_context(memory)
+        written = b"".join(path.read_bytes() for path in Path(child.execution_root).rglob("*") if path.is_file())
+        for private in ("acct-secret-1", "ana@example.com"):
+            assert private not in sent
+            assert private.encode() not in written
+        assert user_for_chat("c_one").email == "ana@example.com"
+    finally:
+        root.conversations.freeze_all()
+        root.conversations.wait_for_ended()
+
+
+# -- a dream holds one user's grant, and nothing else ------------------------------------
+
+def test_a_dream_holds_one_users_grant_and_no_egress_or_publish_tool():
+    declare_graph({"assistant": {"can_interact": True, "memory_schema": SCHEMA.to_dict()}}, input="chat_server")
+    set_channel_memory("chat_server", {"enabled": True, "dream": {
+        "enabled": True, "model": "gpt-5.6-luna", "schedule": {"repeat": "day", "at": "03:00", "timezone": "UTC"}}})
+    config = memory_settings()
+    graph = read_graph()
+    user = get_user(resolve_user("acct-1", "", "c_one"))
+    workflow = dream_workflow(graph, config)
+    binding = dream_binding(user, graph, config)
+
+    [node] = workflow.nodes.values()
+    assert node.config["allowed_tools"] == []
+    assert workflow.publishing_tasks() == set()
+    assert not workflow.settings.egress_allowlist
+    assert not node.can_interact
+    assert binding.node == node.name
+    assert binding.grant.path == user_folder(user.user_id)
+    assert binding.grant.tools() == DREAM_TOOLS

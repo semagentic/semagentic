@@ -20,6 +20,11 @@ class InboundMessage:
     # when the plugin could not find out.
     conversation_label: str = ""
     ends_chat: bool = False
+    # The store account a Chat server visitor was logged in to when the chat
+    # started, and its email. Empty on every other channel, and for a visitor
+    # who was not logged in. Root keeps them; no task receives them.
+    user_account: str = ""
+    user_email: str = ""
 
     def to_wire(self) -> dict:
         return {
@@ -32,6 +37,8 @@ class InboundMessage:
             "message_id": self.message_id,
             "text": self.text,
             "reply_to": self.reply_to,
+            "user_account": self.user_account,
+            "user_email": self.user_email,
         }
 
     @classmethod
@@ -46,6 +53,8 @@ class InboundMessage:
             text=str(data.get("text") or ""),
             reply_to=str(data.get("reply_to") or ""),
             ends_chat=data.get("type") == "chat_end",
+            user_account=str(data.get("user_account") or ""),
+            user_email=str(data.get("user_email") or ""),
         )
 
 

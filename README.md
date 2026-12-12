@@ -130,7 +130,7 @@ are unavailable. No model API keys are needed; the tests use scripted providers.
 | | |
 | --- | --- |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
-| [Chat service](chat/README.md) | Put a workflow on your own website as a chat bubble, through the Chat server channel. |
+| [Chat server](chat_serv/README.md) | Put a workflow on your own website as a chat bubble, through the Chat server channel. |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |

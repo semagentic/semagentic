@@ -38,15 +38,15 @@ jobs:
               project = tomllib.load(fh)["project"]["version"]
           with open("semagentic/__init__.py", encoding="utf-8") as fh:
               package = re.search(r'__version__ = "([^"]+)"', fh.read()).group(1)
-          # The chat service and its page speak the chat server protocol of the
+          # The chat server and its page speak the chat server protocol of the
           # release they ship in, so they carry its version too.
-          with open("chat/app.py", encoding="utf-8") as fh:
-              service = re.search(r'PROTOCOL_VERSION = "([^"]+)"', fh.read()).group(1)
-          with open("chat/static/semagentic-chat.js", encoding="utf-8") as fh:
+          with open("chat_serv/app.py", encoding="utf-8") as fh:
+              server = re.search(r'PROTOCOL_VERSION = "([^"]+)"', fh.read()).group(1)
+          with open("chat_serv/static/semagentic-chat.js", encoding="utf-8") as fh:
               page = re.search(r'const PROTOCOL_VERSION = "([^"]+)"', fh.read()).group(1)
-          if not tag == project == package == service == page:
+          if not tag == project == package == server == page:
               raise SystemExit(f"tag {tag}, pyproject.toml {project}, __version__ {package}, "
-                               f"chat/app.py {service} and semagentic-chat.js {page} differ")
+                               f"chat_serv/app.py {server} and semagentic-chat.js {page} differ")
           PY
 
       - name: Install uv

@@ -1,13 +1,13 @@
-"""A quick tunnel, for trying the chat service on one's own machine.
+"""A quick tunnel, for trying the chat server on one's own machine.
 
-A Semagentic install reaches a chat service only at a public HTTPS address,
-through its egress proxy, as it reaches Discord or Slack. A service on a laptop
+A Semagentic install reaches a chat server only at a public HTTPS address,
+through its egress proxy, as it reaches Discord or Slack. A chat server on a laptop
 has no such address. ``serve --demo`` gives it one by running Cloudflare's
 ``cloudflared tunnel --url``, which makes a quick tunnel with no account: a
 random ``https://….trycloudflare.com`` address that forwards to this machine
 for as long as the command runs.
 
-This is for trying the service out. A real site gives ``serve`` its own HTTPS
+This is for trying the chat server out. A real site gives ``serve`` its own HTTPS
 address with ``--public-url``, and no tunnel is started.
 """
 

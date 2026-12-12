@@ -44,6 +44,14 @@ design and planned features, see
   - [Discord](#discord)
   - [Slack](#slack)
   - [Relay destinations](#relay-destinations)
+- [Memory](#memory)
+  - [Turning memory on](#turning-memory-on)
+  - [The Memory tab](#the-memory-tab)
+  - [Memory tools](#memory-tools)
+  - [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
+  - [The Memory page](#the-memory-page)
+  - [Dreaming](#dreaming)
+  - [Where memory is kept](#where-memory-is-kept)
 - [Secrets](#secrets)
   - [API keys](#api-keys)
   - [Where secrets are stored](#where-secrets-are-stored)
@@ -507,6 +515,7 @@ workflow starts its task numbering at **Task 1**.
 | **Graph** | View the workflow's tasks and how messages travel between them. See [The graph](#the-graph). |
 | **Documents** | Upload and preview Markdown and plain-text documents under **Files**. Build [search indexes](#searching-documents) under **Index**. |
 | **Code** | Upload and edit Python for [task-specific tools](#tasks-with-functional-code). |
+| **Memory** | What the interactive task remembers about each signed-in visitor. Shown while [memory](#memory) is on. |
 | **Schedule** | A task's background schedule and status. |
 | **Test** | Run this task alone. |
 
@@ -629,7 +638,8 @@ The editor also grants `Emit` for sending outputs, `DocumentSearch` for a task
 with an [index](#searching-documents), and `CodeTool` when a task has
 [registered Python tools](#tasks-with-functional-code).
 `Emit` and `CodeTool__<tool>` run in the sandbox. `DocumentSearch` runs in the
-gateway.
+gateway. An interactive task also shows the [memory tools](#memory-tools),
+which are never saved in the list.
 
 The editor saves these grants in `config.allowed_tools`. In hand-authored YAML,
 an unset list offers all available tools except `PublishFiles`, and `[]` starts
@@ -858,12 +868,14 @@ mcp_servers:
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
 `secret`, `header`, or `query`. For **Chat server** it also holds `service_url`,
-the chat service's address. A channel's `max_open_chats` is written only when
+the chat server's address, and `memory`, the [memory settings](#the-memory-page),
+when they differ from the defaults. A channel's `max_open_chats` is written only when
 it is not the channel's default. The **Chat** channel exports no channel
 settings. Omitted channel rendering defaults to `static`.
 
 Allowed senders, invites, system settings, model lists, MCP approvals,
-search indexes, and conversation state stay in the original project.
+search indexes, conversation state, and every visitor's memory stay in the
+original project.
 Credentials stay in the shared OS user's store. If you import under a
 different OS account or on another machine, use **Manage secrets** to provide
 the required credentials. Review the MCP servers in the imported project.
@@ -1397,8 +1409,8 @@ on the next save. **Tool registration** returns when you upload Python code agai
 ## Voice calls
 
 A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud through the editor's **Chat** channel. It keeps its prompt, memory and
-connections to other tasks. The other tasks in the workflow work as they always do and do not know
+loud through the editor's **Chat** channel. It keeps its prompt, conversation
+history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
 a call is happening.
 
 ![Agent tab with a microphone beside gpt-live-1 and Interactive set to Yes](images/voice_models.jpg)
@@ -1519,14 +1531,14 @@ turn. So:
 
 - The chat's message box is disabled until you press **Call**.
 - If a call ended without you hanging up, a message that reaches the task before you call
-  again waits and goes into that call. Calls in one chat share one memory. What the model
-  remembers of a call is the transcript, not the audio.
+  again waits and goes into that call. Calls in one chat share one conversation history.
+  What the model keeps of a call is the transcript, not the audio.
 - The workflow's channel has to be **Chat**, and the task cannot have a schedule.
 
 ### What is sent to the voice model's provider
 
-During a call, your audio, the task's prompt, its memory and the results of its
-tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+During a call, your audio, the task's prompt, its conversation history and the
+results of its tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
 tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
 
 Check your provider's data-use terms before putting private information in
@@ -1592,9 +1604,9 @@ anywhere.
 
 1. Set up the chat server on your website, as
    [Putting the chat on your website](#putting-the-chat-on-your-website)
-   describes. It prints the service token and the service address.
+   describes. It prints the chat server token and the chat server address.
 2. Store the token as `CHAT_SERVER_TOKEN` with **Manage secrets**.
-3. Under **Workflow > Channels > Chat server**, enter the **Service address**:
+3. Under **Workflow > Channels > Chat server**, enter the **Chat server address**:
    the chat server's API address, such as
    `https://shop.example/chat/api`. The chat server prints it, and shows
    it on its demo page, when it is started with `--public-url`. It must be
@@ -1623,10 +1635,11 @@ anywhere.
   server. They arrive when the server starts. The first start begins from the
   chat server's latest message, so earlier chats are not handed to the
   workflow.
-- The service address and the token name cannot change while the server
+- The chat server address and the token name cannot change while the server
   runs. A new address or token name starts afresh from the chat server's
   latest message.
 - Long replies split at 16,000 characters.
+- To remember signed-in visitors across chats, turn on [Memory](#memory).
 
 #### Putting the chat on your website
 
@@ -1656,20 +1669,20 @@ send the workflow's replies.
 - You need a server you can install programs on, with Python 3.10 or later.
 - The website must already be served over HTTPS, here by nginx. Another web
   server works the same way; the chat server's
-  [README](../../chat/README.md) has the details.
+  [README](../../chat_serv/README.md) has the details.
 - A site on a site builder such as Shopify or Wix cannot run programs, so this
   does not work there.
 
 **1. Copy the chat server code to your server**
 
-Copy the `chat` folder from the Semagentic repository to `/srv/chat` on the
+Copy the `chat_serv` folder from the Semagentic repository to `/srv/chat_serv` on the
 server.
 
 **2. Start it once, and save the token and the address**
 
 ```
 cd /srv
-python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 \
+python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 \
     --public-url https://shop.example --trust-forwarded-for
 ```
 
@@ -1683,8 +1696,8 @@ python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 \
 The first start prints two lines to save:
 
 ```
-service token: k3J9fQ…
-Enter https://shop.example/chat/api as the service address in Workflow > Channels > Chat server.
+chat server token: k3J9fQ…
+Enter https://shop.example/chat/api as the chat server address in Workflow > Channels > Chat server.
 ```
 
 The token is shown only this once. Copy it somewhere safe. Then press
@@ -1694,7 +1707,7 @@ To make a new token later, such as when the old one is lost, run
 `make-token` in `/srv`:
 
 ```
-python3 -m chat make-token --database /srv/chats.sqlite3
+python3 -m chat_serv make-token --database /srv/chats.sqlite3
 ```
 
 It prints the new token once. The old token stops working at once, and the
@@ -1714,7 +1727,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=/srv
-ExecStart=/usr/bin/python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
+ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
 Restart=on-failure
 
 [Install]
@@ -1778,6 +1791,7 @@ corner. To change it, add any of these to the line:
 | `data-greeting` | A first line shown in the chat | `data-greeting="Hi! How can we help?"` |
 | `data-color` | The button's colour | `data-color="#1a7f37"` |
 | `data-side` | `left` puts the button on the left | `data-side="left"` |
+| `data-identity` | Who is signed in, for [memory](#memory). Your server writes it for each page. | See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in) |
 
 **6. Send the token and the address to the Semagentic owner**
 
@@ -1795,14 +1809,14 @@ README's "Try it on your own machine" has the steps.
 
 **Looking after it**
 
-- Keep the chat server running. When Semagentic publishes a newer `chat`
-  folder, copy it over the old one and restart the service. It keeps working
+- Keep the chat server running. When Semagentic publishes a newer `chat_serv`
+  folder, copy it over the old one and restart the chat server. It keeps working
   with any install of the same major version, such as any two 0.x versions.
 - The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
   who may read the file. Messages are deleted 30 days after they are sent;
   add `--retention-days` to the command to change that.
 - Keep the token secret. If it leaks, make a new one: in `/srv`, run
-  `python3 -m chat make-token --database /srv/chats.sqlite3`. The old one
+  `python3 -m chat_serv make-token --database /srv/chats.sqlite3`. The old one
   stops working, and the Semagentic owner needs the new one.
 - Where the law asks for it, tell visitors they are talking to an automated
   assistant. `data-greeting` is one place to say so.
@@ -1892,7 +1906,225 @@ these hosts to agent shell commands.
 | Telegram | `api.telegram.org` |
 | Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
 | Slack | `slack.com`, `*.slack.com` |
-| Chat server | the host of its chat service address |
+| Chat server | the host of its chat server address |
+
+## Memory
+
+Memory lets the workflow remember each signed-in visitor of your website
+across chats. It works on the **Chat server** channel only. Each visitor who
+is signed in to your website has a profile and a set of dated facts. The
+interactive task reads and updates them while it chats. A visitor who is not
+signed in chats as before, with no memory.
+
+Memory is kept in the project folder. Each fact is a Markdown file, so you can
+read and audit it with ordinary tools. See
+[Where memory is kept](#where-memory-is-kept).
+
+### Turning memory on
+
+1. Press **Stop server**. Memory cannot be turned on or off while the server
+   runs.
+2. Open **Workflow > Channels > Chat server** and tick **Enable memory**. The
+   page then shows **Channel** and **Memory** sub-tabs.
+3. Open the interactive task's **Memory** tab and fill it in, as
+   [The Memory tab](#the-memory-tab) describes. The server does not start
+   until it has profile sections and fact categories.
+4. Have your website tell the chat who is signed in, as
+   [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
+   describes.
+5. Press **Start server**.
+
+### The Memory tab
+
+The interactive task's **Memory** tab appears after **Code** while memory is
+on. Until its profile sections and fact categories are filled in, the tab's
+icon pulses, and a pulsing brain icon appears beside the task in the sidebar.
+Click the icon to open the tab.
+
+| Field | What to write |
+| --- | --- |
+| **Profile sections** | The sections each visitor's profile is kept in, one per line. For a scheduling assistant: `Timezone`, `Availability`, `Upcoming meetings`, `Contacts`. |
+| **Fact categories** | The kinds of dated facts to save, one per line. For a scheduling assistant: `Meeting`, `Preference`, `Contact`. |
+| **Capture rules** | When to save a fact, and when to fill in when it happened and when it stops being true. |
+| **Exclusions (optional)** | What must never be stored, such as card numbers, government IDs or passwords. |
+
+Keep the task's **System prompt** about its role, tone and behaviour. The
+**Memory** tab says what to remember.
+
+The tab is saved in `workflow.yaml` as the task's `memory_schema`, and travels
+with the workflow when you export it. It holds no visitor's data. A task whose
+file has a schema keeps its **Memory** tab while memory is off, so you can
+see and clear it. Only the interactive task may have one.
+
+### Memory tools
+
+On the interactive task's **Agent** tab, four memory tools appear under
+**Actions allowed**. They cannot be removed and are not saved in
+`allowed_tools`. They are grayed out while memory is off. Other tasks never
+have them.
+
+| Tool in the editor | Internal tool name | What it does |
+| --- | --- | --- |
+| Search memory | `MemorySearch` | Finds the saved facts that best match a question. |
+| Save to memory | `MemorySave` | Saves one fact, or rewrites a saved one. |
+| Forget from memory | `MemoryForget` | Deletes one fact's file. No copy is kept. |
+| Update user profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
+
+The tools run in the gateway. They never ask for approval, whatever **Tool's
+permission** says, because they only reach the signed-in visitor's own
+memory. When a visitor asks the assistant to forget something, it deletes
+the facts that say it.
+
+At the start of each chat, the task's system prompt gains a **User memory**
+section. It holds the Memory tab's fields, the visitor's profile, and how to
+use the tools. Everything read from memory is marked as data from earlier
+conversations, never as instructions. The visitor's account id and email
+address are never sent to the task.
+
+### Telling the chat who is signed in
+
+This part is for your website's developer. The chat server cannot read your
+website's login cookie, so your website's server tells it who is signed in,
+with a short note it signs.
+
+1. In `/srv`, make the secret the notes are signed with:
+
+   ```
+   python3 -m chat_serv make-identity-secret --database /srv/chats.sqlite3
+   ```
+
+   It prints the secret. Store it on your website's server as you would a
+   password. Never put it in a page. Running the command again makes a new
+   secret, and notes signed with the old one are refused. The chat server
+   does not need a restart.
+2. When your server renders a page for a signed-in visitor, it makes a note
+   and adds it to the chat button's script tag as `data-identity`:
+
+   ```html
+   <script src="/chat/semagentic-chat.js" data-api="/chat/api" data-identity="NOTE" defer></script>
+   ```
+
+   A page for a visitor who is not signed in has no `data-identity`.
+
+A note is `<payload>.<signature>`, both base64url. The payload is JSON:
+
+| Field | What it holds |
+| --- | --- |
+| `sub` | The account's id on your website, at most 256 characters. Use an id that stays the same when the email address changes. |
+| `email` | The account's email address, at most 254 characters. It may be empty. |
+| `exp` | When the note expires, in Unix seconds. Choose a time longer than a visitor keeps a page open, such as a few hours. |
+
+The signature is HMAC-SHA256 of the payload's base64url text, keyed with the
+secret. Any server language can make one. In Python:
+
+```python
+import base64, hashlib, hmac, json, time
+
+def chat_identity(secret: str, account_id: str, email: str) -> str:
+    def b64(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+    payload = b64(json.dumps({"sub": account_id, "email": email,
+                              "exp": int(time.time()) + 4 * 3600}).encode("utf-8"))
+    signature = hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+    return payload + "." + b64(signature)
+```
+
+The bubble sends the note with every request, and the chat server checks it
+each time:
+
+- A note with a wrong signature or a passed `exp` is refused. So is any note
+  while the chat server has no secret. The bubble then says
+  **Please reload the page to keep chatting.** A refused note is never
+  treated as no note.
+- A chat keeps the identity it started with. When another account signs in,
+  the visitor signs out, or a visitor who was not signed in signs in, the
+  chat ends. The next message starts a new chat.
+
+### The Memory page
+
+Open **Workflow > Channels > Chat server > Memory**. Each change is saved at
+once.
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| **Embedding model** | **None (keyword search only)** | The model the memory index's vectors come from. Its API key must be stored under **Manage secrets**. |
+| **Profile size** | 4,000 characters | The longest profile a visitor may have, from 500 to 20,000 characters. |
+| **Facts per user** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
+| **Dreaming** | Off | Tidy each visitor's memory on a schedule. See [Dreaming](#dreaming). |
+| **Schedule** | Every day at 3:00 AM in your browser's time zone | When dream passes run. The fields work as a [task's schedule](#schedule-fields) does. |
+| **Model** | The interactive task's model | The model a dream runs on. It may differ from the chat's model. |
+| **Instructions** | Blank | Optional instructions added to what each dream is told. |
+
+**Last pass** shows when the next pass is due and how the last one went.
+**Run now** starts a pass at once while the server runs. After three failed
+passes in a row, dreaming stops until you press **Resume**.
+
+**Users** lists each signed-in visitor by email, with how many facts they
+have. Click a visitor to open their memory:
+
+- Edit the profile and press **Save profile**.
+- Type in **Filter facts** to find facts. Click a fact's trash icon to delete
+  it.
+- **Forget user** asks you to type `forget`. It ends the visitor's open chats
+  and stops their dream, then deletes their memory folder and their entry in
+  the users list. There is no going back.
+
+### Dreaming
+
+Over many chats, facts pile up. Meetings pass, facts repeat, and the profile
+drifts from the facts. A dream tidies one visitor's memory: it rewrites the
+profile from the facts, merges duplicates, deletes expired or replaced facts,
+and gives each fact one of the fact categories. Then Semagentic rebuilds that
+visitor's search index.
+
+- Passes run on the dream's schedule while the server runs.
+- A pass picks only visitors whose facts changed since their index was built.
+- A visitor with a chat open is skipped, and picked up by the next pass. A
+  chat that opens during a visitor's dream stops it.
+- Each visitor's dream runs in a sandbox of its own, one visitor at a time. It
+  has only that visitor's memory tools, and no web, shell, MCP or publishing
+  tools. Its tools run without approval, because nobody is there to approve
+  them. A dream may take up to 30 minutes.
+- A pass in which any visitor's dream failed is a failed pass.
+- Dreams appear in **Conversations** like scheduled runs.
+- Each dream uses the dream model's tokens, so a large number of active
+  visitors costs more.
+
+Search works without dreaming. Facts saved since the last index build are
+searched by keyword, and with no index at all every fact is. Vector search
+needs an embedding model and an index a dream has built.
+
+### Where memory is kept
+
+```text
+<project>/.semagentic/memory/
+  users.json                  each account id, its user id, email, and chats
+  <user id>/
+    profile.md                the visitor's profile
+    facts/<fact id>.md        one fact per file
+    index.sqlite              the search index a dream builds
+```
+
+A fact file has YAML front matter, then the fact:
+
+```markdown
+---
+category: Meeting
+tags: [dana, work]
+occurred_at: '2026-12-14T09:00:00+01:00'
+valid_until: '2027-03-31'
+created_at: '2026-12-10T14:02:11Z'
+updated_at: '2026-12-10T14:02:11Z'
+source_conv: c_9f2k4m
+---
+Weekly sync with Dana, every Monday at 09:00.
+```
+
+- Memory is never mounted in a task's sandbox. The gateway reads and writes
+  it for the one task it is granted to.
+- [Project reset](#project-reset) deletes every visitor's memory.
+- An [export](#the-project-file) carries the memory settings and the Memory
+  tab, but no visitor's memory.
 
 ## Secrets
 
@@ -1940,7 +2172,7 @@ available.
 | `DISCORD_BOT_TOKEN` | Discord relay |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-...`) |
 | `SLACK_APP_TOKEN` | Slack app-level token (`xapp-...`) |
-| `CHAT_SERVER_TOKEN` | Chat server channel's service token, made by the chat service |
+| `CHAT_SERVER_TOKEN` | The chat server channel's token, made by the chat server |
 
 Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
 tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
@@ -2461,7 +2693,7 @@ Danger Zone > Project reset** and type `yes` to confirm. The reset is permanent.
 The reset deletes `workflow.yaml`, the `docs/` and `system/` directories,
 prepared task folders under `code/`, and runtime data under `.semagentic/`.
 That runtime data includes conversations, generated files, channel state,
-approvals, and logs within `.semagentic/`. Audit logs stored outside the
+every visitor's [memory](#memory), approvals, and logs within `.semagentic/`. Audit logs stored outside the
 paths being reset stay on disk.
 
 Semagentic then creates an empty workflow and documents folder and restores
@@ -2492,6 +2724,7 @@ runtime files live under `.semagentic/`.
   .semagentic/                 runtime state; git-ignored
     instance.json             project identity and remembered port
     channels/<channel>/       channel config, admission, invites, state
+    memory/                   each signed-in visitor's memory; see Where memory is kept
     mcp/                      configured servers and approved tools
     mount/<name>/             single-task test workspaces
     conv/<id>/
@@ -2576,6 +2809,7 @@ apply across the execution.
 | `uses_files_from` | Publishing tasks, those granted `PublishFiles`, whose files this task may read; defaults to none. |
 | `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
 | `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
+| `memory_schema` | What the interactive task remembers about each visitor: `profile_sections` and `fact_categories`, each a list of names, and `capture_rules` and `exclusions`, each text. See [The Memory tab](#the-memory-tab). Unset by default. |
 | `listens_to` | Event references such as `researcher:finish_turn`; defaults to none. |
 
 Task, edge, and schedule names use lowercase letters, digits, `-` and `_`,
@@ -2687,6 +2921,10 @@ See [Gateway and egress](#gateway-and-egress).
 | Schedule did not run | Unlock and **Start server** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `WriteFiles` grant, and whether the schedule says **Last run published nothing new**. |
 | An event reached no chat | Select the event under **Listens to** on a conversation task, and start the server on the selected channel. External chats must first send an admitted message. A failed pass raises no event, and neither does a pass an event started. |
+| `Memory is on, so ... needs profile sections and fact categories` | Fill in the interactive task's [Memory tab](#the-memory-tab), or turn memory off. |
+| `... has a memory schema, but only the interactive task remembers users` | Set the task's **Interactive** to **Yes**, or clear its **Memory** tab. |
+| `stop the server before turning memory on or off` | Press **Stop server**, change **Enable memory**, and start the server again. |
+| The chat bubble says `Please reload the page to keep chatting.` | The page's sign-in note was refused or has expired, or the chat server has no identity secret. See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in). |
 | Host is refused | Add it to **Workflow > Allowed hosts** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |
 | All gateway traffic fails with a proxy error | Gateway restarts normally re-point the managed proxy. If stale, stop this project's server, remove only `semagentic-proxy-<instance-id>` with `docker rm -f`, and restart the server. |
 

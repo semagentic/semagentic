@@ -22,10 +22,10 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
 from ..config import AgentConfig
-from ..graph.layout import PUBLISHED_CURRENT, read_memory, read_node_spec, write_memory
+from ..graph.layout import PUBLISHED_CURRENT, read_history, read_node_spec, write_history
 from ..graph.mailbox import Mailbox
 from ..graph.rendering import RENDER_HTML, RENDER_STATIC
-from ..graph.spec import PUBLISH_TOOL, NodeKind, NodeSpec
+from ..graph.spec import DREAM_TOOLS, PUBLISH_TOOL, NodeKind, NodeSpec
 from ..graph.task_code import CODE_TOOL
 from . import gateway_link
 from .agent import (
@@ -134,6 +134,7 @@ def build_system_prompt(
     rendering: str = "",
     published_dirs: Optional[Dict[str, str]] = None,
     publish_dir: str = "",
+    memory: str = "",
 ) -> str:
     """A node's system prompt: its objective, plus context about this run.
 
@@ -151,6 +152,11 @@ def build_system_prompt(
     ``published_dirs`` and ``publish_dir`` are the published folders this node
     reads and the one it publishes in, as assigned by the supervisor.
 
+    ``memory`` is the ``# User memory`` section the gateway wrote for a node
+    given one user's memory: what to remember, how, and that user's profile.
+    It follows the objective, and is read once per session, so the prompt
+    stays the same for every turn.
+
     ``rendering`` is how the conversation's channel shows visuals, which the
     supervisor reads from the workflow's input. It is said here so the author
     of a workflow does not have to: the node can be given every tool a server
@@ -166,6 +172,9 @@ def build_system_prompt(
     objective = (node_prompt or "").strip()
     if objective:
         parts.append(objective)
+
+    if memory.strip():
+        parts.append(memory.strip())
 
     now = datetime.now().astimezone()
     parts.append(
@@ -287,6 +296,8 @@ class RuntimeServer:
         self.gateway_catalog: Optional[GatewayToolCatalog] = None
         self._gateway: Optional[GatewayLink] = None
         self._code_server: Optional[LocalCodeServer] = None
+        # The memory tools the gateway offers this session, which no tool list names.
+        self._memory_tools: List[str] = []
 
     def start_session(self, cfg: AgentConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
         self.stop_session()
@@ -320,6 +331,13 @@ class RuntimeServer:
         # does not start (GatewayCatalogError) rather than starting without its
         # credentialed half.
         self.gateway_catalog = GatewayToolCatalog.fetch(gateway, rid)
+        # Offered only when root gave this session a user's memory, and then
+        # never named in the task's tool lists.
+        self._memory_tools = [name for name in DREAM_TOOLS if self.gateway_catalog.has(name)]
+        memory = ""
+        if self._memory_tools:
+            self._include_memory_grant(cfg)
+            memory = gateway.memory_context(rid)
 
         agent = None
         if self.spec.kind is NodeKind.AGENT:
@@ -338,6 +356,7 @@ class RuntimeServer:
                     rendering=cfg.rendering,
                     published_dirs=cfg.published_dirs,
                     publish_dir=cfg.publish_dir,
+                    memory=memory,
                 )
                 agent = Agent.build(
                     cfg, system, self.registry, self.gateway_catalog, gateway, approver=approver,
@@ -349,7 +368,7 @@ class RuntimeServer:
         self.node = build_node(self.spec, mailbox, agent)
         # Restore the conversation when a node runtime is starting after a
         # workflow restart or later resource-driven resurrection.
-        self.node.remember(read_memory(cfg.working_dir))
+        self.node.restore_history(read_history(cfg.working_dir))
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         if self.node is None:
@@ -362,7 +381,7 @@ class RuntimeServer:
             # it failed is still what it said, and the turn that follows a
             # failure is the one that most needs to know how it got here.
             if self.cfg is not None and self.cfg.working_dir:
-                write_memory(self.cfg.working_dir, self.node.memory())
+                write_history(self.cfg.working_dir, self.node.history())
 
     def stop_session(self) -> None:
         """Drop the session's own state.
@@ -378,6 +397,7 @@ class RuntimeServer:
         self.registry = None
         self.gateway_catalog = None
         self._gateway = None
+        self._memory_tools = []
 
     def clear_history(self) -> None:
         if self.node is None:
@@ -391,11 +411,20 @@ class RuntimeServer:
         model_changed = cfg.model != self.cfg.model
         if self._code_server is not None:
             self._include_code_grant(cfg)
+        self._include_memory_grant(cfg)
         self.cfg = cfg
         self.node.apply_config(cfg)
 
         if model_changed and isinstance(self.node, AgentNode):
             self.node.agent.provider = build_provider(cfg.model, cfg)
+
+    def _include_memory_grant(self, cfg: AgentConfig) -> None:
+        """Let the session call the memory tools the gateway offered it, whatever its lists say."""
+        if cfg.allowed_tools is not None:
+            cfg.allowed_tools = [*cfg.allowed_tools, *(name for name in self._memory_tools
+                                                       if name not in cfg.allowed_tools)]
+        if cfg.disallowed_tools:
+            cfg.disallowed_tools = [name for name in cfg.disallowed_tools if name not in self._memory_tools]
 
     @staticmethod
     def _include_code_grant(cfg: AgentConfig) -> None:

@@ -181,7 +181,7 @@ test("each channel is shown by its label", () => {
   assert.equal(run('inputLabel("chat_server")'), "Chat server");
 });
 
-test("the chat server channel can be chosen only once both its token and its service address are set", () => {
+test("the chat server channel can be chosen only once both its token and its chat server address are set", () => {
   const run = editor();
   const menu = () => {
     run(`renderSettingsPanel(document.getElementById("panel"));`);

@@ -31,7 +31,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import pytest  # noqa: E402
 
 from semagentic.config import AgentConfig  # noqa: E402
-from semagentic.graph.layout import read_node_spec, read_memory, write_memory  # noqa: E402
+from semagentic.graph.layout import read_node_spec, read_history, write_history  # noqa: E402
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_settings import WorkflowSettings  # noqa: E402
@@ -1219,11 +1219,11 @@ def test_ending_a_workflow_closes_its_active_view_for_reconnect():
     assert result["workflow_events"] == []
 
 
-def test_ending_an_inactive_workflow_clears_persisted_node_memory():
+def test_ending_an_inactive_workflow_clears_persisted_node_history():
     declare_graph({"researcher": {"can_interact": True}})
     workspace = node_workspace("researcher")
     workspace.mkdir(parents=True, exist_ok=True)
-    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "stale"}]}])
+    write_history(workspace, [{"role": "user", "content": [{"type": "text", "text": "stale"}]}])
     transport = _ScriptedTransport([{"rid": 1, "method": "end_workflow", "params": {}}])
     supervisor = Root(
         ScriptedBackend(_PIPELINE, Recorder()),
@@ -1234,17 +1234,17 @@ def test_ending_an_inactive_workflow_clears_persisted_node_memory():
 
     supervisor.serve()
 
-    assert read_memory(workspace) == []
+    assert read_history(workspace) == []
 
 
-def test_a_teardown_told_not_to_forget_keeps_persisted_node_memory():
-    """What freezing a channel conversation relies on: its child stops, its nodes' memory stays."""
+def test_a_teardown_told_not_to_forget_keeps_persisted_node_history():
+    """What freezing a channel conversation relies on: its child stops, its nodes' history stays."""
     from semagentic.supervisor.session import Session
 
     declare_graph({"researcher": {"can_interact": True}})
     workspace = node_workspace("researcher")
     workspace.mkdir(parents=True, exist_ok=True)
-    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "kept"}]}])
+    write_history(workspace, [{"role": "user", "content": [{"type": "text", "text": "kept"}]}])
     closed = []
     session = Session(ScriptedBackend(_PIPELINE, Recorder()), gateway=FakeGateway())
     session._graph_runner = SimpleNamespace(close=closed.append)
@@ -1252,7 +1252,7 @@ def test_a_teardown_told_not_to_forget_keeps_persisted_node_memory():
     session.teardown(1, forget=False)
 
     assert closed == [1]
-    assert [m["content"][0]["text"] for m in read_memory(workspace)] == ["kept"]
+    assert [m["content"][0]["text"] for m in read_history(workspace)] == ["kept"]
 
 
 def test_multiple_prompts_share_one_workflow_chat_transcript():

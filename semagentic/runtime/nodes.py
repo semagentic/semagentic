@@ -80,7 +80,7 @@ class Node(ABC):
     def clear_history(self) -> None:
         return None
 
-    def memory(self) -> List[dict]:
+    def history(self) -> List[dict]:
         """What this node has said so far, in a form that survives a restart.
 
         A workflow normally retains a node's runtime between turns, but this
@@ -88,7 +88,7 @@ class Node(ABC):
         """
         return []
 
-    def remember(self, messages: List[dict]) -> None:
+    def restore_history(self, messages: List[dict]) -> None:
         return None
 
     def apply_config(self, cfg) -> None:
@@ -179,10 +179,10 @@ class AgentNode(Node):
     def clear_history(self) -> None:
         self.agent.history.clear()
 
-    def memory(self) -> List[dict]:
+    def history(self) -> List[dict]:
         return [message.to_wire() for message in self.agent.history]
 
-    def remember(self, messages: List[dict]) -> None:
+    def restore_history(self, messages: List[dict]) -> None:
         """Put a conversation back in front of the agent before it runs.
 
         Whatever cannot be read back is dropped rather than failing the turn.

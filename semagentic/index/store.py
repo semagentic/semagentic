@@ -82,7 +82,8 @@ def index_path(node: str, source: str) -> Path:
 def source_files(folder: Path) -> Tuple[Dict[str, Path], List[str]]:
     """The files of ``folder`` an index reads, by path below it, and the ones left out for size.
 
-    Skipping symlinks confines indexing to files inside the source folder.
+    Skipping symlinks confines indexing to files inside the source folder. A
+    file deleted while the folder is listed is left out.
     """
     found: Dict[str, Path] = {}
     oversized: List[str] = []
@@ -93,16 +94,31 @@ def source_files(folder: Path) -> Tuple[Dict[str, Path], List[str]]:
             relative = path.relative_to(folder).as_posix()
             if not is_indexed(name) or path.is_symlink() or not path.is_file():
                 continue
-            if path.stat().st_size > MAX_FILE_BYTES:
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                continue
+            if size > MAX_FILE_BYTES:
                 oversized.append(relative)
                 continue
             found[relative] = path
     return found, oversized
 
 
-def _manifest(files: Dict[str, Path]) -> Dict[str, str]:
+def _contents(files: Dict[str, Path]) -> Dict[str, bytes]:
+    """Each file's bytes, by path, read once. A file deleted since it was listed is left out."""
+    contents: Dict[str, bytes] = {}
+    for relative, path in files.items():
+        try:
+            contents[relative] = path.read_bytes()
+        except FileNotFoundError:
+            continue
+    return contents
+
+
+def _manifest(contents: Dict[str, bytes]) -> Dict[str, str]:
     """Each file's SHA-256, by path. What an index is compared with to say whether it is current."""
-    return {relative: hashlib.sha256(path.read_bytes()).hexdigest() for relative, path in files.items()}
+    return {relative: hashlib.sha256(data).hexdigest() for relative, data in contents.items()}
 
 
 # -- building -----------------------------------------------------------------
@@ -120,10 +136,13 @@ def build_index(folder: Path, destination: Path, embedding: str = "", embed: Opt
         raise SourceIndexError("an embedding model and the means to ask it go together", code="index.store.embedding_and_embedder")
     try:
         files, oversized = source_files(folder)
-        manifest = _manifest(files)
+        # Hashed and chunked from the same bytes, so the hash recorded for a
+        # file is the hash of what was indexed, even if it changes meanwhile.
+        contents = _contents(files)
+        manifest = _manifest(contents)
         chunks: List[Chunk] = []
-        for relative, path in files.items():
-            chunks.extend(chunk_text(relative, path.read_bytes().decode("utf-8", errors="replace")))
+        for relative, data in contents.items():
+            chunks.extend(chunk_text(relative, data.decode("utf-8", errors="replace")))
     except OSError as e:
         raise SourceIndexError(f"could not read the files in {folder}: {e}", code="index.store.could_not_read_files")
 
@@ -261,6 +280,17 @@ def index_embedding(path: Path) -> str:
     return meta.get("embedding", "")
 
 
+def index_files(path: Path) -> Dict[str, str]:
+    """Each file the index at ``path`` was built from, by path, with the SHA-256 it had then."""
+    db, _ = _open(path)
+    try:
+        return dict(db.execute("SELECT path, sha256 FROM files"))
+    except sqlite3.Error as e:
+        raise SourceIndexError(f"could not read the index at {path}: {e}", code="index.store.could_not_read_index")
+    finally:
+        db.close()
+
+
 def index_status(folder: Path, path: Path) -> Optional[dict]:
     """What the index at ``path`` holds. ``None`` when it needs to be built.
 
@@ -283,7 +313,7 @@ def index_status(folder: Path, path: Path) -> Optional[dict]:
     finally:
         db.close()
     try:
-        current = _manifest(source_files(folder)[0])
+        current = _manifest(_contents(source_files(folder)[0]))
     except OSError as e:
         raise SourceIndexError(f"could not read the files in {folder}: {e}", code="index.store.could_not_read_files")
     return {

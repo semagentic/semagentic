@@ -1,14 +1,17 @@
-"""Run the chat service, or make its service token.
+"""Run the chat server, or make its chat server token or identity secret.
 
-    python -m chat serve --database chats.sqlite3 --port 8080 --public-url https://shop.example
-    python -m chat serve --database chats.sqlite3 --port 8090 --demo
-    python -m chat make-token --database chats.sqlite3
+    python -m chat_serv serve --database chats.sqlite3 --port 8080 --public-url https://shop.example
+    python -m chat_serv serve --database chats.sqlite3 --port 8090 --demo
+    python -m chat_serv make-token --database chats.sqlite3
+    python -m chat_serv make-identity-secret --database chats.sqlite3
 
 ``serve`` listens on plain HTTP. Put it behind the site's web server, which
 answers on HTTPS and passes ``/chat/`` on to it, and give that HTTPS address
 as ``--public-url``. To try it on one's own machine, ``--demo`` alone starts a
-Cloudflare quick tunnel instead, whose address the service uses. ``serve``
-makes the service token the first time, and ``make-token`` makes a new one.
+Cloudflare quick tunnel instead, whose address the chat server uses. ``serve``
+makes the chat server token the first time, and ``make-token`` makes a new one.
+``make-identity-secret`` makes the secret the store's server signs its
+sign-in notes with.
 """
 
 from __future__ import annotations
@@ -37,33 +40,38 @@ class _QuietHandler(WSGIRequestHandler):
             super().log_request(code, size)
 
 
-def _say_service_address(public: str, prefix: str) -> None:
-    """Print the service address a Semagentic install is given, or what is missing to make it."""
+def _say_server_address(public: str, prefix: str) -> None:
+    """Print the chat server address a Semagentic install is given, or what is missing to make it."""
     if public:
         path = "/" + prefix.strip("/") if prefix.strip("/") else ""
-        print(f"Enter {public}{path}/api as the service address in Workflow > Channels > Chat server.",
+        print(f"Enter {public}{path}/api as the chat server address in Workflow > Channels > Chat server.",
               file=sys.stderr)
     else:
-        print("No service address yet: give --public-url, the HTTPS address the service is reached at.",
+        print("No chat server address yet: give --public-url, the HTTPS address the chat server is reached at.",
               file=sys.stderr)
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m chat", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="python -m chat_serv", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
-    token = commands.add_parser("make-token", help="make a new service token; the old one stops working")
+    token = commands.add_parser("make-token", help="make a new chat server token; the old one stops working")
     token.add_argument("--database", required=True, help="the SQLite file that holds the chats")
     token.add_argument("--prefix", default="/chat",
-                       help="where the service is on the site, as serve is told (default /chat)")
+                       help="where the chat server is on the site, as serve is told (default /chat)")
     token.add_argument("--public-url", default="",
-                       help="the HTTPS address the service is reached at, as serve is told")
+                       help="the HTTPS address the chat server is reached at, as serve is told")
 
-    serve = commands.add_parser("serve", help="run the chat service")
+    identity = commands.add_parser(
+        "make-identity-secret",
+        help="make a new secret for the store's sign-in notes; notes signed with the old one are refused")
+    identity.add_argument("--database", required=True, help="the SQLite file that holds the chats")
+
+    serve = commands.add_parser("serve", help="run the chat server")
     serve.add_argument("--database", required=True, help="the SQLite file that holds the chats")
     serve.add_argument("--host", default="127.0.0.1", help="the address to listen on (default 127.0.0.1)")
     serve.add_argument("--port", type=int, default=8080, help="the port to listen on (default 8080)")
-    serve.add_argument("--prefix", default="/chat", help="where the service is on the site (default /chat)")
+    serve.add_argument("--prefix", default="/chat", help="where the chat server is on the site (default /chat)")
     serve.add_argument("--max-wait", type=int, default=MAX_WAIT_SECONDS,
                        help=f"longest a request for new messages is held open, 0 to {MAX_WAIT_SECONDS} seconds")
     serve.add_argument("--retention-days", type=int, default=30, help="how many days chats are kept (default 30)")
@@ -75,11 +83,16 @@ def main(argv=None) -> int:
                        help="serve a page with the bubble on it, at PREFIX/demo; without --public-url, also start "
                             "a Cloudflare quick tunnel and use its address")
     serve.add_argument("--public-url", default="",
-                       help="the HTTPS address the service is reached at, through the site's web server, "
-                            "such as https://shop.example; the service address is made from it")
+                       help="the HTTPS address the chat server is reached at, through the site's web server, "
+                            "such as https://shop.example; the chat server address is made from it")
     serve.add_argument("--cloudflared", default="",
                        help="the cloudflared program --demo runs for its tunnel (default: the one on PATH)")
     args = parser.parse_args(argv)
+
+    if args.command == "make-identity-secret":
+        print(Store(args.database).make_identity_secret())
+        print("Give this to the store's server, which signs its sign-in notes with it.", file=sys.stderr)
+        return 0
 
     try:
         public = check_public_url(args.public_url) if args.public_url else ""
@@ -89,7 +102,7 @@ def main(argv=None) -> int:
     if args.command == "make-token":
         print(Store(args.database).make_token())
         print("Enter this as CHAT_SERVER_TOKEN in Semagentic's Manage secrets. It is not shown again.", file=sys.stderr)
-        _say_service_address(public, args.prefix)
+        _say_server_address(public, args.prefix)
         return 0
 
     if not 0 <= args.max_wait <= MAX_WAIT_SECONDS:
@@ -110,31 +123,31 @@ def main(argv=None) -> int:
         tunnel = None
         try:
             if args.demo and not public:
-                print("starting a Cloudflare quick tunnel to this service...", file=sys.stderr)
+                print("starting a Cloudflare quick tunnel to this chat server...", file=sys.stderr)
                 tunnel = open_tunnel(server.server_address[1], args.cloudflared)
                 public = check_public_url(tunnel.url)
                 app.set_public_url(public)
         except TunnelError as e:
             print(f"could not start the tunnel: {e}", file=sys.stderr)
             return 1
-        # Made here when there is none, so trying the service is one command.
+        # Made here when there is none, so trying the chat server is one command.
         # It is stored hashed and so shown only now, which is why it is made
         # only once nothing else can stop the start; make-token makes a new one.
         token = None if app.store.has_token() else app.store.make_token()
         try:
-            print(f"chat service listening on http://{args.host}:{args.port}{app.prefix}/", file=sys.stderr)
+            print(f"chat server listening on http://{args.host}:{args.port}{app.prefix}/", file=sys.stderr)
             if token:
-                print(f"service token: {token}", file=sys.stderr)
+                print(f"chat server token: {token}", file=sys.stderr)
                 print("  Enter it as CHAT_SERVER_TOKEN in Semagentic's Manage secrets. It is not shown again.",
                       file=sys.stderr)
             else:
-                print("service token: made before, and not shown again; make-token makes a new one",
+                print("chat server token: made before, and not shown again; make-token makes a new one",
                       file=sys.stderr)
-            _say_service_address(public, app.prefix)
+            _say_server_address(public, app.prefix)
             if args.demo:
                 print(f"demo page: {public}{app.prefix}/demo", file=sys.stderr)
             if tunnel:
-                print("  The tunnel's address changes each time the service starts. While it runs, anyone "
+                print("  The tunnel's address changes each time the chat server starts. While it runs, anyone "
                       "with the address can reach the demo page and chat.", file=sys.stderr)
             server.serve_forever()
         except KeyboardInterrupt:

@@ -54,6 +54,10 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} needs its source "${p.source}", which has no files here. Upload them on its Documents tab.`,
   source_index_not_built: (p) =>
     `${problemTaskName(p.task)} searches its source "${p.source}", which has no index yet. Build it on its Documents tab.`,
+  memory_schema_missing: (p) =>
+    `Memory is on, so ${problemTaskName(p.task)} needs profile sections and fact categories. Fill them in on its Memory tab.`,
+  memory_schema_not_interactive: (p) =>
+    `${problemTaskName(p.task)} has a memory schema, but only the interactive task remembers users. Turn on Interactive, or clear its Memory tab.`,
   connection_duplicate: (p) =>
     `The connection "${p.connection}" from ${problemTaskName(p.source)} to ${problemTaskName(p.target)} is there twice. Delete one.`,
   connection_name_invalid: (p) =>

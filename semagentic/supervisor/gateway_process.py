@@ -34,6 +34,7 @@ from ..index.store import index_path
 from ..logger import log_message, message_entry, write_entry
 from ..mcp.spec import McpServerSpec
 from ..mcp.store import session_grant
+from ..memory.grant import MemoryGrant
 from ..runtime.errors import FatalError, GatewayClientError, reply_code
 from .log_drain import LogDrain
 
@@ -248,6 +249,7 @@ class GatewayProcess:
         disallowed_tools: Optional[list] = None,
         node: str = "",
         indexes: Sequence[str] = (),
+        memory: Optional[MemoryGrant] = None,
     ) -> None:
         """Tell the gateway a session exists, what will prove it, and what it may call.
 
@@ -259,6 +261,9 @@ class GatewayProcess:
         ``indexes`` names the source folders of ``node`` that are indexed. The
         file of each is named here, from the node's name, so a session is
         granted its own node's indexes whatever the caller says about files.
+
+        ``memory`` is the one user's memory the session reads and writes. Root
+        gives it only to the task it bound that user to.
 
         Called before the runtime can make its first call. The token is the
         gateway's whole answer to "who is asking" once a sandbox is calling it
@@ -287,6 +292,7 @@ class GatewayProcess:
                     "indexes": [
                         {"name": source, "path": str(index_path(node, source))} for source in indexes
                     ],
+                    **({"memory": memory.to_wire()} if memory is not None else {}),
                 },
             },
         )

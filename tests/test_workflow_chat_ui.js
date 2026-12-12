@@ -266,6 +266,7 @@ for (const enabled of [true, false]) {
       session.serverActive = true;
       session.conn.request = async () => ({started: true});
       globalThis.paintScheduleStatus = () => {};
+      globalThis.paintDreamStatus = () => {};
     `);
 
     await p.run(`runScheduleNow("daily")`);

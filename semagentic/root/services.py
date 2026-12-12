@@ -32,7 +32,14 @@ class RootServices:
         if set_log_writer is not None:
             set_log_writer(write_conversation_entry)
 
-    def __call__(self, method: str, params: dict) -> dict:
+    def __call__(self, method: str, params: dict, memory=None) -> dict:
+        """Serve one request from a child supervisor.
+
+        ``memory`` is the :class:`~semagentic.root.memory.MemoryBinding` root
+        made for that child, if any. The child does not send it and cannot:
+        root passes it beside the child's request. It gives a memory grant to
+        the session of the one task it names.
+        """
         if method == "gateway_endpoint":
             host, port = self.gateway.get_endpoint(params.get("rid"))
             return {"host": host, "port": port}
@@ -44,6 +51,7 @@ class RootServices:
                 disallowed_tools=_tool_list(params.get("disallowed_tools")),
                 node=str(params.get("node") or ""),
                 indexes=_tool_list(params.get("indexes")) or [],
+                memory=memory.grant if memory is not None and params.get("node") == memory.node else None,
             )
             return {}
         if method == "end_gateway_session":

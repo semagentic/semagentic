@@ -30,7 +30,7 @@ from __future__ import annotations
 import secrets
 import threading
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from ..graph import confined
@@ -74,6 +74,18 @@ def _embedding_models() -> List[Tuple[EmbeddingModel, KnownEmbeddingModel]]:
         if model is not None:
             found.append((model, entry))
     return found
+
+
+def embedding_model_choices(gateway, rid) -> List[dict]:
+    """The embedding models an editor offers, each with whether its key is stored."""
+    return [
+        {"id": model.id, "label": model.label, "provider": entry.provider, "secret": model.secret,
+         "secret_present": gateway.secret_present(rid, model.secret),
+         **({"cost_band": cost_band(entry)} if cost_band(entry) else {}),
+         **({"input_price": entry.input_price} if entry.input_price is not None else {}),
+         **({"cost_note": entry.cost_note} if entry.cost_note else {})}
+        for model, entry in _embedding_models()
+    ]
 
 
 def _building(index: Path) -> bool:
@@ -216,14 +228,7 @@ class SourcesAdmin:
             })
         return {
             "sources": sources,
-            "embedding_models": [
-                {"id": model.id, "label": model.label, "provider": entry.provider, "secret": model.secret,
-                 "secret_present": self.gateway.secret_present(rid, model.secret),
-                 **({"cost_band": cost_band(entry)} if cost_band(entry) else {}),
-                 **({"input_price": entry.input_price} if entry.input_price is not None else {}),
-                 **({"cost_note": entry.cost_note} if entry.cost_note else {})}
-                for model, entry in _embedding_models()
-            ],
+            "embedding_models": embedding_model_choices(self.gateway, rid),
             "file_suffixes": list(INDEXED_SUFFIXES),
             "max_file_bytes": MAX_FILE_BYTES,
         }
@@ -318,20 +323,28 @@ class SourcesAdmin:
                     _builds[index] = outcome
 
     def _build(self, folder: Path, index: Path, model, rid) -> None:
-        if model is None:
-            build_index(folder, index)
-            return
-        session_id = "index-build/" + secrets.token_hex(8)
-        proxy_url = ""
-        if self.proxy is not None:
-            token = mint_session_token()
-            # The build belongs to no task, so it has a proxy identity of its
-            # own, allowed the one host the embedding model is at.
-            self.proxy.register_session(session_id, token, allowlist=[urlsplit(model.url).hostname or ""])
-            proxy_url = self.proxy.gateway_proxy_url(session_id, token)
-        try:
-            with self.gateway.embedder(model.id, rid, proxy=proxy_url) as embed:
-                build_index(folder, index, model.id, embed)
-        finally:
-            if self.proxy is not None:
-                self.proxy.end_session(session_id)
+        build_embedded_index(self.gateway, self.proxy, folder, index, model, rid)
+
+
+def build_embedded_index(gateway, proxy, folder: Path, index: Path, model: Optional[EmbeddingModel], rid) -> dict:
+    """Build the index of ``folder`` at ``index``, with vectors from ``model`` when one is given.
+
+    The gateway asks for the vectors, because the request spends the user's
+    key. Returns what :func:`build_index` returns.
+    """
+    if model is None:
+        return build_index(folder, index)
+    session_id = "index-build/" + secrets.token_hex(8)
+    proxy_url = ""
+    if proxy is not None:
+        token = mint_session_token()
+        # The build belongs to no task, so it has a proxy identity of its
+        # own, allowed the one host the embedding model is at.
+        proxy.register_session(session_id, token, allowlist=[urlsplit(model.url).hostname or ""])
+        proxy_url = proxy.gateway_proxy_url(session_id, token)
+    try:
+        with gateway.embedder(model.id, rid, proxy=proxy_url) as embed:
+            return build_index(folder, index, model.id, embed)
+    finally:
+        if proxy is not None:
+            proxy.end_session(session_id)
