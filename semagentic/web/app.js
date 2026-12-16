@@ -441,6 +441,11 @@ class Connection {
       return;
     }
 
+    if (msg.type === "channel_state") {
+      if (this.onChannelState) this.onChannelState(msg);
+      return;
+    }
+
     if (msg.type === "schedules") {
       if (this.onSchedules) this.onSchedules(msg);
       return;
@@ -874,6 +879,7 @@ async function enterApp() {
   session.schedules = [];
   conn.onJob = updateJob;
   conn.onSchedules = updateSchedules;
+  conn.onChannelState = updateChannelState;
   conn.onCallAudio = playCallAudio;
   forgetChannelSettings();
   forgetMcpServers();
@@ -1745,7 +1751,7 @@ function renderTestSeed(task, content) {
   content.innerHTML =
     '<div class="test-card"><div class="test-card-hdr">' + icon("flask") +
     " Send this task a message</div>" +
-    '<textarea class="test-input" id="testSeed" rows="1" placeholder="Message for ' +
+    '<textarea class="test-input" id="testSeed" aria-label="Test message" rows="1" placeholder="Message for ' +
     esc(task.node) + '…" spellcheck="false"></textarea>' +
     '<button class="chat-btn" id="sendTestSeed">' + icon("arrow-up") +
     " Send this message</button></div>";
@@ -2544,6 +2550,12 @@ function refreshWorkflowErrors() {
  */
 function showGraphProblems(problems, saved) {
   graphProblems = Array.isArray(problems) ? problems.slice() : [];
+  // The new check covers missing memory instructions. Keep startup errors it cannot check, like a missing channel address.
+  const run = editorFailures.get("run");
+  if (run) {
+    run.items = run.items.filter((problem) => problem?.code !== "memory_instructions_missing");
+    if (!run.items.length) editorFailures.delete("run");
+  }
   saveState(saved ? "ok" : "", saved || "");
   refreshWorkflowErrors();
 }
@@ -2552,7 +2564,7 @@ function openWorkflowErrors() {
   selectPanel("problems");
 }
 
-/** Validate the saved workflow after loading it. */
+/** Validate the saved workflow after loading it or changing settings or files outside the graph. */
 async function checkGraphProblems(conn) {
   try {
     const checked = await conn.request("check_graph", {});
@@ -2682,7 +2694,7 @@ function renderChat(task, content) {
       : "") +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
     (chats ? '<div class="chat-input-wrap">' +
-    '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
+    '<textarea class="chat-input" id="chatInput" aria-label="Message" rows="1" placeholder="' +
     (needsCall ? "Press Call to talk to this task" : "Message the agent…") + '" ' +
     'spellcheck="false"' + (needsCall ? " disabled" : "") + "></textarea>" +
     '<button class="chat-send" id="chatSend" title="Send"' + (needsCall ? " disabled" : "") + ">" + icon("arrow-up") + "</button>" +
@@ -3004,7 +3016,12 @@ function paintJobApproval(job) {
  * goes by its latest sender.
  */
 function jobName(job) {
-  return job.conversationLabel || job.senderLabel || "chat";
+  const name = job.conversationLabel || job.senderLabel || "chat";
+  // Saved scheduled runs can still carry the legacy reserved name.
+  if (job.channel === SCHEDULE_CHANNEL && (name === COMPACTION_SCHEDULE || name === ":dream")) {
+    return "Memory compaction";
+  }
+  return name;
 }
 
 /** What a job's row in Conversations is labelled with.
@@ -3071,11 +3088,11 @@ function renderJobQueue(panel) {
   const live = session.jobs.filter((job) => !isSavedJob(job));
   const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
   const rows = [...live, ...saved].map((job) => (
-    '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
+    '<button class="sb-item job-row" type="button" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
     icon(jobIcon(job)) +
     '<span class="label">' + esc(jobLabel(job)) + "</span>" +
     jobStatusHtml(jobStatus(job), jobWhen(job)) +
-    "</div>"
+    "</button>"
   ));
   const empty = rows.length
     ? ""
@@ -3085,14 +3102,16 @@ function renderJobQueue(panel) {
           takesCalls ? "No calls yet." :
             "No chats yet.") + '</div>';
 
-  panel.innerHTML =
-    '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
-    '<span class="dt-hdr-end">' +
+  const actions =
+    (workflow.input === MEMORY_CHANNEL && session.serverActive && channelInfo(MEMORY_CHANNEL).settings?.builtin ?
+      '<button class="btn success" id="chatOpen">' + icon("message-circle") + ' Open chat</button>' : "") +
     (workflow.input === LOCAL_INPUT && session.serverActive ?
       (takesCalls
         ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
         : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
-          icon("plus") + " Begin chat</button>") : "") + '</span></div>' +
+          icon("plus") + " Begin chat</button>") : "");
+  panel.innerHTML =
+    panelHeader("subtask", "Conversations", actions) +
     '<div class="dt-body">' +
     (session.callFailure ? '<div class="panel-card run-problem">' + esc(session.callFailure) + "</div>" : "") +
     '<div class="sb-list">' + rows.join("") + empty + "</div></div>";
@@ -3103,6 +3122,11 @@ function renderJobQueue(panel) {
       view.jobId = row.dataset.jobId;
       render();
     };
+  }
+  if (workflow.input === MEMORY_CHANNEL && session.serverActive) {
+    ensureChannelSettings(MEMORY_CHANNEL);
+    const open = el("chatOpen");
+    if (open) open.onclick = openVisitorChat;
   }
   const callBtn = el("beginCall");
   if (callBtn) callBtn.onclick = () => beginCall();
@@ -3130,7 +3154,7 @@ function renderWorkflowRun(panel, jobId) {
   const needsCall = showPromptBox && !callOpen && promptReachesVoiceTask();
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
-      '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
+      '<textarea class="chat-input" id="chatInput" aria-label="Message" rows="1" placeholder="' +
       (needsCall ? "Press Call to talk to this task" : "Type a message…") + '" spellcheck="false"' +
       (needsCall ? " disabled" : "") + '></textarea>' +
       '<button class="chat-send" id="chatSend" title="Send message"' + (needsCall ? " disabled" : "") + '>' +
@@ -4334,7 +4358,7 @@ function sourceCard(task, source, number, models) {
     "</div>" +
     // The model and its key, a group of their own, asked for only when vector search is chosen.
     '<div class="source-model" id="srcModel' + number + '"' + (chosen ? "" : " hidden") + ">" +
-    '<span class="source-model-label">Embedding model</span>' +
+    '<label class="source-model-label" for="srcEmbedding' + number + '">' + icon("database") + ' Embedding model</label>' +
     '<button class="prop-input prop-picker" type="button" id="srcEmbedding' + number + '" aria-label="Embedding model for ' +
     esc(source.name) + '" title="' + esc(shown) + '"' + busy + ">" + esc(embeddingLabel(models, shown)) + "</button>" +
     '<button class="btn" type="button" id="srcSecrets' + number + '"' + busy + ">Manage secrets</button>" +
@@ -4609,7 +4633,7 @@ function scheduleStatus(name) {
 function updateSchedules(listing) {
   session.schedules = (listing && listing.schedules) || [];
   paintScheduleStatus();   // in workflow.js
-  paintDreamStatus();      // in workflow.js
+  paintCompactionStatus();      // in workflow.js
 }
 
 async function refreshSchedules() {
@@ -4666,6 +4690,9 @@ async function resumeSchedule(name) {
 window.addEventListener("resize", () => {
   const prompt = el("promptInput");
   if (prompt) resizePrompt(prompt);
+  document.querySelectorAll(".auto-textarea:not(#promptInput)").forEach((field) => {
+    if (field.getClientRects().length) resizeFieldTextarea(field);
+  });
 });
 
 window.addEventListener("pagehide", () => {

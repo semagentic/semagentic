@@ -2,17 +2,17 @@
 
 Harness for agentic workflows designed for agent security. An agent owns a task that runs in its own container with only its own folders and network. API keys are stored in the OS keychain and used only by a separate tool gateway outside of agent's containers. An egress proxy limits the external hosts a task can reach on the internet. 
 
-It's for building AI workflows that other people can use and not just for the person who built them. An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. A chat server is a relay channel for teams or customers to chat with the workflow. Other channels include popular messaging apps such as Telegram, Discord, Slack and others. A task can also run on a schedule and take voice calls. A workflow runs locally on a user's personal device or on a hosted server in the cloud.
+It's for building AI workflows that other people can use and not just for the person who built them. An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. Teams and customers can chat with the workflow in a browser. Semagentic can host the chat server in its own container, or you can run it on your website. Other channels include popular messaging apps such as Telegram, Discord, Slack and others. A task can also run on a schedule and take voice calls. A workflow runs locally on a user's personal device or on a hosted server in the cloud.
 
 <p align="center">
-  <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic architecture" width="80%"/>
+  <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic host processes and containers for the egress proxy, built-in chat server and agent tasks" width="100%"/>
 </p>
 
 ## Requirements
 
 - **Python 3.10+**
 - **`keyring`, plus `keyrings.cryptfile` on Linux.** `pyproject.toml` is the source of truth; `requirements.txt` mirrors it.
-- **A Docker-compatible runtime** for the agent and managed egress proxy containers. On Windows, use Docker Engine inside WSL 2 or Docker Desktop with WSL integration.
+- **A Docker-compatible runtime** for agent tasks, the managed egress proxy and the built-in chat server. On Windows, use Docker Engine inside WSL 2 or Docker Desktop with WSL integration.
 - **macOS on Apple silicon, Linux, or Windows through WSL2.** Windows needs extra setup; see [Windows](docs/user/users.md#windows).
 - **A model to talk to** — an Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, a local [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM.
 
@@ -26,8 +26,14 @@ With Docker installed and running, and [uv](https://docs.astral.sh/uv/) installe
 uv tool install --python 3.12 semagentic
 ```
 
-The first `semagentic serve` downloads the two container images. The user
-guide has installation instructions for [Linux](docs/user/users.md#linux),
+The first `semagentic serve` downloads two Docker images for
+[three container roles](docs/user/users.md#docker-containers). The proxy image
+runs one managed egress proxy per project by default. The runtime image runs
+each agent task in its own container per conversation. With **Built-in**
+hosting, it also runs a separate chat server container shared by all visitors
+to the project.
+
+The user guide has installation instructions for [Linux](docs/user/users.md#linux),
 [Windows through WSL2](docs/user/users.md#windows), and [macOS](docs/user/users.md#macos).
 It also explains how to [set up credentials](docs/user/users.md#api-keys).
 
@@ -66,6 +72,9 @@ including the token.
 5. Press **Start server** to start the server that runs the workflow.
 6. In **Conversations**, click **Begin chat**. Try *“I’m hosting six people
    with a $50 budget. What should I serve?”* and press **Enter**.
+
+To try the visitor page, select **Chat server** with [built-in hosting](docs/user/users.md#built-in-hosting),
+start the server and click **Open chat** in **Conversations**.
 
 For more on building workflows, using other channels, scheduling tasks,
 and importing or exporting projects, see the [user guide](docs/user/users.md).
@@ -130,7 +139,7 @@ are unavailable. No model API keys are needed; the tests use scripted providers.
 | | |
 | --- | --- |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
-| [Chat server](chat_serv/README.md) | Put a workflow on your own website as a chat bubble, through the Chat server channel. |
+| [Chat server](docs/user/users.md#chat-server) | Open a built-in visitor page, share a link, or [host the chat bubble on your website](chat_serv/README.md). |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |

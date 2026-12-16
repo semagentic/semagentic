@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from ..graph.spec import DREAM_TOOLS
+from ..graph.spec import COMPACTION_TOOLS
 from ..memory.grant import MemoryGrant
 from ..runtime.errors import EigenError, GatewaySessionError, ToolError
 from ..runtime.types import ToolResultContent
@@ -121,7 +121,7 @@ class SessionGrant:
         self.memory = memory
         # The profile this session last saw in its prompt or through an update.
         self.profile_revision = ""
-        # A dream pages through these ids even when its own edits change the sort order.
+        # The compaction task pages through these ids even when its own edits change the sort order.
         self.memory_fact_ids: Optional[List[str]] = None
         self._clients: Dict[str, McpClient] = {}
         self._refused: Dict[str, str] = {}
@@ -189,7 +189,7 @@ class SessionGrant:
 
         A memory tool is not in any tool list: the memory grant alone decides it.
         """
-        if name in DREAM_TOOLS:
+        if name in COMPACTION_TOOLS:
             return self.memory is not None and name in self.memory.tools()
         if self.allowed is not None and name not in self.allowed:
             return False

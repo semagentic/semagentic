@@ -107,10 +107,12 @@ class RelayProcess:
             return
         self.on_event(event)
 
-    def configure(self, specs: list[ChannelSpec], *, cursors: dict[str, str], proxies: dict[str, str]) -> bool:
+    def configure(self, specs: list[ChannelSpec], *, cursors: dict[str, str], proxies: dict[str, str],
+                  chat_socket: str = "") -> bool:
         return self._enqueue({
             "type": "configure",
             "proxy": proxies,
+            **({"chat_socket": chat_socket} if chat_socket else {}),
             "channels": [spec.to_dict() for spec in specs],
             "cursors": cursors,
         })

@@ -4,9 +4,8 @@ Root decides whose memory a supervisor's task may use. A Chat server message
 names the store account its chat started with. When memory is on, root maps
 that account to an opaque ``user_id`` and binds it to the conversation's
 supervisor, on root's side of the pipe. The binding gives a memory grant to one
-task's gateway session: the conversation's interactive task, or the dream
-task of that user's dream. A supervisor's own requests carry no user and no
-folder.
+task's gateway session, either the conversation's interactive task or the
+user's compaction task. A supervisor's own requests carry no user and no folder.
 
 The editor's requests about users are served here too: the list of users,
 one user's profile and facts, and **Forget user**.
@@ -86,9 +85,11 @@ def memory_binding(user_id: str, graph: GraphSpec, config: MemoryConfig, source_
     if len(interactive) != 1:
         return None
     node = graph.nodes[interactive[0]]
+    if not node.memory_instructions.strip():
+        return None
     grant = MemoryGrant(
         folder=str(user_folder(user_id)),
-        schema=node.memory_schema,
+        instructions=node.memory_instructions,
         max_profile_chars=config.max_profile_chars,
         max_facts=config.max_facts,
         embedding=config.embedding,
@@ -129,24 +130,24 @@ def set_user_memory_profile(user_id, profile, expected_revision) -> None:
                   expected_revision=expected_revision)
 
 
-def delete_user_memory_fact(user_id, fact_id, *, pause_dream: Callable[[str], ContextManager]) -> None:
+def delete_user_memory_fact(user_id, fact_id, *, pause_compaction: Callable[[str], ContextManager]) -> None:
     user = _user(user_id)
     # An active consolidation may already have seen the fact.
-    with pause_dream(user.user_id):
+    with pause_compaction(user.user_id):
         delete_fact(user_folder(user.user_id), str(fact_id or ""))
 
 
 def forget_user_memory(user_id, end_conversations: Callable[[MemoryUser], None],
-                       stop_dream: Callable[[str], None]) -> None:
+                       stop_compaction: Callable[[str], None]) -> None:
     """Delete everything kept of one user: their folder and their entry in ``users.json``.
 
-    Their conversations end and their dream stops first, so no session is
+    Their conversations end and their compaction stops first, so no session is
     left writing into the folder as it goes.
     """
     folder = user_folder(user_id)
     with forgetting(user_id) as user:
         end_conversations(user)
-        stop_dream(user.user_id)
+        stop_compaction(user.user_id)
         try:
             if folder.exists():
                 with write_lock(folder):

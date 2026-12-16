@@ -57,16 +57,23 @@ def channel_config_path(channel: str) -> Path:
     return channel_dir(channel) / CONFIG_FILE
 
 
+def _channel_history(channel: str) -> Path:
+    folder = channel_dir(channel)
+    if channel == CHAT_SERVER and (read_channel_config(channel) or default_channel_spec(channel)).builtin:
+        return folder / "builtin"
+    return folder
+
+
 def channel_state_path(channel: str) -> Path:
-    return channel_dir(channel) / STATE_FILE
+    return _channel_history(channel) / STATE_FILE
 
 
 def channel_invites_path(channel: str) -> Path:
-    return channel_dir(channel) / INVITES_FILE
+    return _channel_history(channel) / INVITES_FILE
 
 
 def channel_chats_path(channel: str) -> Path:
-    return channel_dir(channel) / CHATS_FILE
+    return _channel_history(channel) / CHATS_FILE
 
 
 def read_channel_config(channel: str) -> Optional[ChannelSpec]:
@@ -132,6 +139,14 @@ def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
     return updated
 
 
+def set_chat_hosting(builtin: bool) -> ChannelSpec:
+    spec = ensure_channel(CHAT_SERVER)
+    hosts = () if builtin else service_hosts(spec.service_url)
+    updated = replace(spec, builtin=builtin, provider_hosts=hosts)
+    write_channel_config(updated)
+    return updated
+
+
 def set_channel_service_url(channel: str, url: str) -> ChannelSpec:
     """Store the chat server channel's chat server address, which is also the one host its relay may reach."""
     if channel != CHAT_SERVER:
@@ -139,11 +154,12 @@ def set_channel_service_url(channel: str, url: str) -> ChannelSpec:
                          code="supervisor.channel_store.service_url_channel")
     address = check_service_url(url)
     spec = ensure_channel(channel)
-    updated = replace(spec, service_url=address, provider_hosts=service_hosts(address))
+    updated = replace(spec, builtin=False, service_url=address, provider_hosts=service_hosts(address))
     if updated != spec:
         # A cursor is a message id of the chat server it was read from. Another
         # service's ids would skip its messages, or hand on none at all.
-        _clear_channel_state(channel)
+        if spec.service_url != address:
+            _clear_channel_state(channel, external=True)
         write_channel_config(updated)
     return updated
 
@@ -165,6 +181,7 @@ def set_channel_memory(channel: str, data) -> ChannelSpec:
     write_channel_config(updated)
     return updated
 
+
 def set_channel_credential(channel: str, role: str, name: str) -> ChannelSpec:
     """Set the keychain name for a channel token."""
     roles = channel_secret_keys(channel)
@@ -176,14 +193,15 @@ def set_channel_credential(channel: str, role: str, name: str) -> ChannelSpec:
     updated = replace(spec, **{field: name})
     if updated != spec:
         # A provider cursor from a different bot can skip its first messages.
-        _clear_channel_state(channel)
+        _clear_channel_state(channel, external=channel == CHAT_SERVER)
         write_channel_config(updated)
     return updated
 
 
-def _clear_channel_state(channel: str) -> None:
+def _clear_channel_state(channel: str, *, external: bool = False) -> None:
     try:
-        channel_state_path(channel).unlink(missing_ok=True)
+        path = channel_dir(channel) / STATE_FILE if external else channel_state_path(channel)
+        path.unlink(missing_ok=True)
     except OSError as e:
         raise EigenError(f"could not clear the {channel} channel state: {e}",
                          code="supervisor.channel_store.could_not_clear_state") from e
@@ -209,7 +227,8 @@ def channel_problems(workflow_input: str) -> list[str]:
                 "choose its channel under Workflow > Settings > Channel"]
     if workflow_input != CHAT_SERVER:
         return []
-    if (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).service_url:
+    spec = read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)
+    if spec.builtin or spec.service_url:
         return []
     return ["the chat server channel has no chat server address: set it under Workflow > Channels > Chat server"]
 

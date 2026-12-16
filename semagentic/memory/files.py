@@ -5,8 +5,8 @@
     profile.md            the profile, rewritten whole
     facts/<fact_id>.md    one fact per file: YAML front matter, then the fact
     facts.rev             revision of the facts for a build to check
-    consolidated.sha256  snapshot last tidied by the dream
-    index.sqlite          built from facts/ by the dream
+    consolidated.sha256  snapshot of facts after consolidation
+    index.sqlite          built from facts/ during compaction
 ```
 
 **Every write goes to a temporary file that is renamed into place**, so a

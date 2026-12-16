@@ -92,7 +92,7 @@ ARCHIVE_VERSION = 0.2
 MANIFEST = "project.yaml"
 
 _KEYS = ("format", "version", "workflow", "channels", "mcp_servers")
-_CHANNEL_KEYS = ("admission", "rendering", "service_url", "max_open_chats", "memory")
+_CHANNEL_KEYS = ("admission", "rendering", "service_url", "max_open_chats", "memory", "builtin")
 
 
 @dataclass(frozen=True)
@@ -107,6 +107,7 @@ class ChannelSettings:
     # The chat server channel's per-user memory settings, the switch included.
     # A user's memory itself is never in a project file.
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    builtin: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,6 +193,8 @@ def _project_manifest(project: ProjectFile, version: float, *, include_code: boo
 def _channel_document(settings: ChannelSettings) -> dict:
     """One channel's section: what the operator chose, leaving out a value that is the channel's default."""
     document = {"admission": settings.admission, "rendering": settings.rendering}
+    if settings.builtin:
+        document["builtin"] = True
     if settings.service_url:
         document["service_url"] = settings.service_url
     if settings.max_open_chats != DEFAULT_MAX_OPEN_CHATS:
@@ -325,7 +328,8 @@ def read_project() -> ProjectFile:
         spec = read_channel_config(channel) or default_channel_spec(channel)
         channels[channel] = ChannelSettings(
             admission=spec.admission, rendering=spec.rendering,
-            service_url=spec.service_url, max_open_chats=spec.max_open_chats, memory=spec.memory,
+            service_url="" if spec.builtin else spec.service_url, builtin=spec.builtin,
+            max_open_chats=spec.max_open_chats, memory=spec.memory,
         )
     return ProjectFile(graph=graph, channels=channels, mcp_servers=tuple(read_servers()))
 
@@ -460,6 +464,9 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
         rendering = settings.get("rendering", default_channel_spec(channel).rendering)
         if rendering not in RENDERINGS:
             raise EigenError(f"{where}: channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="root.project_file.channel_rendering_must")
+        builtin = settings.get("builtin", False)
+        if type(builtin) is not bool or (builtin and channel != CHAT_SERVER):
+            raise EigenError(f"{where}: invalid chat hosting", code="root.project_file.invalid_hosting")
         service_url = settings.get("service_url", "")
         if service_url and channel != CHAT_SERVER:
             raise EigenError(f"{where}: channel {channel}: only the chat server channel has a service_url",
@@ -475,7 +482,7 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
             memory = MemoryConfig.from_data(settings.get("memory"))
         except EigenError as e:
             raise EigenError(f"{where}: channel {channel}: {e}", code=error_code(e)) from e
-        channels[channel] = ChannelSettings(admission=admission, rendering=rendering,
+        channels[channel] = ChannelSettings(admission=admission, rendering=rendering, builtin=builtin,
                                             service_url=service_url, max_open_chats=max_open_chats,
                                             memory=memory)
     return channels

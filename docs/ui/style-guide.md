@@ -1,0 +1,99 @@
+# Semagentic UI style guide
+
+Use the **Agent** tab as the reference for task editing. Open the neighboring
+tab at the same width and zoom before designing a new control. A person
+switching tabs should recognize how to edit a value, pick a model and tell
+when a change has taken effect.
+
+The editor uses [app.css](../../semagentic/web/app.css) for shared styles,
+[workflow.js](../../semagentic/web/workflow.js) for task and channel controls,
+[icons.js](../../semagentic/web/icons.js) for icons and
+[theme.js](../../semagentic/web/theme.js) for theme selection. Reuse these
+components and tokens. Keep page-specific CSS focused on layout.
+
+## Choose the right component
+
+| Content | Pattern | Example |
+| --- | --- | --- |
+| Page title | `panelHeader` with the sidebar icon and a title, followed by optional actions | Channels, Conversations, Errors |
+| Short task property | `.prop-grid` containing `.prop-card`, an icon and `.prop-card-label`, then a full-width `.prop-input` | Agent model, Interaction, profile size |
+| Model choice | `modelPickerHtml` and `wireModelPicker` | Agent and Compaction model pickers share groups, recent models and the local model editor |
+| Prompt or instructions | `.field` with an icon, `.field-label` and `.field-textarea.auto-textarea` | System prompt and memory instructions |
+| Task collection | `.field-label` with the item count, a small refresh action at the end, then the items or a short empty state | Users |
+| Channel or system preference | `.panel-hdr` and `.panel-card` with `.settings-row`, `.settings-key` and `.settings-val` | Channel settings |
+| Action | `.btn` for named actions, `.icon-btn` for familiar compact actions, `.link-btn` for a secondary choice | Run now, Refresh users, Use default |
+
+A setting inside a task belongs to the task layout even when the project
+stores its value. Keep the same labels and controls for the same action across
+tabs. Use the existing chat bubble icon for Chat server in lists, headers
+and status rows.
+
+## Type and color
+
+- Use the bundled Inter face through `--font-sans` for controls and prose.
+  Task property labels use 13px with a 15px icon. Property values use 15px
+  at weight 500. Inherit these from the shared classes.
+- Use `--font-mono` (JetBrains Mono) for editable prompts, code and technical
+  identifiers. Prompt fields use 14px text with a 1.5 line height.
+- Use `--text-primary` for values, `--text-secondary` for explanatory text,
+  `--text-muted` for metadata and empty states, and `--text-label` for labels.
+  Use the existing accent, success, warning and danger tokens for state.
+  Pair color with text or an icon.
+- Use the shared surface, border, radius and focus styles. Define new colors
+  in both theme palettes in `app.css`. Keep fonts and icons local.
+
+## Layout and behavior
+
+- Align related properties in a grid with the shared 8px gap and 8px by
+  10px card padding. Leave 14px between field groups. Put labels directly
+  above their controls and use sentence case.
+- Keep required choices visible. A required schedule always shows timing
+  controls. Show dependent fields only when applicable, such as the weekday
+  for a weekly schedule. Hide actions that a task cannot use. For temporarily
+  unavailable actions, explain how to enable them.
+- Use a sensible default. Make inherited values follow their source until
+  the author overrides them and offer a way to return to the default.
+  Use `formatCount` and `parseCount` together for grouped whole numbers.
+- Size settings-page selectors to their choices. Keep a related action beside
+  its input and let the pair wrap on narrow screens. For task grids, use the
+  available panel width to decide when to stack cards. Check long names,
+  time zones and local model IDs.
+- Associate labels with inputs. Give icon-only controls an accessible name and
+  tooltip. Preserve keyboard navigation, visible focus, typed text and scroll
+  position while data refreshes. Show errors through `errorText` and clear
+  stale validation when the underlying setting changes.
+
+## Apply the patterns across pages
+
+- **Agent and Memory** share property cards and prompt fields. Preserve the
+  Agent tab's model menu, field sizes and label alignment. Keep optional
+  **Compaction instructions** visible with the schedule.
+- **Graph, Documents and Code** share the same card surfaces. Let diagrams
+  and file contents scroll inside their panes. Use the standard property
+  input styling for file registration, search and embedding controls.
+- **Schedule and Test** use the task label style. Keep timing controls and
+  actions together where space permits. Use monospace for test data and
+  the sans-serif face for a conversation.
+- **Workflow settings, Allowed hosts, Channels, MCP servers and System
+  settings** use labeled rows. The same input styles apply throughout.
+  Stack the label above the value when the panel is narrower than 560px.
+  Let long technical values wrap or scroll within their own control.
+- **Conversations and Errors** share the page heading and panel spacing.
+  Use keyboard-accessible list items for conversations and show error text
+  that wraps. For **sign-in and dialogs**, keep primary and destructive
+  actions distinct and allow buttons to wrap.
+- **Visitor chat and the demo page** ship independently of the editor.
+  Match the editor's surfaces, message colors, spacing and font stacks
+  within the chat script's shadow root. Follow the device theme and use
+  system fonts when Inter or JetBrains Mono is unavailable. Preserve
+  `data-color` overrides. The widget must work without requesting any
+  assets from the editor or changing styles on the host website.
+
+## Verify a change
+
+Compare the edited screen with its reference in light and dark themes, at a
+wide desktop size and in a narrow panel. Check focus order, wrapping, empty
+states and disabled actions. Exercise the actual save and reload path,
+including inherited and overridden values. Update the relevant browser tests
+under [tests](../../tests/) and the [user guide](../user/users.md) for changed
+behavior. Update this guide when introducing a shared UI pattern.

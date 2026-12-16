@@ -1,10 +1,12 @@
-<svg viewBox="0 0 720 580" width="720" height="580" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
-<rect x="0" y="0" width="720" height="580" fill="#ffffff"/>
+<svg viewBox="0 0 916 580" width="916" height="580" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<title>Semagentic processes and container boundaries</title>
+<desc>One project with a managed egress proxy, an optional built-in chat server and two agent containers. The chat server and agents use the same runtime image. The relay uses a private socket to reach the chat server.</desc>
+<rect x="0" y="0" width="916" height="580" fill="#ffffff"/>
 
 <!-- machines -->
 <g fill="none" stroke="#c9c5bd" stroke-width="1.5" stroke-dasharray="8 5">
 <rect x="16" y="16" width="200" height="104" rx="8"/>
-<rect x="240" y="16" width="464" height="446" rx="8"/>
+<rect x="240" y="16" width="660" height="446" rx="8"/>
 </g>
 <text x="32" y="36" font-size="11" font-weight="bold" fill="#767676">MACHINE A — the user's laptop</text>
 <text x="256" y="36" font-size="11" font-weight="bold" fill="#767676">MACHINE B — the same laptop, or a host the user owns</text>
@@ -12,44 +14,58 @@
 <!-- OS processes -->
 <g fill="#ffffff" stroke="#9a958c">
 <rect x="32" y="46" width="168" height="60" rx="6"/>
-<rect x="260" y="46" width="424" height="44" rx="6"/>
+<rect x="260" y="46" width="622" height="44" rx="6"/>
 <rect x="268" y="116" width="114" height="68" rx="6"/>
 <rect x="264" y="112" width="114" height="68" rx="6"/>
 <rect x="260" y="108" width="114" height="68" rx="6"/>
 <rect x="388" y="108" width="168" height="68" rx="6"/>
 <rect x="570" y="108" width="114" height="68" rx="6"/>
-<rect x="260" y="196" width="424" height="52" rx="6"/>
+<rect x="716" y="300" width="166" height="92" rx="6"/>
 <rect x="276" y="304" width="172" height="60" rx="6"/>
 <rect x="496" y="304" width="172" height="60" rx="6"/>
 </g>
 
-<!-- sandboxes -->
+<!-- containers -->
 <g fill="none" stroke="#b4532a" stroke-width="2">
+<rect x="260" y="196" width="424" height="52" rx="6"/>
+<rect x="716" y="108" width="166" height="140" rx="6"/>
 <rect x="260" y="272" width="204" height="172" rx="6"/>
 <rect x="480" y="272" width="204" height="172" rx="6"/>
 </g>
 
 <g font-size="12" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
 <text x="116" y="66">browser</text>
-<text x="472" y="64">root</text>
+<text x="571" y="64">root</text>
 <text x="317" y="128">supervisor</text>
 <text x="472" y="128">tool gateway</text>
 <text x="627" y="128">relay</text>
-<text x="472" y="216">egress proxy — squid, in a container</text>
+<text x="472" y="216">egress proxy · Squid</text>
+<text x="799" y="128">built-in chat server</text>
+<text x="799" y="320">visitor port</text>
 <text x="362" y="326">agent runtime</text>
 <text x="582" y="326">agent runtime</text>
 </g>
 <g font-size="10.5" fill="#767676" text-anchor="middle">
 <text x="116" y="82">the workflow editor</text>
 <text x="116" y="97">no keys · no tools · no Docker</text>
-<text x="472" y="80">accepts clients · owns the project · approves MCP servers · holds no secret</text>
+<text x="571" y="80">serves the editor · owns the project · manages the workflow and its channel</text>
 <text x="317" y="146">one per conversation</text>
 <text x="317" y="162">holds no secret</text>
 <text x="472" y="146">model keys · tool keys</text>
 <text x="472" y="162">credentialed tools · MCP tools</text>
 <text x="627" y="146">channel tokens</text>
 <text x="627" y="162">channel plugins</text>
-<text x="472" y="234">allowlist · access log · holds no key · never terminates TLS</text>
+<text x="472" y="234">one per project by default · enforces allowlists · proxy image</text>
+<text x="799" y="146">optional · one per project</text>
+<text x="799" y="164">private relay socket</text>
+<text x="799" y="182">visitor page · SQLite</text>
+<text x="799" y="200">no Docker network</text>
+<text x="799" y="218">no agent workspace</text>
+<text x="799" y="236">runtime image</text>
+<text x="799" y="338">host forwards to a</text>
+<text x="799" y="352">separate visitor socket</text>
+<text x="799" y="369">loopback by default</text>
+<text x="799" y="383">optional HTTPS sharing</text>
 <text x="362" y="342">loop · providers</text>
 <text x="362" y="356">workspace tools</text>
 <text x="582" y="342">loop · providers</text>
@@ -58,13 +74,13 @@
 <text x="582" y="430">mounts: /workspace, optional /code</text>
 </g>
 <g font-size="11.5" font-weight="bold" fill="#b4532a">
-<text x="272" y="292">SANDBOX · node A</text>
-<text x="492" y="292">SANDBOX · node B</text>
+<text x="272" y="292">TASK A · runtime image</text>
+<text x="492" y="292">TASK B · runtime image</text>
 </g>
 <g font-size="10.5" fill="#b4532a" text-anchor="middle">
-<text x="362" y="388">NO credentials</text>
+<text x="362" y="388">NO provider keys</text>
 <text x="362" y="404">NO route but the proxy</text>
-<text x="582" y="388">NO credentials</text>
+<text x="582" y="388">NO provider keys</text>
 <text x="582" y="404">NO route but the proxy</text>
 </g>
 <text x="472" y="352" font-size="18" fill="#b4532a" text-anchor="middle">×</text>
@@ -72,9 +88,14 @@
 <rect x="240" y="480" width="464" height="40" rx="8" fill="none" stroke="#c9c5bd"/>
 <text x="472" y="505" font-size="11.5" fill="#1a1a1a" text-anchor="middle">LLM APIs · search APIs · MCP servers · chat services · the web</text>
 
+<rect x="716" y="480" width="166" height="40" rx="8" fill="none" stroke="#c9c5bd"/>
+<text x="799" y="505" font-size="11.5" fill="#1a1a1a" text-anchor="middle">visitor's browser</text>
+
 <!-- flows -->
 <g stroke="#767676" stroke-width="1.4" fill="none">
 <path d="M 200 68 H 253"/>
+<path d="M 799 90 V 101"/><path d="M 684 160 H 709"/>
+<path d="M 799 480 V 399"/><path d="M 799 300 V 255"/>
 <path d="M 317 90 V 101"/><path d="M 472 90 V 101"/><path d="M 627 90 V 101"/>
 <path d="M 260 150 H 248 V 334 H 269"/>
 <path d="M 425 304 V 255"/><path d="M 645 304 V 255"/>
@@ -82,6 +103,8 @@
 <path d="M 684 222 H 696 V 473"/>
 </g>
 <g fill="#767676">
+<path d="M 795 101 L 803 101 L 799 108 Z"/><path d="M 709 156 L 709 164 L 716 160 Z"/>
+<path d="M 795 399 L 803 399 L 799 392 Z"/><path d="M 795 255 L 803 255 L 799 248 Z"/>
 <path d="M 253 64 L 253 72 L 260 68 Z"/>
 <path d="M 313 101 L 321 101 L 317 108 Z"/><path d="M 468 101 L 476 101 L 472 108 Z"/><path d="M 623 101 L 631 101 L 627 108 Z"/>
 <path d="M 269 330 L 269 338 L 276 334 Z"/>
@@ -92,15 +115,32 @@
 <g font-size="10" fill="#767676">
 <text x="32" y="140">WebSocket over loopback,</text>
 <text x="32" y="154">or an SSH tunnel to it</text>
-<text x="535" y="265" text-anchor="middle">only route: the web and the gateway</text>
+<text x="535" y="265" text-anchor="middle">proxy for the web and gateway</text>
 </g>
 <text x="-225" y="258" font-size="10" fill="#767676" transform="rotate(-90)" text-anchor="middle">stdin / stdout</text>
 
+<!-- container count for the two active tasks shown -->
+<g fill="#1a1a1a" font-size="12" font-weight="bold">
+<text x="32" y="218">Containers in this example</text>
+<text x="32" y="331">4 containers from 2 images</text>
+</g>
+<g font-size="11.5" fill="#4a4a4a">
+<text x="32" y="247">1 managed egress proxy</text>
+<text x="32" y="271">1 built-in chat server</text>
+<text x="32" y="295">2 agent runtimes</text>
+</g>
+<path d="M 32 309 H 201" stroke="#c9c5bd"/>
+<g font-size="11" fill="#4a4a4a">
+<text x="32" y="360">The proxy has its own image.</text>
+<text x="32" y="377">The chat server and both tasks</text>
+<text x="32" y="394">use the runtime image.</text>
+</g>
+
 <!-- legend -->
 <line x1="36" y1="552" x2="62" y2="552" stroke="#c9c5bd" stroke-width="1.5" stroke-dasharray="8 5"/>
-<text x="70" y="556" font-size="11" fill="#4a4a4a">machine — network apart</text>
+<text x="70" y="556" font-size="11" fill="#4a4a4a">machine boundary</text>
 <line x1="250" y1="552" x2="276" y2="552" stroke="#9a958c"/>
-<text x="284" y="556" font-size="11" fill="#4a4a4a">OS process — memory apart</text>
+<text x="284" y="556" font-size="11" fill="#4a4a4a">host or container process</text>
 <line x1="490" y1="552" x2="516" y2="552" stroke="#b4532a" stroke-width="2"/>
-<text x="524" y="556" font-size="11" fill="#4a4a4a">sandbox — kernel apart</text>
+<text x="524" y="556" font-size="11" fill="#4a4a4a">Docker container</text>
 </svg>

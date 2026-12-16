@@ -4,9 +4,16 @@ A ready-made chat server for Semagentic's chat server channel. It puts a chat
 bubble on your website that your visitors can type into. A Semagentic
 workflow answers them.
 
-This is for whoever runs the website. It is not part of the Semagentic
-install, and it is not installed with it. You run it on your website's
-server, and the Semagentic install connects to it.
+Semagentic includes this package. Choose **Built-in** under **Channels >
+Chat server > Hosting** to let Semagentic run it and open the visitor page
+from **Conversations**. All visitors to that project share one
+[chat server container](../docs/user/users.md#docker-containers). It uses
+the agent runtime image and runs separately from the agents. The [user guide](../docs/user/users.md#chat-server)
+covers sharing that page and signing in to use memory.
+
+This guide covers **External** hosting. Choose it to run the server on
+your website and use your site's login. The folder also runs independently
+with just Python's standard library.
 
 - [How it fits together](#how-it-fits-together)
 - [What you need](#what-you-need)
@@ -99,7 +106,8 @@ wants to write their own chat server, is in Semagentic's
 
 4. **Tell the Semagentic install** where the chat server is. In the editor, open
    **Workflow > Channels > Chat server**:
-   - store the token from step 2 as `CHAT_SERVER_TOKEN` with **Manage secrets**;
+   - select **External** under **Hosting** while the server is stopped, then
+     store the token from step 2 as `CHAT_SERVER_TOKEN` with **Manage secrets**;
    - enter the chat server address, such as `https://shop.example/chat/api`;
    - choose **Chat server** as the workflow's channel, and start the server.
 
@@ -108,6 +116,7 @@ wants to write their own chat server, is in Semagentic's
 
 ## Try it on your own machine
 
+To test the external setup, choose **External** under **Hosting**.
 The install reaches the chat server only at a public HTTPS address, as it reaches
 Discord or Slack, never at `localhost`. `--demo` gives a chat server on your
 machine one: it starts a Cloudflare quick tunnel, which needs no account, and
@@ -166,7 +175,7 @@ Add one line to each page, or to your site's page template:
 | `data-api` | the chat server's address on your site | required |
 | `data-title` | the panel's title | `Chat with us` |
 | `data-greeting` | a line shown at the top of the panel | none |
-| `data-color` | the bubble's colour | `#2f6fed` |
+| `data-color` | the bubble's colour | System theme (`#2573c7` light, `#378add` dark) |
 | `data-side` | `right` or `left` | `right` |
 | `data-identity` | a signed note naming the signed-in shopper; see [Signed-in shoppers](#signed-in-shoppers) | none |
 

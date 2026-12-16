@@ -1,16 +1,15 @@
-# Chat server: a chat bubble on a store's own site
+# Chat server hosting and protocol
 
-How a business puts its Semagentic workflow on its own website, as a chat
-bubble its customers can type into.
-
-**Built, and not yet run against a live HTTPS site.** The channel is in
-`semagentic/`, and the ready-made chat server and its chat page are in
-`chat_serv/` ([its README](../../chat_serv/README.md)).
+The Chat server channel serves visitors through a separate browser page or
+a bubble on a shop's website. The same relay plugin and message protocol
+serve both. The install includes the Python server and browser assets in
+`chat_serv/` ([external setup](../../chat_serv/README.md)).
 [designs.md](designs.md) describes the mechanisms as built.
 [relay.md](relay.md) describes the relay this channel runs in. Section numbers
 written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 
-- [What this is](#what-this-is)
+- [Built-in hosting](#built-in-hosting)
+- [External hosting](#external-hosting)
 - [Words used here](#words-used-here)
 - [The shape](#the-shape)
 - [One message, start to finish](#one-message-start-to-finish)
@@ -25,7 +24,78 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 - [Decisions still open](#decisions-still-open)
 - [Status](#status)
 
-## What this is
+## Built-in hosting
+
+New Chat server configurations use **Built-in**. Saved website
+configurations keep **External**. The separate **Chat** workflow input
+continues to serve the operator in the editor, including voice calls,
+tool approvals and interactive maps. Keep that input until the visitor
+channel supports voice and there is a migration for operator workflows.
+
+```
+Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
+Shared page ────► HTTPS proxy or tunnel ─────► public.sock ──┤ chat_serv
+Project relay ──► private HTTP connection ───► relay.sock ───┘   ↕
+            ↕                                                 SQLite
+      Root and workflow
+```
+
+**Local operation.** Starting a workflow on this channel starts one
+`chat_serv.builtin` container per served project. It shares the runtime
+image with the agent containers. Root mounts the installed `chat_serv`
+package read-only in the chat container. All visitors share that container
+until the workflow stops. The [managed proxy](../user/users.md#docker-containers)
+runs for the lifetime of the project.
+
+The chat server has private data and socket directories, a read-only root filesystem, no
+external network, no added capabilities and no Docker or keychain access.
+Limits are one CPU, 384 MiB of memory and 160 processes or threads. The
+main database is capped at 1 GiB, with separate journal and temporary files.
+The parent closes the control pipe to shut down the server.
+
+**Editor preview.** The editor receives an unlogged launch path. The
+browser resolves it against the editor's origin, including any local port
+assigned by SSH or VS Code. The listener exchanges the launch secret for
+a project-scoped, HTTP-only cookie and redirects to a clean URL. The
+visitor's chat cookie has its own lifetime. Local sign-in links use this
+same route. Shared sign-in links use the public HTTPS address.
+
+The listener checks the host and requires a matching origin on writes.
+It serves the installed page and script directly. Only visitor API requests
+go to `visitor.sock`, with the visitor cookies and protocol version. The
+preview accepts bounded JSON and image responses and scopes returned
+cookies to this project. The editor token stays out of the visitor page
+and the container.
+
+**Private relay.** Only the private Unix socket accepts relay requests.
+The container generates the protocol token and supplies it on that socket.
+Root passes the socket path only to the relay process. A workflow or
+project import cannot name a socket. On native Linux the host pins the
+socket inode before connecting. On Docker Desktop, where the VM boundary
+prevents sharing sockets, the host forwards each connection over Docker
+stdio. The container handles relay HTTP requests on both paths. The relay reads from
+zero on first use because this queue belongs to the project from creation.
+
+**Remote sharing.** An operator starts sharing explicitly for the current
+run. Only the public visitor socket gets a second loopback listener. A
+temporary Cloudflare tunnel or the operator's HTTPS reverse proxy forwards
+the visitor page and API. A dedicated HTTPS domain and fixed proxy port
+give a stable path across starts. Stopping sharing leaves local chat and
+the relay running. Stopping the workflow disables preview and closes the
+sharing port and any managed tunnel. The editor stays available. Exports
+carry the hosting choice and exclude live sharing grants, sessions, login
+links, the chat database and relay credentials.
+
+**Identity.** The operator verifies a visitor and issues
+a one-time link for a stable account ID. [Memory §3](memory.md#3-identity)
+covers session and account boundaries. Invites still govern admission.
+
+The rest of this document describes external deployment and the common
+visitor and relay protocol. The HTTPS provider rules apply to external
+hosting. The standalone page, session routes and private socket paths
+belong to the managed version.
+
+## External hosting
 
 A business builds a Semagentic workflow to talk with its customers. It wants
 that workflow on its own website, as a bubble in the corner of each page. A
@@ -67,8 +137,8 @@ The design has three parts:
 Semagentic writes all three. The install runs the channel. The store runs the
 chat server and the chat page on its own site, and looks after them.
 
-The install still never serves a page to strangers, and it still listens for
-no connections (§1.7). The relay asks the store's site for new messages, the
+With external hosting the install serves no visitor page and accepts no
+inbound channel connections (§1.7). The relay asks the store's site for new messages, the
 same way it asks Telegram. So the workflow can run anywhere: a hosted machine,
 an office server, or a laptop behind a home router.
 
@@ -730,6 +800,11 @@ deletes rows after 30 days.
 
 ## The chat page
 
+The [UI style guide](../ui/style-guide.md) covers the standalone visitor
+page and the embedded widget. The chat script carries its styles in a
+shadow root and follows the device's light or dark theme. A site can set
+`data-color` for its own accent. Neither mode depends on editor assets.
+
 One script file. The store serves it from its own site and adds one line to
 each page:
 
@@ -1032,17 +1107,16 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 ## Decisions still open
 
 1. **A ready-made chat server in another language, and how developers get it.**
-   The one built is Python, in `chat_serv/`, outside the `semagentic`
-   package. It runs as-is only on hosts that run Python. PHP runs on more
+   The Python implementation ships in the wheel as `chat_serv/`. It runs as-is only on hosts that run Python. PHP runs on more
    small-business hosting. Developers get it today by copying the folder.
-2. **Spending over a day.** The cap limits chats running at once. It does not
-   stop steady use from adding up. A daily limit would be a separate setting.
-3. **How long the ready-made chat server keeps chats.** 30 days is a guess.
+2. **How long the ready-made chat server keeps chats.** 30 days is a guess.
 
 ## Status
 
 **Built:**
 
+- `supervisor/builtin_chat.py` owns the container, loopback forwarding,
+  sharing and login commands. `chat_serv/builtin.py` serves those connections.
 - In Semagentic: the `chat_server` channel in `relay/spec.py`, `CHAT_SERVER_TOKEN` in
   `secrets.py`, `relay/plugins/chat_server.py`, the size limit in
   `relay/channel_http.py`, the two root requests, the start check, the cap in
@@ -1058,6 +1132,8 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 
 **Tests:**
 
+- `tests/test_builtin_chat.py` covers the browser, relay process, hosting
+  changes, account isolation, limits and visitor-only publishing.
 - `tests/test_relay_chat_server.py`: the plugin against a fake `ctx.http`, and the
   channel's settings.
 - `tests/test_chat_server_channel.py`: root's requests, the start check, the
@@ -1073,8 +1149,3 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
   real certificate, so the chat server has to be on one. A quick tunnel to a
   local copy is enough. The ready-made chat server is told that address with
   `--public-url`, and reports the chat server address made from it.
-- Whether §9.1's "Chat server channel" row in
-  [semagentic-architecture.md](semagentic-architecture.md) comes out. §1.7
-  also says the relay only sends text, which replies with images now go past,
-  and says nothing of where the chat server runs. That document is the
-  owner's to change.

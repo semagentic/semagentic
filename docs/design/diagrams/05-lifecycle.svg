@@ -1,12 +1,14 @@
-<svg viewBox="0 0 720 490" width="720" height="490" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
-<rect x="0" y="0" width="720" height="490" fill="#ffffff"/>
+<svg viewBox="0 0 720 578" width="720" height="578" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">
+<title>Project, workflow, conversation and task lifetimes</title>
+<desc>The proxy starts with the project. The built-in chat server starts with the workflow if selected. Agent containers start on each node's first turn.</desc>
+<rect x="0" y="0" width="720" height="578" fill="#ffffff"/>
 <text x="16" y="24" font-size="12" font-weight="bold" fill="#4a4a4a">STARTUP — what must be ready before what</text>
 
-<!-- install -->
-<text x="16" y="50" font-size="11" font-weight="bold" fill="#767676">INSTALL — root, once per server run</text>
+<!-- project -->
+<text x="16" y="50" font-size="11" font-weight="bold" fill="#767676">PROJECT — once per semagentic serve</text>
 <g fill="#ffffff" stroke="#9a958c">
 <rect x="16" y="58" width="160" height="50" rx="6"/>
-<rect x="192" y="58" width="160" height="50" rx="6"/>
+<rect x="192" y="58" width="160" height="50" rx="6" stroke="#b4532a" stroke-width="2"/>
 <rect x="368" y="58" width="160" height="50" rx="6"/>
 <rect x="544" y="58" width="160" height="50" rx="6"/>
 </g>
@@ -23,6 +25,21 @@
 <text x="624" y="95">unlocks: gateway, then relay</text>
 </g>
 
+<!-- project startup arrows -->
+<path d="M 176 83 H 185 M 352 83 H 361 M 528 83 H 537" stroke="#767676" stroke-width="1.4"/>
+<path d="M 185 79 L 185 87 L 192 83 Z M 361 79 L 361 87 L 368 83 Z M 537 79 L 537 87 L 544 83 Z" fill="#767676"/>
+
+<!-- workflow -->
+<text x="16" y="138" font-size="11" font-weight="bold" fill="#767676">WORKFLOW — Start server or resume with --start</text>
+<rect x="16" y="146" width="250" height="50" rx="6" fill="#ffffff" stroke="#b4532a" stroke-width="2"/>
+<text x="141" y="166" font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">Built-in chat server</text>
+<text x="141" y="183" font-size="10" fill="#767676" text-anchor="middle">one container shared by all visitors</text>
+<g font-size="11" fill="#4a4a4a">
+<text x="282" y="166">Only for the Chat server channel with Built-in hosting.</text>
+<text x="282" y="183">Uses the runtime image and stays up between conversations.</text>
+</g>
+
+<g transform="translate(0 88)">
 <!-- conversation -->
 <text x="16" y="138" font-size="11" font-weight="bold" fill="#767676">CONVERSATION — root, on its first message</text>
 <g fill="#ffffff" stroke="#9a958c">
@@ -53,7 +70,7 @@
 <text x="360" y="254">Gateway</text>
 <text x="501" y="254">Proxy</text>
 </g>
-<text x="642" y="254" font-size="11.5" font-weight="bold" fill="#b4532a" text-anchor="middle">Container</text>
+<text x="642" y="254" font-size="11.5" font-weight="bold" fill="#b4532a" text-anchor="middle">Agent container</text>
 <g font-size="10" fill="#767676" text-anchor="middle">
 <text x="78" y="270">fresh spec copy</text>
 <text x="78" y="284">mailboxes cleared</text>
@@ -69,19 +86,17 @@
 
 <!-- startup arrows -->
 <g stroke="#767676" stroke-width="1.4" fill="none">
-<path d="M 176 83 H 185"/><path d="M 352 83 H 361"/><path d="M 528 83 H 537"/>
 <path d="M 266 171 H 275"/>
 <path d="M 140 265 H 150"/><path d="M 281 265 H 291"/><path d="M 422 265 H 432"/><path d="M 563 265 H 573"/>
 </g>
 <g fill="#767676">
-<path d="M 185 79 L 185 87 L 192 83 Z"/><path d="M 361 79 L 361 87 L 368 83 Z"/><path d="M 537 79 L 537 87 L 544 83 Z"/>
 <path d="M 275 167 L 275 175 L 282 171 Z"/>
 <path d="M 150 261 L 150 269 L 157 265 Z"/><path d="M 291 261 L 291 269 L 298 265 Z"/>
 <path d="M 432 261 L 432 269 L 439 265 Z"/><path d="M 573 261 L 573 269 L 580 265 Z"/>
 </g>
 
 <!-- teardown -->
-<text x="16" y="336" font-size="12" font-weight="bold" fill="#4a4a4a">TEARDOWN — the reverse</text>
+<text x="16" y="336" font-size="12" font-weight="bold" fill="#4a4a4a">TEARDOWN — when the workflow stops</text>
 <g fill="#ffffff" stroke="#9a958c">
 <rect x="16" y="346" width="160" height="62" rx="6"/>
 <rect x="192" y="346" width="160" height="62" rx="6"/>
@@ -89,19 +104,19 @@
 <rect x="544" y="346" width="160" height="62" rx="6"/>
 </g>
 <g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
-<text x="96" y="366">1 · Stop the container</text>
+<text x="96" y="366">1 · Stop the agent</text>
 <text x="272" y="366">2 · Revoke</text>
-<text x="448" y="366">3 · Conversation ends</text>
-<text x="624" y="366">4 · Server stops</text>
+<text x="448" y="366">3 · Suspend chat</text>
+<text x="624" y="366">4 · Stop built-in chat</text>
 </g>
 <g font-size="10" fill="#767676" text-anchor="middle">
 <text x="96" y="382">docker stop, by name</text>
 <text x="272" y="382">gateway session,</text>
 <text x="272" y="396">proxy grant, network</text>
 <text x="448" y="382">supervisor stopped,</text>
-<text x="448" y="396">jobs/&lt;id&gt;/ removed</text>
-<text x="624" y="382">relay, gateway, proxy,</text>
-<text x="624" y="396">then the listener</text>
+<text x="448" y="396">state saved for resume</text>
+<text x="624" y="382">visitor sharing and</text>
+<text x="624" y="396">chat container stop</text>
 </g>
 <g stroke="#767676" stroke-width="1.4" fill="none">
 <path d="M 176 377 H 185"/><path d="M 352 377 H 361"/><path d="M 528 377 H 537"/>
@@ -111,8 +126,9 @@
 </g>
 
 <g font-size="11" fill="#4a4a4a">
-<text x="16" y="440">Revocation never depends on the stop succeeding: a container that will not die must not keep a working credential.</text>
+<text x="16" y="440">The managed proxy, gateway and relay stay up until semagentic serve exits.</text>
 <text x="16" y="460">If any startup step fails, everything already granted is revoked before the error is reported.</text>
-<text x="16" y="480">With audit mode on, jobs/&lt;id&gt;/ and its audit log are kept for review instead of removed.</text>
+<text x="16" y="480">Ending an individual chat releases its agent containers and leaves the built-in chat server running.</text>
+</g>
 </g>
 </svg>

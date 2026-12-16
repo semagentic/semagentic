@@ -56,6 +56,9 @@ FAILURES_BEFORE_DISABLE = 3
 # long wait could end hours after the time it was meant to.
 _LONGEST_WAIT_SECONDS = 60.0
 
+# Task schedule names start with a letter or digit, so this name belongs to memory alone.
+COMPACTION_SCHEDULE = ":compaction"
+
 # What became of a schedule's last run.
 OUTCOME_RUNNING = "running"
 # Every task in the run finished, and what they wrote is published.
@@ -71,7 +74,7 @@ OUTCOME_STOPPED = "stopped"
 OUTCOME_SKIPPED = "skipped"
 # It came due while nothing was running, too long ago to run now.
 OUTCOME_MISSED = "missed"
-# A pass of the memory dream ended, and each user it tidied has a new index.
+# Memory compaction finished and each updated user has a new index.
 OUTCOME_DONE = "done"
 
 _FAILURES = frozenset({OUTCOME_FAILED, OUTCOME_TIMED_OUT})
@@ -327,7 +330,11 @@ def _read_state(path: Path) -> Dict[str, dict]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(name): dict(state) for name, state in data.items() if isinstance(state, dict)}
+    states = {str(name): dict(state) for name, state in data.items() if isinstance(state, dict)}
+    # Keep the last run and any pause after repeated failures in older projects.
+    if ":dream" in states:
+        states.setdefault(COMPACTION_SCHEDULE, states.pop(":dream"))
+    return states
 
 
 def _moment(seconds: float) -> datetime:

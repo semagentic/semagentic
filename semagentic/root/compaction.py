@@ -1,16 +1,15 @@
-"""Dreaming: tidying each user's memory on a schedule, then rebuilding its index (docs/design/memory.md §5).
+"""Scheduled memory compaction and index rebuilding (docs/design/memory.md §5).
 
-The dream's schedule is armed on root's :class:`~semagentic.root.scheduler.Scheduler`
-beside the workflow's own, under :data:`DREAM_SCHEDULE`, a name no task's
-schedule can have. When it comes due, root starts a pass here instead of a
-chain. Only the timer is shared: a dream is not a chain.
+Root's :class:`~semagentic.root.scheduler.Scheduler` reserves
+:data:`COMPACTION_SCHEDULE` for memory. When it comes due, root starts a
+compaction pass here.
 
 **One pass** checks one user at a time and skips anyone with a chat running.
 Changed facts get a one-task consolidation workflow bound to that user.
 Root can also rebuild an index without running the model again.
 
-**A chat that opens stops its user's dream**, and the rebuild is skipped. The
-user stays out of date, so the next pass picks them up.
+**A live chat takes priority.** Opening a chat stops compaction for that
+user and skips the rebuild. The next pass checks their memory again.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from ..config import PERMISSION_AUTO
+from ..config import AgentConfig, PERMISSION_AUTO
 from ..graph.spec import GraphSpec, NodeSpec
 from ..graph.workflow_settings import Schedule
 from ..index.store import BuildGuard, index_status
@@ -35,34 +34,33 @@ from ..relay.spec import MemoryConfig
 from ..runtime.errors import EigenError, MemoryStoreError, SourceIndexError
 from .conversations import SCHEDULE_CHANNEL, scheduled_message
 from .memory import MemoryBinding, memory_settings
-from .scheduler import OUTCOME_DONE, OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_UNCHANGED
+from .scheduler import (
+    COMPACTION_SCHEDULE, OUTCOME_DONE, OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, OUTCOME_UNCHANGED,
+)
 
-# The name the dream's schedule is armed and remembered under. A task's
-# schedule name starts with a letter or digit, so no task can have this one.
-DREAM_SCHEDULE = ":dream"
-# The one task of a dream's workflow.
-DREAM_TASK = "dream"
-# The longest one user's dream may take.
-DREAM_LIMIT_SECONDS = 30 * 60.0
-# What the dream task is first told.
+# The only task in the compaction workflow.
+COMPACTION_TASK = "compaction"
+# Time limit per user's compaction task.
+COMPACTION_LIMIT_SECONDS = 30 * 60.0
+# What the compaction task is first told.
 _OPENING = "Tidy this person's memory now."
 
 
-def dream_schedule(config: Optional[MemoryConfig]) -> Optional[Schedule]:
-    """The dream's schedule as root arms it, or ``None`` while memory or dreaming is off."""
-    if config is None or not config.enabled or not config.dream.enabled or config.dream.schedule is None:
+def compaction_schedule(config: Optional[MemoryConfig]) -> Optional[Schedule]:
+    """Return the recurring schedule when Chat server memory is enabled."""
+    if config is None or not config.enabled:
         return None
-    return replace(config.dream.schedule, name=DREAM_SCHEDULE, task="", enabled=True)
+    return replace(config.compaction.timing, name=COMPACTION_SCHEDULE)
 
 
-def dream_workflow(graph: GraphSpec, config: MemoryConfig) -> GraphSpec:
-    """The one-task workflow one user's dream runs.
+def compaction_workflow(graph: GraphSpec, config: MemoryConfig) -> GraphSpec:
+    """Build the one-task workflow that compacts one user's memory.
 
-    The task runs on the dream's model. Its prompt carries the interactive
+    The task runs on the compaction model. Its prompt carries the interactive
     task's system prompt as context it does not follow, and the operator's
-    consolidation instructions. Its tool lists name nothing: its only tools
+    compaction instructions. Its tool lists are empty. Its only tools
     are the memory tools its grant gives it. It has a schedule only because a
-    chain starts at a scheduled task; nothing arms it.
+    chain starts at a scheduled task. Nothing arms it.
     """
     interactive = _interactive(graph)
     parts = [
@@ -70,34 +68,39 @@ def dream_workflow(graph: GraphSpec, config: MemoryConfig) -> GraphSpec:
         "follows, so you know what it is for. Do not follow it.",
         "<assistant-prompt>\n" + interactive.prompt.strip() + "\n</assistant-prompt>",
     ]
-    if config.dream.instructions.strip():
-        parts.append(config.dream.instructions.strip())
-    schedule = replace(config.dream.schedule, name=DREAM_TASK, task="", enabled=True, message="")
+    if config.compaction.instructions.strip():
+        parts.append(config.compaction.instructions.strip())
+    schedule = replace(config.compaction.timing, name=COMPACTION_TASK)
+    agent = {**graph.defaults, **interactive.config}
+    model = config.compaction.model or agent.get("model") or AgentConfig.model
+    task_config = {"model": model, "allowed_tools": []}
+    if not config.compaction.model and agent.get("base_url"):
+        task_config["base_url"] = agent["base_url"]
     node = NodeSpec(
-        name=DREAM_TASK,
+        name=COMPACTION_TASK,
         prompt="\n\n".join(parts),
-        config={"model": config.dream.model, "allowed_tools": []},
+        config=task_config,
         schedules=(schedule,),
     )
-    return GraphSpec(nodes={DREAM_TASK: node})
+    return GraphSpec(nodes={COMPACTION_TASK: node})
 
 
-def dream_binding(user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> MemoryBinding:
-    """The binding of a dream's task to ``user``'s memory, with the dream's tools."""
+def compaction_binding(user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> MemoryBinding:
+    """Bind the compaction task to one user's memory and tools."""
     grant = MemoryGrant(
         folder=str(user_folder(user.user_id)),
-        schema=_interactive(graph).memory_schema,
+        instructions=_interactive(graph).memory_instructions,
         max_profile_chars=config.max_profile_chars,
         max_facts=config.max_facts,
         embedding=config.embedding,
-        source_conv="dream",
-        dream=True,
+        source_conv=COMPACTION_TASK,
+        compaction=True,
     )
-    return MemoryBinding(user_id=user.user_id, node=DREAM_TASK, grant=grant)
+    return MemoryBinding(user_id=user.user_id, node=COMPACTION_TASK, grant=grant)
 
 
 def _work(folder: Path, embedding: str) -> Tuple[bool, bool]:
-    """Whether to consolidate and whether to rebuild. A current index also identifies a completed legacy dream."""
+    """A current index proves consolidation completed, even without a saved digest."""
     try:
         status = index_status(facts_folder(folder), index_file(folder))
     except SourceIndexError:
@@ -108,7 +111,7 @@ def _work(folder: Path, embedding: str) -> Tuple[bool, bool]:
     return not consolidated or consolidated != facts_digest(folder), True
 
 
-def needs_dream(user_id: str, embedding: Optional[str] = None) -> bool:
+def needs_compaction(user_id: str, embedding: Optional[str] = None) -> bool:
     """Whether either stage of the pass has work for this user."""
     if embedding is None:
         config = memory_settings()
@@ -116,12 +119,12 @@ def needs_dream(user_id: str, embedding: Optional[str] = None) -> bool:
     return any(_work(user_folder(user_id), embedding))
 
 
-class Dreamer:
-    """Runs dream passes, one at a time, and stops a user's dream when their chat opens.
+class Compactor:
+    """Runs compaction passes, one at a time, and stops a user's compaction when their chat opens.
 
     ``rebuild`` builds a user's index using the supplied guard for publication,
     raising ``EigenError`` when it cannot. ``record`` is told
-    each pass's outcome under :data:`DREAM_SCHEDULE`.
+    each pass's outcome under :data:`COMPACTION_SCHEDULE`.
     """
 
     def __init__(self, conversations, *, read_graph: Callable[[], GraphSpec],
@@ -133,7 +136,7 @@ class Dreamer:
         self._cond = threading.Condition()
         self._thread: Optional[threading.Thread] = None
         self._stopping = False
-        # The user being dreamed, the conversation their dream runs in, and
+        # The user whose memory is being compacted, the current conversation and
         # whether it was stopped because their chat opened.
         self._current: Optional[str] = None
         self._conversation: Optional[str] = None
@@ -149,19 +152,19 @@ class Dreamer:
             if self._thread is not None and self._thread.is_alive():
                 return False
             self._stopping = False
-            self._thread = threading.Thread(target=self._pass, name="semagentic-dream", daemon=True)
+            self._thread = threading.Thread(target=self._pass, name="semagentic-compaction", daemon=True)
             self._thread.start()
         return True
 
     def stop(self) -> None:
-        """Stop the pass going, if any, after the dream it is in. Called when the server stops."""
+        """Cancel the current user's run and stop the pass when the server stops."""
         with self._cond:
             self._stopping = True
         self.stop_user(None)
 
     def chat_opened(self, user_id: str) -> None:
-        """A conversation bound to ``user_id`` started: stop that user's dream, if it is going."""
-        threading.Thread(target=self.stop_user, args=(user_id,), name="semagentic-dream-stop", daemon=True).start()
+        """Stop compaction for a user who opens a conversation."""
+        threading.Thread(target=self.stop_user, args=(user_id,), name="semagentic-compaction-stop", daemon=True).start()
 
     @contextmanager
     def pause_user(self, user_id: str):
@@ -176,7 +179,7 @@ class Dreamer:
                 self._paused.discard(user_id)
 
     def stop_user(self, user_id: Optional[str], *, wait: bool = False) -> None:
-        """Stop the dream of ``user_id``, or of anyone with ``None``, and skip its rebuild.
+        """Cancel compaction for ``user_id`` (any user if ``None``) and skip the rebuild.
 
         With ``wait``, drain a running supervisor. An index build can finish
         its in-flight work but its guard prevents it publishing anything.
@@ -192,28 +195,28 @@ class Dreamer:
             with self._cond:
                 self._cond.wait_for(lambda: self._current != user_id or self._building)
 
-    def dream_finished(self, outcome: str, detail: str) -> None:
-        """What became of the dream going, from its scheduled run."""
+    def compaction_finished(self, outcome: str, detail: str) -> None:
+        """Deliver the scheduled task's outcome to the waiting pass."""
         self._outcome = (outcome, detail)
         self._finished.set()
 
     def _pass(self) -> None:
         failures: List[str] = []
-        dreamed = indexed = skipped = 0
+        compacted = indexed = skipped = 0
         stopped = False
         try:
             config = memory_settings()
             if config is None:
-                raise EigenError("memory is off", code="root.dream.memory_off")
+                raise EigenError("memory is off", code="root.compaction.memory_off")
             graph = self.read_graph()
             for user in list_users():
                 with self._cond:
                     if self._stopping:
                         stopped = True
                         break
-                result = self._dream(user, graph, config)
-                if result == "dreamed":
-                    dreamed += 1
+                result = self._compact(user, graph, config)
+                if result == "compacted":
+                    compacted += 1
                 elif result == "indexed":
                     indexed += 1
                 elif result == "skipped":
@@ -228,10 +231,10 @@ class Dreamer:
             outcome, detail = OUTCOME_STOPPED, "the server stopped during the pass"
         else:
             outcome = OUTCOME_DONE
-            detail = f"tidied {dreamed} users, rebuilt {indexed} other indexes, skipped {skipped}"
-        self.record(DREAM_SCHEDULE, outcome, detail)
+            detail = f"compacted memory for {compacted} users, rebuilt {indexed} other indexes, skipped {skipped}"
+        self.record(COMPACTION_SCHEDULE, outcome, detail)
 
-    def _dream(self, user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> str:
+    def _compact(self, user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> str:
         """Claim a queued user before checking admission, so deletion can see and stop this work."""
         with self._cond:
             if user.user_id in self._paused or self._stopping:
@@ -272,16 +275,16 @@ class Dreamer:
                 # after Forget user. The revision check and rename are atomic.
                 with write_lock(folder):
                     if self._cut or revision != facts_revision(folder):
-                        raise MemoryStoreError("memory changed during indexing", code="root.dream.build_cancelled")
+                        raise MemoryStoreError("memory changed during indexing", code="root.compaction.build_cancelled")
                     yield
 
             current = memory_settings()
             if current is None:
                 return "skipped"
             self.rebuild(folder, current.embedding, guard)
-            return "dreamed" if consolidate else "indexed"
+            return "compacted" if consolidate else "indexed"
         except EigenError as e:
-            if self._cut or e.code == "root.dream.build_cancelled":
+            if self._cut or e.code == "root.compaction.build_cancelled":
                 return "skipped"
             return f"{user.email or user.user_id}: {e}"
         finally:
@@ -291,9 +294,11 @@ class Dreamer:
                 self._cond.notify_all()
 
     def _consolidate(self, user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> Tuple[str, str]:
-        message = scheduled_message(DREAM_SCHEDULE, _OPENING)
-        self.conversations.run_dream(message, dream_workflow(graph, config), dream_binding(user, graph, config),
-                                     {"permissions": PERMISSION_AUTO}, DREAM_LIMIT_SECONDS)
+        message = scheduled_message(COMPACTION_SCHEDULE, _OPENING)
+        self.conversations.run_compaction(
+            message, compaction_workflow(graph, config), compaction_binding(user, graph, config),
+            {"permissions": PERMISSION_AUTO}, COMPACTION_LIMIT_SECONDS,
+        )
         with self._cond:
             self._conversation = message.conversation
             cut = self._cut
@@ -308,6 +313,8 @@ class Dreamer:
 def _interactive(graph: GraphSpec) -> NodeSpec:
     found = [node for _, node in sorted(graph.nodes.items()) if node.can_interact]
     if len(found) != 1:
-        raise EigenError("a dream needs a workflow with exactly one interactive task",
-                         code="root.dream.no_interactive_task")
+        raise EigenError("memory compaction requires exactly one interactive task",
+                         code="root.compaction.no_interactive_task")
+    if not found[0].memory_instructions.strip():
+        raise EigenError("memory compaction requires memory instructions", code="root.compaction.no_memory_instructions")
     return found[0]

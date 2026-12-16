@@ -147,73 +147,51 @@ PUBLISH_TOOL = "PublishFiles"
 # The tools a task reads and writes one user's memory with
 # (docs/design/memory.md). The gateway offers them only to a session root
 # granted that user's memory: the interactive task of a Chat server
-# conversation with a logged-in user, or that user's dream. They are never
+# conversation with a logged-in user, or that user's compaction task. They are never
 # written in ``allowed_tools``: the grant is what gives them.
 MEMORY_SEARCH_TOOL = "MemorySearch"
 MEMORY_SAVE_TOOL = "MemorySave"
 MEMORY_FORGET_TOOL = "MemoryForget"
 MEMORY_UPDATE_PROFILE_TOOL = "MemoryUpdateProfile"
 MEMORY_LIST_RECENT_TOOL = "MemoryListRecent"
-# What the interactive task is given, and what a dream is given: the dream also
-# lists a user's facts, newest first, to tidy them.
+# Only the compaction task can also list a user's facts, newest first.
 MEMORY_TOOLS = (MEMORY_SEARCH_TOOL, MEMORY_SAVE_TOOL, MEMORY_FORGET_TOOL, MEMORY_UPDATE_PROFILE_TOOL)
-DREAM_TOOLS = MEMORY_TOOLS + (MEMORY_LIST_RECENT_TOOL,)
+COMPACTION_TOOLS = MEMORY_TOOLS + (MEMORY_LIST_RECENT_TOOL,)
 
 
-@dataclass(frozen=True)
-class MemorySchemaSpec:
-    """What the interactive task remembers about each user, as its author wrote it.
-
-    ``profile_sections`` are the sections each user's profile is organized
-    in. ``fact_categories`` are the kinds of dated facts it saves, and
-    ``capture_rules`` says when to save one and when to fill in its dates.
-    ``exclusions`` is what must never be stored. The live task and the dream
-    both follow it.
-    """
-
-    profile_sections: Tuple[str, ...] = ()
-    fact_categories: Tuple[str, ...] = ()
-    capture_rules: str = ""
-    exclusions: str = ""
-
-    @property
-    def empty(self) -> bool:
-        return not (self.profile_sections or self.fact_categories
-                    or self.capture_rules.strip() or self.exclusions.strip())
-
-    @property
-    def filled(self) -> bool:
-        """Whether it says enough to remember anything: a profile section and a fact category."""
-        return bool(self.profile_sections and self.fact_categories)
-
-    @staticmethod
-    def from_data(data, task: str) -> "MemorySchemaSpec":
-        if data is None:
-            return MemorySchemaSpec()
-        if not isinstance(data, dict):
-            raise GraphError(f"task '{task}': 'memory_schema' must be an object", code="graph.spec.memory_schema_must_object")
-        unknown = sorted(set(data) - {"profile_sections", "fact_categories", "capture_rules", "exclusions"})
-        if unknown:
-            raise GraphError(f"task '{task}': 'memory_schema' has unknown keys: {', '.join(unknown)}",
-                             code="graph.spec.memory_schema_unknown_keys")
-        return MemorySchemaSpec(
-            profile_sections=_names_list(data.get("profile_sections"), task, "profile_sections"),
-            fact_categories=_names_list(data.get("fact_categories"), task, "fact_categories"),
-            capture_rules=_text(data.get("capture_rules"), task, "capture_rules"),
-            exclusions=_text(data.get("exclusions"), task, "exclusions"),
-        )
-
-    def to_dict(self) -> dict:
-        data: dict = {}
-        if self.profile_sections:
-            data["profile_sections"] = list(self.profile_sections)
-        if self.fact_categories:
-            data["fact_categories"] = list(self.fact_categories)
-        if self.capture_rules.strip():
-            data["capture_rules"] = self.capture_rules
-        if self.exclusions.strip():
-            data["exclusions"] = self.exclusions
-        return data
+def _memory_instructions(data: dict, task: str) -> str:
+    """Read the task's prompt, translating a four-field memory_schema at the file boundary."""
+    instructions = data.get("memory_instructions", "")
+    if not isinstance(instructions, str):
+        raise GraphError(f"task '{task}': 'memory_instructions' must be text",
+                         code="graph.spec.memory_instructions_text")
+    schema = data.get("memory_schema")
+    if schema is None:
+        return instructions
+    if not isinstance(schema, dict):
+        raise GraphError(f"task '{task}': 'memory_schema' must be an object",
+                         code="graph.spec.memory_schema_must_object")
+    unknown = sorted(set(schema) - {"profile_sections", "fact_categories", "capture_rules", "exclusions"})
+    if unknown:
+        raise GraphError(f"task '{task}': 'memory_schema' has unknown keys: {', '.join(unknown)}",
+                         code="graph.spec.memory_schema_unknown_keys")
+    sections = _names_list(schema.get("profile_sections"), task, "profile_sections")
+    categories = _names_list(schema.get("fact_categories"), task, "fact_categories")
+    rules = _text(schema.get("capture_rules"), task, "capture_rules").strip()
+    exclusions = _text(schema.get("exclusions"), task, "exclusions").strip()
+    lines = []
+    if sections:
+        lines.append("Organize the profile under these headings: " + ", ".join(sections) + ".")
+    if categories:
+        lines.append("Save facts in these categories: " + ", ".join(categories) + ".")
+    if rules:
+        lines.append("When to save a fact: " + rules)
+    if exclusions:
+        lines.append("Never store: " + exclusions)
+    if lines and instructions.strip():
+        raise GraphError(f"task '{task}': combine 'memory_schema' and 'memory_instructions' in 'memory_instructions'",
+                         code="graph.spec.memory_instructions_conflict")
+    return "\n".join(lines) or instructions
 
 
 def _names_list(raw, task: str, key: str) -> Tuple[str, ...]:
@@ -364,7 +342,7 @@ class NodeSpec:
     voice: VoiceSpec = VoiceSpec()
     # What the interactive task remembers about each user, when the Chat server
     # channel has memory on. Left out of the file when empty.
-    memory_schema: MemorySchemaSpec = MemorySchemaSpec()
+    memory_instructions: str = ""
 
     # -- accessors ---------------------------------------------------------
 
@@ -499,7 +477,7 @@ class NodeSpec:
             sources=_sources(data.get("sources"), name),
             code=code,
             voice=VoiceSpec.from_data(data.get("voice"), name),
-            memory_schema=MemorySchemaSpec.from_data(data.get("memory_schema"), name),
+            memory_instructions=_memory_instructions(data, name),
         )
 
     @staticmethod
@@ -561,9 +539,8 @@ class NodeSpec:
         voice = self.voice.to_dict()
         if voice:
             data["voice"] = voice
-        memory_schema = self.memory_schema.to_dict()
-        if memory_schema:
-            data["memory_schema"] = memory_schema
+        if self.memory_instructions.strip():
+            data["memory_instructions"] = self.memory_instructions
         return data
 
     def to_workspace_dict(self) -> dict:
@@ -625,11 +602,11 @@ class NodeSpec:
                 "interactive. Turn on 'can_interact', or choose another model",
                 task=self.name,
             ))
-        if not self.memory_schema.empty and not self.can_interact:
+        if self.memory_instructions.strip() and not self.can_interact:
             found.append(Problem(
-                "memory_schema_not_interactive",
+                "memory_instructions_not_interactive",
                 f"task '{self.name}': only the interactive task remembers users, so this task "
-                "cannot have a memory schema. Turn on 'can_interact', or remove 'memory_schema'",
+                "cannot have memory instructions. Turn on 'can_interact', or remove 'memory_instructions'",
                 task=self.name,
             ))
         return found

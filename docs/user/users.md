@@ -8,6 +8,7 @@ design and planned features, see
 - [Requirements](#requirements)
 - [Install](#install)
 - [Running](#running)
+  - [Docker containers](#docker-containers)
   - [The server, and the address it prints](#the-server-and-the-address-it-prints)
   - [Running with nobody at the editor](#running-with-nobody-at-the-editor)
 - [The workflow editor](#the-workflow-editor)
@@ -38,19 +39,23 @@ design and planned features, see
   - [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider)
 - [Channels](#channels)
   - [Admission and invites](#admission-and-invites)
-  - [Chat server](#chat-server)
-    - [Putting the chat on your website](#putting-the-chat-on-your-website)
   - [Telegram](#telegram)
   - [Discord](#discord)
   - [Slack](#slack)
   - [Relay destinations](#relay-destinations)
+- [Chat server](#chat-server)
+  - [Built-in hosting](#built-in-hosting)
+  - [Sharing a visitor page](#sharing-a-visitor-page)
+  - [Visitor sign-in](#visitor-sign-in)
+  - [External hosting](#external-hosting)
+  - [Putting the chat on your website](#putting-the-chat-on-your-website)
 - [Memory](#memory)
   - [Turning memory on](#turning-memory-on)
   - [The Memory tab](#the-memory-tab)
   - [Memory tools](#memory-tools)
   - [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
   - [Memory settings and users](#memory-settings-and-users)
-  - [Dreaming](#dreaming)
+  - [Compaction](#compaction)
   - [Where memory is kept](#where-memory-is-kept)
 - [Secrets](#secrets)
   - [API keys](#api-keys)
@@ -89,7 +94,7 @@ design and planned features, see
 | Requirement | Supported setup |
 | --- | --- |
 | Python | 3.10 or newer. The install steps below get one for you. |
-| Container runtime | A Docker-compatible runtime for the agent and managed egress proxy containers. On Windows, make Docker available inside WSL 2. See [Windows](#windows). |
+| Container runtime | A Docker-compatible runtime for agent tasks, the managed egress proxy and the built-in chat server. On Windows, make Docker available inside WSL 2. See [Windows](#windows). |
 | Operating system | macOS on Apple silicon, Linux on arm64 or x86-64, or Windows through WSL 2. |
 | Model | An Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
 
@@ -173,7 +178,7 @@ browser. If the server is on another machine, forward the port first; see
 **7. Add an API key.** For a hosted model, paste the provider's key in
 **Manage secrets**, press **OK**, and choose a passphrase. The dialog opens
 on the project's first visit if your shared credential store is empty.
-You can also open it from **System > Settings > Danger Zone**. The browser
+You can also open it from **System > Settings > Danger zone**. The browser
 asks for the passphrase again after you restart `semagentic serve`. See
 [The keychain passphrase](#the-keychain-passphrase-linux).
 
@@ -294,7 +299,7 @@ browser.
 **7. Add an API key.** For a hosted model, paste the provider's key in
 **Manage secrets** and press **OK**. The dialog opens on the project's first
 visit if your shared credential store is empty. You can also open it from
-**System > Settings > Danger Zone**. Semagentic uses your macOS Keychain.
+**System > Settings > Danger zone**. Semagentic uses your macOS Keychain.
 If macOS asks for permission to use it, enter your Mac login password and
 choose **Always Allow**.
 
@@ -399,6 +404,36 @@ between connections.
 There is no terminal chat client, REPL, `/model` command, or `!` shell escape.
 Use the browser editor and its task tests.
 
+### Docker containers
+
+Semagentic uses two Docker images for three container roles. The number of
+running containers depends on your channel and which tasks have run.
+
+| Container | Image | When it runs |
+| --- | --- | --- |
+| Managed egress proxy | Proxy | One per project by default, from the start of `semagentic serve` until it exits. |
+| Built-in chat server | Runtime | One per project while a workflow runs on **Chat server** with **Built-in** hosting. All visitors share it. |
+| Agent runtime | Runtime | One per task in each active conversation, starting on that task's first turn. It stays up while waiting for a reply and stops when the conversation ends or is suspended. |
+
+For a single-task workflow with the managed proxy and [built-in hosting](#built-in-hosting),
+you'll see **two** containers before the first message, **three** with one
+active conversation and **twelve** with ten. This assumes each conversation
+has used the task and no other runs are active. Task tests, scheduled runs
+and memory processing can also start agent containers.
+
+**Stop server** stops the built-in chat server and suspends the workflow's
+conversations. The managed proxy stays up while `semagentic serve` is running.
+Closing a browser tab leaves the server running. Sharing the visitor page adds
+no container. The editor's **Chat** channel and **External** chat hosting
+both skip the built-in chat server.
+
+To list running Semagentic containers across projects, use `docker ps` with
+the project label.
+
+```bash
+docker ps --filter label=semagentic.instance
+```
+
 ### The server, and the address it prints
 
 `serve` prints the address to open in your browser:
@@ -479,7 +514,8 @@ and signs users in, can forward the editor to it. The page it serves has that
 front end's origin, so name it with `--allow-origin https://app.example.com`.
 The origin is matched on scheme, host and port. The token is still required.
 The front end must forward requests at the root path `/`, and pass WebSocket
-upgrades through.
+upgrades through. For the [built-in chat preview](#built-in-hosting), preserve
+the browser's `Host` and `Origin` headers on `/chat/` requests.
 
 **The status file.** `--status-file` writes a JSON file at startup and rewrites
 it every 5 seconds. It is removed when `serve` exits. It holds no secret,
@@ -531,7 +567,7 @@ tools and connections it needs.
 | **Model** | Choose the model that runs this task. For a locally served model, enter its name and server address under **Local model…**. See [Choosing a model](#choosing-a-model). |
 | **Thinking** | Turn thinking off where supported. A new task uses the model's default. See [Thinking](#thinking). |
 | **Thinking level** | Choose a level for models that offer named levels. The menu is grayed out while thinking is off or when the model has no levels. |
-| **Interactive** | Choose **Yes** for the task that receives user messages and replies on the channel. |
+| **Interaction** | Choose **No — agent does not chat** for a background task or **Yes — agent chats with users** for the task that replies on the channel. With **Chat server**, choose **Yes — agent chats and remembers users** to enable [memory](#memory) for signed-in visitors. |
 | **System prompt** | Give the task its instructions, including what to do with incoming messages and what to send back. |
 | **Depends on** | Choose which tasks send messages to this one. See [The graph](#the-graph). |
 | **Actions allowed** and **MCP tools** | Grant the built-in actions and external tools this task needs. See [Actions allowed](#actions-allowed) and [MCP servers](#mcp-servers). |
@@ -558,7 +594,8 @@ its starting height. Use the scrollbar to read or edit longer prompts.
 
 A **channel** is how people send messages to the workflow and receive its
 replies. Choose one under **Workflow > Settings > Channel**. Use **Chat** to
-talk to the workflow in the browser editor. For Telegram, Discord, or Slack
+talk to the workflow in the browser editor or **Chat server** for a separate
+[visitor page](#chat-server). For Telegram, Discord, or Slack
 setup, see [Channels](#channels).
 
 Before starting, review who can use the workflow and what its tasks can
@@ -567,7 +604,8 @@ access. See [Permissions and the workspace](#permissions-and-the-workspace).
 Press **Start server** to start the channel server that runs the workflow.
 The server handles conversations on the selected channel and runs scheduled
 tasks when they are due. With **Chat** selected, open **Conversations** and
-click **Begin chat**, or click **Call** for a voice workflow. For Telegram,
+click **Begin chat**, or click **Call** for a voice workflow. With built-in
+**Chat server** hosting, click **Open chat**. For Telegram,
 Discord, or Slack, send a message to the configured bot or app.
 
 ### The graph
@@ -638,8 +676,8 @@ The editor also grants `Emit` for sending outputs, `DocumentSearch` for a task
 with an [index](#searching-documents), and `CodeTool` when a task has
 [registered Python tools](#tasks-with-functional-code).
 `Emit` and `CodeTool__<tool>` run in the sandbox. `DocumentSearch` runs in the
-gateway. An interactive task also shows the [memory tools](#memory-tools),
-which are never saved in the list.
+gateway. When memory is enabled, the interactive task also shows the
+[memory tools](#memory-tools). The editor leaves them out of the saved list.
 
 The editor saves these grants in `config.allowed_tools`. In hand-authored YAML,
 an unset list offers all available tools except `PublishFiles`, and `[]` starts
@@ -733,6 +771,8 @@ automatically. Saved transcripts are available while the server is stopped.
 When the server is running and **Chat** is the selected channel, click **Begin
 chat** and type a prompt. Press Enter to send or Shift+Enter to add a line break.
 If the workflow opens with a voice task, use **Call**. See [Voice calls](#voice-calls).
+For the built-in **Chat server**, click **Open chat** to start or continue a
+visitor conversation in a separate tab. The editor shows the transcript.
 On an external channel, start or continue the chat in that service and open its
 read-only transcript in the editor.
 
@@ -867,8 +907,9 @@ mcp_servers:
 
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
-`secret`, `header`, or `query`. For **Chat server** it also holds `service_url`,
-the chat server's address, and `memory`, the [memory settings](#memory-settings-and-users),
+`secret`, `header`, or `query`. For **Chat server** it records `builtin: true`
+for built-in hosting or `service_url` for external hosting. It includes
+`memory`, the [memory settings](#memory-settings-and-users),
 when they differ from the defaults. A channel's `max_open_chats` is written only
 when it differs from 100. An older file with a value of `0` loads with the
 default of 100. The **Chat** channel exports no channel
@@ -1414,7 +1455,7 @@ loud through the editor's **Chat** channel. It keeps its prompt, conversation
 history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
 a call is happening.
 
-![Agent tab with a microphone beside gpt-live-1 and Interactive set to Yes](images/voice_models.jpg)
+![Agent tab with a microphone beside gpt-live-1 and Interaction set to Yes](images/voice_models.jpg)
 
 To set one up:
 
@@ -1422,7 +1463,7 @@ To set one up:
    model's key under **Manage secrets**.
 2. On the task's **Agent** tab, choose a voice model under **Model** and write
    a **System prompt**. Voice models have a microphone beside their name.
-   **Interactive** turns to **Yes** and stays grayed out until you choose
+   **Interaction** changes to **Yes** and stays grayed out until you choose
    another model.
 3. Press **Start server**, then **Call**, which takes the place of **Begin chat**.
    Allow the browser to use your microphone. The chat page opens and shows what
@@ -1552,7 +1593,8 @@ Audio is not written to the logs or to the conversation's record.
 
 Set up a chat service under **Workflow > Channels** and store its credentials
 with **Manage secrets**. Select the service under **Workflow > Settings > Channel**,
-then press **Start server**. A channel option is unavailable until its required
+then press **Start server**. The built-in [chat server](#chat-server) needs no credentials.
+Other channels are unavailable until their required
 tokens are stored. **Configure** next to the channel selector opens the selected
 service's settings. When **Chat** is selected, it opens the Channels list.
 **Chat** works through the editor.
@@ -1596,12 +1638,178 @@ Invites can be created before starting the server.
 On Discord, redeem by direct message. On Slack, put a space before
 `/start CODE`, since Slack intercepts leading `/` as a slash command.
 
-### Chat server
+### Telegram
 
-The **Chat server** channel puts the workflow on your own website, as a chat
-bubble your visitors type into. Your website runs a chat server, and the
-relay asks it for new messages. Nothing connects to the install, so it can run
-anywhere.
+Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
+username to share with participants. Select Telegram and start the server.
+
+![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
+
+Each Telegram chat, including a group, has one conversation. The bot
+acknowledges admitted work and queued messages, and reports a pass that
+finishes without an outward reply. Interactive tasks must send substantive
+answers through `Emit` on `output`.
+
+Replies use Telegram formatting for Markdown and split at 4096 characters.
+Telegram can deliver messages retained while the server was stopped
+(normally up to about a day). **Plugin running** means transport started,
+not that Telegram has verified the token; credential and connection failures
+are reported when it runs.
+
+### Discord
+
+Create an application and bot in the Discord Developer Portal, copy its token
+to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
+privileged intents are required.
+
+![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
+
+- The bot answers direct messages, or server messages mentioning the bot
+  itself or replying to one of its messages. A mention of the bot's role is
+  not a bot mention.
+- A direct-message channel is one conversation; a server channel is another,
+  shared by everyone who addresses the bot there. Server replies are public
+  to that channel. Use DMs for private data.
+- The bot posts without being asked only in chats where it has accepted a
+  message. A task that listens to an event takes a turn in each of
+  those DMs and server channels. To have updates posted in a server
+  channel, @mention the bot there once.
+- An invite grants the sender access in DMs and every server containing the
+  bot, not just the place it was redeemed.
+- **Running** means Discord accepted the token. A rejected token keeps the
+  channel stopped until you correct the token and restart the server; disconnected
+  transports retry and report the reason.
+- Messages sent while disconnected/stopped are not retained for later polling.
+- Markdown tables become aligned code blocks. Replies split at 2000
+  characters, preserving code fences, and cannot trigger user/role/everyone
+  mentions.
+
+### Slack
+
+Create an app at [api.slack.com/apps](https://api.slack.com/apps):
+
+1. Enable **Socket Mode** and create an app-level token with
+   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
+2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
+   `app_mention`; no request URL is needed.
+3. Under **App Home**, enable the **Messages Tab** and allow users to send
+   messages from it.
+4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
+   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
+   for conversation names, and `groups:read` for private-channel names.
+   Install the app to your workspace and store its Bot User OAuth Token as
+   `SLACK_BOT_TOKEN` (`xoxb-...`).
+
+![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
+
+Add the app to a channel before mentioning it there. It answers DMs and
+`@` mentions; channel answers go to the originating thread. A channel is one
+shared conversation, including all its threads.
+
+**Running** means both tokens were accepted and Socket Mode connected.
+Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
+server. Slack renders Markdown, including tables; replies split
+at 12,000 characters and suppress notifications to people, groups, and
+channel-wide mentions. Images upload after text into the same thread.
+
+### Relay destinations
+
+An organisation's proxy must allow these hosts. The managed proxy gives each
+relay channel its own destination grant; selecting a channel does not grant
+these hosts to agent shell commands.
+
+| Channel | Hosts |
+| --- | --- |
+| Telegram | `api.telegram.org` |
+| Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
+| Slack | `slack.com`, `*.slack.com` |
+| [Chat server](#chat-server) | The website host for external hosting. Built-in hosting uses a private socket. |
+
+## Chat server
+
+Use **Chat server** to give visitors a browser page for text and image
+replies. **Chat** remains the editor channel for voice calls, tool approval
+cards and interactive maps. A visitor never has editor privileges.
+
+Choose [built-in hosting](#built-in-hosting) to run the chat server with
+Semagentic, or [external hosting](#external-hosting) to run it on your
+website. Both use the same [admission and invite settings](#admission-and-invites).
+
+### Built-in hosting
+
+1. Choose **Chat server** in **Workflow > Settings > Channel**. New chat
+   servers use **Built-in** hosting. To change hosting, stop the server and
+   open **Workflow > Channels > Chat server**. Existing website connections
+   keep **External** hosting.
+2. Review **Who can use this bot** and **Max concurrent chats**. Press
+   **Start server**. Semagentic starts one [chat server container](#docker-containers)
+   for the project. You don't need a website, a token or a public address.
+3. Click **Open chat** in **Conversations** or in the channel settings.
+   The visitor page opens in a separate tab. If you reach the editor through
+   SSH or VS Code Remote, the page uses the same forwarded port. You can
+   test the chat without enabling public sharing.
+
+To give other people access, [share the visitor page](#sharing-a-visitor-page).
+Keep the editor URL and its token private.
+
+**Stop server** closes the page's connection and stops sharing. Open a
+fresh link after a restart. The same browser can continue its chat while
+the chat cookie and saved records are still available. Each project keeps
+its own database under `.semagentic/channels/chat_server/builtin/data/`.
+The server retains messages for 30 days and limits the main database to
+1 GiB. Protect this folder. It contains private messages and account IDs.
+Deleting agent memory leaves chat history intact.
+
+### Sharing a visitor page
+
+With **Built-in** hosting, **Visitor page**, **Remote access** and
+**Visitor sign-in** stay visible in **Workflow > Channels > Chat server**.
+Their controls become available when the chat server starts. Sharing is off
+on every start. Choose a connection under **Remote access**.
+
+- **Temporary Cloudflare tunnel** is for testing. Install `cloudflared`
+  on your PATH or at `~/cloudflared` as described in the
+  [chat server guide](../../chat_serv/README.md#try-it-on-your-own-machine).
+  The link changes each time. Traffic passes through Cloudflare.
+- **Custom HTTPS domain** gives visitors a stable address. Enter an origin
+  such as `https://chat.example.com` and an available loopback port, for
+  example `8090`. Configure a reverse proxy or named tunnel to forward
+  the visitor path on that host to `http://127.0.0.1:8090`. Preserve the
+  host, replace `X-Forwarded-For` with the client address, and allow
+  requests to wait at least 40 seconds. Use a dedicated host for chat.
+  You manage the DNS, certificate and proxy.
+
+Click **Start sharing**. **Copy link**
+copies the visitor address. Anyone who finds it can reach the page.
+With **Invited users only**, create an invite for each visitor. Copying
+the invite while sharing includes the chat link. Use **Stop sharing**
+to close remote access while keeping local access.
+
+Each chat allows 10 messages per minute, and each address can open 30
+chats per hour. The model cost of each message depends on the workflow.
+
+### Visitor sign-in
+
+For [memory](#memory), verify the person you intend to sign in. Enter their
+stable, unique account ID in **Visitor sign-in**. Click **Create sign-in
+link** and give the link privately to that person. Reuse the exact ID
+for returning visitors. Giving someone another person's ID gives them
+access to that person's memory through the workflow.
+
+The link works once, expires in 15 minutes, and replaces any previous unused
+link for that account. It uses the shared address if sharing is active.
+Otherwise it uses your editor's address and requires access to the same
+host and port. Sessions last 24 hours. **End chat** starts a
+fresh conversation while keeping the sign-in. **Sign out** ends the account
+session. Visitors can also chat anonymously without memory. If invitations
+are required, sign in first and then redeem the invite.
+
+### External hosting
+
+Choose **External** to run the chat bubble on your website with your site's
+login. The relay connects out to the website, so the install can run behind
+a router. Each host keeps its own message queue. Built-in accounts have
+separate memories from website accounts, even when their IDs match.
 
 ![Chat server channel settings](images/chat_server.jpg)
 
@@ -1644,10 +1852,10 @@ anywhere.
 - Long replies split at 16,000 characters.
 - To remember signed-in visitors across chats, turn on [Memory](#memory).
 
-#### Putting the chat on your website
+### Putting the chat on your website
 
-To let multiple users such as your customers to individually chat with the workflow, 
-a chat server is set up and maintained, perhaps on a customer's business app or website. 
+Run the chat server on your website to give each customer a private
+conversation with the workflow.
 
 The examples use `shop.example` as the website's address. Use your own
 address in its place.
@@ -1792,15 +2000,14 @@ corner. To change it, add any of these to the line:
 | --- | --- | --- |
 | `data-title` | The title at the top of the chat | `data-title="Ask us"` |
 | `data-greeting` | A first line shown in the chat | `data-greeting="Hi! How can we help?"` |
-| `data-color` | The button's colour | `data-color="#1a7f37"` |
+| `data-color` | Custom chat color. Defaults follow the device theme. | `data-color="#1a7f37"` |
 | `data-side` | `left` puts the button on the left | `data-side="left"` |
 | `data-identity` | Who is signed in, for [memory](#memory). Your server writes it for each page. | See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in) |
 
 **6. Send the token and the address to the Semagentic owner**
 
 Send the two lines you saved in step 2 to whoever runs the Semagentic
-install. They enter them as in the steps at the top of
-[Chat server](#chat-server). Once their server is running, a message typed
+install. They enter them under [External hosting](#external-hosting). Once their server is running, a message typed
 into the chat button gets an answer.
 
 **Trying it on your own computer first**
@@ -1824,98 +2031,11 @@ README's "Try it on your own machine" has the steps.
 - Where the law asks for it, tell visitors they are talking to an automated
   assistant. `data-greeting` is one place to say so.
 
-### Telegram
-
-Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and start the server.
-
-![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
-
-Each Telegram chat, including a group, has one conversation. The bot
-acknowledges admitted work and queued messages, and reports a pass that
-finishes without an outward reply. Interactive tasks must send substantive
-answers through `Emit` on `output`.
-
-Replies use Telegram formatting for Markdown and split at 4096 characters.
-Telegram can deliver messages retained while the server was stopped
-(normally up to about a day). **Plugin running** means transport started,
-not that Telegram has verified the token; credential and connection failures
-are reported when it runs.
-
-### Discord
-
-Create an application and bot in the Discord Developer Portal, copy its token
-to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
-privileged intents are required.
-
-![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
-
-- The bot answers direct messages, or server messages mentioning the bot
-  itself or replying to one of its messages. A mention of the bot's role is
-  not a bot mention.
-- A direct-message channel is one conversation; a server channel is another,
-  shared by everyone who addresses the bot there. Server replies are public
-  to that channel. Use DMs for private data.
-- The bot posts without being asked only in chats where it has accepted a
-  message. A task that listens to an event takes a turn in each of
-  those DMs and server channels. To have updates posted in a server
-  channel, @mention the bot there once.
-- An invite grants the sender access in DMs and every server containing the
-  bot, not just the place it was redeemed.
-- **Running** means Discord accepted the token. A rejected token keeps the
-  channel stopped until you correct the token and restart the server; disconnected
-  transports retry and report the reason.
-- Messages sent while disconnected/stopped are not retained for later polling.
-- Markdown tables become aligned code blocks. Replies split at 2000
-  characters, preserving code fences, and cannot trigger user/role/everyone
-  mentions.
-
-### Slack
-
-Create an app at [api.slack.com/apps](https://api.slack.com/apps):
-
-1. Enable **Socket Mode** and create an app-level token with
-   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
-2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
-   `app_mention`; no request URL is needed.
-3. Under **App Home**, enable the **Messages Tab** and allow users to send
-   messages from it.
-4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
-   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
-   for conversation names, and `groups:read` for private-channel names.
-   Install the app to your workspace and store its Bot User OAuth Token as
-   `SLACK_BOT_TOKEN` (`xoxb-...`).
-
-![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
-
-Add the app to a channel before mentioning it there. It answers DMs and
-`@` mentions; channel answers go to the originating thread. A channel is one
-shared conversation, including all its threads.
-
-**Running** means both tokens were accepted and Socket Mode connected.
-Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
-server. Slack renders Markdown, including tables; replies split
-at 12,000 characters and suppress notifications to people, groups, and
-channel-wide mentions. Images upload after text into the same thread.
-
-### Relay destinations
-
-An organisation's proxy must allow these hosts. The managed proxy gives each
-relay channel its own destination grant; selecting a channel does not grant
-these hosts to agent shell commands.
-
-| Channel | Hosts |
-| --- | --- |
-| Telegram | `api.telegram.org` |
-| Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
-| Slack | `slack.com`, `*.slack.com` |
-| Chat server | the host of its chat server address |
-
 ## Memory
 
-Memory lets the workflow remember each signed-in visitor of your website
+Memory lets the workflow remember each signed-in visitor
 across chats. It works on the **Chat server** channel only. Each visitor who
-is signed in to your website has a profile and a set of dated facts. The
+is signed in has a profile and a set of dated facts. The
 interactive task reads and updates them while it chats. A visitor who is not
 signed in chats as before, with no memory.
 
@@ -1929,46 +2049,51 @@ read and audit it with ordinary tools. See
    runs.
 2. In **Workflow > Settings**, choose **Chat server** as the input channel.
 3. Open the task that talks to visitors. On its **Agent** tab, set
-   **Interactive** to **Yes** and tick **Enable memory** just below it.
-   Clear the same checkbox to turn memory off.
-4. On that task's **Memory** tab, fill in **Profile sections** and
-   **Fact categories**. Both are required to start the server. The same tab
-   lets you configure [Dreaming](#dreaming) and choose its model.
-5. Have your website tell the chat who is signed in, as
-   [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
-   describes.
-6. Press **Start server**.
+   **Interaction** to **Yes — agent chats and remembers users**. To keep chatting
+   without memory, select **Yes — agent chats with users**. To move
+   interaction to a different task, set **Interaction** to **No** on the
+   current task first.
+4. Review the default **Memory instructions** on that task's **Memory** tab.
+   Check the [Compaction schedule](#compaction) and model before starting the server.
+5. Press **Start server**. For built-in hosting, use
+   [Visitor sign-in](#visitor-sign-in). For external hosting, follow
+   [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in).
 
 ### The Memory tab
 
-The interactive task's **Memory** tab appears after **Code** while memory is
-on. Until its profile sections and fact categories are filled in, the tab's
-icon pulses, and a pulsing brain icon appears beside the task in the sidebar.
-Click the icon to open the tab.
+When you choose **Yes — agent chats and remembers users**, open **Memory**
+after **Code**. The editor fills in **Memory instructions** with a starting
+prompt you can use as written or edit.
 
-| Field | What to write |
-| --- | --- |
-| **Profile sections** | The sections each visitor's profile is kept in, one per line. For a scheduling assistant: `Timezone`, `Availability`, `Upcoming meetings`, `Contacts`. |
-| **Fact categories** | The kinds of dated facts to save, one per line. For a scheduling assistant: `Meeting`, `Preference`, `Contact`. |
-| **Capture rules** | When to save a fact, and when to fill in when it happened and when it stops being true. |
-| **Exclusions (optional)** | What must never be stored, such as card numbers, government IDs or passwords. |
+> Remember the user's preferences, goals, and commitments that will help in
+> future chats. Keep their profile up to date. Save dates for time-sensitive
+> details and remove them when they expire. Never store passwords, payment
+> details, or government ID numbers.
 
-Keep the task's **System prompt** about its role, tone and behaviour. The
-**Memory** tab says what to remember.
+Describe what belongs in a visitor's profile, which details to save as dated
+facts, and what to leave out. For a scheduling assistant, you might add
+“Keep the visitor's time zone and availability current. Save only confirmed
+meetings and remove them after their end time.”
 
-These four fields are saved in `workflow.yaml` as the task's `memory_schema`.
-They travel with the workflow and hold no visitor data. A saved schema stays
-visible for editing or removal even if you turn memory off, switch channels,
-or change **Interactive** to **No**. Only the interactive task can use it.
-The [memory settings and users](#memory-settings-and-users) appear below the
-schema while memory is enabled for that task.
+Live chat and memory compaction both use these instructions. Keep the
+agent's role and tone in **System prompt**. If you clear **Memory instructions**,
+select **Use default** or write a new prompt. A pulsing brain on the tab and
+beside the task marks a missing prompt. The server requires instructions
+when memory is enabled.
+
+The workflow saves the text as `memory_instructions`. When you open a workflow
+that uses `memory_schema`, the editor combines its headings, categories,
+capture rules and exclusions into one prompt. The next save writes that text.
+Custom instructions remain editable when you switch off memory or change
+channels. Only the interactive task can use them. Clear them before making
+that task noninteractive. The [settings and users](#memory-settings-and-users)
+appear only when the task uses memory.
 
 ### Memory tools
 
-With **Chat server** selected, the interactive task's **Agent** tab shows four memory tools under
-**Actions allowed**. They cannot be removed and are not saved in
-`allowed_tools`. They are grayed out while memory is off. Other tasks never
-have them.
+On the **Agent** tab, choosing **Yes — agent chats and remembers users** adds four
+tools to **Actions allowed**. Changing to either of the other options hides all four.
+The tools are managed together and never saved in `allowed_tools`.
 
 | Tool in the editor | Internal tool name | What it does |
 | --- | --- | --- |
@@ -2051,71 +2176,70 @@ each time:
 
 ### Memory settings and users
 
-Open the interactive task's **Memory** tab and scroll below the schema.
-Changes to **Memory settings** and **Dreaming** save immediately. These
-settings and **Enable memory** stay with the project's Chat server
-configuration. Opening a workflow file alone cannot turn on memory.
+The **Memory** tab shows the following settings below the prompt.
+The editor saves these settings and the choice to remember visitors
+immediately in the project's Chat server configuration. Opening a workflow file alone cannot turn on memory.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | **Embedding model** | **None (keyword search only)** | The model the memory index's vectors come from. Its API key must be stored under **Manage secrets**. |
 | **Profile size** | 4,000 characters | The longest profile a visitor may have, from 500 to 20,000 characters. |
 | **Facts per user** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
-| **Dreaming** | Off | Tidy each visitor's memory on a schedule. See [Dreaming](#dreaming). |
-| **Schedule** | Every day at 3:00 AM in your browser's time zone | When dream passes run. The fields work as a [task's schedule](#schedule-fields) does. |
-| **Model** | The interactive task's model | Under **Dreaming**, choose from the task's [model menu](#choosing-a-model). This choice applies only to dreams. Local models use their engine's default address. |
-| **Instructions** | Blank | Optional instructions added to what each dream is told. |
+| **Compaction model** | The Agent tab's model | Pick a separate model from the [model menu](#choosing-a-model). **Use agent model** restores the link, including the agent's local model address. |
+| **Compaction schedule** | Every day at 3 AM in your browser's time zone | Choose when [memory compaction](#compaction) runs. The schedule is active whenever memory is on and the Chat server workflow is running. |
+| **Compaction instructions (optional)** | Blank | Tell the model which details to merge, keep or remove during compaction. |
 
-**Last pass** shows when the next pass is due and how the last one went.
-**Run now** starts a pass at once while the server runs. After three failed
-passes in a row, dreaming stops until you press **Resume**.
+Projects with memory enabled and no saved schedule use 3 AM UTC. Memory
+compaction runs on schedule even if an older project had it switched off.
+The schedule shows the next run and the outcome of the last one. Press
+**Run now** to start a pass while the server is running. After three failed
+passes in a row, compaction pauses until you press **Resume**.
 
 **Users** lists each signed-in visitor by email, with how many facts they
 have. Click a visitor to open their memory:
 
-- Edit the profile and press **Save profile**. If another chat or a dream
-  changed the profile while you were editing, the page shows the latest saved
-  profile above your draft. Merge the changes and save again.
+- Edit the profile and press **Save profile**. If a chat or compaction changed
+  the profile while you were editing, the page shows the latest saved profile
+  above your draft. Merge the changes and save again.
 - Type in **Filter facts** to find facts. Click a fact's trash icon to delete
   it. Edit the profile separately if it mentions the same information.
 - **Forget user** asks you to type `forget`. It ends the visitor's open chats
-  and stops their dream, then deletes their memory folder and their entry in
-  the users list. A returning visitor starts with empty memory.
+  and stops any compaction in progress for that visitor. It then deletes
+  their memory folder and their entry in the users list. A returning visitor
+  starts with empty memory.
 
 Deleting or rewriting a fact discards that visitor's search index immediately.
 Keyword search continues over the remaining facts. Vector search resumes
-after a successful rebuild. With dreaming off, keyword search still works.
+after a successful rebuild.
 
-### Dreaming
+### Compaction
 
-Over many chats, facts pile up. Meetings pass, facts repeat, and the profile
-drifts from the facts. A dream tidies one visitor's memory: it rewrites the
-profile from the facts, merges duplicates, deletes expired or replaced facts,
-and gives each fact one of the fact categories. Then Semagentic rebuilds that
-visitor's search index.
+Memory compaction keeps each visitor's saved facts and profile up to date
+across chats. For example, if a visitor reschedules a meeting, compaction
+can remove the old date and update their profile with the new one. It also
+merges duplicates, removes expired facts, groups related facts under
+consistent categories and rebuilds the visitor's search index.
 
-- Passes run on the dream's schedule while the server runs.
-- A pass picks visitors whose index is missing, whose facts changed, or whose
-  index was built with a different embedding setting.
-- If the facts have already been tidied, a pass can rebuild the index alone.
-  Changing embedding models or retrying a failed build skips the dream model
-  when the facts are unchanged.
-- A visitor with a chat open is skipped, and picked up by the next pass. A
-  chat that opens during a visitor's dream stops it.
-- Each visitor's dream runs in a sandbox of its own, one visitor at a time. It
-  has only that visitor's memory tools, and no web, shell, MCP or publishing
-  tools. Its tools run without approval, because nobody is there to approve
-  them. A dream may take up to 30 minutes.
-- A pass in which any visitor's dream failed is a failed pass.
-- Dreams appear in **Conversations** like scheduled runs.
-- Each dream uses the dream model's tokens, so a large number of active
-  visitors costs more.
+- Each scheduled pass checks for changed facts, a missing index or a change
+  to the embedding model. If the facts are already up to date, Semagentic
+  can retry a failed build or switch embedding models without running the
+  compaction model again.
+- An open chat takes priority. Semagentic skips that visitor or stops
+  compaction if the chat opens mid-run. The next pass checks again.
+- Semagentic processes one visitor at a time. Each compaction task runs for
+  up to 30 minutes in its own sandbox with access only to that visitor's
+  memory tools. These tools run without approval. The task has no web,
+  shell, MCP or publishing tools.
+- If compaction fails for any visitor, the pass counts as failed.
+- Look for **Memory compaction** in **Conversations** alongside other
+  scheduled runs. Each call to the compaction model uses tokens, so costs
+  can rise with the number of active visitors.
 
-Search works without dreaming. Facts saved since the last index build are
-searched by keyword, and with no index at all every fact is. Choosing **None**
-stops new searches from using embeddings, including in open chats. If you
-select a different model, searches use keywords until a dream builds the
-visitor's index with that model.
+Search works before the first compaction pass. Semagentic searches new and
+changed facts by keyword. With no index, it searches all facts by keyword.
+Choosing **None** stops new searches from using embeddings, including in
+open chats. If you switch embedding models, searches use keywords until
+compaction rebuilds the visitor's index with the new model.
 
 ### Where memory is kept
 
@@ -2127,7 +2251,7 @@ visitor's index with that model.
     facts/<fact id>.md        one fact per file
     facts.rev                 a revision that changes on each fact edit
     consolidated.sha256       a fingerprint of the last tidied facts
-    index.sqlite              the search index a dream builds
+    index.sqlite              the search index built during compaction
 ```
 
 A fact file has YAML front matter, then the fact:
@@ -2158,7 +2282,7 @@ Weekly sync with Dana, every Monday at 09:00.
 Semagentic reads credentials from the OS user's shared Semagentic keychain
 store.
 
-Open **System > Settings > Danger Zone > Manage secrets**. Built-in fields are
+Open **System > Settings > Danger zone > Manage secrets**. Built-in fields are
 grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
 are under **Custom**.
 
@@ -2180,7 +2304,7 @@ are under **Custom**.
 
 On a project's first browser attachment, an empty shared store opens **Manage
 secrets** automatically. Dismissing it does not prevent running a local model,
-and it is not offered again for that project; the Danger Zone button remains
+and it is not offered again for that project; the Danger zone button remains
 available.
 
 | Field name | Used for |
@@ -2249,7 +2373,7 @@ the two parts with an edge.
    of conversation permissions; nobody is there to approve calls.
 3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
    time, and time zone; optionally expand **Message** for run instructions.
-   Adding a schedule turns Interactive off and disables it while scheduled. A task on
+   Adding a schedule locks **Interaction** at **No**. A task on
    a [voice model](#voice-models) has no **Schedule** tab, and choosing a voice model
    for a task deletes its schedule.
 4. Add **Publish files** under **Actions allowed** on tasks producing shared
@@ -2692,7 +2816,7 @@ project options to `<project>/system/settings.yaml`, independently of
 save, including during autosave, the editor copies **History policy** into
 each task's configuration in `workflow.yaml`.
 
-![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger Zone controls](images/system_settings.jpg)
+![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger zone controls](images/system_settings.jpg)
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -2703,7 +2827,7 @@ each task's configuration in `workflow.yaml`.
 | **Autosave interval** | 5 seconds | Set how often the editor checks for workflow changes to save. Enter a positive whole number of seconds. |
 | **Audit mode** | Off | Turn on to write an audit log for each conversation and keep its files and logs after it leaves the saved list. See [Audit mode](#audit-mode). |
 
-**Project** shows the folder the editor is connected to. Under **Danger Zone**,
+**Project** shows the folder the editor is connected to. Under **Danger zone**,
 use **Manage secrets** to store API keys and channel tokens. See [Secrets](#secrets).
 
 #### Project reset
@@ -2713,7 +2837,7 @@ folder. A top-level `.git/`, `README.md`, or other file outside those paths
 survives the reset.
 
 Press **Stop server** and end any task tests. Open **System > Settings >
-Danger Zone > Project reset** and type `yes` to confirm. The reset is permanent.
+Danger zone > Project reset** and type `yes` to confirm. The reset is permanent.
 
 The reset deletes `workflow.yaml`, the `docs/` and `system/` directories,
 prepared task folders under `code/`, and runtime data under `.semagentic/`.
@@ -2834,7 +2958,7 @@ apply across the execution.
 | `uses_files_from` | Publishing tasks, those granted `PublishFiles`, whose files this task may read; defaults to none. |
 | `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
 | `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
-| `memory_schema` | What the interactive task remembers about each visitor: `profile_sections` and `fact_categories`, each a list of names, and `capture_rules` and `exclusions`, each text. See [The Memory tab](#the-memory-tab). Unset by default. |
+| `memory_instructions` | The prompt for what to remember about each visitor. Required when memory is enabled. See [The Memory tab](#the-memory-tab). |
 | `listens_to` | Event references such as `researcher:finish_turn`; defaults to none. |
 
 Task, edge, and schedule names use lowercase letters, digits, `-` and `_`,
@@ -2946,9 +3070,9 @@ See [Gateway and egress](#gateway-and-egress).
 | Schedule did not run | Unlock and **Start server** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `WriteFiles` grant, and whether the schedule says **Last run published nothing new**. |
 | An event reached no chat | Select the event under **Listens to** on a conversation task, and start the server on the selected channel. External chats must first send an admitted message. A failed pass raises no event, and neither does a pass an event started. |
-| `Memory is on, so ... needs profile sections and fact categories` | Fill in the interactive task's [Memory tab](#the-memory-tab), or turn memory off. |
-| `... has a memory schema, but only the interactive task remembers users` | Set the task's **Interactive** to **Yes**, or clear its **Memory** tab. |
-| `stop the server before turning memory on or off` | Press **Stop server**, change **Enable memory**, and start the server again. |
+| `Memory is on, so ... needs memory instructions` | Write instructions or select **Use default** on the interactive task's [Memory tab](#the-memory-tab), or turn memory off. |
+| `... has memory instructions, but only the interactive task remembers users` | Set the task's **Interaction** to **Yes**, or clear its **Memory** tab. |
+| `stop the server before turning memory on or off` | Press **Stop server**, change **Interaction** on the **Agent** tab, and start the server again. |
 | The chat bubble says `Please reload the page to keep chatting.` | The page's sign-in note was refused or has expired, or the chat server has no identity secret. See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in). |
 | Host is refused | Add it to **Workflow > Allowed hosts** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |
 | All gateway traffic fails with a proxy error | Gateway restarts normally re-point the managed proxy. If stale, stop this project's server, remove only `semagentic-proxy-<instance-id>` with `docker rm -f`, and restart the server. |

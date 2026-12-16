@@ -4,7 +4,7 @@
  * and the files: they name keys such as `can_interact` and node ids such as
  * `task-3`. Each problem also comes with a code and the values in its sentence
  * (`graph/problems.py`), and this file turns those into what the editor calls
- * things: the task's display name, the Interactive control, the Uses files from
+ * things: the task's display name, the Interaction control, the Uses files from
  * field.
  *
  * Every other error the server sends carries a code naming where it was raised
@@ -54,10 +54,10 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} needs its source "${p.source}", which has no files here. Upload them on its Documents tab.`,
   source_index_not_built: (p) =>
     `${problemTaskName(p.task)} searches its source "${p.source}", which has no index yet. Build it on its Documents tab.`,
-  memory_schema_missing: (p) =>
-    `Memory is on, so ${problemTaskName(p.task)} needs profile sections and fact categories. Fill them in on its Memory tab.`,
-  memory_schema_not_interactive: (p) =>
-    `${problemTaskName(p.task)} has a memory schema, but only the interactive task remembers users. Turn on Interactive, or clear its Memory tab.`,
+  memory_instructions_missing: (p) =>
+    `Memory is on, so ${problemTaskName(p.task)} needs memory instructions. Enter them on its Memory tab.`,
+  memory_instructions_not_interactive: (p) =>
+    `${problemTaskName(p.task)} has memory instructions, but only the interactive task remembers users. Set Interaction to Yes, or clear the instructions.`,
   connection_duplicate: (p) =>
     `The connection "${p.connection}" from ${problemTaskName(p.source)} to ${problemTaskName(p.target)} is there twice. Delete one.`,
   connection_name_invalid: (p) =>
@@ -67,9 +67,9 @@ const PROBLEM_MESSAGES = {
     `The connection "${p.connection}" joins "${p.missing}", which is not a task. Delete the connection.`,
   port_clash: (p) =>
     `${problemTaskName(p.task)} is interactive, and also has a connection called "${p.port}", the name its chat ` +
-    `${p.side === "input" ? "messages arrive on" : "replies leave on"}. Rename the connection, or turn off Interactive.`,
+    `${p.side === "input" ? "messages arrive on" : "replies leave on"}. Rename the connection, or set Interaction to No.`,
   no_interactive_task: () =>
-    "Turn on Interactive for the task that should receive messages sent to the server.",
+    "Set Interaction to Yes for the task that should receive messages sent to the server.",
   input_not_open: (p) =>
     `This run was given "${p.endpoint}", which is not an input of this workflow.`,
   schedule_name_duplicate: (p) =>
@@ -94,10 +94,10 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} uses a voice model that takes calls through the editor's Chat channel. ` +
     "Choose another model, or set the workflow's channel to Chat.",
   scheduled_interactive: (p) =>
-    `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Turn off Interactive.`,
+    `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Set Interaction to No.`,
   interactive_in_scheduled_run: (p) =>
     `${problemTaskName(p.task)} is interactive but is connected to ${problemTaskName(p.scheduled)}, which runs on a schedule. ` +
-    "Turn off Interactive, or disconnect them.",
+    "Set Interaction to No, or disconnect them.",
   listens_no_task: (p) =>
     `${problemTaskName(p.task)} listens to "${p.event}" from "${p.source}", which is not a task. Remove it from Listens to.`,
   listens_own_event: (p) =>

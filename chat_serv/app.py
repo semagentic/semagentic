@@ -523,13 +523,13 @@ def _wait(query: dict) -> int:
     return min(int(values[0]), MAX_WAIT_SECONDS)
 
 
-def _cookie_value(header: str) -> str:
+def _cookie_value(header: str, name: str = COOKIE_NAME) -> str:
     try:
         cookies = SimpleCookie()
         cookies.load(header)
     except CookieError:
         return ""
-    morsel = cookies.get(COOKIE_NAME)
+    morsel = cookies.get(name)
     return morsel.value if morsel is not None else ""
 
 

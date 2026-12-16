@@ -12,6 +12,7 @@ function page({ refuse = false } = {}) {
     window: { addEventListener() {} },
     document: { getElementById: () => null },
     LOCAL_INPUT: "local",
+    MEMORY_CHANNEL: "chat_server",
     console,
     workflow: { tasks: [], recentModels: [], input: "local", permissions: "auto" },
     view: { panel: "run", jobId: "job-1" },
@@ -42,6 +43,7 @@ function page({ refuse = false } = {}) {
 
 function conversations(p, voice) {
   p.run(`
+    globalThis.panelHeader = (icon, title, actions) => title + actions;
     globalThis.CHANNELS = {};
     promptReachesVoiceTask = () => ${voice};
     esc = (text) => text;
@@ -94,6 +96,16 @@ test("Conversations offers Call on a workflow whose way in is a voice task, and 
   const typed = conversations(page(), false);
   assert.match(typed, /id="beginChat"/);
   assert.doesNotMatch(typed, /id="beginCall"/);
+});
+
+test("a built-in visitor chat opens separately from the editor chat and voice controls", () => {
+  const p = page();
+  p.run('workflow.input = "chat_server"; channelInfo = () => ({settings: {builtin: true}}); ensureChannelSettings = () => {};');
+  const html = conversations(p, false);
+  assert.match(html, /id="chatOpen"/);
+  assert.doesNotMatch(html, /id="beginChat"|id="beginCall"/);
+  p.run("channelInfo = () => ({settings: {builtin: false}});");
+  assert.doesNotMatch(conversations(p, false), /id="chatOpen"/);
 });
 
 function focusAfterDrawing(p, { voice = false, status = null, channel = null } = {}) {
@@ -266,7 +278,7 @@ for (const enabled of [true, false]) {
       session.serverActive = true;
       session.conn.request = async () => ({started: true});
       globalThis.paintScheduleStatus = () => {};
-      globalThis.paintDreamStatus = () => {};
+      globalThis.paintCompactionStatus = () => {};
     `);
 
     await p.run(`runScheduleNow("daily")`);

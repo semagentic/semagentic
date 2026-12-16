@@ -33,6 +33,7 @@ from semagentic.supervisor.channel_store import (  # noqa: E402
     read_channel_state,
     set_channel_max_open_chats,
     set_channel_service_url,
+    set_chat_hosting,
     write_channel_config,
     write_channel_state,
 )
@@ -137,7 +138,9 @@ def test_the_address_cannot_change_while_the_server_runs():
 
 # -- starting -----------------------------------------------------------------
 
-def test_a_web_chat_with_no_address_keeps_the_workflow_from_starting():
+def test_only_an_external_chat_server_needs_an_address():
+    assert channel_problems("chat_server") == []
+    set_chat_hosting(False)
     assert channel_problems("chat_server")
     assert channel_problems("telegram") == []
     assert channel_problems("local") == []
@@ -317,6 +320,22 @@ def test_a_project_file_with_web_chat_settings_the_channel_cannot_use_is_refused
         load_project_file(path)
 
 
+def test_builtin_export_keeps_hosting_without_copying_an_old_website_or_chat_state(tmp_path):
+    declare_graph({"operator": {"can_interact": True}}, input="chat_server")
+    set_channel_service_url("chat_server", SERVICE)
+    set_chat_hosting(True)
+    write_channel_state("chat_server", {"cursor": "42"})
+    source = tmp_path / "builtin.yaml"
+    document = dump_project_file(read_project())
+    assert "builtin: true" in document and SERVICE not in document
+    source.write_text(document, encoding="utf-8")
+    root = project.init_project(tmp_path / "copy", source)
+    folder = root / ".semagentic" / "channels" / "chat_server"
+    stored = ChannelSpec.from_dict(json.loads((folder / "config.json").read_text(encoding="utf-8")))
+    assert stored.builtin and not stored.service_url and not stored.provider_hosts
+    assert not (folder / "builtin").exists()
+
+
 def test_an_export_holds_the_address_and_init_stores_the_host_it_names(tmp_path):
     declare_graph({"operator": {"can_interact": True}}, input="chat_server")
     set_channel_service_url("chat_server", SERVICE)
@@ -329,6 +348,7 @@ def test_an_export_holds_the_address_and_init_stores_the_host_it_names(tmp_path)
 
     stored = ChannelSpec.from_dict(json.loads(
         (root / ".semagentic" / "channels" / "chat_server" / "config.json").read_text(encoding="utf-8")))
+    assert not stored.builtin
     assert stored.service_url == SERVICE
     assert stored.provider_hosts == ("shop.example",)
     assert stored.allow_from == ()

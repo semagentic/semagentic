@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import stat
 import secrets
+import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -18,6 +21,58 @@ class HttpResponse:
     status: int
     headers: dict[str, str]
     body: str
+
+
+def connect_chat_socket(sock: socket.socket, path: str) -> None:
+    # The container can change entries in the socket directory. Pin the
+    # socket itself and never follow a link to another service on the host.
+    if not hasattr(os, "O_PATH"):
+        # On macOS this directory is host-only. The container cannot write
+        # to it and accepts connections through docker exec instead.
+        sock.connect(str(path))
+        return
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise OSError("invalid private chat socket")
+        sock.connect(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
+class ChatSocket(http.client.HTTPConnection):
+    """One request over the private socket supplied by the project, with no redirects."""
+
+    def __init__(self, path: str, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        connect_chat_socket(self.sock, self.path)
+
+
+def private_chat_http(path: str):
+    def request(*, method, url, headers, body, timeout, max_bytes):
+        connection = ChatSocket(path, timeout)
+        try:
+            data = json.dumps(body).encode() if body is not None else None
+            connection.request(method, url, data, {**headers, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            raw = response.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ProviderError("chat server response too large", code="relay.channel_http.answer_too_large")
+            if response.status != 200:
+                raise ProviderStatusError(f"HTTP {response.status} from built-in chat server",
+                                          status=response.status, code="relay.channel_http.builtin_status")
+            return HttpResponse(response.status, dict(response.getheaders()), raw.decode("utf-8", "replace"))
+        except (OSError, http.client.HTTPException) as e:
+            raise ProviderError(f"cannot reach built-in chat server: {e}",
+                                code="relay.channel_http.builtin_unavailable") from e
+        finally:
+            connection.close()
+    return request
 
 
 class ChannelHttp:

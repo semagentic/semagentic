@@ -134,9 +134,9 @@ class _ScheduledRun:
     folder: Path
     # Stops the run when it has gone on too long.
     timer: Optional[threading.Timer] = None
-    # A dream of one user's memory, which runs a workflow root wrote and is
-    # no task's chain: it publishes nothing and raises no event.
-    dream: bool = False
+    # Root runs memory compaction in a dedicated workflow for one user.
+    # It publishes nothing and raises no event.
+    compaction: bool = False
 
 
 class ConversationSupervisors:
@@ -174,7 +174,7 @@ class ConversationSupervisors:
         # in, or with memory off, has none.
         self._users: dict[tuple[str, str], str] = {}
         # Told the user of each conversation that starts bound to one, so
-        # that user's dream can stop.
+        # that user's compaction can stop.
         self.on_user_opened: Optional[Callable[[str], None]] = None
         self._pending: dict[SupervisorProcess, _Pending] = {}
         self._queues: dict[tuple[str, str], deque[_Pending]] = defaultdict(deque)
@@ -923,14 +923,14 @@ class ConversationSupervisors:
         The authored workflow is copied in either way, so a thawed conversation
         runs what is authored now. Its nodes keep what they remember by name,
         and a node no longer in the workflow loses its folder. ``chain`` is a
-        scheduled run's scheduled task. A dream runs ``workflow``, which root
-        wrote, in place of the authored one.
+        scheduled run's scheduled task. For compaction, root supplies a
+        dedicated ``workflow``.
 
         Each task the child runs that publishes is given its folder to publish
         in, holding the current version, before the child starts.
 
         ``user_id`` binds the conversation's interactive task to that user's
-        memory; ``binding`` is a dream's, made by its caller. Either way the
+        memory. For compaction the caller supplies ``binding``. Either way the
         child's requests to root carry the binding, which the child never sees.
         """
         key = (message.channel, message.conversation)
@@ -1137,9 +1137,9 @@ class ConversationSupervisors:
         self._run(child, _Pending(message, "", rid, config=config, chain=task))
         return True
 
-    def run_dream(self, message: InboundMessage, workflow: GraphSpec, binding: MemoryBinding,
-                  config: dict, limit_seconds: float) -> None:
-        """Start one user's dream: ``workflow``'s one scheduled task, bound to that user's memory.
+    def run_compaction(self, message: InboundMessage, workflow: GraphSpec, binding: MemoryBinding,
+                       config: dict, limit_seconds: float) -> None:
+        """Run the scheduled compaction task with access to one user's memory.
 
         ``message`` comes from the ``schedule`` channel, as a scheduled run's
         does, and its outcome goes to ``on_scheduled_outcome`` under the
@@ -1153,7 +1153,7 @@ class ConversationSupervisors:
             self._children[key] = child
             self._publishers.pop(key, None)
             run = _ScheduledRun(schedule=message.sender_label, task=task, publishers=frozenset(),
-                                folder=Path(child.execution_root), dream=True)
+                                folder=Path(child.execution_root), compaction=True)
             self._scheduled[key] = run
             self._open_job(key, child)
             timer = threading.Timer(limit_seconds, self._run_limit_reached, args=(key, limit_seconds))
@@ -1202,7 +1202,7 @@ class ConversationSupervisors:
         try:
             if child is not None:
                 _stop_child(child, rid)
-            if outcome == OUTCOME_PUBLISHED and not run.dream:
+            if outcome == OUTCOME_PUBLISHED and not run.compaction:
                 try:
                     if not published.publish(run.publishers, run.folder, datetime.now(timezone.utc)):
                         outcome = OUTCOME_UNCHANGED
@@ -1211,7 +1211,7 @@ class ConversationSupervisors:
                     outcome, detail = OUTCOME_FAILED, f"what the run wrote could not be published: {e}"
             published.discard(run.publishers, run.folder)
         finally:
-            if not run.dream:
+            if not run.compaction:
                 self._chain_done(run.task)
         if self.on_scheduled_outcome is not None:
             self.on_scheduled_outcome(run.schedule, outcome, detail)

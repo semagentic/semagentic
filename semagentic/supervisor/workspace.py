@@ -375,12 +375,7 @@ def source_problems(graph: GraphSpec) -> List[Problem]:
 
 
 def memory_problems(graph: GraphSpec) -> List[Problem]:
-    """What keeps memory from working: with memory on, an interactive task with no memory schema.
-
-    Memory is on in the Chat server channel's settings, which are not in the
-    workflow, so this is reported apart from :meth:`GraphSpec.problems`. A task
-    with no schema would save without being told what to keep.
-    """
+    """The interactive task needs instructions when the project's Chat server has memory enabled."""
     if graph.settings.input != CHAT_SERVER:
         return []
     spec = read_channel_config(CHAT_SERVER)
@@ -388,13 +383,13 @@ def memory_problems(graph: GraphSpec) -> List[Problem]:
         return []
     return [
         Problem(
-            "memory_schema_missing",
-            f"task '{name}': memory is on, so the task needs profile sections and fact categories. "
-            "Fill them in on the task's Memory tab",
+            "memory_instructions_missing",
+            f"task '{name}': memory is on, so the task needs memory instructions. "
+            "Enter them on the task's Memory tab",
             task=name,
         )
         for name, node in sorted(graph.nodes.items())
-        if node.can_interact and not node.memory_schema.filled
+        if node.can_interact and not node.memory_instructions.strip()
     ]
 
 

@@ -237,7 +237,7 @@ test("a scheduled task loaded as interactive is made non-interactive", () => {
   assert.equal(run(`taskByNode("operator").agent.canInteract`), true);
 });
 
-test("the Interactive control is greyed out while a task has schedules, and only then", () => {
+test("Interaction is greyed out while a task has schedules", () => {
   const { run, element } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        loadMissingMcpServers = () => {};
@@ -357,17 +357,17 @@ test("Local model opens on the label of a listed model", () => {
   assert.equal(element("engineModel").value, "kimi-k3");
 });
 
-test("the Interactive control has two states, whichever model the task is on", () => {
+test("Interaction on Discord offers No and Yes for both text and voice models", () => {
   const { run, element } = editor();
   agentTabOn(run, "summary");
   const values = () => [...element("tabContent").innerHTML.split('id="acceptUserSelect"')[1]
     .split("</select>")[0].matchAll(/<option value="(\w+)"/g)].map((match) => match[1]);
-  assert.deepEqual(values(), ["yes", "no"]);
+  assert.deepEqual(values(), ["no", "yes"]);
   pickModel(run, element, "voice-1");
-  assert.deepEqual(values(), ["yes", "no"]);
+  assert.deepEqual(values(), ["no", "yes"]);
 });
 
-test("choosing a voice model holds Interactive on until another model is chosen", () => {
+test("choosing a voice model holds Interaction at Yes until another model is chosen", () => {
   const { run, element } = editor();
   agentTabOn(run, "summary");
   assert.equal(run(`taskByNode("summary").agent.canInteract`), false);

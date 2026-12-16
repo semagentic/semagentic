@@ -12,7 +12,7 @@ import pytest
 
 from semagentic.gateway import memory as user_memory
 from semagentic.gateway import worker as worker_mod
-from semagentic.graph.spec import DREAM_TOOLS, MEMORY_LIST_RECENT_TOOL, MEMORY_TOOLS, MemorySchemaSpec
+from semagentic.graph.spec import COMPACTION_TOOLS, MEMORY_LIST_RECENT_TOOL, MEMORY_TOOLS
 from semagentic.index.store import build_index
 from semagentic.mcp.tools import SessionGrant
 from semagentic.memory.files import (
@@ -22,7 +22,7 @@ from semagentic.memory.files import (
 from semagentic.memory.grant import MemoryGrant
 from semagentic.memory.users import get_user, resolve_user, user_for_chat
 from semagentic.relay.message import InboundMessage
-from semagentic.root.dream import dream_binding, dream_workflow
+from semagentic.root.compaction import compaction_binding, compaction_workflow
 from semagentic.root.memory import MemoryBinding, memory_settings
 from semagentic.root.services import RootServices
 from semagentic.runtime.errors import ToolError
@@ -34,7 +34,7 @@ from test_memory_flow import Root
 
 ANA = "u_" + "a" * 16
 BEN = "u_" + "b" * 16
-SCHEMA = MemorySchemaSpec(profile_sections=("Timezone",), fact_categories=("Meeting",))
+INSTRUCTIONS = "Remember time zones and confirmed meetings."
 
 
 @pytest.fixture(autouse=True)
@@ -43,9 +43,9 @@ def memory_folders():
         user_folder(user_id).mkdir(parents=True)
 
 
-def grant(user_id, dream=False):
-    return MemoryGrant(folder=str(user_folder(user_id)), schema=SCHEMA, max_profile_chars=1000, max_facts=50,
-                       source_conv="c_" + user_id, dream=dream)
+def grant(user_id, compaction=False):
+    return MemoryGrant(folder=str(user_folder(user_id)), instructions=INSTRUCTIONS, max_profile_chars=1000, max_facts=50,
+                       source_conv="c_" + user_id, compaction=compaction)
 
 
 def fact(user_id, text):
@@ -64,14 +64,23 @@ def frame(session, method="invoke", **fields) -> dict:
 
 # -- one user cannot reach another's folder ----------------------------------------------
 
+@pytest.mark.parametrize("compaction", [False, True])
+def test_chat_and_compaction_include_the_authors_instructions_and_builtin_tools(compaction):
+    memory = MemoryGrant.from_wire(grant(ANA, compaction=compaction).to_wire())
+    prompt = user_memory.session_context(SessionGrant(memory=memory))
+    assert INSTRUCTIONS in prompt
+    assert "MemoryForget" in prompt
+    assert ("MemoryListRecent" in prompt) == compaction
+
+
 def test_a_users_search_finds_only_their_own_facts():
     fact(BEN, "Weekly sync with Dana")
 
     assert "No fact matched" in json.dumps(call(grant(ANA), "MemorySearch", query="Dana"))
 
 
-def test_a_dream_pages_once_and_its_own_deletions_do_not_shift_the_next_page(monkeypatch):
-    memory = grant(ANA, dream=True)
+def test_compaction_pages_once_and_its_own_deletions_do_not_shift_the_next_page(monkeypatch):
+    memory = grant(ANA, compaction=True)
     session = SessionGrant(memory=memory)
     for text in ("one", "two", "three", "four"):
         fact(ANA, text)
@@ -189,20 +198,20 @@ def test_a_session_without_a_memory_grant_is_offered_and_given_no_memory_tool():
     session = SessionGrant()
 
     names = [row["name"] for row in frame(session, "describe")["tools"]]
-    assert not set(names) & set(DREAM_TOOLS)
-    for tool in DREAM_TOOLS:
+    assert not set(names) & set(COMPACTION_TOOLS)
+    for tool in COMPACTION_TOOLS:
         refused = frame(session, tool=tool, input={"query": "x"})
         assert (refused["ok"], refused["code"]) == (False, "gateway.worker.tool_not_granted")
     assert frame(session, "memory_context")["ok"] is False
 
 
 def test_naming_a_memory_tool_in_a_tool_list_grants_nothing():
-    session = SessionGrant(allowed=list(DREAM_TOOLS))
+    session = SessionGrant(allowed=list(COMPACTION_TOOLS))
 
-    assert not any(session.permits(tool) for tool in DREAM_TOOLS)
+    assert not any(session.permits(tool) for tool in COMPACTION_TOOLS)
 
 
-def test_a_live_session_has_the_memory_tools_but_not_the_dreams_listing():
+def test_a_live_session_has_the_memory_tools_but_not_the_compaction_listing():
     session = SessionGrant(memory=grant(ANA))
 
     names = [row["name"] for row in frame(session, "describe")["tools"]]
@@ -215,7 +224,7 @@ def test_a_live_session_has_the_memory_tools_but_not_the_dreams_listing():
 # -- the account and email stay in root ---------------------------------------------------
 
 def test_the_account_and_email_never_reach_a_child_a_grant_or_a_prompt():
-    declare_graph({"assistant": {"can_interact": True, "memory_schema": SCHEMA.to_dict()}}, input="chat_server")
+    declare_graph({"assistant": {"can_interact": True, "memory_instructions": INSTRUCTIONS}}, input="chat_server")
     set_channel_memory("chat_server", {"enabled": True})
     root = Root()
     child = root.submit(InboundMessage("chat_server", "c_one", "c_one", "1", "hello",
@@ -235,17 +244,17 @@ def test_the_account_and_email_never_reach_a_child_a_grant_or_a_prompt():
         root.conversations.wait_for_ended()
 
 
-# -- a dream holds one user's grant, and nothing else ------------------------------------
+# -- compaction holds one user's grant, and nothing else ------------------------------------
 
-def test_a_dream_holds_one_users_grant_and_no_egress_or_publish_tool():
-    declare_graph({"assistant": {"can_interact": True, "memory_schema": SCHEMA.to_dict()}}, input="chat_server")
-    set_channel_memory("chat_server", {"enabled": True, "dream": {
-        "enabled": True, "model": "gpt-5.6-luna", "schedule": {"repeat": "day", "at": "03:00", "timezone": "UTC"}}})
+def test_compaction_holds_one_users_grant_and_no_egress_or_publish_tool():
+    declare_graph({"assistant": {"can_interact": True, "memory_instructions": INSTRUCTIONS}}, input="chat_server")
+    set_channel_memory("chat_server", {"enabled": True, "compaction": {
+        "model": "gpt-5.6-luna", "schedule": {"repeat": "day", "at": "03:00", "timezone": "UTC"}}})
     config = memory_settings()
     graph = read_graph()
     user = get_user(resolve_user("acct-1", "", "c_one"))
-    workflow = dream_workflow(graph, config)
-    binding = dream_binding(user, graph, config)
+    workflow = compaction_workflow(graph, config)
+    binding = compaction_binding(user, graph, config)
 
     [node] = workflow.nodes.values()
     assert node.config["allowed_tools"] == []
@@ -254,4 +263,4 @@ def test_a_dream_holds_one_users_grant_and_no_egress_or_publish_tool():
     assert not node.can_interact
     assert binding.node == node.name
     assert binding.grant.path == user_folder(user.user_id)
-    assert binding.grant.tools() == DREAM_TOOLS
+    assert binding.grant.tools() == COMPACTION_TOOLS

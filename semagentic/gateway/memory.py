@@ -6,7 +6,7 @@ folder. No tool input names a user or a path, and a fact id the model passes
 must be one of that user's facts.
 
 Offered only to a session with a memory grant: the interactive task of a Chat
-server conversation with a logged-in user, or that user's dream.
+server conversation with a logged-in user, or that user's compaction task.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def describe(grant: MemoryGrant) -> List[dict]:
              f"is one short statement of at most {MAX_FACT_CHARS} characters.",
              {
                  "text": {"type": "string", "description": "The fact"},
-                 "category": {"type": "string", "description": "One of the fact categories"},
+                 "category": {"type": "string", "description": "A short, consistent category for this fact"},
                  "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional keywords"},
                  "occurred_at": {"type": "string",
                                  "description": "When it happened, as an ISO-8601 date or time, if known"},
@@ -75,11 +75,11 @@ def describe(grant: MemoryGrant) -> List[dict]:
              "Delete one saved fact by its id. Remove any mention from the profile with MemoryUpdateProfile too.",
              {"id": {"type": "string", "description": "The fact's id"}}, ["id"]),
         _row(MEMORY_UPDATE_PROFILE_TOOL,
-             "Replace this person's whole profile with new text, organized by the profile sections. At most "
+             "Replace this person's whole profile with new text, organized under useful headings. At most "
              f"{grant.max_profile_chars} characters.",
              {"profile": {"type": "string", "description": "The whole profile"}}, ["profile"]),
     ]
-    if grant.dream:
+    if grant.compaction:
         rows.append(_row(
             MEMORY_LIST_RECENT_TOOL,
             "List this person's saved facts, most recently changed first, one page at a time. The facts are "
@@ -99,8 +99,8 @@ def session_context(session: SessionGrant) -> str:
     except MemoryStoreError as e:
         raise ToolError(str(e)) from e
     session.profile_revision = profile_revision(profile)
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d") if grant.dream else ""
-    return memory_section(grant.schema, profile, dream=grant.dream, today=today)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d") if grant.compaction else ""
+    return memory_section(grant.instructions, profile, compaction=grant.compaction, today=today)
 
 
 def invoke(session: SessionGrant, name: str, input: dict, post: Post) -> ToolResultContent:
@@ -160,7 +160,7 @@ def _answer(session: SessionGrant, name: str, input: dict, post: Post) -> str:
             raise ToolError("The profile changed. Merge your edits into the current profile and try again.\n"
                             + framed(current)) from e
         return f"Saved the profile ({len(profile.strip())} of {grant.max_profile_chars} characters)."
-    # MEMORY_LIST_RECENT_TOOL, which only a dream is given.
+    # Only the compaction task receives MEMORY_LIST_RECENT_TOOL.
     offset = max(0, opt_int(input, "offset", 0))
     limit = max(1, min(opt_int(input, "limit", DEFAULT_PAGE), MAX_PAGE))
     # Keep the order, never a copy of a deleted fact's text. Starting at

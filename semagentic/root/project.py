@@ -146,6 +146,7 @@ def init_project_from_import(
                 "admission": settings.admission,
                 "rendering": settings.rendering,
                 "service_url": settings.service_url,
+                "builtin": settings.builtin,
                 "max_open_chats": settings.max_open_chats,
                 **({"memory": settings.memory.to_dict()} if settings.memory != MemoryConfig() else {}),
             })

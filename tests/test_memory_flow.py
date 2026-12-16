@@ -16,18 +16,18 @@ from semagentic.root import project, server
 from semagentic.root.conversations import ConversationSupervisors
 from semagentic.root.memory import forget_user_memory, get_user_memory, set_user_memory_profile, user_for_message
 from semagentic.root.services import RootServices
-from semagentic.runtime.errors import GatewayClientError, MemoryIdentityError, MemoryStoreError
+from semagentic.runtime.errors import GatewayClientError, GraphError, MemoryIdentityError, MemoryStoreError
 from semagentic.supervisor.channel_store import read_channel_config, record_chat, set_channel_memory
-from semagentic.supervisor.workspace import reset_project
+from semagentic.supervisor.workspace import check_graph, open_graph, read_graph, reset_project, save_graph
 from support import RunningGateway, declare_graph
 from test_root_conversations import FakeProcess, FakeRelay
 
-SCHEMA = {"profile_sections": ["Timezone"], "fact_categories": ["Meeting"]}
+INSTRUCTIONS = "Remember time zones and confirmed meetings."
 
 
 def declare(memory=True, **graph):
     declare_graph({
-        "assistant": {"can_interact": True, "memory_schema": SCHEMA},
+        "assistant": {"can_interact": True, "memory_instructions": INSTRUCTIONS},
         "worker": {},
     }, **{"input": "chat_server", **graph})
     if memory:
@@ -192,7 +192,7 @@ def test_forget_user_ends_their_chats_and_deletes_their_folder(root):
     stopped = []
 
     forget_user_memory(user_id, end_conversations=lambda user: root.conversations.end_user(user.chats),
-                       stop_dream=stopped.append)
+                       stop_compaction=stopped.append)
 
     assert child.closed
     assert stopped == [user_id]
@@ -213,7 +213,7 @@ def test_forgetting_blocks_chats_and_late_writes_then_allows_a_fresh_identity():
         with pytest.raises(MemoryStoreError):
             user_for_message(chat, wake=True)
 
-    forget_user_memory(user_id, end_conversations=while_stopping, stop_dream=lambda _: None)
+    forget_user_memory(user_id, end_conversations=while_stopping, stop_compaction=lambda _: None)
     with pytest.raises(MemoryStoreError):
         save_fact(folder, FactFields(text="Late write", category="Meeting"), max_facts=10, source_conv="c_one")
     assert not folder.exists()
@@ -231,12 +231,47 @@ def test_reset_deletes_every_users_memory():
     assert not (semagentic_home() / "memory").exists()
 
 
+def test_workflow_converts_all_four_memory_fields_to_one_editable_prompt():
+    declare_graph({"assistant": {"can_interact": True, "memory_schema": {
+        "profile_sections": [" Timezone ", "", "Contacts", "Timezone"],
+        "fact_categories": ["Meeting", "Preference"],
+        "capture_rules": "Date confirmed meetings.",
+        "exclusions": "Passwords.",
+    }}}, input="chat_server")
+    authored = open_graph()
+    spec = authored["nodes"][0]["spec"]
+    assert "memory_schema" not in spec
+    assert spec["memory_instructions"].splitlines() == [
+        "Organize the profile under these headings: Timezone, Contacts.",
+        "Save facts in these categories: Meeting, Preference.",
+        "When to save a fact: Date confirmed meetings.",
+        "Never store: Passwords.",
+    ]
+    spec["memory_instructions"] = INSTRUCTIONS
+    save_graph(authored)
+    assert read_graph().nodes["assistant"].memory_instructions == INSTRUCTIONS
+    spec["memory_schema"] = {"exclusions": "Credit cards."}
+    with pytest.raises(GraphError) as conflict:
+        save_graph(authored)
+    assert conflict.value.code == "graph.spec.memory_instructions_conflict"
+
+
+def test_memory_instructions_are_required_only_for_the_task_using_memory():
+    declare_graph({"assistant": {"can_interact": True, "memory_instructions": "   "}}, input="chat_server")
+    set_channel_memory("chat_server", {"enabled": True})
+    assert "memory_instructions_missing" in {p["code"] for p in check_graph()["problem_details"]}
+    set_channel_memory("chat_server", {"enabled": False})
+    assert "memory_instructions_missing" not in {p["code"] for p in check_graph()["problem_details"]}
+    with pytest.raises(GraphError, match="only the interactive task remembers users"):
+        declare_graph({"assistant": {"can_interact": True}, "worker": {"memory_instructions": INSTRUCTIONS}})
+
+
 def test_export_and_import_round_trip_the_settings_and_carry_no_user_data(tmp_path):
     declare()
     settings = {
         "enabled": True, "max_profile_chars": 6000, "max_facts": 300,
-        "dream": {"enabled": True, "model": "gpt-5.6-luna", "instructions": "Keep it short.",
-                  "schedule": {"repeat": "week", "on": "sunday", "at": "02:30", "timezone": "Europe/Berlin"}},
+        "compaction": {"model": "gpt-5.6-luna", "instructions": "Keep it short.",
+                       "schedule": {"repeat": "week", "on": "sunday", "at": "02:30", "timezone": "Europe/Berlin"}},
     }
     set_channel_memory("chat_server", settings)
     user_id = user_for_message(message("c_one", "acct-1", "ana@example.com"))
@@ -256,5 +291,6 @@ def test_export_and_import_round_trip_the_settings_and_carry_no_user_data(tmp_pa
 
     stored = json.loads((copy / ".semagentic" / "channels" / "chat_server" / "config.json").read_text())
     assert stored["memory"] == read_channel_config("chat_server").memory.to_dict()
-    assert stored["memory"]["dream"]["schedule"]["on"] == "sunday"
+    assert stored["memory"]["compaction"]["schedule"]["on"] == "sunday"
+    assert INSTRUCTIONS in (copy / "workflow.yaml").read_text()
     assert not (copy / ".semagentic" / "memory").exists()

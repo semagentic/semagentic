@@ -25,7 +25,7 @@ from ..config import AgentConfig
 from ..graph.layout import PUBLISHED_CURRENT, read_history, read_node_spec, write_history
 from ..graph.mailbox import Mailbox
 from ..graph.rendering import RENDER_HTML, RENDER_STATIC
-from ..graph.spec import DREAM_TOOLS, PUBLISH_TOOL, NodeKind, NodeSpec
+from ..graph.spec import COMPACTION_TOOLS, PUBLISH_TOOL, NodeKind, NodeSpec
 from ..graph.task_code import CODE_TOOL
 from . import gateway_link
 from .agent import (
@@ -333,7 +333,7 @@ class RuntimeServer:
         self.gateway_catalog = GatewayToolCatalog.fetch(gateway, rid)
         # Offered only when root gave this session a user's memory, and then
         # never named in the task's tool lists.
-        self._memory_tools = [name for name in DREAM_TOOLS if self.gateway_catalog.has(name)]
+        self._memory_tools = [name for name in COMPACTION_TOOLS if self.gateway_catalog.has(name)]
         memory = ""
         if self._memory_tools:
             self._include_memory_grant(cfg)

@@ -122,6 +122,7 @@ def http_response(
     status: str,
     body: Union[str, bytes],
     content_type: str = "text/plain; charset=utf-8",
+    *, headers: tuple[tuple[str, str], ...] = (),
 ) -> bytes:
     """A complete, closing HTTP response.
 
@@ -141,11 +142,14 @@ def http_response(
     nothing to save by caching and a stale editor to lose.
     """
     payload = body.encode("utf-8") if isinstance(body, str) else body
+    extra = "".join(f"{name}: {value}\r\n" for name, value in headers)
     head = (
         f"HTTP/1.1 {status}\r\n"
         f"Content-Type: {content_type}\r\n"
         f"Content-Length: {len(payload)}\r\n"
         "Cache-Control: no-store\r\n"
+        "Referrer-Policy: no-referrer\r\n"
+        f"{extra}"
         "Connection: close\r\n"
         "\r\n"
     )

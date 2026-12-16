@@ -663,10 +663,9 @@ def _imports(folder: Path) -> set:
     return found
 
 
-def test_the_chat_server_and_semagentic_share_no_code():
-    """They meet only through the protocol, so a store can run one without the other."""
+def test_a_shop_can_run_the_chat_server_without_semagentic():
     assert "semagentic" not in _imports(REPO / "chat_serv")
-    assert "chat_serv" not in _imports(REPO / "semagentic")
+    assert "chat_serv" not in _imports(REPO / "semagentic" / "relay")
 
 
 # -- the relay's channel against a running chat server -----------------------------------

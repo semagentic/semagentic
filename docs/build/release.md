@@ -21,8 +21,10 @@ steps:
    `chat_serv/static/semagentic-chat.js`.
 2. It runs `sh/build/build.sh --release` on the tagged commit. The script
    builds the runtime and proxy images for both platforms and pushes them to
-   GitHub Container Registry (GHCR). It also pushes a third image,
-   `ghcr.io/semagentic/gpl-source`. That image holds the source of the Debian
+   GitHub Container Registry (GHCR). The built-in chat server uses the runtime
+   image in a separate container and loads `chat_serv` from the wheel.
+   The script also publishes a source-only image, `ghcr.io/semagentic/gpl-source`.
+   Semagentic never runs it. It holds the source of the Debian
    packages whose licenses require it to be published beside the images.
    [NOTICE.md](../../NOTICE.md) describes it. Then the script builds a wheel
    that names the runtime and proxy images.

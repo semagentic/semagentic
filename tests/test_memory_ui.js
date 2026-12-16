@@ -11,19 +11,19 @@ const web = (name) => fs.readFileSync(path.join(__dirname, "../semagentic/web", 
 // An object made inside the page's context, as one of this file's own to compare.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-const SCHEMA = { profile_sections: ["Timezone", "Availability"], fact_categories: ["Meeting"], capture_rules: "Date meetings." };
+const INSTRUCTIONS = "Remember time zones.\nDate confirmed meetings.";
 
-/** The task model, its tabs and its sidebar row, with the Chat server's memory switch as `memory` says. */
-function memoryEditor({ memory = true, input = "chat_server", schema = null } = {}) {
+/** The task model, its tabs and its sidebar row, with the Chat server's memory setting as `memory` says. */
+function memoryEditor({ memory = true, input = "chat_server", instructions = null } = {}) {
   const elements = new Map();
   const context = vm.createContext({
     document: {
       addEventListener() {},
-      createElement: (tag) => ({ tag, className: "", innerHTML: "", setAttribute() {} }),
+      createElement: (tag) => ({ tag, className: "", innerHTML: "", setAttribute() {}, toggleAttribute() {} }),
       querySelectorAll: () => [],
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, {
-          id, value: "", style: {},
+          id, value: "", style: {}, dataset: {},
           addEventListener() {}, setAttribute() {}, removeAttribute() {},
           querySelectorAll: () => [], querySelector: () => null, focus() {}, select() {},
           append(child) { (this.children ||= []).push(child); },
@@ -42,7 +42,7 @@ function memoryEditor({ memory = true, input = "chat_server", schema = null } = 
     clearTimeout() {},
     mcpApps: { clear() {} },
     graphProblems: [],
-    // Defined by app.js and theme.js, which this harness does not load.
+    // Stand-ins for tests that use the task editor without app.js or theme.js.
     renderSourcesTab() {},
     renderCodeTab() {},
     renderTestTab() {},
@@ -54,9 +54,9 @@ function memoryEditor({ memory = true, input = "chat_server", schema = null } = 
   vm.runInContext(web("workflow.js"), context);
   const run = (code) => vm.runInContext(code, context);
   run(`workflow.input = ${JSON.stringify(input)};
-       channelInfo("chat_server").settings = {allow_from: [], memory: {enabled: ${memory}, dream: {enabled: false}}};
+       channelInfo("chat_server").settings = {allow_from: [], memory: {enabled: ${memory}, compaction: {}}};
        workflow.tasks = [
-         taskFromNode({name: "assistant", spec: {can_interact: true, ${schema ? "memory_schema: " + JSON.stringify(schema) : ""}}, prompt: "p"}),
+         taskFromNode({name: "assistant", spec: {can_interact: true, ${instructions ? "memory_instructions: " + JSON.stringify(instructions) : ""}}, prompt: "p"}),
          taskFromNode({name: "worker", spec: {}, prompt: "p"}),
        ];
        loadMissingMcpServers = () => {};
@@ -78,76 +78,204 @@ test("Chat server keeps the common Channel settings page even with memory enable
   run('renderChannelPanel(document.getElementById("detailPanel"), "chat_server")');
   const html = element("detailPanel").innerHTML;
   assert.match(html, /Set up this channel[\s\S]*>Channel settings<\/div><div class="panel-card channel-settings"/);
-  assert.doesNotMatch(html, /Chat settings|channelPageTab-|memoryEnabled|dreamModel|on the Channel tab/);
+  assert.doesNotMatch(html, /Chat settings|channelPageTab-|memoryEnabled|compactionModel|on the Channel tab/);
 });
 
-test("Interactive controls the switch, memory tools and task tab only for Chat server", () => {
-  const { run, element, show, tabs } = memoryEditor();
-  const html = () => element("tabContent").innerHTML;
-  run(`render = () => { document.getElementById("tabBar").children = []; drawDetail(); };`);
-  show("worker", "agent");
-  assert.doesNotMatch(html(), /memoryEnabled|data-memory-tool/);
-  element("acceptUserSelect").onchange({target: {value: "yes"}});
-  assert.match(html(), /id="acceptUserSelect"[\s\S]*id="memoryEnabled" type="checkbox" checked/);
-  assert.match(html(), /data-memory-tool/);
+function interactionEditor(options) {
+  const editor = memoryEditor(options);
+  const { run, element } = editor;
+  const app = web("app.js");
+  run(app.slice(0, app.lastIndexOf("/* -- wiring")));
+  run(`const saves = [];
+       const missingInstructions = {code: "memory_instructions_missing", params: {task: "assistant"}};
+       const requests = [];
+       workflow.loaded = true;
+       let enabled = channelInfo("chat_server").settings.memory.enabled;
+       session.conn = {async request(method, params) {
+         requests.push(method);
+         if (method === "check_graph" || method === "save_graph") {
+           const spec = (params?.nodes || []).find(node => node.name === "assistant")?.spec;
+           return {problem_details: enabled && !spec?.memory_instructions ? [missingInstructions] : []};
+         }
+         if (method !== "set_channel_memory") throw new Error(method);
+         saves.push(params.memory);
+         enabled = params.memory.enabled;
+         return {users: []};
+       }};
+       render = () => { document.getElementById("tabBar").children = []; drawDetail(); };`);
+  return {
+    ...editor,
+    html: () => element("tabContent").innerHTML,
+    select: (value) => element("acceptUserSelect").onchange({target: {value}}),
+    errors: () => {
+      run('renderProblemsPanel(document.getElementById("detailPanel"))');
+      return element("detailPanel").innerHTML;
+    },
+  };
+}
+
+test("Interaction offers a third choice only on Chat server, including from No", async () => {
+  const { run, show, tabs, html, select } = interactionEditor({ memory: false });
+  show("assistant", "agent");
+  assert.match(html(), /for="acceptUserSelect"[^>]*>[\s\S]* Interaction<\/label>/);
+  assert.doesNotMatch(html(), /memoryEnabled|Enable memory|data-memory-tool/);
+  const menu = html().split('id="acceptUserSelect"')[1].split("</select>")[0];
+  assert.deepEqual([...menu.matchAll(/<option[^>]*>([^<]*)/g)].map(([, label]) => label),
+    ["No — agent does not chat", "Yes — agent chats with users", "Yes — agent chats and remembers users"]);
+  assert.match(menu, /value="yes" selected/);
+  await select("no");
+  assert.match(html(), /value="no" selected/);
+  assert.equal(run('nodeSpec(taskByNode("assistant")).can_interact'), false);
+  assert.equal(run("saves.length"), 0);
+  await select("memory");
+  assert.match(html(), /value="memory" selected/);
+  assert.equal(run('nodeSpec(taskByNode("assistant")).can_interact'), true);
+  assert.equal(html().match(/data-memory-tool/g).length, 4);
   assert.ok(tabs().includes("Memory"));
-  element("acceptUserSelect").onchange({target: {value: "no"}});
-  assert.doesNotMatch(html(), /memoryEnabled|data-memory-tool/);
+  show("assistant", "memory");
+  assert.match(html(), /Memory instructions[\s\S]*Embedding model[\s\S]*Compaction model[\s\S]*Compaction schedule[\s\S]*Compaction instructions \(optional\)[\s\S]*Users/);
+  assert.doesNotMatch(html(), /<details|Advanced settings|compactionEnabled|type="checkbox"|settings-input|panel-hdr/);
+  assert.match(html(), /class="prop-input" id="compactionRepeat"/);
+  assert.match(html(), /class="prop-input" id="memoryMaxFacts"/);
+  assert.equal(run('nodeSpec(taskByNode("assistant")).memory_instructions'), run("DEFAULT_MEMORY_INSTRUCTIONS"));
+  assert.ok(html().includes(run("esc(DEFAULT_MEMORY_INSTRUCTIONS)")));
+  show("assistant", "agent");
+  await select("yes");
+  assert.match(html(), /value="yes" selected/);
+  assert.equal(run('nodeSpec(taskByNode("assistant")).can_interact'), true);
+  assert.doesNotMatch(html(), /data-memory-tool/);
   assert.ok(!tabs().includes("Memory"));
+  assert.deepEqual(plain(run("saves")), [
+    { enabled: true, compaction: { schedule: plain(run("newCompactionSchedule()")) } },
+    { enabled: false, compaction: { schedule: plain(run("newCompactionSchedule()")) } },
+  ]);
+});
+
+test("switching between chat modes refreshes Errors even when the workflow stays the same", async () => {
+  const { run, show, select, errors } = interactionEditor();
+  show("assistant", "agent");
+  run('const graph = JSON.stringify(workflowIntoGraph()); showGraphProblems([missingInstructions], "");');
+  assert.match(errors(), /Memory is on, so assistant needs memory instructions/);
+  await select("yes");
+  assert.equal(run("JSON.stringify(workflowIntoGraph()) === graph"), true);
+  assert.match(errors(), /No errors/);
+  await select("memory");
+  assert.match(errors(), /No errors/);
+  assert.deepEqual(plain(run("requests")), ["set_channel_memory", "check_graph", "set_channel_memory", "save_graph"]);
+});
+
+test("a fresh check clears a refused start's missing instructions and keeps unrelated errors", async () => {
+  const { run, show, select, errors } = interactionEditor();
+  run(`showServerFailure("start", ProtocolError.fromReply({error: "Cannot start", code: "workflow.refused",
+         problem_details: [missingInstructions, {code: "", text: "Chat server address missing"}]}));
+       setEditorFailure("settings", ["Could not save settings"]);`);
+  show("assistant", "agent");
+  await select("yes");
+  const html = errors();
+  assert.doesNotMatch(html, /Memory is on/);
+  assert.match(html, /Could not start the server/);
+  assert.match(html, /Chat server address missing/);
+  assert.match(html, /Could not save settings/);
+  assert.equal(run("workflowErrors().length"), 2);
+});
+
+test("other channels keep No and Yes without touching Chat server memory", async () => {
+  const { run, show, tabs, html, select } = interactionEditor();
   for (const input of ["local", "telegram", "discord", "slack"]) {
     run(`workflow.input = "${input}";`);
     show("assistant", "agent");
-    assert.doesNotMatch(html(), /memoryEnabled|data-memory-tool/);
+    assert.doesNotMatch(html(), /value="memory"|data-memory-tool/);
     assert.ok(!tabs().includes("Memory"));
+    await select("no");
+    await select("yes");
+    assert.match(html(), /value="yes" selected/);
+  }
+  assert.equal(run("saves.length"), 0);
+});
+
+test("changing from remembering users to No keeps the instructions and turns off memory", async () => {
+  const { run, show, html, select } = interactionEditor({ instructions: INSTRUCTIONS });
+  show("assistant", "agent");
+  assert.match(html(), /value="memory" selected/);
+  await select("no");
+  assert.match(html(), /value="no" selected/);
+  assert.doesNotMatch(html(), /data-memory-tool/);
+  assert.equal(run("saves[0].enabled"), false);
+  const spec = plain(run('nodeSpec(taskByNode("assistant"))'));
+  assert.equal(spec.can_interact, false);
+  assert.deepEqual(spec.memory_instructions, INSTRUCTIONS);
+  await select("yes");
+  assert.doesNotMatch(html(), /data-memory-tool/);
+  assert.equal(run("saves.length"), 1);
+});
+
+test("moving Chat server interaction to a worker cannot silently change the first task's memory", async () => {
+  const { run, show, html, select } = interactionEditor();
+  show("worker", "agent");
+  assert.match(html(), /id="acceptUserSelect" disabled title="Set Interaction to No on assistant first"/);
+  await select("yes");
+  assert.equal(run("saves.length"), 0);
+  assert.equal(run('interactionMode(taskByNode("assistant"))'), "memory");
+  show("assistant", "agent");
+  await select("no");
+  show("worker", "agent");
+  await select("memory");
+  assert.equal(run('interactionMode(taskByNode("worker"))'), "memory");
+  assert.equal(run('interactionMode(taskByNode("assistant"))'), "no");
+});
+
+test("removing an extra interactive task leaves memory on for the remaining task", async () => {
+  const { run, show, select } = interactionEditor();
+  run('taskByNode("worker").agent.canInteract = true');
+  show("worker", "agent");
+  await select("no");
+  assert.equal(run('interactionMode(taskByNode("worker"))'), "no");
+  assert.equal(run('interactionMode(taskByNode("assistant"))'), "memory");
+  assert.equal(run("saves.length"), 0);
+});
+
+test("a failed save keeps the previous interaction, tools and tab", async () => {
+  for (const memory of [true, false]) {
+    const { run, show, tabs, html, select } = interactionEditor({ memory });
+    show("assistant", "agent");
+    if (!memory) await select("no");
+    run(`session.conn.request = async () => { throw new Error("Could not save memory settings"); };`);
+    await select(memory ? "no" : "memory");
+    assert.equal(run('taskByNode("assistant").agent.canInteract'), memory);
+    assert.equal(tabs().includes("Memory"), memory);
+    assert.equal(html().includes("data-memory-tool"), memory);
+    assert.match(html(), memory ? /value="memory" selected/ : /value="no" selected/);
+    assert.match(html(), /role="alert"[^>]*>Could not save memory settings/);
   }
 });
 
-test("the Agent switch enables the task's Memory tab and respects failed saves and a running server", async () => {
-  const { run, element, show, tabs } = memoryEditor({ memory: false });
-  run(`const settings = channelInfo("chat_server").settings;
-       session.conn = {async request(method, params) {
-         if (method === "set_channel_memory") {
-           settings.memory = params.memory;
-           return {users: []};
-         }
-         if (method === "get_channel") return settings;
-       }};
-       render = () => { document.getElementById("tabBar").children = []; drawDetail(); };`);
-  const html = () => element("tabContent").innerHTML;
-  const toggle = (checked) => element("memoryEnabled").onchange({target: {checked}});
-  show("assistant", "agent");
-  assert.match(html(), /id="memoryEnabled" type="checkbox"> Enable memory/);
-  assert.ok(!tabs().includes("Memory"));
-  await toggle(true);
-  assert.ok(tabs().includes("Memory"));
-  assert.match(html(), /id="memoryEnabled" type="checkbox" checked/);
-  show("assistant", "memory");
-  assert.match(html(), /Profile sections[\s\S]*Fact categories[\s\S]*Memory settings[\s\S]*Dreaming[\s\S]*Users/);
-  assert.doesNotMatch(html(), /id="memoryEnabled"/);
-  show("assistant", "agent");
-  await toggle(false);
-  assert.ok(!tabs().includes("Memory"));
-  run(`session.conn.request = async () => { throw new Error("Could not save memory settings"); };`);
-  await toggle(true);
-  assert.ok(!tabs().includes("Memory"));
-  assert.match(html(), /id="memoryEnabled"[\s\S]*role="alert"[^>]*>Could not save memory settings/);
-  run("session.serverActive = true; render()");
-  assert.match(html(), /id="memoryEnabled" type="checkbox" disabled/);
+test("Interaction cannot change memory during server startup or while running", async () => {
+  for (const state of ["serverTransition", "serverActive"]) {
+    const { run, show, html, select } = interactionEditor({ memory: false });
+    run(`session.${state} = true;`);
+    show("assistant", "agent");
+    assert.match(html(), /value="memory" disabled title="Stop the server/);
+    await select("memory");
+    run('channelInfo("chat_server").settings.memory.enabled = true; render()');
+    assert.match(html(), /id="acceptUserSelect" disabled title="Stop the server/);
+    await select("yes");
+    assert.equal(run("saves.length"), 0);
+  }
 });
 
-test("a saved schema alone never opens visitor data, settings or Dreaming", () => {
+test("saved instructions alone never opens visitor data, settings or Compaction", () => {
   for (const options of [{memory: false}, {input: "telegram"}, {interactive: false}]) {
-    const { run, show, element } = memoryEditor({...options, schema: SCHEMA});
+    const { run, show, element } = memoryEditor({...options, instructions: INSTRUCTIONS});
     if (options.interactive === false) run('taskByNode("assistant").agent.canInteract = false;');
     run("const requests = []; session.conn = {request(method) { requests.push(method); }};");
     show("assistant", "memory");
-    assert.match(element("tabContent").innerHTML, /Profile sections/);
-    assert.doesNotMatch(element("tabContent").innerHTML, /memoryEmbedding|dreamModel|memoryUsersRefresh/);
+    assert.match(element("tabContent").innerHTML, /Memory instructions/);
+    assert.doesNotMatch(element("tabContent").innerHTML, /memoryEmbedding|compactionModel|memoryUsersRefresh/);
     assert.deepEqual(plain(run("requests")), []);
   }
 });
 
-test("Dreaming offers the task's model menu and saves its own model by id", async () => {
+test("Compaction offers the task's model menu and saves its own model by id", async () => {
   const { run, show, element } = memoryEditor();
   run(`const assistant = taskByNode("assistant");
        assistant.agent.model = "provider/one";
@@ -163,11 +291,11 @@ test("Dreaming offers the task's model menu and saves its own model by id", asyn
        openDropdown = (button, rows, pick, remove) => { menu = {rows, pick, remove}; };
        globalThis.forgetModel = (id) => { workflow.recentModels = workflow.recentModels.filter(model => model !== id); };
        const memory = channelInfo("chat_server").settings.memory;
-       memory.dream = {enabled: false, instructions: "Keep it brief."};
+       memory.compaction = {instructions: "Keep it brief."};
        memoryPage.users = [];
        render = () => {};
        session.conn = {async request(method, params) {
-         if (method === "set_channel_memory") { memory.dream = params.memory.dream; return {users: []}; }
+         if (method === "set_channel_memory") { memory.compaction = params.memory.compaction; return {users: []}; }
          if (method === "get_channel") return {memory};
        }};`);
   const open = (id) => element(id).onclick({ stopPropagation() {} });
@@ -176,19 +304,19 @@ test("Dreaming offers the task's model menu and saves its own model by id", asyn
   const taskRows = plain(run("menu.rows"));
 
   show("assistant", "memory");
-  assert.match(element("tabContent").innerHTML, /id="dreamModel"[^>]*title="provider\/one">One<\/button>/);
-  assert.doesNotMatch(element("tabContent").innerHTML, /dreamModels/);
-  open("dreamModel");
+  assert.match(element("tabContent").innerHTML, /id="compactionModel"[^>]*title="provider\/one">One<\/button>/);
+  assert.doesNotMatch(element("tabContent").innerHTML, /compactionModels/);
+  open("compactionModel");
   assert.deepEqual(plain(run("menu.rows")), taskRows);
   run('menu.remove("ollama/local")');
-  open("dreamModel");
+  open("compactionModel");
   assert.equal(run('menu.rows.some(row => row.value === "ollama/local")'), false);
   await run('menu.pick("provider/two")');
-  assert.deepEqual(plain(run("memory.dream")), {enabled: false, instructions: "Keep it brief.", model: "provider/two"});
+  assert.deepEqual(plain(run("memory.compaction")), {instructions: "Keep it brief.", model: "provider/two"});
   show("assistant", "memory");
   assert.match(element("tabContent").innerHTML, /title="provider\/two">Two<\/button>/);
 
-  open("dreamModel");
+  open("compactionModel");
   run("menu.pick(OTHER_MODEL)");
   assert.equal(element("engineModel").value, "Two");
   open("engineBtn");
@@ -196,8 +324,41 @@ test("Dreaming offers the task's model menu and saves its own model by id", asyn
   assert.equal(element("engineModel").value, "");
   element("engineModel").value = "my-model";
   await element("engineModel").onblur({relatedTarget: null});
-  assert.equal(run("memory.dream.model"), "ollama/my-model");
+  assert.equal(run("memory.compaction.model"), "ollama/my-model");
+  show("assistant", "memory");
   assert.equal(run("assistant.agent.model"), "provider/one");
+  await element("compactionUseAgent").onclick();
+  run('assistant.agent.model = "provider/two";');
+  assert.equal(run("compactionModelId(assistant)"), "provider/two");
+});
+
+test("Conversations labels current and saved memory compaction runs without renaming user schedules", () => {
+  const { run } = interactionEditor();
+  assert.equal(run('jobLabel({channel: "schedule", conversationLabel: ":compaction"})'), "Memory compaction");
+  assert.equal(run('jobLabel({channel: "schedule", senderLabel: ":dream"})'), "Memory compaction");
+  assert.equal(run('jobLabel({channel: "schedule", conversationLabel: "compaction"})'), "compaction");
+});
+
+test("Run now saves the latest memory prompt before the scheduled pass starts", async () => {
+  const { run, show, element } = interactionEditor({ instructions: INSTRUCTIONS });
+  run(`memoryPage.users = [];
+       session.serverActive = true;
+       session.conn.request = async (method, params) => {
+         requests.push({method, params});
+         return method === "save_graph" ? {nodes: ["assistant"]} : {started: true};
+       };
+       let statusMessage;
+       setState = (_, message) => { statusMessage = message; };`);
+  show("assistant", "memory");
+  const prompt = element("memoryInstructions");
+  prompt.value = "Keep only current appointments.";
+  prompt.oninput();
+  await element("compactionRun").onclick();
+  const [saved, pass] = plain(run("requests"));
+  assert.equal(saved.method, "save_graph");
+  assert.equal(saved.params.nodes[0].spec.memory_instructions, prompt.value);
+  assert.deepEqual(pass, {method: "run_schedule_now", params: {name: ":compaction"}});
+  assert.equal(run("statusMessage"), "Memory compaction started");
 });
 
 test("a conflicting profile save shows the latest profile and keeps the draft for merging", async () => {
@@ -228,20 +389,29 @@ test("a conflicting profile save shows the latest profile and keeps the draft fo
   assert.equal(run("memoryPage.error"), "");
 });
 
-test("a memory schema is saved as it was loaded, and an empty one is not saved", () => {
-  const { run } = memoryEditor({ schema: SCHEMA });
+test("memory instructions are saved as loaded, and an empty prompt is omitted", () => {
+  const { run } = memoryEditor({ instructions: INSTRUCTIONS });
 
-  assert.deepEqual(plain(run(`nodeSpec(taskByNode("assistant")).memory_schema`)), SCHEMA);
-  assert.equal(run(`"memory_schema" in nodeSpec(taskByNode("worker"))`), false);
+  assert.deepEqual(plain(run(`nodeSpec(taskByNode("assistant")).memory_instructions`)), INSTRUCTIONS);
+  assert.equal(run(`"memory_instructions" in nodeSpec(taskByNode("worker"))`), false);
 });
 
-test("the schema's lists are saved trimmed, without blank lines or repeats", () => {
-  const { run } = memoryEditor();
-  run(`Object.assign(taskByNode("assistant").agent.memorySchema,
-         {profileSections: " Timezone \\n\\nTimezone\\nContacts", factCategories: "Meeting\\n", exclusions: "  "});`);
-
-  assert.deepEqual(plain(run(`nodeSpec(taskByNode("assistant")).memory_schema`)),
-    { profile_sections: ["Timezone", "Contacts"], fact_categories: ["Meeting"] });
+test("a blank prompt offers the editable default and keeps the task marked until it is restored", () => {
+  const { run, show, element } = memoryEditor({ instructions: INSTRUCTIONS });
+  show("assistant", "memory");
+  const prompt = element("memoryInstructions");
+  prompt.value = "  ";
+  prompt.oninput();
+  assert.equal(element("memoryDefault").hidden, false);
+  assert.equal(run('memoryMark(taskByNode("assistant")).pulse'), true);
+  assert.equal(run('"memory_instructions" in nodeSpec(taskByNode("assistant"))'), false);
+  element("memoryDefault").onclick();
+  assert.equal(prompt.value, run("DEFAULT_MEMORY_INSTRUCTIONS"));
+  assert.equal(element("memoryDefault").hidden, true);
+  assert.equal(run('memoryMark(taskByNode("assistant"))'), null);
+  prompt.value = INSTRUCTIONS;
+  prompt.oninput();
+  assert.equal(run('nodeSpec(taskByNode("assistant")).memory_instructions'), INSTRUCTIONS);
 });
 
 test("the interactive task has a Memory tab after Code while memory is on, and other tasks do not", () => {
@@ -254,15 +424,15 @@ test("the interactive task has a Memory tab after Code while memory is on, and o
   assert.equal(tabs().includes("Memory"), false);
 });
 
-test("with memory off, only a task whose file has a schema keeps its Memory tab", () => {
-  for (const options of [{ memory: false }, { input: "telegram" }, { memory: false, schema: SCHEMA }]) {
+test("with memory off, only a task whose file has instructions keeps its Memory tab", () => {
+  for (const options of [{ memory: false }, { input: "telegram" }, { memory: false, instructions: INSTRUCTIONS }]) {
     const editor = memoryEditor(options);
     editor.show("assistant", "agent");
-    assert.equal(editor.tabs().includes("Memory"), Boolean(options.schema), JSON.stringify(options));
+    assert.equal(editor.tabs().includes("Memory"), Boolean(options.instructions), JSON.stringify(options));
   }
 });
 
-test("an interactive task with no schema is marked until it has profile sections and fact categories", () => {
+test("an interactive task with no instructions is marked until the prompt has text", () => {
   const { run, show, tab, rows } = memoryEditor();
 
   show("assistant", "agent");
@@ -270,30 +440,31 @@ test("an interactive task with no schema is marked until it has profile sections
   assert.match(rows()[0], /class="sb-flag pulsing" data-task-tab="memory"/);
   assert.doesNotMatch(rows()[1], /data-task-tab="memory"/);
 
-  run(`taskByNode("assistant").agent.memorySchema.profileSections = "Timezone";`);
+  run(`taskByNode("assistant").agent.memoryInstructions = "   ";`);
   show("assistant", "agent");
   assert.match(tab("Memory").innerHTML, /tab-mark pulsing/);
 
-  run(`taskByNode("assistant").agent.memorySchema.factCategories = "Meeting";`);
+  run(`taskByNode("assistant").agent.memoryInstructions = "Remember meetings.";`);
   show("assistant", "agent");
   assert.doesNotMatch(tab("Memory").innerHTML, /tab-mark/);
   assert.doesNotMatch(rows()[0], /data-task-tab="memory"/);
 });
 
-test("the memory tools show on the interactive task's Agent tab, are never saved, and gray out while memory is off", () => {
-  const on = memoryEditor({ schema: SCHEMA });
+test("memory tools appear only when enabled on the interactive task and are never saved", () => {
+  const on = memoryEditor({ instructions: INSTRUCTIONS });
   on.show("assistant", "agent");
-  const pills = [...on.element("tabContent").innerHTML.matchAll(/<span class="tool-tag([^"]*)" data-memory-tool="(\w+)"/g)];
-  assert.deepEqual(pills.map(([, , name]) => name), ["MemorySearch", "MemorySave", "MemoryForget", "MemoryUpdateProfile"]);
-  assert.ok(pills.every(([, cls]) => cls === ""));
+  const tools = [...on.element("tabContent").innerHTML.matchAll(/data-memory-tool="(\w+)"/g)];
+  assert.deepEqual(tools.map(([, name]) => name), ["MemorySearch", "MemorySave", "MemoryForget", "MemoryUpdateProfile"]);
   assert.equal(plain(on.run(`nodeSpec(taskByNode("assistant")).config.allowed_tools`)).some((name) => name.startsWith("Memory")), false);
 
   on.show("worker", "agent");
   assert.doesNotMatch(on.element("tabContent").innerHTML, /data-memory-tool/);
 
-  const off = memoryEditor({ memory: false });
+  const off = memoryEditor({ memory: false, instructions: INSTRUCTIONS });
+  off.run('taskByNode("assistant").agent.tools = []');
   off.show("assistant", "agent");
-  const grayed = [...off.element("tabContent").innerHTML.matchAll(/<span class="tool-tag([^"]*)" data-memory-tool/g)];
-  assert.equal(grayed.length, 4);
-  assert.ok(grayed.every(([, cls]) => cls === " tool-off"));
+  const html = off.element("tabContent").innerHTML;
+  assert.doesNotMatch(html, /data-memory-tool/);
+  assert.match(html, /none — this task can only answer/);
+  assert.match(html, /id="addToolBtn"/);
 });

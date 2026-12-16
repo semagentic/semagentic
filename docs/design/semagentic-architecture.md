@@ -37,10 +37,10 @@ lists every such piece in one place.
     - [2.1 What each process holds](#21-what-each-process-holds)
     - [2.2 `WorkspacePath` is a guardrail, not a sandbox](#22-workspacepath-is-a-guardrail-not-a-sandbox)
 - [3. Process topology](#3-process-topology)
-    - [3.1 Seven processes](#31-seven-processes)
+    - [3.1 Process roles](#31-process-roles)
     - [3.2 Local mode — the default](#32-local-mode--the-default)
     - [3.3 Remote mode — same install, different host](#33-remote-mode--same-install-different-host)
-    - [3.4 Three lifetimes](#34-three-lifetimes)
+    - [3.4 Process lifetimes](#34-process-lifetimes)
     - [3.5 A node run's lifetime](#35-a-node-runs-lifetime)
     - [3.6 When the orderly path doesn't happen](#36-when-the-orderly-path-doesnt-happen)
 - [4. Key management](#4-key-management)
@@ -54,7 +54,7 @@ lists every such piece in one place.
     - [5.2 Who owns liveness](#52-who-owns-liveness)
     - [5.3 Deployment requirements](#53-deployment-requirements)
 - [6. Packaging and distribution](#6-packaging-and-distribution)
-    - [6.1 Two images, one per contained process](#61-two-images-one-per-contained-process)
+    - [6.1 Two images, three container roles](#61-two-images-three-container-roles)
     - [6.2 Do not require Docker Desktop](#62-do-not-require-docker-desktop)
     - [6.3 Isolation quality varies by host](#63-isolation-quality-varies-by-host)
     - [6.4 Versioning](#64-versioning)
@@ -98,8 +98,8 @@ the scheduler therefore run outside.
 
 ![Figure 1](diagrams/03-process-boundaries.svg)
 
-*Figure 1 — The processes and the three kinds of boundary between them. Only the
-sandboxes run code the model influences, and they hold nothing worth stealing.*
+*Figure 1 — A project with built-in chat hosting and two active task sandboxes.
+The proxy, chat server and each task run in separate containers.*
 {: .caption }
 
 ### 1.1 Who we are defending against
@@ -436,16 +436,15 @@ Root does policy: whether a sender may speak, which workflow a message feeds, an
 an output becomes a reply. If the relay ever needs to know about a workflow, a node, a
 session or an approval, the boundary has slipped.
 
-**No inbound listener.** Telegram is polled. Slack's Socket Mode and Discord are dialled
-out and held open. In both shapes the relay makes an outbound connection and the
-message arrives as a response on it. So an install behind NAT on a laptop can run a
-chat channel with no open port, no certificate and no tunnel. Only webhook-style
-services need something listening, and none is supported.
+**The relay initiates connections.** It polls Telegram and external chat servers,
+and opens connections to Slack and Discord. These channels work behind NAT without
+opening a public port. With built-in chat hosting the relay polls a private Unix
+socket in the chat server container.
 
-**Each channel spends its own credential, through its own proxy identity.** The relay
-reads channel tokens from the keychain itself. It reaches Telegram through the proxy as
-`relay/telegram`, which is allowed only Telegram's hosts. A node never gains a way to
-reach Telegram, and the gateway never carries channel traffic (§4.2).
+**External channels have separate proxy identities.** The relay reads their tokens
+from the keychain. It reaches Telegram as `relay/telegram`, which is allowed only
+Telegram's hosts. The built-in chat connection needs no egress grant. The gateway
+never carries channel traffic (§4.2).
 
 **Admission belongs to root.** A sender may drive a workflow only if their id is on the
 channel's `allow_from` list. The ordinary way onto that list is an invite code: a
@@ -456,15 +455,13 @@ A chat and a browser are **one path, reached two ways.** Both become a message
 submitted to root's conversation registry. From there the supervisor, the graph runner,
 the sandbox and the gateway are the same code. The relay adds a door, not a path.
 
-**A web chat is a channel too.** Some people a workflow serves use no chat app. For them,
-a web chat service shows the chat in a browser page, and the relay dials out to the
-service like any other channel. The service serves the page, not the install. So the
-install still has no inbound listener and never serves a page to strangers. The relay
-only sends text, which the service shows as text. People on the web chat are channel
-senders: admission and invites apply to them, and they cannot approve tools or change
-the workflow. Semagentic defines the small protocol the service speaks and names no
-particular service. The channel takes the service's address from the project's
-settings, so anyone can run one.
+**A web chat is a channel too.** A visitor can send messages in a browser and
+receive replies with text and images. The [chat server](chat-server.md#built-in-hosting) can
+run in its own container on the Semagentic host or on the operator's website.
+In built-in mode the host forwards a loopback port to the visitor socket.
+The operator can share the visitor page over HTTPS. The editor and the private
+relay socket remain separate. Both hosting modes enforce channel admission.
+Visitors cannot approve tools or change the workflow.
 
 ### 1.8 The project is the unit of deployment
 
@@ -473,14 +470,15 @@ files its nodes run, the project's settings, and the state that running it produ
 `semagentic init` makes a folder a project, and `semagentic serve` runs one. One user
 can serve any number of projects on one machine at the same time.
 
-Each served project runs its own root, gateway, relay and egress proxy. None of them
-is shared with another project:
+Each served project runs its own root, gateway and relay. It gets a managed
+egress proxy by default and a chat server when built-in hosting is active.
 
 | | Scoped by | What it buys |
 |---|---|---|
 | Keychain store | the project's instance id | a key stored for one project cannot be spent by another; rotating or clearing keys in one leaves the others alone |
 | Gateway and relay | one of each per served project | a project's nodes and channels reach only the keys in that project's store |
 | Egress proxy and allowlist | a container, networks and a host port named by the instance id | one project's allowlist never widens or narrows another's |
+| Built-in chat server | one optional container per running workflow | visitors share the project's chat service and its private database |
 | Docker objects | the `semagentic.instance` label | cleanup after a crash removes only this project's containers and networks |
 
 So **the project is the boundary between workflows that should not share trust.**
@@ -656,16 +654,15 @@ serves one workflow (§1.8), so this memory is per user and per workflow.
 Seven rules keep per-user memory inside Semagentic's boundaries:
 
 - **Chat server only, off until the operator turns it on.** Memory is available only
-  on the Chat server channel. Its switch is in that channel's settings and is off by
-  default. The browser's Chat channel, other messaging apps, group chats and
+  on the Chat server channel. The interactive task's **Agent** tab has the switch,
+  which is off by default. The browser's Chat channel, other messaging apps, group chats and
   scheduled chains never get it. Opening someone else's `workflow.yaml` never turns
   it on. A project file carries the switch with the rest of the channel's settings,
   because it restores a whole project.
-- **Identity from the store's login, never from chat text.** The store's server
-  signs a short note naming the logged-in account, and the chat service checks the
-  signature. Nothing a visitor types can name an account. A visitor who is not logged
-  in chats normally, with no memory. Root maps each account to an opaque user id. No
-  sandbox sees the account or the email address.
+- **Identity from a verified sign-in.** The built-in server verifies a one-time link
+  issued by the operator. An externally hosted server checks a signed note from the
+  store. Anonymous visitors chat without memory. Root maps each account to an
+  opaque user id. No sandbox sees the account or the email address.
 - **One identity per chat.** A chat keeps the identity it started with. When the
   login changes, the chat service starts a new chat, and root refuses a message that
   names a different identity. One person's memory never shows up in a chat that
@@ -677,8 +674,8 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
   edge (§1.6), the infrastructure stops direct access. Keeping private details off
   outbound edges is the interactive node's discipline.
 - **Channel, not claim.** Root binds each conversation's user id to its child
-  supervisor on root's side of the pipe. Neither a supervisor nor a container can
-  name a user id or a path to reach another user's memory.
+  supervisor on root's side of the pipe. Neither a supervisor nor an agent container
+  can name a user id or a path to reach another user's memory.
 - **Authored schema, host-owned state.** The author says what to remember on the
   interactive task's **Memory** tab. It is saved in `workflow.yaml`, separate from the
   task's system prompt, and a memory-enabled Chat server does not start without it.
@@ -687,14 +684,15 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
   by user rather than by task, so changing the interactive node never orphans it. A
   forgotten fact's file is deleted. User data never travels in an export, and a
   project reset clears it.
-- **Each user dreams alone.** On a schedule set with the channel's memory settings, a
-  dream tidies each changed user's memory and then rebuilds that user's search index.
+- **Compaction runs separately for each user.** On the schedule set in the
+  interactive task's **Memory** tab, compaction updates profiles and rebuilds
+  search indexes for users whose saved facts have changed.
   Root starts one supervisor per user, as it does for a scheduled run (§1.9), so the
-  process that holds Docker access still never reads model output (§3.4). The dream
+  process that holds Docker access still never reads model output (§3.4). The compaction
   task holds only that user's memory tools: no `Emit`, no edges, no `PublishFiles`,
   and no web, shell or MCP tools. Its supervisor ends before the next user's starts,
-  so an injection in one user's memory cannot reach another's. A user with an open
-  conversation is not dreamed.
+  so an injection in one user's memory cannot reach another's. Compaction skips users with
+  open conversations.
 
 ---
 
@@ -705,12 +703,13 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
 | Browser client | `semagentic.web` | one per open tab | the workflow being edited; approval and passphrase prompts | a long-lived credential; Docker access |
-| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, the chats events are delivered in, and the per-user memory folders (§1.10) | a secret value |
-| Supervisor | `semagentic.supervisor` | one per conversation, one per scheduled run (§1.9), and one per user's dream (§1.10) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
+| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, the chats events are delivered in, and the per-user memory folders (§1.10) | model and tool-provider keys |
+| Supervisor | `semagentic.supervisor` | one per conversation, one per scheduled run (§1.9), and one per user's compaction run (§1.10) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
 | Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
 | Relay | `semagentic.relay` | one per served project | channel tokens; the channel plugins | model and tool keys; workflow state |
-| Egress proxy | `semagentic.proxy`, in a squid container | one per served project | the allowlist and the live session credentials | an API key |
-| Agent runtime | `semagentic.runtime`, in a container | one per node, per conversation | the agent loop, provider adapters and workspace tools | any credential except its own session's |
+| Egress proxy | `semagentic.proxy`, in a squid container | one per served project by default | the allowlist and the live session credentials | an API key |
+| Built-in chat server | `chat_serv.builtin`, in a container | one per project while built-in hosting is active | visitor sessions, messages and the chat database | the agent workspace, provider keys or Docker access |
+| Agent runtime | `semagentic.runtime`, in a container | one per node that has taken a turn in an active conversation | the agent loop, provider adapters and workspace tools | any credential except its own session's |
 
 `semagentic.graph` is the vocabulary both sides share: what a node, an edge and an
 envelope are, and how a workspace is laid out. It is the one package that both the
@@ -746,11 +745,11 @@ supervisor follows no link inside a mount, and opens only regular files there.
 
 ## 3. Process topology
 
-### 3.1 Seven processes
+### 3.1 Process roles
 
 ```
 Process 1  browser client       the workflow editor; no keys, no tools, no Docker
-Process 2  root                 accepts clients, owns the project, starts 3–6
+Process 2  root                 accepts clients, owns the project, starts 3–6 and, for built-in chat, 8
 Process 3  supervisor           runs one conversation's workflow
                                 ← ONE PER CONVERSATION
 Process 4  tool gateway         model and tool keys, credentialed tools
@@ -759,6 +758,8 @@ Process 6  egress proxy         squid in a container — configuration, not code
 
 Process 7  agent runtime        agent loop + provider adapters + workspace tools
                                 ← ONE PER NODE, PER CONVERSATION
+Process 8  built-in chat server  visitor page, sessions and chat database
+                                ← ONE PER PROJECT USING BUILT-IN HOSTING
 ```
 
 ![Figure 2](diagrams/01-reference-architecture.svg)
@@ -777,10 +778,14 @@ and proxy operations over its pipe, and never holds those handles itself.
 
 Process 7 is the only one that runs code the model influences. There is one per node
 per conversation. It starts on the node's first turn and stays until the
-conversation ends. A conversation through three nodes has three sandboxes, each with
+conversation ends or is suspended. A conversation through three nodes has three sandboxes, each with
 its own mounts, network and session (§1.5). Processes 2, 4, 5 and 6 live as long as the
 project is being served, and every conversation of that project shares them. That is why the gateway must
 tell callers apart by session rather than assume one caller.
+
+Root starts process 8 when the workflow starts with built-in hosting. It runs
+even while there are no visitors. The editor's **Chat** input and external
+chat hosting both work without it.
 
 Two properties to read off Figures 1 and 2:
 
@@ -801,10 +806,11 @@ user's laptop (on Windows, inside a WSL2 distribution)
 ├── root            :8080      loopback only; the project's remembered port, else a free one
 │   ├── supervisor             one per conversation, over pipes
 │   ├── tool gateway           on the Docker bridge address, ephemeral port
-│   └── relay                  outbound only, through the proxy
+│   └── relay                  proxy for external services, private socket for built-in chat
+├── built-in chat server       optional container, visitor port forwarded by the host
 ├── egress proxy               container; published on a loopback port of the project's own,
 │                              for the gateway and relay
-└── agent runtime              container per node, driven over stdin/stdout
+└── agent runtime              container per node per conversation, driven over stdin/stdout
                                network: its own --internal network; the proxy is the only peer
                                mounts:  /workspace, optional /code and publishing folders
 ```
@@ -831,7 +837,7 @@ box. **The process topology is identical.** Only the browser moves.
 ```
 user's laptop                   user's own host
 └── browser   ──SSH tunnel──►   root, supervisors, gateway, relay
-                                egress proxy, agent runtimes
+                                egress proxy, optional built-in chat server, agent runtimes
 ```
 
 Root still binds loopback only. The SSH tunnel supplies the authentication and the
@@ -849,17 +855,23 @@ This is still one tenant. A hosted multi-customer service would add tenant ident
 per-tenant secret namespacing and stronger kernel isolation. That is deliberately out
 of scope, and cleanly additive if it is ever wanted (§9.2).
 
-### 3.4 Three lifetimes
+### 3.4 Process lifetimes
 
-Everything in this system has one of three lifetimes, and each has a different owner.
-
-| | **Project** | **Conversation** | **Node run** |
+| Lifetime | Processes | Starts | Ends |
 |---|---|---|---|
-| What | root, gateway, relay, egress proxy | one supervisor | one sandbox |
-| How many | exactly one of each per served project | one per active conversation | one per node that has taken a turn in that conversation |
-| Started by | `semagentic serve` starts root; root starts the rest | root, on the conversation's first message | the supervisor, on the node's first turn |
-| Ends when | the server stops | *End this chat*, or a channel conversation's idle timeout | its conversation ends |
-| Owns | the authored workflow, the keychain unlock, the allowlist | `jobs/<id>/`: a workflow snapshot, node workspaces, message queues | its session id, gateway token, proxy token and network |
+| Project | Root, gateway, relay and managed egress proxy | `semagentic serve` | `semagentic serve` exits |
+| Workflow server | One chat server container if **Chat server** uses **Built-in** hosting | **Start server** or resume with `--start` | **Stop server** or project shutdown |
+| Active conversation | One supervisor | Root receives the first message or resumes a conversation | The conversation ends or is suspended |
+| Node run | One agent container for each node used in that conversation | The node takes its first turn | Its supervisor stops |
+
+Root owns the workflow, keychain unlock and project allowlist. Each supervisor
+holds the conversation's workflow snapshot, node workspaces and message queues
+under `jobs/<id>/`. Each node run has its own session ID, gateway and proxy
+tokens and network.
+
+Stopping the workflow suspends its conversations and stops any visitor page
+sharing. The chat database persists on disk. The editor, gateway, relay and
+managed proxy remain available until the project exits.
 
 Root starts the project's group in order. The gateway goes first. The proxy's
 configuration names the gateway's port, so the proxy is rendered and started after the
@@ -867,8 +879,8 @@ gateway. The relay goes last, because its configuration carries the proxy's addr
 Each `start` is idempotent and is called again on every client connection. A child that
 died between clients therefore comes back without any separate recovery code.
 
-A scheduled run (§1.9) has the conversation lifetime, and so does one user's dream
-(§1.10). Root starts its supervisor when a schedule comes due rather than on a message,
+A scheduled run (§1.9) has the conversation lifetime, as does a memory compaction
+run for one user (§1.10). Root starts its supervisor when a schedule comes due rather than on a message,
 and the run ends when its pass ends.
 What any task published outlives the conversation or run that published it: the
 published folders, and the list of chats events are delivered in, have the project
@@ -878,13 +890,10 @@ Keeping the lifetimes apart is what lets each one fail on its own. Ending a
 conversation costs only that conversation: the gateway, the proxy and the unlocked
 keychain stay up for the next one. Closing a browser tab costs nothing at all (§5.2).
 
-**Why not a Compose manifest.** A manifest is the natural way to describe a fixed group
-of services, and the proxy is a container. But the gateway reads the user's OS
-keychain, and putting it in a container would take the keychain away from the one
-process that is supposed to read it. A manifest holding only the proxy would be a
-second thing to install for no boundary the design does not already have. So root
-starts the project's group itself, and passes each process the addresses of the ones
-started before it.
+**Why root manages the containers.** The gateway and relay need the host's OS
+keychain. Root starts the proxy once it knows the gateway's port and starts the
+chat container only for workflows that use it. Supervisors start task containers
+on demand. These lifetimes follow project, workflow and conversation state.
 
 #### The one real privilege
 
@@ -898,7 +907,7 @@ Whichever process holds that access is the most privileged component in the desi
 It should be the smallest, and it should never parse model output. The supervisor does
 read the runtime's protocol frames and copy envelopes between workspaces. It treats both
 as data: it checks their shape and never acts on what they say. Bytes an outsider chose
-are decoded in the relay, never here (§1.7).
+are decoded in the chat server and the relay (§1.7).
 
 ### 3.5 A node run's lifetime
 
@@ -907,7 +916,7 @@ creates it imperatively.
 
 ![Figure 4](diagrams/05-lifecycle.svg)
 
-*Figure 4 — What must be ready before what, at each lifetime, and teardown in reverse.*
+*Figure 4 — Startup at each lifetime and what stops when the workflow stops.*
 {: .caption }
 
 **Startup.** The supervisor does all of this on a node's first turn. Root has already
@@ -934,7 +943,9 @@ guaranteed that the gateway and the proxy are up.
 Steps 3 and 4 are the ones with a hard ordering constraint against step 5. If any step
 fails, everything already granted is revoked before the error is reported.
 
-**Shutdown** runs when the conversation ends, in reverse:
+**Shutdown.** Ending a conversation releases its agents in reverse order.
+Suspending a conversation also stops its agents and revokes their grants,
+but keeps the conversation state so the next message can resume it.
 
 1. **Stop the container.** `docker stop`, by name. Killing the `docker run` client alone
    would leave the container running with nobody reading its output.
@@ -1174,8 +1185,8 @@ depending on the client at all.
 
 - Python 3.10+ and a Docker-compatible CLI
 - Windows: a WSL2 distribution. macOS and Linux: nothing extra
-- no inbound ports, no TLS, no accounts — a chat channel needs no inbound port either
-  (§1.7)
+- no public port required by default. Built-in chat uses loopback until the operator
+  shares the visitor page (§1.7)
 
 **Remote (the user's own host)**
 
@@ -1208,10 +1219,11 @@ Because every user runs their own instance, **installation is the product surfac
 an implementation detail. This section is as important as the security ones. Most of it
 is *not built*: the images exist, and the installers do not.
 
-### 6.1 Two images, one per contained process
+### 6.1 Two images, three container roles
 
-The runtime and the egress proxy are the two processes that run in containers, and each
-has its own image.
+The two images that Semagentic runs cover three container roles. The managed
+egress proxy has its own image. Agent tasks and the optional built-in chat
+server use the same runtime image in separate containers.
 
 - **The runtime image** is a Python base plus the runtime's source files. The runtime
   imports nothing outside the standard library, so there is no `pip install` step. The
@@ -1219,6 +1231,12 @@ has its own image.
   `secrets.py` and the gateway out of it (§1.2).
 - **The proxy image** is squid plus the two helper scripts that answer its questions, and
   the host matcher they share with the rest of the system (§7.6).
+
+For built-in hosting, root mounts the wheel's `chat_serv` package read-only
+and runs `python -m chat_serv.builtin` with Docker networking disabled.
+The container has its own data directory and Unix sockets. It gets no agent
+workspace, Docker socket or keychain access. Sharing the visitor page uses
+the same container.
 
 Both should be built multi-arch from day one. Retrofitting multi-arch after a compiled
 dependency has landed in a base image is a bad week.
@@ -1607,10 +1625,10 @@ conversation is, past the workflow's saved-conversations limit.
 extends root's per-conversation routing and the gateway's `SessionGrant`. It adds no
 container mount and no runtime dependency.
 
-**Identity.** The store's server signs a note naming the logged-in account, and the
-page hands it to the chat bubble. The chat service checks the note and keeps one
-identity per chat. It includes the chat's account and email on each message it gives
-the relay (`GET /api/relay/messages`). The relay decodes them as transport data only.
+**Identity.** The chat server verifies a sign-in link for built-in hosting or
+a signed identity from an external store (§1.10). The relay scopes built-in
+identifiers separately from external ones, so matching account names on the
+two hosts cannot grant access to the same memory. See [built-in sign-in](memory.md#built-in-sign-in).
 
 **Binding and grant.** When the Chat server channel has memory on, root maps the
 account to an opaque `user_id` in `.semagentic/memory/users.json` and binds it to that
@@ -1618,7 +1636,7 @@ conversation's child supervisor, on root's side of the pipe. A later message in 
 conversation that names a different account is refused. Root records
 `(chat_server, chat) → user_id`, so a pass an event starts finds the same user. On
 `register_gateway_session`, root attaches that user's memory to the grant in two cases
-only: the conversation's interactive node, and the dream task of that user's dream.
+only: the conversation's interactive node, and the compaction task for that user.
 Every other node gets no memory grant.
 
 **Markdown files on the host.** Each user's memory is a folder,
@@ -1628,7 +1646,7 @@ Every other node gets no memory grant.
   task's authored `memory_schema`;
 - `facts/<fact_id>.md`: one dated fact per file, with its category, tags, optional
   `occurred_at` and `valid_until`, and where it came from in front matter;
-- `index.sqlite`: built from `facts/` by the dream, with the document-index build.
+- `index.sqlite`: built from `facts/` during compaction with the document-index builder.
 
 The gateway writes every file through a temporary file and a rename, and names each
 fact file itself. The model never supplies a path. `MemoryForget` deletes the fact's
@@ -1652,17 +1670,17 @@ instructions. Nothing filters what is saved. A user's memory is written in that
 user's own conversations, through the same node and tools, so a stored instruction
 reaches nothing the user could not type in a live chat (§1.1).
 
-**Scheduled dreaming.** It is configured on **Workflow > Channels > Chat server >
-Memory**: schedule, model, and optional consolidation instructions. Root's scheduler
+**Scheduled compaction.** The interactive task's **Memory** tab sets the
+schedule, model and optional compaction instructions. Root's scheduler
 times it beside the workflow's own schedules, under a reserved name. Each pass picks
 the users whose index is out of date and skips any with an open conversation. For
-each remaining user in turn, root starts a supervisor running one dream task. The
+each remaining user in turn, root starts a supervisor running one compaction task. The
 task gets the `memory_schema`, the interactive task's system prompt as read-only
 context, and a grant limited to that user's memory tools (`MemorySearch`,
 `MemoryListRecent`, `MemorySave`, `MemoryForget`, `MemoryUpdateProfile`). It has no
 `Emit`, no edges, no `PublishFiles`, and no web, shell or MCP tools. When its
-supervisor ends, root rebuilds that user's index. A chat that opens during a user's
-dream stops that dream, and the next pass picks the user up.
+supervisor ends, root rebuilds that user's index. If a chat opens during compaction,
+root stops that user's run. The next pass checks the user again.
 
 **Export.** A project file carries the channel's memory settings and the
 `memory_schema`. It never carries a user's folder.
@@ -1710,9 +1728,9 @@ deployment shape, the abstraction leaked. Fix the abstraction, not the test.
 | a session searches only its own node's indexes, and only a build's session may ask for embeddings | `test_source_search_tool.py`, `test_sources_admin.py` |
 | an uploaded source file lands below the task's own sources or nowhere, and an index reads no link out of its folder | `test_sources_admin.py`, `test_source_index.py` |
 | one user's memory tools and search reach only that user's folder, and no tool input can name a user or a path | `test_memory_isolation.py` |
-| root grants memory only to the bound interactive task or that user's dream; a tool list naming a memory tool grants nothing | `test_memory_isolation.py` |
+| root grants memory only to the bound interactive task or that user's compaction task; a tool list naming a memory tool grants nothing | `test_memory_isolation.py` |
 | a visitor's account and email never reach a supervisor, a sandbox, a prompt or a tool result | `test_memory_isolation.py` |
-| a dream holds one user's grant, with no publisher and no egress allowlist | `test_memory_isolation.py` |
+| a compaction task holds one user's grant, with no publisher and no egress allowlist | `test_memory_isolation.py` |
 
 The container tests skip without a container runtime. That is not the same as passing.
 
@@ -1738,7 +1756,6 @@ refactor. It widens a secret's blast radius by one process.
 | TLS listener with a configured token | §3.3, §5.1 | remote access with neither an SSH tunnel nor a front end |
 | Configurable isolation runtime | §1.4, §5.1 | gVisor for users who want a kernel boundary |
 | Approvals delivered into the chat | §5.2 | a channel-driven workflow can ask its user |
-| Web chat channel | §1.7 | people without a chat app can talk to a served workflow, on a page the install does not serve |
 | Listing served projects | §1.8 | one command shows every project running on the machine |
 | Installers and multi-arch images | §6.1, §6.2 | other people can install it without Docker Desktop |
 | Version handshake | §6.4 | a mismatch refuses clearly instead of failing subtly |

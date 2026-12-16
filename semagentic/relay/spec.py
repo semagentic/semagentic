@@ -80,56 +80,57 @@ DEFAULT_MAX_PROFILE_CHARS = 4000
 MAX_PROFILE_CHARS_RANGE = (500, 20000)
 DEFAULT_MAX_FACTS = 200
 MAX_FACTS_RANGE = (10, 100000)
-# The longest consolidation instructions a dream is given.
-MAX_DREAM_INSTRUCTIONS_CHARS = 8000
-# The schedule fields a dream keeps. Its name is root's, and it has no message.
-_DREAM_SCHEDULE_KEYS = frozenset({"repeat", "every", "on", "at", "starting", "timezone"})
+# Maximum length of the optional compaction instructions.
+MAX_COMPACTION_INSTRUCTIONS_CHARS = 8000
+# Root supplies the compaction schedule name. Only the timing is saved.
+_COMPACTION_SCHEDULE_KEYS = frozenset({"repeat", "every", "on", "at", "starting", "timezone"})
 
 
 @dataclass(frozen=True)
-class DreamConfig:
+class CompactionConfig:
     """When and how each user's memory is tidied, and its index rebuilt.
 
-    ``schedule`` holds a task schedule's timing fields. ``model`` is the model
-    the dream runs on, and ``instructions`` are added to what it is told.
+    An empty model follows the interactive task. An unset schedule lets the
+    editor choose the user's time zone when they first enable memory.
     """
 
-    enabled: bool = False
     schedule: Optional[Schedule] = None
     model: str = ""
     instructions: str = ""
 
     @staticmethod
-    def from_data(data, where: str) -> "DreamConfig":
+    def from_data(data, where: str) -> "CompactionConfig":
         if data is None:
-            return DreamConfig()
+            return CompactionConfig()
         if not isinstance(data, dict):
-            raise EigenError(f"{where}: 'dream' must be an object", code="relay.spec.dream_must_object")
+            raise EigenError(f"{where}: 'compaction' must be an object", code="relay.spec.compaction_must_object")
         unknown = sorted(set(data) - {"enabled", "schedule", "model", "instructions"})
         if unknown:
-            raise EigenError(f"{where}: 'dream' has unknown keys: {', '.join(unknown)}", code="relay.spec.dream_unknown_keys")
-        enabled = data.get("enabled", False)
-        if not isinstance(enabled, bool):
-            raise EigenError(f"{where}: dreaming must be on or off", code="relay.spec.dream_enabled")
+            raise EigenError(f"{where}: 'compaction' has unknown keys: {', '.join(unknown)}",
+                             code="relay.spec.compaction_unknown_keys")
+        # Accept the legacy flag on read. The memory switch governs all compaction passes.
+        if "enabled" in data and not isinstance(data["enabled"], bool):
+            raise EigenError(f"{where}: compaction must be on or off", code="relay.spec.compaction_enabled")
         model = data.get("model") or ""
         if not isinstance(model, str):
-            raise EigenError(f"{where}: the dream's model must be a model name", code="relay.spec.dream_model")
+            raise EigenError(f"{where}: the compaction model must be a model name", code="relay.spec.compaction_model")
         instructions = data.get("instructions") or ""
-        if not isinstance(instructions, str) or len(instructions) > MAX_DREAM_INSTRUCTIONS_CHARS:
-            raise EigenError(f"{where}: the consolidation instructions must be text of at most "
-                             f"{MAX_DREAM_INSTRUCTIONS_CHARS} characters", code="relay.spec.dream_instructions")
-        schedule = _dream_schedule(data.get("schedule"), where)
-        if enabled and schedule is None:
-            raise EigenError(f"{where}: dreaming needs a schedule", code="relay.spec.dream_schedule_missing")
-        if enabled and not model.strip():
-            raise EigenError(f"{where}: dreaming needs a model", code="relay.spec.dream_model_missing")
-        return DreamConfig(enabled=enabled, schedule=schedule, model=model.strip(), instructions=instructions)
+        if not isinstance(instructions, str) or len(instructions) > MAX_COMPACTION_INSTRUCTIONS_CHARS:
+            raise EigenError(f"{where}: the compaction instructions must be text of at most "
+                             f"{MAX_COMPACTION_INSTRUCTIONS_CHARS} characters", code="relay.spec.compaction_instructions")
+        schedule = _compaction_schedule(data.get("schedule"), where)
+        return CompactionConfig(schedule=schedule, model=model.strip(), instructions=instructions)
 
-    def to_dict(self) -> dict:
-        data: dict = {"enabled": self.enabled}
-        if self.schedule is not None:
-            timing = self.schedule.to_dict()
-            data["schedule"] = {key: value for key, value in timing.items() if key in _DREAM_SCHEDULE_KEYS}
+    @property
+    def timing(self) -> Schedule:
+        """Projects enabled outside the editor use 03:00 UTC until a time zone is chosen."""
+        return self.schedule or Schedule(name="compaction", repeat="day", at="03:00", timezone="UTC")
+
+    def to_dict(self, *, active: bool = False) -> dict:
+        data: dict = {}
+        if active or self.schedule is not None:
+            timing = self.timing.to_dict()
+            data["schedule"] = {key: value for key, value in timing.items() if key in _COMPACTION_SCHEDULE_KEYS}
         if self.model:
             data["model"] = self.model
         if self.instructions:
@@ -137,21 +138,21 @@ class DreamConfig:
         return data
 
 
-def _dream_schedule(raw, where: str) -> Optional[Schedule]:
+def _compaction_schedule(raw, where: str) -> Optional[Schedule]:
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise EigenError(f"{where}: the dream's schedule must be an object", code="relay.spec.dream_schedule_object")
-    unknown = sorted(set(raw) - _DREAM_SCHEDULE_KEYS)
+        raise EigenError(f"{where}: the compaction schedule must be an object", code="relay.spec.compaction_schedule_object")
+    unknown = sorted(set(raw) - _COMPACTION_SCHEDULE_KEYS)
     if unknown:
-        raise EigenError(f"{where}: the dream's schedule has unknown keys: {', '.join(unknown)}",
-                         code="relay.spec.dream_schedule_unknown_keys")
+        raise EigenError(f"{where}: the compaction schedule has unknown keys: {', '.join(unknown)}",
+                         code="relay.spec.compaction_schedule_unknown_keys")
     try:
         # Read as a task's schedule is. The name is a stand-in: root gives the
-        # dream's schedule a name of its own when it arms it.
-        return Schedule.from_data({**raw, "name": "dream"}, f"{where}: the dream")
+        # compaction schedule a name of its own when it arms it.
+        return Schedule.from_data({**raw, "name": "compaction"}, f"{where}: memory compaction")
     except GraphError as e:
-        raise EigenError(str(e), code="relay.spec.dream_schedule") from e
+        raise EigenError(str(e), code="relay.spec.compaction_schedule") from e
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ class MemoryConfig:
     embedding: str = ""
     max_profile_chars: int = DEFAULT_MAX_PROFILE_CHARS
     max_facts: int = DEFAULT_MAX_FACTS
-    dream: DreamConfig = field(default_factory=DreamConfig)
+    compaction: CompactionConfig = field(default_factory=CompactionConfig)
 
     @staticmethod
     def from_data(data, where: str = "memory") -> "MemoryConfig":
@@ -174,7 +175,11 @@ class MemoryConfig:
             return MemoryConfig()
         if not isinstance(data, dict):
             raise EigenError(f"{where} must be an object", code="relay.spec.memory_must_object")
-        unknown = sorted(set(data) - {"enabled", "embedding", "max_profile_chars", "max_facts", "dream"})
+        # Accept older channel files and project exports. Write a single canonical key.
+        if "dream" in data and "compaction" not in data:
+            data = dict(data)
+            data["compaction"] = data.pop("dream")
+        unknown = sorted(set(data) - {"enabled", "embedding", "max_profile_chars", "max_facts", "compaction"})
         if unknown:
             raise EigenError(f"{where} has unknown keys: {', '.join(unknown)}", code="relay.spec.memory_unknown_keys")
         enabled = data.get("enabled", False)
@@ -200,7 +205,7 @@ class MemoryConfig:
             embedding=embedding.strip(),
             max_profile_chars=max_profile_chars,
             max_facts=max_facts,
-            dream=DreamConfig.from_data(data.get("dream"), where),
+            compaction=CompactionConfig.from_data(data.get("compaction"), where),
         )
 
     def to_dict(self) -> dict:
@@ -209,7 +214,7 @@ class MemoryConfig:
             **({"embedding": self.embedding} if self.embedding else {}),
             "max_profile_chars": self.max_profile_chars,
             "max_facts": self.max_facts,
-            "dream": self.dream.to_dict(),
+            "compaction": self.compaction.to_dict(active=self.enabled),
         }
 
 
@@ -238,6 +243,8 @@ class ChannelSpec:
     # Per-user memory. Only the chat server channel has it, and it is off
     # until the operator turns it on.
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    # Only new Chat server configurations opt into managed hosting by default.
+    builtin: bool = False
 
     @property
     def key(self) -> str:
@@ -267,11 +274,14 @@ class ChannelSpec:
         service_url = data.get("service_url") or ""
         if not isinstance(service_url, str):
             raise EigenError(f"channel {channel}: service_url must be text", code="relay.spec.channel_service_url_type")
+        builtin = data.get("builtin", False)
+        if type(builtin) is not bool or (builtin and channel != CHAT_SERVER):
+            raise EigenError("invalid built-in chat hosting setting", code="relay.spec.invalid_hosting")
         if channel == CHAT_SERVER:
             # The host comes from the address and from nowhere else, so the
             # channel's proxy grant always names exactly the chat server it talks to.
             service_url = check_service_url(service_url) if service_url else ""
-            hosts = service_hosts(service_url)
+            hosts = () if builtin else service_hosts(service_url)
         else:
             if service_url:
                 raise EigenError(f"only the chat server channel takes a service_url, not {channel}", code="relay.spec.channel_service_url")
@@ -307,6 +317,7 @@ class ChannelSpec:
             rendering=rendering,
             app_secret_key=app_secret_key,
             service_url=service_url,
+            builtin=builtin,
             max_open_chats=max_open_chats,
             memory=memory,
         )
@@ -320,6 +331,7 @@ class ChannelSpec:
             "admission": self.admission,
             "rendering": self.rendering,
             **({"app_secret_key": self.app_secret_key} if self.app_secret_key else {}),
+            **({"builtin": True} if self.builtin else {}),
             **({"service_url": self.service_url} if self.service_url else {}),
             **({"max_open_chats": self.max_open_chats}
                if self.max_open_chats != DEFAULT_MAX_OPEN_CHATS else {}),
@@ -427,6 +439,7 @@ def default_channel_spec(channel: str) -> ChannelSpec:
         raise EigenError(f"unknown channel: {channel}", code="relay.spec.unknown_channel")
     return ChannelSpec(
         channel=name,
+        builtin=name == CHAT_SERVER,
         secret_key=DEFAULT_SECRET_KEYS[name],
         provider_hosts=DEFAULT_PROVIDER_HOSTS.get(name, ()),
         admission=DEFAULT_ADMISSION.get(name, ADMIT_INVITED),

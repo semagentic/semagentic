@@ -143,7 +143,7 @@ test("a level is saved while thinking is on and read back", () => {
   const run = editor();
   run(`var task = {name: "Task", agent: {
     model: "leveled", thinking: true, thinkingLevel: "xhigh", tools: [], maxTokens: 8192, usesFilesFrom: [], listensTo: [], sources: [],
-    memorySchema: memorySchemaFromFile(null),
+    memoryInstructions: "",
   }};`);
   assert.equal(run("nodeSpec(task).config.thinking_level"), "xhigh");
   assert.equal(run("taskFromNode({name: 'task', spec: nodeSpec(task)}).agent.thinkingLevel"), "xhigh");
@@ -156,7 +156,7 @@ test("using model defaults omits the incompatible budget from the saved spec", (
   const run = editor();
   run(`var task = {name: "Task", agent: {
     model: "always-on", thinking: false, thinkingBudget: 0, tools: [], maxTokens: 8192, usesFilesFrom: [], listensTo: [], sources: [],
-    memorySchema: memorySchemaFromFile(null),
+    memoryInstructions: "",
   }};`);
   assert.equal(run("nodeSpec(task).config.thinking_budget"), 0);
   run("useThinkingDefaults(task);");
@@ -168,7 +168,7 @@ test("a response timeout is saved only when the author set one, and read back", 
   const run = editor();
   run(`var task = {name: "Task", agent: {
     model: "manual", thinking: true, tools: [], maxTokens: 32768, responseTimeout: null, usesFilesFrom: [], listensTo: [], sources: [],
-    memorySchema: memorySchemaFromFile(null),
+    memoryInstructions: "",
   }};`);
   assert.equal(run("'stream_chunk_timeout_secs' in nodeSpec(task).config"), false);
   run("task.agent.responseTimeout = 600;");

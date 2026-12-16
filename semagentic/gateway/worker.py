@@ -68,7 +68,7 @@ from . import memory as user_memory
 from .bind import resolve_bind_host
 from .egress_opener import egress_as, urlopen as egress_urlopen
 from .live import LIVE_OPEN, serve_live
-from ..graph.spec import DOCUMENT_SEARCH_TOOL, DREAM_TOOLS
+from ..graph.spec import DOCUMENT_SEARCH_TOOL, COMPACTION_TOOLS
 from ..index.embed import embed_texts
 from ..mcp.tools import SessionGrant
 from .request_preparer import GatewayRequest
@@ -715,7 +715,7 @@ def _serve_tool_frame(
     tool = registry.get(tool_name)
     search = tool_name == DOCUMENT_SEARCH_TOOL and searches
     # ``permits`` passed it, so the grant holds memory and this tool.
-    remembers = tool_name in DREAM_TOOLS
+    remembers = tool_name in COMPACTION_TOOLS
     if tool is None and tool_name not in grant.tools and not search and not remembers:
         _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}", "code": "gateway.worker.unknown_tool"}, _AGENT, writer)
         return

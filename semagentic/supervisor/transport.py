@@ -687,7 +687,10 @@ class SupervisorListener:
         backlog: int = 8,
         token: Optional[str] = None,
         allowed_origins=(),
+        visitor_handler=None,
     ):
+        self._visitor_handler = visitor_handler
+        self._visitor_slots = threading.BoundedSemaphore(16)
         self.host, self.port = parse_address(address)
         if not is_loopback(self.host):
             raise EigenError(
@@ -852,6 +855,9 @@ class SupervisorListener:
         """
         try:
             waiting = self._admit(conn)
+            if waiting and waiting.request and not waiting.request.wants_upgrade():
+                self._start_visitor(waiting)
+                return
         except (OSError, WebSocketError):
             waiting = None  # gone, or never spoke a protocol this serves
         except Exception:
@@ -871,6 +877,44 @@ class SupervisorListener:
                 except OSError:
                     pass
             _close(conn)
+
+    def _start_visitor(self, waiting: _Waiting) -> None:
+        # Long polls can take 25 seconds. Keep the listener free for the
+        # editor, and never queue a visitor connection as an editor session.
+        if not self._visitor_slots.acquire(blocking=False):
+            with waiting.conn, waiting.reader, waiting.writer:
+                self._respond(waiting.writer, http_response("503 Service Unavailable", _TOO_MANY))
+            return
+        try:
+            threading.Thread(target=self._serve_visitor, args=(waiting,), daemon=True).start()
+        except RuntimeError:
+            self._visitor_slots.release()
+            raise
+
+    def _serve_visitor(self, waiting: _Waiting) -> None:
+        try:
+            with waiting.conn, waiting.reader, waiting.writer:
+                reply = self._visitor_handler(waiting.request, waiting.reader)
+                self._respond(waiting.writer, reply)
+        except OSError:
+            pass  # The tab closed or cancelled its poll.
+        finally:
+            self._visitor_slots.release()
+
+    def _visitor_origin_allowed(self, request: HttpRequest) -> bool:
+        # An SSH forward may change the port. Compare Origin with the
+        # browser's Host, never with the server-side end of the forward.
+        host = request.header("host")
+        origin = request.header("origin")
+        if not host or (request.method == "POST" and not origin):
+            return False
+        candidates = ("http://" + host, "https://" + host)
+        try:
+            return any((not origin or origin == candidate) and
+                       (parse_origin(candidate) in self.allowed_origins or self._origin_is_allowed(candidate))
+                       for candidate in candidates)
+        except (EigenError, ValueError):
+            return False
 
     def _abandon(self) -> None:
         """Drop every connection still held, on the way out."""
@@ -909,16 +953,10 @@ class SupervisorListener:
     def _admit(self, conn: socket.socket) -> Optional[_Waiting]:
         """Decide what this connection is, and answer it unless it is a session.
 
-        The first byte decides the kind: ``G`` begins the ``GET`` of an HTTP
-        request, and anything else is the line protocol. Peeked rather than
-        read, so a line client's first frame is still there for the transport
-        that will read it.
-
-        Everything answerable is answered here, on the doorman's thread: the
-        page, a path that is not one of its files, a handshake this listener
-        will not serve. Only a connection that is going to become a session is
-        returned, and it is returned *unanswered* — the reply to a handshake is
-        the session beginning, and the session has not begun yet.
+        Peek at the first byte to distinguish HTTP GET and POST from the
+        line protocol. Keep the reader with its socket for both a visitor
+        request body and a WebSocket upgrade. The listener answers dashboard
+        files and refusals immediately.
 
         Reached only once the connection has something to read, so the peek
         waits on nothing. The timeout still stands: a peer that sends half a
@@ -932,7 +970,7 @@ class SupervisorListener:
             return None  # including a timeout: it had its chance to speak
         if not first:
             return None
-        if first != b"G":
+        if first not in (b"G", b"P"):
             return _Waiting(conn)
 
         reader = conn.makefile("rb")
@@ -940,6 +978,14 @@ class SupervisorListener:
         request = read_http_request(reader)
         if request is None:
             return None
+        if request.path.startswith("/chat/"):
+            if self._visitor_handler is None:
+                self._respond(writer, http_response("404 Not Found", _NOT_SERVED))
+                return None
+            if request.wants_upgrade() or not self._visitor_origin_allowed(request):
+                self._respond(writer, http_response("403 Forbidden", "Invalid visitor request."))
+                return None
+            return _Waiting(conn, reader, writer, request)
         if not request.wants_upgrade():
             # A browser asking for the page rather than the socket, which is
             # how every session here begins: the page is served from this port

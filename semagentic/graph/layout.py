@@ -164,8 +164,8 @@ the tree belongs here first.
         <user_id>/profile.md    The user's profile.
         <user_id>/facts/<fact_id>.md
                                 One fact each, with YAML front matter.
-        <user_id>/index.sqlite  The facts' search index, rebuilt by root after
-                                each dream.
+        <user_id>/index.sqlite  The facts' search index, rebuilt by root during
+                                memory compaction.
 
     logs/<id>_log.jsonl         ROOT-WRITTEN execution audit log. The root
                                 routes the child supervisor's stream and its

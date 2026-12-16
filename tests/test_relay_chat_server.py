@@ -86,13 +86,13 @@ def _context(chat_server, *, cursor=None, spec=None, stopping=None):
     return ctx, events
 
 
-def _poll(answers, *, cursor=None, monkeypatch):
+def _poll(answers, *, cursor=None, spec=None, monkeypatch):
     """Run the poll loop over ``answers`` and return what it did."""
     monkeypatch.setattr(chat_server_mod, "MIN_POLL_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(chat_server_mod, "BACKOFF_START_SECONDS", 0.0)
     stopping = threading.Event()
     chat_server = FakeChatServer(answers, stopping)
-    ctx, events = _context(chat_server, cursor=cursor, stopping=stopping)
+    ctx, events = _context(chat_server, cursor=cursor, spec=spec, stopping=stopping)
     plugin = ChatServerChannel()
     plugin._ctx = ctx
     plugin._poll_loop()
@@ -104,6 +104,20 @@ def _visitor(message_id: str, chat: str = "c_ana", text: str = "Do you ship to C
 
 
 # -- asking for messages ------------------------------------------------------
+
+def test_builtin_checks_for_pending_messages_before_long_polling(monkeypatch):
+    chat_server, events = _poll([
+        _answer(latest="1", messages=[_visitor("1")]),
+        _answer(latest="1", messages=[]),
+    ], cursor="0", spec=default_channel_spec("chat_server"), monkeypatch=monkeypatch)
+
+    assert [parse_qs(urlsplit(call["url"]).query) for call in chat_server.calls] == [
+        {"after": ["0"], "wait": ["0"]}, {"after": ["1"], "wait": ["25"]},
+    ]
+    assert events.states == [("connected", "")]
+    assert events.checkpoints == ["1"]
+    assert [message.message_id for message in events.delivered] == ["1"]
+
 
 def test_the_first_request_starts_from_the_latest_id_and_hands_on_no_old_chats(monkeypatch):
     chat_server, events = _poll([_answer(latest="40", messages=[_visitor("12")])], monkeypatch=monkeypatch)
@@ -428,8 +442,9 @@ def test_chunks_leave_out_whitespace_and_cut_a_line_with_no_break():
     assert [len(part) for part in chat_server_chunks("b" * (MAX_REPLY_CHARS + 10))] == [MAX_REPLY_CHARS, 10]
 
 
-def test_the_channel_does_not_start_without_a_chat_server_address():
-    ctx, _ = _context(Replies(), spec=default_channel_spec("chat_server"))
+def test_external_channel_does_not_start_without_a_chat_server_address():
+    from dataclasses import replace
+    ctx, _ = _context(Replies(), spec=replace(default_channel_spec("chat_server"), builtin=False))
 
     with pytest.raises(ProviderError):
         ChatServerChannel().start(ctx)

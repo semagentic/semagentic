@@ -26,6 +26,7 @@ function editor() {
       },
     },
     window: {},
+    URL,
     esc: (text) => String(text),
     icon: (name) => '<svg data-icon="' + name + '"></svg>',
     systemSettings: () => ({}),
@@ -190,7 +191,72 @@ test("Chat server uses the chat bubble in Channels and the input picker", () => 
   assert.match(run('inputChannelOption("chat_server")'), /href="#i-message-circle"/);
 });
 
-test("the chat server channel can be chosen only once both its token and its chat server address are set", () => {
+test("built-in hosting shows visitor controls without a setup card even before startup", () => {
+  const run = editor();
+  run(`const panel = document.getElementById("panel");
+       channelInfo("chat_server").settings = {builtin: true, running: false, sharing: null, admission: "anyone", allow_from: []};
+       renderChannelPanel(panel, "chat_server");`);
+  assert.equal(run('channelReady("chat_server")'), true);
+  assert.equal(run('channelStatus("chat_server")'), "Not running");
+  const html = run("panel.innerHTML");
+  assert.match(html, /Channels<\/button><div class="panel-hdr">Channel settings<\/div>/);
+  assert.doesNotMatch(html, /channel-guide|Built-in chat|channelServiceUrl|channelSecrets|chatPublicUrl/);
+  assert.match(html, /Visitor page[\s\S]*Remote access[\s\S]*Visitor sign-in/);
+  assert.match(html, /id="chatHosting">/);
+  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin"]) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]* disabled'));
+  }
+});
+
+test("built-in visitor actions require a live service and sharing is opt-in", () => {
+  const run = editor();
+  run('channelInfo("chat_server").settings = {builtin: true, running: true, sharing: null, admission: "anyone", allow_from: []};');
+  const html = () => run('renderChannelSettings("chat_server")');
+  assert.match(html(), /id="chatPublish"[^>]* disabled/);
+  run('channelInfo("chat_server").settings.sharing = {public_url: ""}');
+  assert.doesNotMatch(run('channelGuideHtml("chat_server")'), /channel-guide/);
+  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin"]) {
+    assert.match(html(), new RegExp('id="' + id + '"'));
+    assert.doesNotMatch(html(), new RegExp('id="' + id + '"[^>]* disabled'));
+  }
+  assert.doesNotMatch(html(), /message limit|use your model credits/i);
+  run('channelInfo("chat_server").settings.sharing = {public_url: "https://chat.example/chat/", port: 8090};');
+  assert.match(html(), /chatStopSharing/);
+  assert.doesNotMatch(html(), /messages per day|undefined/);
+  assert.doesNotMatch(html(), /chatPublish/);
+});
+
+test("relay status updates an open channel panel without redrawing its fields", () => {
+  const run = editor();
+  run(`const info = channelInfo("chat_server");
+       info.settings = {builtin: true, running: true, state: "connecting", allow_from: []};
+       const label = document.getElementById("channelState-chat_server");`);
+  assert.match(run('renderChannelSettings("chat_server")'), /id="channelState-chat_server"[^>]*>Connecting…/);
+  run('updateChannelState({channel:"chat_server", state:"connected"})');
+  assert.equal(run("label.textContent"), "Running");
+  assert.match(run('renderChannelSettings("chat_server")'), />Running</);
+  run('updateChannelState({channel:"chat_server", state:"degraded", detail:"Retrying"})');
+  assert.equal(run("label.textContent"), "Retrying");
+  run('updateChannelState({channel:"chat_server", state:"connected"})');
+  assert.equal(run("label.textContent"), "Running");
+  run('info.settings.running = false');
+  assert.equal(run('channelStatus("chat_server")'), "Not running");
+});
+
+test("Open chat uses the browser's forwarded editor address without its token", async () => {
+  const run = editor();
+  await run(`
+    window.location = new URL("http://localhost:18123/?token=private");
+    const tab = {location: {replace(url) { this.href = url; }}};
+    window.open = () => tab;
+    session.conn = {request: async () => ({url: "/chat/project/open/key"})};
+    openVisitorChat();
+  `);
+  assert.equal(run("tab.location.href"), "http://localhost:18123/chat/project/open/key");
+  assert.equal(run("tab.opener"), null);
+});
+
+test("the external chat server needs both its token and its chat server address", () => {
   const run = editor();
   const menu = () => {
     run(`renderSettingsPanel(document.getElementById("panel"));`);
@@ -215,7 +281,8 @@ test("the chat server channel's settings ask for its address and leave out the r
 
   assert.match(html, /id="channelServiceUrl" value="https:\/\/shop.example\/chat\/api"/);
   assert.match(html, /id="channelMaxOpen"[^>]*value="100"/);
-  assert.doesNotMatch(html, /id="channelRendering"/);
+  assert.match(run('channelGuideHtml("chat_server")'), /Set up this channel/);
+  assert.doesNotMatch(html, /id="channelRendering"|Remote access|Visitor sign-in|chatOpen/);
   assert.match(html, /<code>\/invite K7P2QX9M<\/code>/);
 
   run(`channelInfo("telegram").settings = {token_present: true, running: false, admission: "invited",

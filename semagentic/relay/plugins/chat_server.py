@@ -1,7 +1,7 @@
-"""Chat server relay channel: the chat server on the owner's own site.
+"""Chat server relay channel for managed hosting and external websites.
 
 The relay asks the chat server for visitors' new messages and posts the
-workflow's replies to it, each as one ordinary HTTPS request. Nothing stays
+workflow's replies over a private socket or HTTPS. Nothing stays
 connected, so the chat server can run on any web host. The protocol is in
 ``docs/design/chat-server.md``, under "The protocol".
 
@@ -20,7 +20,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional
 from urllib.parse import urlencode
 
@@ -102,7 +102,7 @@ class ChatServerChannel(ChannelPlugin):
         self._thread: Optional[threading.Thread] = None
 
     def start(self, ctx: ChannelContext) -> None:
-        if not ctx.spec.service_url:
+        if not ctx.spec.builtin and not ctx.spec.service_url:
             raise ProviderError("set the chat server address before starting the chat server channel",
                                 code="plugins.chat_server.no_service_url")
         self._ctx = ctx
@@ -121,6 +121,10 @@ class ChatServerChannel(ChannelPlugin):
     def send(self, message: OutboundMessage) -> None:
         ctx = self._require_context()
         # Checked because it is sent back to the chat server as the chat to file under.
+        if ctx.spec.builtin:
+            if not message.conversation.startswith("~"):
+                raise ProviderError("this chat belongs to another host", code="plugins.chat_server.other_host")
+            message = replace(message, conversation=message.conversation[1:])
         if not _CHAT_ID.fullmatch(message.conversation):
             raise ProviderError("a conversation on the chat server channel is named by a chat id", code="plugins.chat_server.conversation_not_chat_id")
         origin = {"in_reply_to": message.reply_to} if _MESSAGE_ID.fullmatch(message.reply_to) else {}
@@ -143,8 +147,11 @@ class ChatServerChannel(ChannelPlugin):
         connected = False
         while not ctx.stopping.is_set():
             started = time.monotonic()
+            # Check the built-in queue immediately on startup and recovery.
+            # The first long poll could otherwise delay readiness by 25 seconds.
+            checking = ctx.spec.builtin and not connected
             try:
-                answer = self._get_messages(cursor)
+                answer = self._get_messages(cursor, wait=0 if checking else POLL_WAIT_SECONDS)
             except ProviderRefused as e:
                 ctx.log(f"chat_server: {e}")
                 ctx.report("failed", str(e))
@@ -174,7 +181,7 @@ class ChatServerChannel(ChannelPlugin):
                 ctx.checkpoint(cursor)
             else:
                 cursor = self._hand_on(answer.messages, cursor)
-                if answer.full:
+                if answer.full or checking:
                     continue
             remaining = MIN_POLL_INTERVAL_SECONDS - (time.monotonic() - started)
             if remaining > 0:
@@ -194,14 +201,20 @@ class ChatServerChannel(ChannelPlugin):
             if message is None:
                 ctx.log(f"chat_server: dropped item {message_id}, whose chat id or content is not valid")
             else:
+                if ctx.spec.builtin:
+                    # Neither '~' in a chat id nor NUL in an account can come
+                    # from a shop. Keep conversations, grants and memories apart.
+                    chat = "~" + message.conversation
+                    account = "\0builtin:" + message.user_account if message.user_account else ""
+                    message = replace(message, sender=chat, conversation=chat, user_account=account)
                 ctx.deliver(message)
             cursor = message_id
             ctx.checkpoint(cursor)
         return cursor
 
-    def _get_messages(self, cursor: Optional[str]) -> MessagesAnswer:
+    def _get_messages(self, cursor: Optional[str], *, wait: int = POLL_WAIT_SECONDS) -> MessagesAnswer:
         """One request for messages after ``cursor``, or, with none, for the latest id alone."""
-        query = {"after": cursor, "wait": POLL_WAIT_SECONDS} if cursor is not None else {}
+        query = {"after": cursor, "wait": wait} if cursor is not None else {}
         try:
             payload = self._request("GET", "/relay/messages", query=query, timeout=POLL_TIMEOUT_SECONDS)
         except ProviderStatusError as e:
@@ -268,7 +281,7 @@ class ChatServerChannel(ChannelPlugin):
     def _request(self, method: str, path: str, *, query: Optional[dict] = None,
                  body: Optional[dict] = None, timeout: float) -> dict:
         ctx = self._require_context()
-        url = ctx.spec.service_url + path + ("?" + urlencode(query) if query else "")
+        url = ("" if ctx.spec.builtin else ctx.spec.service_url) + path + ("?" + urlencode(query) if query else "")
         headers = {
             VERSION_HEADER: PROTOCOL_VERSION,
             "Authorization": "Bearer " + ctx.credential,

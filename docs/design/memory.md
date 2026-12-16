@@ -1,7 +1,7 @@
 # Per-user memory for the Chat server channel
 
-*Memory lasts across conversations. Each user's interactive task and dreamer
-share one store. See [Forgetting and reset](#6-forgetting-and-reset) for the
+*Memory lasts across conversations. Each user's interactive task and compaction
+task share one store. See [Forgetting and reset](#6-forgetting-and-reset) for the
 deletion contract and [Decisions and next steps](#12-decisions-and-next-steps)
 for where to pick up this work.*
 
@@ -26,17 +26,15 @@ is per user and per workflow. Seven rules bound the design:
 
 1. **Chat server channel only, and off until the operator turns it on.** The
    browser's Chat channel, Telegram, Discord, Slack, group chats and scheduled
-   chains never get memory. The switch appears below **Interactive** on the
-   interactive task's **Agent** tab. The project stores it with the channel's
-   settings in `.semagentic/channels/chat_server/config.json`.
+   chains never get memory. The operator chooses **Yes — agent chats and remembers users**
+   under **Agent > Interaction**. The project stores that permission with the
+   channel's settings in `.semagentic/channels/chat_server/config.json`.
    Opening someone else's `workflow.yaml` never turns memory on. A project file
-   carries the channel's settings, the switch included, because it restores a
-   whole project (§7).
-2. **Identity comes from the store's own login, never from chat text.** The
-   store's server signs a short note naming the logged-in account (§3). The
-   chat server checks the signature. Nothing the visitor types, and nothing
-   the browser sends on its own, can name an account. A visitor who is not
-   logged in chats normally, with no memory.
+   restores the whole project, including the channel's memory settings (§7).
+2. **Identity comes from a verified sign-in.** Built-in hosting uses
+   operator-issued sign-in links. An external store signs a note naming
+   the logged-in account (§3). Chat text cannot establish an identity.
+   Anonymous visitors can chat without memory.
 3. **One identity per chat.** A chat keeps the identity it started with. When
    the page's login changes, the chat server starts a new chat. So one
    person's memory never shows up in a chat that another person continues.
@@ -47,13 +45,13 @@ is per user and per workflow. Seven rules bound the design:
    (**End chat** or `suspended_timeout_minutes`). It is kept under
    `.semagentic/memory/<user_id>/`. Renaming or replacing the interactive task
    never orphans it.
-6. **Only the interactive task and the dreamer get it.** A Chat server workflow
+6. **Only the interactive and compaction tasks get memory tools.** A Chat server workflow
    has exactly one interactive task (`ChannelDriver` refuses a workflow without
    exactly one open input). Only that task gets memory tools in a
    conversation. Worker tasks (`can_interact: false`) run in their own
    containers on their own `--internal` networks, with no memory tools and no
-   user identity. The only other holder is the dreamer (§5), for one user at a
-   time.
+   user identity. The compaction task (§5) gets access for one user
+   at a time.
 7. **Root binds the user; nothing below it names one.** Root binds each
    conversation's `user_id` to its `SupervisorProcess` on Root's side of the
    pipe. Neither a supervisor nor a sandbox can pass a `user_id` or a path to
@@ -70,43 +68,51 @@ says what to remember on the interactive task's **Memory** tab. The task's
 
 ### The Memory tab
 
-When memory is on for the Chat server channel, a **Memory** tab appears on the
-interactive task, after **Code** (`Agent` · `Graph` · `Documents` · `Code` ·
-`Memory` · `Schedule` · `Test`). It stays visible on any task that already has
-a saved schema.
+Choosing **Yes — agent chats and remembers users** opens access to **Memory**
+after **Code**. The editor fills a blank prompt with editable guidance about
+preferences, goals, dated commitments and sensitive details to exclude.
+Clearing it exposes **Use default**. The workflow stores the text as
+`NodeSpec.memory_instructions`. A legacy `memory_schema` is read as prose
+covering profile headings, fact categories, capture rules and exclusions.
 
-The first four fields edit `NodeSpec.memory_schema` in `workflow.yaml`.
+Root includes this prompt in both live chat grants and compaction grants.
+Built-in guidance covers search, corrections, forgetting, dates and profile
+updates. Authors can specify headings and categories when a domain needs
+them. The prompt travels with the workflow and contains no visitor records.
 
-- **Profile sections.** The sections each user's profile keeps. For health
-  triage: `Symptoms`, `Medications`, `Allergies`, `Follow-ups`. For a
-  scheduling assistant: `Timezone`, `Availability`, `Upcoming meetings`,
-  `Contacts`.
-- **Fact categories and capture rules.** What to save as dated facts, and when
-  to fill in `occurred_at` and `valid_until`.
-- **Exclusions** (optional). What must never be stored, such as card numbers,
-  government IDs or passwords.
-
-The schema travels with the workflow and holds no user data. The live agent
-and the dreamer both follow it. The rest of the tab shows **Memory settings**,
-**Dreaming** and **Users** only while this task can use memory. A task with
-an inactive schema can still edit or clear it without loading visitor data.
+The memory limits, compaction controls and **Users** appear below the prompt.
+Custom instructions stay editable when the task cannot use memory. That
+view never fetches visitor records.
 
 ### The start gate
 
-While memory is on, the interactive task must have a schema before the server
-starts:
-
-- While the schema is empty, the task's **Memory** tab icon pulses. A third
-  pulsing icon appears beside the task's name in the sidebar, next to the
-  `Documents` and `Code` flags. Clicking it opens the task's **Memory** tab.
-- Root reports the empty schema as a startup problem, beside `source_problems`
-  and `channel_problems`, and refuses to start the server.
+With memory on, a blank prompt pulses the brain icon on the task's **Memory**
+tab and in the sidebar. Clicking the sidebar icon opens the tab. Root refuses
+to start until the task has instructions or memory is switched off.
 
 ---
 
 ## 3. Identity
 
-### The signed note
+### Built-in sign-in
+
+In the authenticated editor the operator verifies a visitor and supplies
+a stable account ID. A fresh random code goes over the managed container's
+control pipe. SQLite keeps only its hash. After 15 minutes, one use or a
+replacement link for that account, the code stops working. The page reads
+the URL fragment, removes it from history and exchanges the code by POST
+for a random, secure, HTTP-only session cookie. The session expires after
+24 hours or when the visitor signs out. The account survives across
+sessions. Invite redemption controls admission independently.
+
+The relay scopes built-in chat IDs and account IDs before sending them
+to root. The chat prefix `~` and the account prefix beginning with NUL
+cannot occur in those positions in the external protocol. A built-in
+visitor and a website customer with identical account names therefore
+have distinct conversations, grants and memories. The account label is
+available in the editor's Users list.
+
+### The signed note for external hosting
 
 The chat server runs on the store's site, so it receives the store's login
 cookie. It cannot read that cookie: only the store's own code knows what it
@@ -163,11 +169,11 @@ search and compare it with ordinary tools.
 
 ```text
 .semagentic/memory/<user_id>/
-    profile.md            the profile, organized by the schema's profile sections
+    profile.md            the profile, organized under short headings
     facts/<fact_id>.md    one fact per file
     facts.rev             opaque revision changed on every fact mutation
     consolidated.sha256   digest of the facts last successfully tidied
-    index.sqlite          built from facts/ by the dream (§5)
+    index.sqlite          built from facts/ during compaction (§5)
 ```
 
 **The profile** is one Markdown file, rewritten whole. Its default cap is 4,000
@@ -177,14 +183,14 @@ the conversation, so prompt caching works.
 
 **A fact** is one file. Its body is the fact itself. Its front matter holds:
 
-- `category`: free text that follows the schema, never a fixed list
+- `category`: free text guided by the memory instructions
 - `tags`: optional keywords
 - `occurred_at`, `valid_until`: optional ISO-8601 dates or times
 - `created_at`, `updated_at`, `source_conv`: where and when it was written
 
 The default cap is 200 facts per user. The operator can raise it. At the cap,
-`MemorySave` of a new fact is refused with a tool error, and the dream makes
-room.
+`MemorySave` refuses new facts with a tool error. Compaction can free space
+by merging duplicates and deleting expired facts.
 
 ### Writing
 
@@ -226,7 +232,7 @@ is a preference.
   records each file's SHA-256 (`index/store.py`). A hit whose file was changed
   or deleted after the build is dropped.
 - **Files added or changed since the build are searched directly**, by keyword,
-  and merged by rank with the rest. They get vectors at the next dream.
+  and merged by rank with the rest. They get vectors at the next index rebuild.
 - With no index yet, every file is searched directly by keyword.
 
 Search never writes. Saving never waits on an embedding call or an index
@@ -234,39 +240,37 @@ build.
 
 ---
 
-## 5. Dreaming
+## 5. Compaction
 
-Over many conversations, facts pile up. Meetings pass their `valid_until`,
-symptoms resolve, facts repeat, and the profile drifts from the facts. The
-dream tidies each user's memory and then rebuilds that user's index.
+Memory compaction updates each user's profile, merges duplicate facts,
+removes expired or superseded information and rebuilds the search index.
+It operates on saved memory across conversations. Chat history compaction
+summarizes messages within a conversation.
 
 ### Settings
 
-The interactive task's **Memory** tab has a **Dreaming** section with
+The **Memory** tab always shows the **Compaction model**,
+**Compaction schedule**, optional **Compaction instructions** and **Run now**
+button. The editor defaults to 03:00 daily in the browser's time zone.
+Without a saved schedule the server defaults to 03:00 UTC. Only
+`memory.enabled` governs scheduling.
 
-- dreaming on or off
-- a schedule, with the same fields as a task's schedule
-- a model, which may differ from the chat model
-- optional consolidation instructions
-
-The last pass's outcome and a **Run now** button are shown beside them.
+The compaction model follows the interactive task, including a custom model
+address. A separate model ID in `compaction.model` overrides this choice. The
+**Use agent model** action clears the override.
 
 ### Timing
 
-The dream uses Root's `Scheduler` (`root/scheduler.py`). When the server
-starts, Root arms the dream schedule beside the workflow's own schedules. The
-Scheduler gives it what it gives a task's schedule:
+Root arms the compaction schedule alongside the workflow's schedules using
+`Scheduler` (`root/scheduler.py`). The reserved name `:compaction` keeps its
+state separate from every task schedule. When a run comes due, Root starts
+a compaction pass. The scheduler applies the same timing rules as for a
+task chain (§1.9).
 
-- one missed time is run when the server comes back
-- a time that comes due while a pass is still going is skipped
-- three failed passes in a row stop the schedule until someone resumes it
-- **Run now** starts a pass at once
-
-When the dream schedule comes due, Root starts a dream pass instead of a
-chain. Only the timer is shared. A dream is not a chain (§1.9).
-
-The Scheduler keeps each schedule's state under its name, so the dream
-schedule has a reserved name that no task can have.
+- A missed run can start when the server comes back within the catch-up window.
+- A run due while a pass is still going is skipped.
+- Three failed passes in a row pause the schedule until someone resumes it.
+- **Run now** starts a pass immediately.
 
 ### One pass
 
@@ -280,9 +284,9 @@ schedule has a reserved name that no task can have.
 3. **Consolidate when needed.** Root starts a supervisor, as it
    does for a scheduled run (§1.9). Root never drives a sandbox itself: the
    process that holds Docker access never reads model output (§3.4). The
-   supervisor runs one dream task that Root builds:
+   supervisor runs one compaction task that Root builds:
    - Its model and instructions come from the settings.
-   - It is given the schema, the interactive task's system prompt as context it
+   - It is given the memory instructions, the interactive task's system prompt as context it
      does not follow, and the user's profile. It reads the facts with
      `MemoryListRecent`. Offset zero orders the fact IDs once. Later pages
      read just their slice of that order, skipping deleted files. Deleting a
@@ -294,24 +298,23 @@ schedule has a reserved name that no task can have.
    - It runs in `auto`, because nobody is there to approve.
    - It runs for at most 30 minutes.
 
-   The dreamer rewrites the profile, brings categories in line with the
-   schema, merges duplicates, and deletes expired or replaced facts. Its
-   supervisor ends before the next user's starts. Root records a digest of
+   The compaction task rewrites the profile, uses consistent categories, merges
+   duplicates, and deletes expired or replaced facts. Its supervisor ends
+   before the next user's starts. Root records a digest of
    the resulting fact IDs and file contents before requesting embeddings.
 4. **Rebuild when needed.** Root builds `index.sqlite` from `facts/` with the
    document-index builder. It asks the gateway for embeddings using the model
    selected at build time. A model change, a lost index or a failed build
    can be handled in this step alone if the consolidated digest still matches.
-5. **Record the outcome.** A pass in which any user's dream failed is a failed
-   pass. A dream that keeps failing therefore stops the schedule after three
-   passes, and its error shows on the interactive task's **Memory** tab.
+5. **Record the outcome.** If compaction fails for any user, the pass fails.
+   Three consecutive failures pause the schedule. The interactive task's
+   **Memory** tab shows the error.
 
 ### Live chats during a pass
 
-- **A chat that opens while its user is being dreamed** makes Root stop that
-  user's dream and skip the rebuild. The user stays out of date for the next
-  pass. The worst left behind is a half-finished merge, or a profile the live
-  agent then rewrites. The next dream redoes both from the facts.
+- **A live chat takes priority.** If a user opens a chat during compaction,
+  Root stops that user's run and skips the rebuild. The next pass checks
+  the facts again and can finish an interrupted merge or profile update.
 - **A mutation during a rebuild invalidates the candidate.** Each fact write
   changes `facts.rev` under the user directory lock before changing Markdown.
   A build captures that revision. It checks the revision and cancellation
@@ -327,7 +330,7 @@ schedule has a reserved name that no task can have.
 published index before removing the file. A rewrite also discards it because
 it can contain the previous text. If the index cannot be removed, the operation
 fails before changing the fact. Other users keep their indexes. Keyword search
-over the remaining Markdown works immediately, even with dreaming disabled.
+over the remaining Markdown works immediately.
 If a fact changes during a query embedding call, search drops those results
 and uses the current files. A later eligible pass restores vector search.
 
@@ -341,7 +344,7 @@ An editor deletion stops an active consolidation that could have seen the fact.
 lock. It blocks new chat bindings, ends existing chats, stops the supervisor
 and revokes publication by an in-flight build. It removes the folder under
 its writer lock, then removes the account mapping. Only Root can create a
-user folder. A late gateway write cannot recreate it. A queued dream rechecks
+user folder. A late gateway write cannot recreate it. A queued compaction task rechecks
 the old ID even if the same account has since returned with a fresh ID.
 
 **Scope.** These operations govern saved memory and its published index.
@@ -361,8 +364,8 @@ to it:
 
 | What | Exported |
 |---|---|
-| `memory_schema` | yes, in the workflow |
-| The Chat server channel's memory settings: the switch, caps, embedding model and dream settings | yes, under `channels` |
+| `memory_instructions` | yes, in the workflow |
+| The Chat server channel's memory settings, including whether memory is enabled, caps, embedding model and compaction settings | yes, under `channels` |
 | `.semagentic/memory/`: users, profiles, facts and indexes | never |
 
 Import checks the memory settings with the same checks as the editor's request
@@ -375,7 +378,7 @@ same settings.
 
 ```text
 <project>/
-    workflow.yaml               the interactive task's memory_schema (no user data)
+    workflow.yaml               the interactive task's memory_instructions (no user data)
 
 <project>/.semagentic/
     channels/chat_server/
@@ -410,12 +413,12 @@ Root (conversations.py, supervisor_process.py, services.py)
   │  records (chat_server, chat) -> user_id for passes an event starts
   │  register_gateway_session:
   │    • interactive task of a bound conversation -> memory grant for that user
-  │    • dream task of that user's dream run      -> memory grant for that user
+  │    • compaction task for that user            -> memory grant for that user
   │    • anything else                            -> no memory grant
   ▼
 Gateway (worker.py, gateway/memory.py)
   │  describe: the memory tools
-  │  memory_context: the # User memory section, with the schema and the
+  │  memory_context: the # User memory section, with the instructions and the
   │    framed profile (no account, no email)
   │  invoke: reads and writes only that user's folder
   ▼
@@ -462,18 +465,16 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 
 ### Workflow and channel settings (`graph/spec.py`, `relay/spec.py`, `supervisor/channel_store.py`)
 
-- `MemorySchemaSpec` on `NodeSpec.memory_schema`. `GraphSpec.problems` refuses
-  a schema on a task that is not interactive.
-- `memory_problems(graph)` in `supervisor/workspace.py`, beside
-  `source_problems` and `channel_problems`: with memory on, an empty schema on
-  the interactive task refuses Start server (`memory_schema_missing`).
+- `NodeSpec.memory_instructions` is a string. Only an interactive task
+  can have a nonempty value.
+- `memory_problems(graph)` in `supervisor/workspace.py` reports a missing
+  prompt when memory is active (`memory_instructions_missing`).
 - `MemoryConfig` on `ChannelSpec`, valid only for `chat_server`: `enabled`
   (default off), `embedding` (a model id, or empty for keyword search only),
-  `max_profile_chars` (4,000), `max_facts` (200), and `dream` (`enabled`,
-  `schedule`, `model`, `instructions`).
+  `max_profile_chars` (4,000), `max_facts` (200), and `compaction` (`schedule`, `model`, `instructions`).
 - `set_channel_memory(...)` in `channel_store.py`.
 - Tool names: `MEMORY_SEARCH_TOOL`, `MEMORY_SAVE_TOOL`, `MEMORY_FORGET_TOOL`,
-  `MEMORY_UPDATE_PROFILE_TOOL`, `MEMORY_LIST_RECENT_TOOL` (dream only), and
+  `MEMORY_UPDATE_PROFILE_TOOL`, `MEMORY_LIST_RECENT_TOOL` (compaction only), and
   `MEMORY_TOOLS`.
 
 ### Export and import (`root/project_file.py`)
@@ -489,7 +490,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - `search.py`: the search in §4, over `index/store.py` and `index/vectors.py`.
 - `framing.py`: how the profile and search results are framed as data, and
   the `# User memory` section of the system prompt.
-- `grant.py`: `MemoryGrant`, the one user's folder, schema and caps that root
+- `grant.py`: `MemoryGrant`, the one user's folder, instructions and caps that root
   sends the gateway.
 - In `index/store.py`, `build_index` leaves out a file that is deleted while
   the build reads it, instead of failing.
@@ -501,13 +502,13 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   Record `(chat_server, chat) → user_id`, and look it up on passes an event
   starts.
 - In `RootServices.register_gateway_session`, give a memory grant only to the
-  interactive task of a bound conversation, or to the dream task of that
-  user's dream run.
-- `root/dream.py`: the dream pass of §5, armed through `Scheduler` under its
-  reserved name. One supervisor per user. Stop a user's dream when their chat
-  opens. Guard publication and retry indexing independently. Record the outcome.
-- **Forget user** ends the user's conversations and dream before deleting the
-  folder.
+  interactive task of a bound conversation, or to that user's compaction
+  task.
+- `root/compaction.py`: the compaction pass of §5, armed through `Scheduler` under its
+  reserved name. One supervisor per user. Stop compaction for a user who
+  opens a chat. Guard publication and retry indexing independently. Record the outcome.
+- **Forget user** stops the user's chats and compaction run before deleting
+  the folder.
 - `delete_project_files()` includes `memory/`.
 
 ### Gateway (`mcp/tools.py`, `gateway/memory.py`, `gateway/worker.py`)
@@ -516,7 +517,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   the control pipe. The pipe also carries `set_memory_embedding` to update
   the search model for open sessions and later registrations.
 - `gateway/memory.py`: `describe(grant)` (the tool schemas),
-  `session_context(session)` (the `# User memory` section with the schema, the
+  `session_context(session)` (the `# User memory` section with the instructions, the
   framed profile, and how to use the tools), and `invoke(session, name, input,
   post)` (the tools, against that user's folder only).
 - `worker.py` advertises and serves them, answers the `memory_context` frame
@@ -542,17 +543,20 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - The interactive task's **Memory** tab (§2), with `memoryMark(task)` and
   `memoryFlag(task)` beside `sourcesMark`, `sourcesFlag` and
   `codeRegistrationMark`.
-- When the workflow targets Chat server and **Interactive** is **Yes**, the
-  task's **Agent** tab shows **Enable memory** below **Interactive**. The
-  checkbox is off by default and locked while the server runs. Fixed memory
-  tool pills are grayed out until enabled and never written to `allowed_tools`.
-- The task's **Memory** tab holds the schema, the embedding model, the caps, the dream
+- **Agent > Interaction** combines the task's `can_interact` with the
+  project's Chat server setting `memory.enabled`. Both **Yes** choices make
+  the task interactive. Only **Yes — agent chats and remembers users** enables the
+  memory tools under **Actions allowed** and the live **Memory** pane.
+  This choice is available only with Chat server. Memory is off by default
+  and cannot be turned on or off while the server runs. The editor never
+  writes the memory tools to `allowed_tools`.
+- The task's **Memory** tab holds the prompt, the embedding model, the caps, the compaction
   settings with the last pass's outcome and **Run now**, and the users
-  list. Dreaming shares the task's model picker and saves the model ID in
-  `dream.model`. For each user, the list shows the email, the profile (editable), the
+  list. Compaction shares the task's model picker and saves an override in
+  `compaction.model`. For each user, the list shows the email, the profile (editable), the
   facts (searchable and deletable), and **Forget user**, which asks for
-  confirmation. The last pass's outcome comes from `list_schedules`, under the
-  dream's reserved name `:dream`.
+  confirmation. The last pass's outcome comes from `list_schedules`, under
+  the reserved name `:compaction`.
 - Replies to the users-list requests carry emails, profiles and facts, so they
   are unlogged and kept out of the transcript. So is a profile the page saves.
 - Errors go through `errorText` and `ProtocolError.fromReply`.
@@ -576,15 +580,15 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   with a different identity. Anonymous chats get no memory, and other channels
   never do. Export and import round-trip the settings and carry no user data.
   Reset and **Forget user** delete the folder.
-- **Dream** (`tests/test_memory_dream.py`): armed through the Scheduler under
+- **Compaction** (`tests/test_memory_compaction.py`): armed through the Scheduler under
   the reserved name. Skips open chats and forgotten users. Stops a user's
-  dream when their chat opens. Tests index-only retries, model changes and
-  deletion while a provider call is in flight. A failed dream fails the pass.
+  compaction run when their chat opens. Tests index-only retries, model changes and
+  deletion while a provider call is in flight. A failure for one user fails the pass.
 - **Security suite (§8.2)** (`tests/test_memory_isolation.py`): user A cannot
   reach user B's folder. A supervisor or sandbox cannot name a `user_id` or a
   path. A worker task gets no memory tools and is refused on a direct gateway
   call. The account and email never reach a prompt, a tool result or a mount.
-  Each dream supervisor holds one user's grant and no egress or publish tool.
+  Each compaction supervisor holds one user's grant and no egress or publish tool.
 - **Rename**: the existing tests of a conversation's history, updated for
   `history.json`.
 - `tests/test_process_boundaries.py`, `tests/test_error_codes.py` and
@@ -603,13 +607,13 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 2. **[users.md](../user/users.md)**: a **Memory** section covering how to turn
    it on, the **Memory** tab, the signed note for the store's developer,
    anonymous visitors, the memory tools under **Actions allowed**, the users
-   list, **Forget user**, and dreaming. Links to it from **Chat server**,
+   list, **Forget user**, and compaction. Links to it from **Chat server**,
    **Actions allowed**, **The project file** and **Project files on disk**.
    "History" where it means a conversation's messages.
-3. **[designs.md](designs.md)**: the mechanisms as built: `memory_schema` and
+3. **[designs.md](designs.md)**: the mechanisms as built, including `memory_instructions` and
    `memory_problems`, Root's per-supervisor binding, the memory grant on
    `SessionGrant`, the gateway's file writes, search and its hash check, the
-   dream pass on the Scheduler, the runtime's prompt and tools, and the editor
+   compaction pass on the Scheduler, the runtime's prompt and tools, and the editor
    requests and marks. "History" where it means a conversation's messages.
 4. **[chat-server.md](chat-server.md)**: the identity secret and note,
    `data-identity`, one identity per chat, and the new fields on
@@ -651,8 +655,8 @@ capacity target. The default is 200 per user.
 
 1. **Measure retrieval quality and latency.** Repeat the experiment with
    realistic sizes and paraphrased questions. Track file reads, missed
-   matches, stale hits and time spent in provider calls. Test with dreaming
-   disabled and after a failed build.
+   matches, stale hits and time spent in provider calls. Test before the first
+   compaction pass and after a failed build.
 2. **Avoid a full scan per query.** Explore tracking added, changed and
    removed IDs alongside the published revision. Query the index, check
    candidate files, and search the changed set directly. Account for manual
@@ -669,7 +673,7 @@ capacity target. The default is 200 per user.
    authoritative store if measured workloads require it. Preserve per-user
    isolation, inspectability and deletion semantics in any migration.
 
-For every step, rerun the deletion races in `tests/test_memory_dream.py`,
+For every step, rerun the deletion races in `tests/test_memory_compaction.py`,
 the file and search tests in `tests/test_memory_store.py`, and the gateway
 and identity cases in `tests/test_memory_isolation.py` and
 `tests/test_memory_flow.py`. A stale build must never restore a forgotten

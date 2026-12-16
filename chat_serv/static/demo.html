@@ -5,8 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chat server demo</title>
   <style>
-    body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #1a1a1a; }
-    code { background: #f1f2f4; padding: 0 .25rem; border-radius: 4px; }
+    :root {
+      color-scheme: light dark;
+      --surface-0: #f3f3f0; --surface-1: #fbfbf9; --border: rgba(0,0,0,.12);
+      --text-primary: #1b1b19; --text-secondary: #4a4a44;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface-0: #121211; --surface-1: #1a1a19; --border: rgba(255,255,255,.10);
+        --text-primary: #e8e8e4; --text-secondary: #bdbdb7;
+      }
+    }
+    html { background: var(--surface-0); }
+    body { font: 14px/1.55 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      max-width: 40rem; margin: 3rem auto; padding: 0 18px; color: var(--text-secondary); }
+    h1 { font-size: 19px; font-weight: 500; color: var(--text-primary); }
+    code { font: 13px "JetBrains Mono", ui-monospace, monospace; background: var(--surface-1);
+      color: var(--text-primary); padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>

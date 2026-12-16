@@ -42,6 +42,7 @@ class MemoryUser:
 
     def to_dict(self) -> dict:
         return {"user_id": self.user_id, "email": self.email, "created_at": self.created_at,
+                **({"account_label": self.account.split(":", 1)[1]} if self.account.startswith("\0builtin:") else {}),
                 "chats": len(self.chats)}
 
 
@@ -110,7 +111,7 @@ def get_user(user_id: str, *, prepare: bool = False) -> Optional[MemoryUser]:
 
 @contextmanager
 def forgetting(user_id: str) -> Iterator[MemoryUser]:
-    """Block chat and dream admission for this identity while root drains its sessions."""
+    """Block chat and compaction admission for this identity while root drains its sessions."""
     with _lock:
         user = next((_user(account, entry) for account, entry in _read().items()
                      if entry["user_id"] == user_id), None)

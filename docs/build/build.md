@@ -4,6 +4,11 @@ To test a change, build a bundle on one machine and install it on a test
 machine. A bundle holds the wheel and both Docker images, so the test
 machine needs no container registry. The two machines can be the same one.
 
+The proxy image runs the managed egress proxy. The runtime image runs both
+agent tasks and the [built-in chat server](../design/chat-server.md#built-in-hosting)
+in separate containers. The wheel supplies the `chat_serv` package, which
+Semagentic mounts read-only in the chat server container.
+
 A release is separate. See [Release Semagentic](release.md).
 
 ## Contents
